@@ -399,6 +399,10 @@ pub struct LogGroup {
     pub columns: BTreeMap<String, String>,
     #[serde(default = "d_true", skip_serializing_if = "is_true")]
     pub create_table: bool,
+    /// Rows older than this many days are deleted from the table (PostgreSQL and SQLite destinations; a CSV
+    /// destination keeps `keep_files` instead). Absent: nothing is ever deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retain_days: Option<u32>,
 }
 
 impl LogGroup {
@@ -445,6 +449,11 @@ impl LogGroup {
                     return Err(format!("{at}.select.{list}[{i}]: events cannot be logged"));
                 }
                 check_pattern(p).map_err(|e| format!("{at}.select.{list}[{i}]: {e}"))?;
+            }
+        }
+        if let Some(days) = self.retain_days {
+            if !(1..=36_500).contains(&days) {
+                return Err(format!("{at}.retain_days: {days} is not between 1 and 36500"));
             }
         }
         match &self.trigger {

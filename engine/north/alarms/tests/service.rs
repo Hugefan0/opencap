@@ -312,3 +312,48 @@ fn without_mqtt_nothing_waits() {
     assert_eq!(s.standing().len(), 1);
     assert_eq!(s.standing()[0].condition, ConditionKind::State);
 }
+
+#[test]
+fn a_copy_of_the_active_nodes_alarm_state_keeps_a_standing_alarm_acknowledged_after_a_takeover() {
+    // the active node: the level goes high and the operator acknowledges it
+    let (da, db) = (Dir::new("rep-active"), Dir::new("rep-standby"));
+    let active = open(&da, &[level(), trip()]);
+    assert_eq!(level_to(&active, 85.0, 1), [("level:hi".to_string(), Event::Activated)]);
+    active.ack("level:hi", None, "olga", None, at(2), ok_audit).unwrap();
+    assert_eq!(standing(&active), [("level:hi".to_string(), AlarmState::Acknowledged)]);
+
+    // the standby: its own file, the same definitions, nothing evaluated; it takes the copy (also through JSON, as it travels)
+    let standby = open(&db, &[level(), trip()]);
+    assert!(standing(&standby).is_empty());
+    let wire: Vec<serde_json::Value> = active.snapshot().iter().map(|r| r.to_state()).collect();
+    let copy: Vec<opencap_alarms::Record> =
+        wire.iter().map(|v| opencap_alarms::Record::from_state(v).expect("a record reads back")).collect();
+    assert_eq!(copy, active.snapshot(), "nothing is lost on the way");
+    standby.replace_state(copy).unwrap();
+    assert_eq!(standing(&standby), [("level:hi".to_string(), AlarmState::Acknowledged)]);
+    assert!(
+        standby.history(&HistoryQuery::default()).unwrap().0.is_empty(),
+        "a copy writes no history and publishes nothing"
+    );
+
+    // the takeover: the standby evaluates the same high level: the alarm is not raised again, and still says who acknowledged it
+    assert!(level_to(&standby, 86.0, 10).is_empty(), "no new activation: the state was copied");
+    let rec = standby.standing().into_iter().find(|r| r.key == "level:hi").unwrap();
+    assert_eq!((rec.state, rec.ack_by.as_deref(), rec.occurrence), (AlarmState::Acknowledged, Some("olga"), 1));
+    // and the level falling clears it as it would have on the active node
+    assert_eq!(level_to(&standby, 70.0, 12), [("level:hi".to_string(), Event::Cleared)]);
+
+    // a copy that has fewer alarms removes the ones that are gone, also from the file (a restart does not bring them back)
+    standby.replace_state(Vec::new()).unwrap();
+    assert!(standing(&standby).is_empty());
+    drop(standby);
+    let reopened = open(&db, &[level(), trip()]);
+    assert!(standing(&reopened).is_empty());
+}
+
+#[test]
+fn a_record_that_this_version_cannot_read_is_not_taken_for_a_copy() {
+    assert!(opencap_alarms::Record::from_state(&serde_json::json!({"key": "x"})).is_none());
+    assert!(opencap_alarms::Record::from_state(&serde_json::json!({"key": "a:hi", "alarm": "a", "condition": "nope"}))
+        .is_none());
+}

@@ -276,6 +276,19 @@ pub trait EngineView: Send + Sync + 'static {
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
         Err("alarms are not offered by this engine".into())
     }
+    /// The host of the active node while this node is a standby that copies the project (RFC 0003 §8): a change of the
+    /// project is refused here (409) and made there. `None` on an active node and on a node without a pair.
+    fn standby_peer(&self) -> Option<String> {
+        None
+    }
+    /// `POST /api/v1/redundancy/switchover` (admin): hand the duty to the peer. `Err` says why not.
+    async fn redundancy_switchover(&self, _who: &str) -> Result<Value, String> {
+        Err("this node has no pair".into())
+    }
+    /// `GET /api/v1/redundancy`: this node's place in its pair (RFC 0003): the role, the epoch, the peer, the counters.
+    fn redundancy(&self) -> Value {
+        json!({"enabled": false, "role": "active"})
+    }
     /// `GET /api/v1/opcua-server/status`: the OPC UA server's live numbers (`enabled`, `running`, `last_error`, sessions,
     /// subscriptions, monitored items with their limits, refusals, the limits and the security settings in force).
     fn opcua_server(&self) -> Value {
@@ -718,6 +731,19 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
         }
     };
     let who = Some(principal.name.as_str());
+    // a standby copies the project of the active node: an edit here would be overwritten, so it is refused
+    if is_project_edit(&parts.method, parts.uri.path()) {
+        if let Some(peer) = st.view.standby_peer() {
+            refuse(StatusCode::CONFLICT, who);
+            if declared.is_some_and(|n| n <= DRAIN_MAX) {
+                drain(body).await;
+            }
+            return closing(detail(
+                StatusCode::CONFLICT,
+                format!("this node is a standby and copies the project of the active node: change it on the active node ({peer})"),
+            ));
+        }
+    }
     // the import routes may carry a plant's export; an import is an admin's POST, so the token was checked above
     let limit = if is_import_route(&parts.method, parts.uri.path()) && principal.role == Role::Admin {
         st.import_max
@@ -751,6 +777,34 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
     parts.extensions.insert(writes_api::ClientAddr(client.clone()));
     parts.extensions.insert(principal);
     next.run(Request::from_parts(parts, Body::from(bytes))).await
+}
+
+/// Does this request change the project (`project.json`, which a standby copies from the active node)? Per-node controls
+/// (an outbox, a paused stream, a test message, a browse) are not edits.
+fn is_project_edit(method: &Method, path: &str) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    let under = |prefix: &str| path == prefix || path.strip_prefix(prefix).is_some_and(|r| r.starts_with('/'));
+    if under("/api/v1/channels")
+        || under("/api/v1/project/import")
+        || under("/api/v1/alarms/definitions")
+        || under("/api/v1/logger/groups")
+    {
+        return true;
+    }
+    if under("/api/v1/derived") {
+        return !path.ends_with("/_preview");
+    }
+    if under("/api/v1/streams") {
+        return !(path.ends_with("/pause")
+            || path.ends_with("/resume")
+            || path.ends_with("/test-publish")
+            || path.ends_with("/_preview")
+            || path.ends_with("/dead"));
+    }
+    // a device's own routes: a change of its config; its reads, its tests and its browse are not
+    under("/api/v1/devices") && matches!(*method, Method::PUT | Method::PATCH | Method::DELETE)
 }
 
 /// Who made the request, for the handlers' log lines (`config_reloaded` carries it).
@@ -827,6 +881,21 @@ async fn health_ready(State(st): St) -> Response {
 
 async fn about(State(st): St) -> Response {
     Json(st.view.about()).into_response()
+}
+
+/// `POST /api/v1/redundancy/switchover` (admin, as every POST): hand the duty to the peer.
+async fn redundancy_switchover(State(st): St, caller: Option<axum::Extension<Caller>>) -> Response {
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    tracing::info!(who = %who, "pair.switchover_asked");
+    match st.view.redundancy_switchover(&who).await {
+        Ok(v) => Json(v).into_response(),
+        Err(why) => detail(StatusCode::CONFLICT, why),
+    }
+}
+
+/// `GET /api/v1/redundancy` (viewer): this node's place in its pair.
+async fn redundancy_status(State(st): St) -> Response {
+    Json(st.view.redundancy()).into_response()
 }
 
 async fn support(State(st): St) -> Response {
@@ -1451,6 +1520,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/api/v1/project/pending", get(v1_pending))
         .route(live::PATH, get(v1_ws))
         .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/redundancy", get(redundancy_status))
+        .route("/api/v1/redundancy/switchover", axum::routing::post(redundancy_switchover))
         .route("/api/v1/drivers", get(v1_drivers))
         .route("/api/v1/drivers/{name}", get(v1_driver))
         .route("/api/v1/project/schema", get(v1_project_schema))

@@ -87,6 +87,7 @@ nav:
   - Alarms: configuration/alarms.md
   - Data logger: configuration/data-logger.md
   - Output streams: configuration/streams.md
+  - Redundancy (active and standby): configuration/redundancy.md
   - Drivers:
       - Overview: drivers/index.md
       - Modbus TCP: drivers/modbus-tcp/index.md

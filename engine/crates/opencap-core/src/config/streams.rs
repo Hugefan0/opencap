@@ -219,6 +219,19 @@ pub enum SinkSpec {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         headers: BTreeMap<String, String>,
     },
+    /// One SQL statement per message, run on the connection's PostgreSQL database (RFC 0006 §6). The shaped message
+    /// must be a JSON object; `params` names the fields that become `$1`, `$2`, ... Every parameter is sent as text,
+    /// so the statement casts it (`$1::timestamptz`). The names `_key` (the message's stable idempotency key, the
+    /// same after every retry), `_stream` and `_at` are always available.
+    Sql {
+        /// A name in the node's `connections` (type `postgres`).
+        connection: String,
+        /// One statement (INSERT, UPDATE, `INSERT ... ON CONFLICT`, or a call of a function); not a script.
+        statement: String,
+        /// Field of the shaped JSON object for each `$n`, in order.
+        #[serde(default)]
+        params: Vec<String>,
+    },
     /// Lines appended to a file under the connection's `directory` (RFC 0006 §6).
     File {
         /// A name in the node's `connections` (type `file`).
@@ -276,16 +289,26 @@ impl SinkSpec {
         match self {
             SinkSpec::Mqtt { connection, .. }
             | SinkSpec::Http { connection, .. }
+            | SinkSpec::Sql { connection, .. }
             | SinkSpec::File { connection, .. } => connection,
         }
     }
 
-    /// `mqtt`, `http` or `file`: the type the connection must have.
+    /// `mqtt`, `http`, `sql` or `file`: what the sink is (a `sql` sink takes a `postgres` or a `mysql` connection).
     pub fn kind(&self) -> &'static str {
         match self {
             SinkSpec::Mqtt { .. } => "mqtt",
             SinkSpec::Http { .. } => "http",
+            SinkSpec::Sql { .. } => "sql",
             SinkSpec::File { .. } => "file",
+        }
+    }
+
+    /// Can this sink send through a connection of type `connection_kind`?
+    pub fn accepts(&self, connection_kind: &str) -> bool {
+        match self {
+            SinkSpec::Sql { .. } => matches!(connection_kind, "postgres" | "mysql" | "sqlserver"),
+            other => other.kind() == connection_kind,
         }
     }
 
@@ -294,6 +317,8 @@ impl SinkSpec {
         match self {
             SinkSpec::Mqtt { topic, .. } => topic,
             SinkSpec::Http { path, .. } | SinkSpec::File { path, .. } => path,
+            // a SQL message has no target; the outbox row carries this word
+            SinkSpec::Sql { .. } => "sql",
         }
     }
 }
@@ -440,8 +465,89 @@ pub enum ConnectionCfg {
         #[serde(default = "d_http_timeout")]
         timeout_ms: i64,
     },
+    /// A PostgreSQL database a stream's `sql` sink writes to. The user and the password come from environment
+    /// variables, never from the file.
+    Postgres {
+        host: String,
+        #[serde(default = "d_pg_port")]
+        port: u16,
+        database: String,
+        /// The environment variable that holds the user name.
+        user_env: String,
+        /// The environment variable that holds the password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// TLS with certificate checks (the default); `false` only for a database on the same machine or network.
+        #[serde(default = "d_true")]
+        tls: bool,
+        /// A PEM file of certificate authorities; the system's are used without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        /// A statement that runs longer than this is cancelled and tried again.
+        #[serde(default = "d_pg_timeout")]
+        statement_timeout_ms: i64,
+    },
+    /// A MySQL or MariaDB database a stream's `sql` sink writes to. Like `postgres`: user and password come from
+    /// environment variables.
+    Mysql {
+        host: String,
+        #[serde(default = "d_mysql_port")]
+        port: u16,
+        database: String,
+        user_env: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// TLS with certificate checks (the default).
+        #[serde(default = "d_true")]
+        tls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        #[serde(default = "d_pg_timeout")]
+        statement_timeout_ms: i64,
+    },
+    /// A Microsoft SQL Server a stream's `sql` sink writes to (native TDS, no ODBC driver). Like `postgres`: user and
+    /// password come from environment variables.
+    Sqlserver {
+        host: String,
+        #[serde(default = "d_mssql_port")]
+        port: u16,
+        database: String,
+        user_env: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// Encrypt the whole connection (the default). `false` encrypts the login only: for a server on the same machine
+        /// or a closed network.
+        #[serde(default = "d_true")]
+        tls: bool,
+        /// A PEM or DER file of the authority that signed the server's certificate (the system's are used without it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        /// Accept any certificate the server shows (a self-signed one): the connection is encrypted but the server is not
+        /// verified. A test server; never a plant.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trust_server_certificate: bool,
+        /// A statement that runs longer than this is cancelled and tried again.
+        #[serde(default = "d_pg_timeout")]
+        statement_timeout_ms: i64,
+    },
     /// A directory a stream's `file` sink writes under.
     File { directory: String },
+}
+
+fn d_mssql_port() -> u16 {
+    1433
+}
+
+fn d_mysql_port() -> u16 {
+    3306
+}
+
+fn d_pg_port() -> u16 {
+    5432
+}
+
+fn d_pg_timeout() -> i64 {
+    30_000
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -466,6 +572,9 @@ impl ConnectionCfg {
         match self {
             ConnectionCfg::Mqtt { .. } => "mqtt",
             ConnectionCfg::Http { .. } => "http",
+            ConnectionCfg::Postgres { .. } => "postgres",
+            ConnectionCfg::Mysql { .. } => "mysql",
+            ConnectionCfg::Sqlserver { .. } => "sqlserver",
             ConnectionCfg::File { .. } => "file",
         }
     }
@@ -589,6 +698,14 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
         if !is_slug(name, 40) {
             return Err(format!("connections.{name}: the name must be a slug of 1 to 40 characters [a-z0-9-]"));
         }
+        // the MySQL client of this build has no TLS: its rustls support bundles a CA list (webpki-roots, CDLA-Permissive-2.0)
+        // that the licence gate (ADR-0007) has not accepted. The password would travel in the clear (it is hashed in the
+        // handshake, the data is not protected): the operator says so on purpose
+        if let ConnectionCfg::Mysql { tls: true, .. } = c {
+            return Err(format!(
+                "connections.{name}.tls: TLS to MySQL is not built into this version (a licence decision is open, see docs/configuration/streams.md); set tls: false for a database on the same machine or a closed network, or reach it through a TLS tunnel"
+            ));
+        }
         match c {
             ConnectionCfg::Mqtt { host, port, username, password_env, client_id, .. } => {
                 if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
@@ -645,6 +762,88 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                     }
                 }
                 range(&format!("connections.{name}.timeout_ms"), *timeout_ms, 100, 600_000)?;
+            }
+            ConnectionCfg::Sqlserver {
+                host,
+                port,
+                database,
+                user_env,
+                password_env,
+                ca_file,
+                trust_server_certificate,
+                statement_timeout_ms,
+                tls,
+            } => {
+                if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
+                    return Err(format!(
+                        "connections.{name}.host: must be a host name or an address, without scheme or path"
+                    ));
+                }
+                if *port == 0 {
+                    return Err(format!("connections.{name}.port: must be 1 to 65535"));
+                }
+                if database.trim().is_empty() || database.contains('\0') {
+                    return Err(format!("connections.{name}.database: must name a database"));
+                }
+                if !is_env_name(user_env) {
+                    return Err(format!(
+                        "connections.{name}.user_env: must be the NAME of an environment variable (letters, digits, '_'), never the user itself"
+                    ));
+                }
+                env_name(name, "password_env", password_env.as_deref())?;
+                if (ca_file.is_some() || *trust_server_certificate) && !*tls {
+                    return Err(format!("connections.{name}: ca_file and trust_server_certificate need tls: true"));
+                }
+                if ca_file.is_some() && *trust_server_certificate {
+                    return Err(format!(
+                        "connections.{name}: ca_file verifies the server, trust_server_certificate does not: choose one"
+                    ));
+                }
+                range(&format!("connections.{name}.statement_timeout_ms"), *statement_timeout_ms, 100, 600_000)?;
+            }
+            ConnectionCfg::Postgres {
+                host,
+                port,
+                database,
+                user_env,
+                password_env,
+                ca_file,
+                statement_timeout_ms,
+                tls,
+                ..
+            }
+            | ConnectionCfg::Mysql {
+                host,
+                port,
+                database,
+                user_env,
+                password_env,
+                ca_file,
+                statement_timeout_ms,
+                tls,
+                ..
+            } => {
+                if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
+                    return Err(format!(
+                        "connections.{name}.host: must be a host name or an address, without scheme or path"
+                    ));
+                }
+                if *port == 0 {
+                    return Err(format!("connections.{name}.port: must be 1 to 65535"));
+                }
+                if database.trim().is_empty() || database.contains('\0') {
+                    return Err(format!("connections.{name}.database: must name a database"));
+                }
+                if !is_env_name(user_env) {
+                    return Err(format!(
+                        "connections.{name}.user_env: must be the NAME of an environment variable (letters, digits, '_'), never the user itself"
+                    ));
+                }
+                env_name(name, "password_env", password_env.as_deref())?;
+                if ca_file.is_some() && !*tls {
+                    return Err(format!("connections.{name}.ca_file: needs tls: true"));
+                }
+                range(&format!("connections.{name}.statement_timeout_ms"), *statement_timeout_ms, 100, 600_000)?;
             }
             ConnectionCfg::File { directory } => {
                 if directory.trim().is_empty() || directory.contains('\0') {
@@ -915,6 +1114,88 @@ fn topic_literal(topic: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The number of parameters of a statement: the highest `$n` (PostgreSQL) or `@Pn` (SQL Server), else the number of `?` (MySQL), outside string literals, quoted names, comments and dollar-quoted text; an
+/// error when a `;` ends the statement before more text follows (a script is not one statement) or `$0` is used.
+pub fn sql_placeholders(sql: &str) -> Result<usize, String> {
+    let b = sql.as_bytes();
+    let (mut i, mut max, mut ended, mut marks) = (0, 0usize, false, 0usize);
+    while i < b.len() {
+        let c = b[i];
+        if ended && !c.is_ascii_whitespace() && !(c == b'-' && b.get(i + 1) == Some(&b'-')) {
+            return Err("one statement only: text follows a ';'".into());
+        }
+        match c {
+            b'\'' | b'"' => {
+                i += 1;
+                while i < b.len() {
+                    if b[i] == c {
+                        if b.get(i + 1) == Some(&c) {
+                            i += 1; // a doubled quote is a quote
+                        } else {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                if i >= b.len() {
+                    return Err("a quote is not closed".into());
+                }
+            }
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let end = sql[i + 2..].find("*/").ok_or("a comment is not closed")?;
+                i += end + 3;
+            }
+            b';' => ended = true,
+            // MySQL's placeholder (a PostgreSQL statement may use `?` as the jsonb operator: `$n` wins when there are any)
+            b'?' => marks += 1,
+            // SQL Server's placeholder `@P1`; `@@IDENTITY` and other `@@` names are not parameters
+            b'@' => {
+                if b.get(i + 1) == Some(&b'@') {
+                    i += 1;
+                } else if matches!(b.get(i + 1), Some(b'P' | b'p')) {
+                    let digits = b[i + 2..].iter().take_while(|d| d.is_ascii_digit()).count();
+                    if digits > 0 {
+                        let n: usize =
+                            sql[i + 2..i + 2 + digits].parse().map_err(|_| "a parameter number is too large")?;
+                        if n == 0 || n > 64 {
+                            return Err(format!("@P{n}: parameters are @P1 to @P64"));
+                        }
+                        max = max.max(n);
+                        i += 1 + digits;
+                    }
+                }
+            }
+            b'$' => {
+                let digits = b[i + 1..].iter().take_while(|d| d.is_ascii_digit()).count();
+                if digits > 0 {
+                    let n: usize = sql[i + 1..i + 1 + digits].parse().map_err(|_| "a parameter number is too large")?;
+                    if n == 0 || n > 64 {
+                        return Err(format!("${n}: parameters are $1 to $64"));
+                    }
+                    max = max.max(n);
+                    i += digits;
+                } else {
+                    // $$ ... $$ or $tag$ ... $tag$
+                    let tag_len = b[i + 1..].iter().take_while(|d| d.is_ascii_alphanumeric() || **d == b'_').count();
+                    if b.get(i + 1 + tag_len) == Some(&b'$') {
+                        let tag = &sql[i..i + tag_len + 2];
+                        let end = sql[i + tag.len()..].find(tag).ok_or("dollar-quoted text is not closed")?;
+                        i += tag.len() + end + tag.len() - 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(if max > 0 { max } else { marks.min(64) })
+}
+
 fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
     if !is_slug(s.connection(), 40) {
         return Err(format!("{path}.connection: must be the name of a connection (a slug)"));
@@ -969,6 +1250,26 @@ fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
                         "{path}.headers.{k}: set by the connection or by the engine, not by the stream"
                     ));
                 }
+            }
+        }
+        SinkSpec::Sql { statement, params, .. } => {
+            if statement.trim().is_empty() || statement.len() > 8192 || statement.contains('\0') {
+                return Err(format!("{path}.statement: must be one SQL statement of at most 8192 bytes"));
+            }
+            if params.len() > 64 {
+                return Err(format!("{path}.params: at most 64 parameters"));
+            }
+            for (i, p) in params.iter().enumerate() {
+                if p.is_empty() || p.len() > 128 || p.contains('\0') {
+                    return Err(format!("{path}.params[{i}]: must be the name of a field, up to 128 bytes"));
+                }
+            }
+            let used = sql_placeholders(statement).map_err(|e| format!("{path}.statement: {e}"))?;
+            if used != params.len() {
+                return Err(format!(
+                    "{path}.params: the statement uses ${used} as its last parameter but {} are named (one field per $n, in order)",
+                    params.len()
+                ));
             }
         }
         SinkSpec::File { path: p, rotate, max_files, header, .. } => {
@@ -1093,7 +1394,7 @@ pub fn check_streams(streams: &[StreamSpec], node: &PollerConfig) -> Result<Vec<
                     s.id
                 ));
             }
-            Some(c) if c.kind() != s.sink.kind() => {
+            Some(c) if !s.sink.accepts(c.kind()) => {
                 return Err(format!(
                     "streams[{i}] ({}).sink.connection: {connection:?} is a {} connection, the sink is {}",
                     s.id,
@@ -1121,6 +1422,91 @@ pub fn stream_warnings(streams: &[StreamSpec], node: &PollerConfig) -> Vec<Strin
 
 #[cfg(test)]
 mod tests {
+    use super::sql_placeholders;
+
+    #[test]
+    fn placeholders_are_counted_outside_quotes_comments_and_dollar_quotes() {
+        assert_eq!(sql_placeholders("INSERT INTO t VALUES ($1, $2::text, $3)").unwrap(), 3);
+        assert_eq!(sql_placeholders("SELECT 1").unwrap(), 0);
+        assert_eq!(sql_placeholders("SELECT '$9', \"$8\", 'it''s $7' -- $6\n, $1").unwrap(), 1);
+        assert_eq!(sql_placeholders("SELECT /* $5 */ $2, $$ $4 $$, $q$ $3 $q$").unwrap(), 2);
+        assert_eq!(sql_placeholders("SELECT $1; ").unwrap(), 1);
+        assert_eq!(sql_placeholders("SELECT $1; -- done").unwrap(), 1);
+        assert!(sql_placeholders("SELECT $1; SELECT $2").unwrap_err().contains("one statement"));
+        assert!(sql_placeholders("SELECT 'open").is_err());
+        assert!(sql_placeholders("SELECT /* open").is_err());
+        assert!(sql_placeholders("SELECT $0").is_err());
+        assert!(sql_placeholders("SELECT $65").is_err());
+        // SQL Server's @P1 (and not the @@ globals, nor a variable that merely starts with P)
+        assert_eq!(sql_placeholders("INSERT INTO t VALUES (@P1, CAST(@P2 AS float), @@IDENTITY, @Plant)").unwrap(), 2);
+        assert_eq!(sql_placeholders("SELECT '@P9', @p3").unwrap(), 3);
+        assert!(sql_placeholders("SELECT @P0").is_err());
+        // MySQL's `?`, outside quotes; a PostgreSQL statement with `$n` ignores the jsonb operator `?`
+        assert_eq!(sql_placeholders("INSERT INTO t VALUES (?, CAST(? AS SIGNED), 'a?b')").unwrap(), 2);
+        assert_eq!(sql_placeholders("SELECT $1 WHERE doc ? 'k'").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_sql_sink_and_its_connection_are_checked() {
+        use super::*;
+        let sink = |statement: &str, params: &[&str]| SinkSpec::Sql {
+            connection: "db".into(),
+            statement: statement.into(),
+            params: params.iter().map(|p| p.to_string()).collect(),
+        };
+        assert!(check_sink("s", &sink("INSERT INTO t VALUES ($1::text, $2::float8)", &["tag", "value"])).is_ok());
+        let e = check_sink("s", &sink("INSERT INTO t VALUES ($1, $2)", &["tag"])).unwrap_err();
+        assert!(e.contains("params"), "{e}");
+        assert!(check_sink("s", &sink("", &[])).is_err());
+        assert!(check_sink("s", &sink("DELETE FROM t; DROP TABLE t", &[])).is_err());
+        let conn = |v: serde_json::Value| {
+            let c: ConnectionCfg = serde_json::from_value(v).unwrap();
+            validate_connections(&BTreeMap::from([("db".to_string(), c)]))
+        };
+        let ok =
+            serde_json::json!({"type": "postgres", "host": "db.example", "database": "plant", "user_env": "PG_USER"});
+        assert!(conn(ok.clone()).is_ok());
+        let mut bad = ok.clone();
+        bad["user_env"] = "postgres".into();
+        assert!(
+            conn(bad).is_ok(),
+            "a plain word is a valid variable name; the secret check is on spaces and punctuation"
+        );
+        let mut bad = ok.clone();
+        bad["user_env"] = "my user!".into();
+        assert!(conn(bad).unwrap_err().contains("user_env"));
+        let mut bad = ok.clone();
+        bad["tls"] = false.into();
+        bad["ca_file"] = "/etc/ca.pem".into();
+        assert!(conn(bad).unwrap_err().contains("ca_file"));
+        let ms = serde_json::json!({"type": "sqlserver", "host": "db", "database": "plant", "user_env": "MS_USER"});
+        assert!(conn(ms.clone()).is_ok());
+        let mut bad = ms.clone();
+        bad["tls"] = false.into();
+        bad["trust_server_certificate"] = true.into();
+        assert!(conn(bad).unwrap_err().contains("need tls"));
+        let mut bad = ms;
+        bad["ca_file"] = "/ca.pem".into();
+        bad["trust_server_certificate"] = true.into();
+        assert!(conn(bad).unwrap_err().contains("choose one"));
+        assert!(sink("SELECT 1", &[]).accepts("sqlserver"));
+        let my = serde_json::json!({"type": "mysql", "host": "db", "database": "plant", "user_env": "MY_USER"});
+        assert!(
+            conn(my.clone()).unwrap_err().contains("TLS to MySQL is not built"),
+            "the default is TLS, which this build lacks"
+        );
+        let mut plain = my;
+        plain["tls"] = false.into();
+        assert!(conn(plain.clone()).is_ok());
+        plain["ca_file"] = "/ca.pem".into();
+        assert!(conn(plain).unwrap_err().contains("ca_file"));
+        assert!(sink("SELECT 1", &[]).accepts("postgres") && sink("SELECT 1", &[]).accepts("mysql"));
+        assert!(!sink("SELECT 1", &[]).accepts("http"));
+        let mut bad = ok;
+        bad["password"] = "secret".into();
+        assert!(serde_json::from_value::<ConnectionCfg>(bad).is_err(), "no field for a password");
+    }
+
     use super::*;
     use serde_json::json;
 

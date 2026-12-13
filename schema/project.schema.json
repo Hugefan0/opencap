@@ -855,6 +855,19 @@
         "create_table": {
           "type": "boolean",
           "default": true
+        },
+        "retain_days": {
+          "anyOf": [
+            {
+              "maximum": 36500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1434,6 +1447,43 @@
             "path"
           ],
           "title": "File",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "params": {
+              "default": [],
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "statement": {
+              "maxLength": 8192,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "sql",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "statement"
+          ],
+          "title": "Sql",
           "type": "object"
         }
       ],

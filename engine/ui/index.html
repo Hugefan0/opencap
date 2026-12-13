@@ -44,6 +44,10 @@
   <span x-text="pendingText()"></span>
   <button class="primary small" x-show="canReload()" @click="reload()" x-text="t('shell.reload_now')"></button>
 </div>
+<div :class="pairClass()" id="pair-banner" x-show="pairShown()" x-cloak>
+  <span id="pair-text" x-text="pairText()"></span>
+  <button class="primary small" id="pair-switch" x-show="canSwitch()" @click="switchover()" x-text="t('pair.switch_over')"></button>
+</div>
 <div id="flash" x-show="flashText()" x-cloak>
   <div :class="flashClass()" role="status"><span x-text="flashText()"></span><button class="link close" @click="closeFlash()" :aria-label="t('shell.close')">×</button></div>
 </div>
@@ -1542,8 +1546,6 @@
         <button type="button" role="tab" id="tab-jq" :class="tabClass('jq')" :aria-selected="tabSelected('jq')" @click="pickTab('jq')" x-text="t('streams.tab_jq')"></button>
         <button type="button" role="tab" id="tab-script" :class="tabClass('script')" :aria-selected="tabSelected('script')" @click="pickTab('script')" :disabled="tabDisabled('script')" :title="tabTitle('script')" x-text="t('streams.tab_script')"></button>
       </div>
-      <p class="muted small wide" id="stream-later-note" x-show="laterNote()" x-text="t('streams.shapes_later')"></p>
-      <p class="banner warn wide" id="stream-uses-later" x-show="usesLater()" x-text="t('streams.uses_later')"></p>
       <div class="wide" x-show="isTab('template')">
         <label class="wide"><span x-text="t('streams.template')"></span>
           <textarea name="template" rows="8" spellcheck="false" x-model="form.template"></textarea><span class="field-error" x-show="err('shape.template')" x-text="err('shape.template')"></span></label>
@@ -1563,13 +1565,13 @@
 
       <h3 x-text="t('streams.sec_sink')"></h3>
       <label><span x-text="t('streams.sink_type')"></span>
-        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option></select></label>
+        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option></select></label>
       <label><span x-text="t('streams.connection')"></span>
         <select name="connection" x-model="form.connection" x-show="hasConnections()"><option value="" x-text="t('streams.choose')"></option><template x-for="c in connectionList()" :key="c"><option :value="c" x-text="c"></option></template></select>
         <input name="connection-text" x-model="form.connection" x-show="!hasConnections()" autocomplete="off" spellcheck="false">
         <span class="muted small" x-show="noConnections()" x-text="t('streams.no_connections')"></span>
         <span class="field-error" x-show="err('sink.connection')" x-text="err('sink.connection')"></span></label>
-      <label class="wide"><span x-text="targetLabel()"></span><input name="topic" x-model="form.topic" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('sink.topic')" x-text="err('sink.topic')"></span></label>
+      <label class="wide" x-show="!isSink('sql')"><span x-text="targetLabel()"></span><input name="topic" x-model="form.topic" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('sink.topic')" x-text="err('sink.topic')"></span></label>
       <template x-if="isSink('mqtt')"><div class="grid-form wide">
         <label><span x-text="t('streams.qos')"></span><select name="qos" x-model="form.qos"><option value="0">0</option><option value="1">1</option><option value="2">2</option></select></label>
         <div class="field"><label class="check"><input type="checkbox" name="retain" x-model="form.retain"> <span x-text="t('streams.retain')"></span></label></div>
@@ -1577,6 +1579,11 @@
       <template x-if="isSink('http')"><div class="grid-form wide">
         <label><span x-text="t('streams.method')"></span><select name="method" x-model="form.method"><template x-for="m in ['POST', 'PUT', 'PATCH']" :key="m"><option :value="m" x-text="m"></option></template></select></label>
         <label class="wide"><span x-text="t('streams.headers')"></span><textarea name="headers" rows="3" spellcheck="false" x-model="form.headers" :placeholder="t('streams.headers_hint')"></textarea><span class="field-error" x-show="err('sink.headers')" x-text="err('sink.headers')"></span></label>
+      </div></template>
+      <template x-if="isSink('sql')"><div class="grid-form wide">
+        <label class="wide"><span x-text="t('streams.statement')"></span><textarea name="statement" rows="4" spellcheck="false" x-model="form.statement" :placeholder="t('streams.statement_hint')"></textarea><span class="field-error" x-show="err('sink.statement')" x-text="err('sink.statement')"></span></label>
+        <label class="wide"><span x-text="t('streams.params')"></span><textarea name="params" rows="3" spellcheck="false" x-model="form.params" :placeholder="t('streams.params_hint')"></textarea><span class="field-error" x-show="err('sink.params')" x-text="err('sink.params')"></span></label>
+        <p class="muted small wide" x-text="t('streams.sql_note')"></p>
       </div></template>
       <template x-if="isSink('file')"><div class="grid-form wide">
         <label><span x-text="t('streams.rotate')"></span><select name="rotate" x-model="form.rotate"><option value="none" x-text="t('streams.rotate_none')"></option><option value="size" x-text="t('streams.rotate_size')"></option><option value="hourly" x-text="t('streams.rotate_hourly')"></option><option value="daily" x-text="t('streams.rotate_daily')"></option></select></label>
@@ -2167,6 +2174,7 @@
           <label class="field"><span x-text="t('logger.col_table')"></span> <input type="text" name="dl-table" autocomplete="off" spellcheck="false" x-model="ed.f.table"><span class="error small" x-show="dlErr('table')" x-text="dlErr('table')"></span></label>
           <label class="field"><span x-text="t('logger.layout')"></span> <select name="dl-layout" x-model="ed.f.layout" @change="dlLayoutChanged()"><template x-for="l in dlLayouts" :key="l"><option :value="l" :selected="l === ed.f.layout" x-text="t('logger.layout_' + l)"></option></template></select></label>
           <label class="field check"><span x-text="t('logger.create_table')"></span> <input type="checkbox" name="dl-create" x-model="ed.f.create"></label>
+          <label class="field"><span x-text="t('logger.retain_days')"></span> <input type="text" name="dl-retain" inputmode="numeric" autocomplete="off" x-model="ed.f.retain" :placeholder="t('logger.retain_none')"><span class="error small" x-show="dlErr('retain')" x-text="dlErr('retain')"></span></label>
           <label class="field"><span x-text="t('logger.time_column')"></span> <input type="text" name="dl-time-column" autocomplete="off" spellcheck="false" x-model="ed.f.timeColumn" :placeholder="dlDefault('time')"><span class="error small" x-show="dlErr('timeColumn')" x-text="dlErr('timeColumn')"></span></label>
         </fieldset>
         <h3 x-text="t('logger.sec_mapping')"></h3>

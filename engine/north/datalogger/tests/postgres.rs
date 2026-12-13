@@ -240,3 +240,36 @@ async fn tls_verifies_the_server() {
     assert_eq!(server.query("SELECT count(*) FROM logger_tls"), ["1"]);
     let _ = std::fs::remove_dir_all(&certs);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
+async fn old_rows_are_pruned_in_chunks_and_a_table_without_a_rule_is_left_alone() {
+    use opencap_datalogger::sink::Retention;
+    let pg = Pg::from_env_or_local("prune");
+    for t in ["prune_t", "prune_other"] {
+        pg.query(&format!("DROP TABLE IF EXISTS {t}"));
+    }
+    let (cfg, env) = destination(&pg, false, None);
+    // the destination remembers each writer's position: a name of this run, so a rerun starts from the beginning
+    let writer = format!("prune-{}", std::process::id());
+    let mut sink = opencap_datalogger::sink::open(&cfg, env);
+    let aged = |id: i64, table: &str, name: &str, days: i64| {
+        let mut e = entry(id, table, name);
+        e.record.rows[0][0] = Some((chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339());
+        e
+    };
+    sink.set_retention(vec![
+        Retention { table: "prune_t".into(), time_column: "time".into(), days: 30 },
+        Retention { table: "prune_missing".into(), time_column: "time".into(), days: 30 },
+    ]);
+    sink.write(
+        &writer,
+        &[aged(1, "prune_t", "old", 100), aged(2, "prune_t", "edge", 29), aged(3, "prune_t", "new", 0)],
+    )
+    .await
+    .unwrap();
+    sink.write(&writer, &[aged(4, "prune_other", "ancient", 900)]).await.unwrap();
+    sink.idle().await.unwrap();
+    assert_eq!(pg.query("SELECT name FROM prune_t ORDER BY time"), ["edge", "new"]);
+    assert_eq!(pg.query("SELECT name FROM prune_other"), ["ancient"]);
+}

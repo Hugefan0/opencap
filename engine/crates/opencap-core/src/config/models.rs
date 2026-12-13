@@ -899,6 +899,19 @@ pub struct SafCfg {
     /// How many messages are kept in memory while the outbox file cannot be opened (SAF-04).
     #[serde(default = "d_saf_memory")]
     pub memory_max_messages: i64,
+    /// `normal` (the default): a crash of the node loses nothing, a loss of power or a crash of the operating system
+    /// can lose the last few messages that were queued (never the file). `full`: every queued message is on disk
+    /// before it is acknowledged, at the cost of a disk flush for each batch.
+    #[serde(default)]
+    pub sync: SafSync,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafSync {
+    #[default]
+    Normal,
+    Full,
 }
 
 impl Default for SafCfg {
@@ -1535,6 +1548,9 @@ pub struct PollerConfig {
     /// docs/spec/data-logger.md: the destinations log groups may write to (per node, never in the project).
     #[serde(default, skip_serializing_if = "super::logger::LoggerNodeCfg::is_default")]
     pub logger: super::logger::LoggerNodeCfg,
+    /// RFC 0003: this node's place in an active and standby pair. Off by default.
+    #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
+    pub redundancy: super::redundancy::RedundancyCfg,
 }
 
 impl Default for PollerConfig {

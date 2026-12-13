@@ -5279,3 +5279,16 @@ merge" are left as they are: that line is about the choice of the `snmp2` crate 
 
 **Check.** The tests named above; this entry records the lead's decision on the wording of D-494, D-497, D-498 and D-501 and
 ADR-0016, ADR-0019 and ADR-0020, none of which was left marked as pending (checked by reading them).
+
+### D-128 Advisories RUSTSEC-2026-0346 and RUSTSEC-2026-0349 (rustls 0.21 via tiberius) are ignored, owner decision
+Status: accepted by the owner (instruction in the PR #431 session, 2026-12-13: ignore for now, merge, record the notes).
+
+- **Finding:** tiberius 0.12.3 (latest) pins rustls 0.21.12. `cargo deny check advisories` reports RUSTSEC-2026-0346 (`Debug` of
+  TLS client session values prints secrets) and RUSTSEC-2026-0349 (an unauthenticated ServerHello can downgrade later connections
+  to classical key exchange).
+- **Exposure:** only the opt-in SQL Server stream sink (`sink.type: sql` on a `sqlserver` connection). The code never formats
+  session values; the downgrade affects key-exchange strength for later connections, not authentication.
+- **Decision:** both are ignored in `engine/deny.toml` with a removal condition (tiberius on rustls >= 0.23). Review again when
+  tiberius releases. Alternatives not taken: dropping the sink for the data logger's ODBC destination; forking tiberius.
+- **Related, still open:** the MySQL sink has no TLS (`tls: true` is refused) because mysql_async's `rustls-tls` bundles
+  `webpki-roots` (CDLA-Permissive-2.0, not in the licence allow list). Allowing that licence is a separate owner decision.

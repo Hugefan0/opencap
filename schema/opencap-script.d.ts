@@ -88,7 +88,7 @@ export interface Ctx {
   /** The frame time, frozen for the call. */
   readonly now: Date;
   readonly stream: { readonly id: string; readonly name: string };
-  /** A read-only view of the tag store, not only the selection. */
+  /** A read-only view of the samples of this frame (the whole tag store is not reachable yet). */
   readonly tags: {
     get(path: string): Sample | undefined;
     /** Same patterns as `select.include`. At most 10 000 samples. */

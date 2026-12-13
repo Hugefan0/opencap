@@ -18809,6 +18809,104 @@
         }
       }
     },
+    "/api/v1/redundancy": {
+      "get": {
+        "operationId": "redundancy_status_api_v1_redundancy_get",
+        "summary": "Redundancy Status",
+        "description": "This node's place in its active and standby pair (RFC 0003): `{enabled, pair, priority, status: {role, epoch, peer_role, peer_up, counters}}`; `{enabled: false, role: \"active\"}` without a pair. Any token. `/health` also carries `role`, `epoch` and `pair_ok`.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpcUaServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redundancy/switchover": {
+      "post": {
+        "operationId": "redundancy_switchover_api_v1_redundancy_switchover_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReloadResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "reload failed, old config kept"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device is not in a state to do this (e.g. not connected)"
+          }
+        },
+        "summary": "Redundancy Switchover",
+        "description": "Admin. Hand the duty to the peer (RFC 0003): this node stops polling and every north agent, then gives the lease up and the peer takes over. 409 with the reason when this node is not the active one, has no witness, or the peer is not up and ready. Audited in the log (`pair.switchover_asked`)."
+      }
+    },
     "/api/v1/opcua-server/limits": {
       "put": {
         "operationId": "put_opcua_limits_api_v1_opcua_server_limits_put",

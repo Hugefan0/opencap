@@ -57,7 +57,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
@@ -107,8 +107,25 @@ pub fn scale_value(scale: &Scale, value: &Value) -> Result<Value, String> {
 pub type OnCycle = Arc<dyn Fn(&str) + Send + Sync>;
 pub use crate::value::Clock;
 
+/// A deadline, in microseconds on the scale of [`crate::value::mono`], after which no request may go out; `u64::MAX` is no
+/// deadline. The pair of nodes (RFC 0003) moves it on with every renewal of the lease: a node that was frozen (a paused
+/// virtual machine) and wakes up finds it passed, and sends nothing until its lease is proven again.
+pub type Fence = Arc<AtomicU64>;
+
+/// A fence that never closes.
+pub fn open_fence() -> Fence {
+    Arc::new(AtomicU64::new(u64::MAX))
+}
+
+/// The deadline `after` from now, as a [`Fence`] value.
+pub fn fence_in(after: Duration) -> u64 {
+    ((mono() + after.as_secs_f64()) * 1e6) as u64
+}
+
 #[derive(Clone)]
 pub struct WorkerOptions {
+    /// `Some`: a channel starts no request after the deadline (RFC 0003 §10).
+    pub fence: Option<Fence>,
     pub start_jitter: f64,
     pub backoff_base_s: f64,
     pub backoff_max_s: f64,
@@ -124,6 +141,7 @@ pub struct WorkerOptions {
 impl Default for WorkerOptions {
     fn default() -> Self {
         Self {
+            fence: None,
             start_jitter: START_JITTER,
             backoff_base_s: 1.0,
             backoff_max_s: 60.0,
@@ -252,6 +270,11 @@ impl Drop for WireGuard<'_> {
 }
 
 impl Shared {
+    /// The pair's fence has passed: this node does not hold its lease, so no request goes out.
+    fn fenced(&self) -> bool {
+        self.opts.fence.as_ref().is_some_and(|f| (mono() * 1e6) as u64 >= f.load(Ordering::Relaxed))
+    }
+
     async fn wire(&self) -> WireGuard<'_> {
         let lock = self.wire.lock().await;
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1401,6 +1424,11 @@ impl Runner {
             self.sleep(wait).await;
             return Ok(());
         }
+        if w.fenced() {
+            // a node that lost its lease (or woke from a freeze) asks nothing of a PLC until the pair says it may
+            self.sleep(0.05).await;
+            return Ok(());
+        }
         let mut st = self.state.lock().await;
         if st.health.state == State::Demoted && !st.health.probe_due(mono()) {
             return Ok(()); // a read_once() demoted the device while we waited
@@ -1436,6 +1464,10 @@ impl Runner {
     /// wire lock. Whatever it asks for next is scheduled; an error is a lost subscription: the connection is
     /// closed and made again at once, as when the driver reports `lost`.
     async fn service_step(&self, w: &Shared, group: usize) -> Result<(), Unsupported> {
+        if w.fenced() {
+            self.sleep(0.05).await;
+            return Ok(());
+        }
         let mut st = self.state.lock().await;
         if st.health.state == State::Demoted || !st.connected || st.sub.is_none() {
             return Ok(()); // the connection went while this task waited for the lock: nothing to service

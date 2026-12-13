@@ -72,7 +72,7 @@ impl TargetKind {
     pub fn of(sink: &opencap_core::config::streams::SinkSpec) -> TargetKind {
         use opencap_core::config::streams::SinkSpec as S;
         match sink {
-            S::Mqtt { .. } => TargetKind::Topic,
+            S::Mqtt { .. } | S::Sql { .. } => TargetKind::Topic,
             S::Http { .. } => TargetKind::HttpPath,
             S::File { .. } => TargetKind::FilePath,
         }
@@ -139,10 +139,11 @@ impl ShapeLimits {
 pub enum Shaper {
     Template(TemplateShaper),
     Jq(crate::jq::JqShaper),
+    Script(crate::script::ScriptShaper),
 }
 
 impl Shaper {
-    /// Compile the stream's shape for its sink. Level 3 (script) and the presets are not built here.
+    /// Compile the stream's shape for its sink. The presets are not built here.
     pub fn build(
         shape: &opencap_core::config::streams::ShapeSpec,
         sink: &opencap_core::config::streams::SinkSpec,
@@ -158,9 +159,13 @@ impl Shaper {
             ShapeSpec::Jq { program } => {
                 crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Shaper::Jq)
             }
-            ShapeSpec::Script { .. } => {
-                Err(ShapeError::Compile("script shaping is not available in this build yet (RFC 0006 P3)".into()))
+            ShapeSpec::Script { source: Some(src), .. } => {
+                crate::script::ScriptShaper::new(src, kind, Some(sink.target()), limits).map(Shaper::Script)
             }
+            ShapeSpec::Script { file: Some(_), .. } => Err(ShapeError::Compile(
+                "a script file is not supported yet: put the script in `source` (the editor does)".into(),
+            )),
+            ShapeSpec::Script { .. } => Err(ShapeError::Compile("a script has either file or source".into())),
             ShapeSpec::Preset { name } => {
                 Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
             }
@@ -171,6 +176,7 @@ impl Shaper {
         match self {
             Shaper::Template(t) => t.shape(frame),
             Shaper::Jq(j) => j.shape(frame),
+            Shaper::Script(sc) => sc.shape(frame),
         }
     }
 }

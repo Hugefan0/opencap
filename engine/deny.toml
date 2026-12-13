@@ -59,6 +59,18 @@ which uses the patched rustls-webpki 0.103.17 in Cargo.lock. Not reachable throu
 Remove when rumqttc moves to rustls-webpki >= 0.103.16."""
 
 [[advisories.ignore]]
+id = "RUSTSEC-2026-0346"
+reason = """rustls 0.21.12 is pinned by tiberius 0.12.3 (the latest tiberius), used only by the opt-in SQL Server stream sink.
+The advisory is that `Debug` of TLS client session values prints secrets; this code never formats them. Owner decision,
+docs/decisions.md D-128. Remove when tiberius moves to rustls >= 0.23."""
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0349"
+reason = """rustls 0.21.12 pinned by tiberius 0.12.3 (SQL Server stream sink only). An unauthenticated ServerHello can downgrade
+*later* connections to classical key exchange (no post-quantum hybrid); it does not break authentication or the cipher.
+Owner decision, docs/decisions.md D-128. Remove when tiberius moves to rustls >= 0.23."""
+
+[[advisories.ignore]]
 id = "RUSTSEC-2026-0049"
 reason = """rustls-webpki 0.102.8 is pinned (^0.102.8) by rumqttc 0.25.1 (the latest rumqttc) and used there only
 as an error type (`webpki::Error` in rumqttc/src/tls.rs). Certificate verification runs in rustls 0.23,

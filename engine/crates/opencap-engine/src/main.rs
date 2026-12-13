@@ -19,11 +19,16 @@ mod check;
 mod fieldcheck;
 mod healthcheck;
 mod logging;
+mod projsync;
+mod redundancy;
 mod runtime;
 #[cfg(unix)]
 mod sdnotify;
 mod streams_dead;
+mod streams_mssql;
+mod streams_mysql;
 mod streams_out;
+mod streams_pg;
 mod streams_sink;
 mod support;
 #[cfg(any(windows, test))]
@@ -33,6 +38,7 @@ mod svcplan;
 mod systags;
 #[cfg(windows)]
 mod winsvc;
+mod witness;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -178,6 +184,22 @@ enum Cmd {
     /// Exit 0 when the engine's API answers 200 at `$OPENCAP_HEALTH_URL` (default
     /// `http://127.0.0.1:8080/health/live`): the container's HEALTHCHECK, no curl needed.
     Healthcheck,
+    /// The witness of a redundant pair (RFC 0003): holds the lease that decides which node is active. Run it on a third
+    /// machine; the two nodes name it in `redundancy.witness.host`.
+    Witness {
+        /// UDP address to listen on
+        #[arg(long, default_value = "0.0.0.0:4851")]
+        listen: String,
+        /// The pair this witness serves (`redundancy.pair` of the nodes)
+        #[arg(long)]
+        pair: String,
+        /// The environment variable that holds the pair's secret (the same as the nodes')
+        #[arg(long, default_value = "OPENCAP_PAIR_SECRET")]
+        secret_env: String,
+        /// Where the epoch is kept, so a restart never gives one out twice
+        #[arg(long, default_value = ".")]
+        state_dir: PathBuf,
+    },
     /// Print, as JSON, which of the drivers the config schema knows this build implements.
     /// The acceptance harness (tests/helpers/engine.py) skips suites for drivers not ported yet.
     Drivers,
@@ -707,6 +729,29 @@ async fn cmd_run(
     let retention_days = audit_retention_days(loaded.poller.writes.audit_retention_days);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
+    poller.spawn_supervisor();
+    #[cfg(unix)]
+    let watchdog = sdnotify::watchdog_interval().map(|every| {
+        let poller = poller.clone();
+        info!(interval_s = every.as_secs_f64(), "watchdog_started");
+        tokio::spawn(async move {
+            loop {
+                // alive means: the runtime schedules this task and the poller still answers (a lock that is held
+                // forever, or a hung runtime, stops the pings and systemd restarts the unit)
+                let p = poller.clone();
+                let ok = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    tokio::task::spawn_blocking(move || opencap_api::EngineView::health(&*p)),
+                )
+                .await;
+                match ok {
+                    Ok(Ok(_)) => sdnotify::notify("WATCHDOG=1"),
+                    _ => tracing::error!("watchdog.no_answer"),
+                }
+                tokio::time::sleep(every).await;
+            }
+        })
+    });
     // one audit log instance for the config audit and the write audit: the hash chain has one head
     let audit_log = Arc::new(opencap_core::config::audit::AuditLog::with_limits(
         audit_path.clone(),
@@ -783,6 +828,9 @@ async fn cmd_run(
     }
     #[cfg(unix)]
     sdnotify::notify("STOPPING=1");
+    if let Some(w) = &watchdog {
+        w.abort();
+    }
     let _ = api_stop_tx.send(());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), api).await;
     poller.stop().await;
@@ -851,6 +899,9 @@ fn main() {
                 cmd_field_check(opts, report.as_deref(), json.as_deref()).await
             }
             Cmd::Healthcheck => healthcheck::run(),
+            Cmd::Witness { listen, pair, secret_env, state_dir } => {
+                witness::serve(&listen, &pair, &secret_env, &state_dir).await.map(|()| 0).map_err(|e| anyhow::anyhow!(e))
+            }
             Cmd::Run { config, site } => {
                 #[cfg(unix)]
                 let ready = || sdnotify::notify("READY=1\nSTATUS=running");

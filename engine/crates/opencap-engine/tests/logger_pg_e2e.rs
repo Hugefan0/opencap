@@ -18,6 +18,9 @@ use common::Node;
 mod pg;
 use pg::Pg;
 
+/// Both tests stop the server: one at a time, whatever the test harness does with threads.
+static SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const COUNTS: &str = "logger_e2e_counts";
 const ROWS: &str = "logger_e2e_rows";
 
@@ -54,6 +57,7 @@ fn number(pg: &Pg, sql: &str) -> i64 {
 #[test]
 #[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
 fn no_row_is_lost_and_order_is_kept_across_a_database_outage_and_a_killed_engine() {
+    let _one = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     let mut server = Pg::from_env_or_local("e2e");
     for t in [COUNTS, ROWS, "opencap_logger_state"] {
         server.query(&format!("DROP TABLE IF EXISTS {t}"));
@@ -140,4 +144,87 @@ fn no_row_is_lost_and_order_is_kept_across_a_database_outage_and_a_killed_engine
         "no row twice"
     );
     assert_eq!(server.query(&format!("SELECT DISTINCT value FROM {ROWS} WHERE tag = 'Sim/S1/LEVEL'")), ["12.5"]);
+}
+
+/// Crash consistency against a real server: the connection is cut, the server crashes (no clean shutdown, recovery at
+/// the next start) and the engine is killed, in turn and repeatedly, while the logger writes a counter. In the order of
+/// insertion each life of the engine's counter runs without a gap or a repeat: nothing is lost or written twice, however
+/// the batch in flight ended (the rows and the logger's position are one transaction).
+#[test]
+#[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
+fn connection_resets_server_crashes_and_engine_kills_lose_and_repeat_no_row() {
+    let _one = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = Pg::from_env_or_local("crash");
+    let table = "logger_crash_counts";
+    for t in [table, "opencap_logger_state"] {
+        server.query(&format!("DROP TABLE IF EXISTS {t}"));
+    }
+    server.query(&format!("CREATE TABLE {table} (seq bigserial, time timestamptz NOT NULL, n bigint)"));
+    std::env::set_var("E2E_PG_USER", &server.user);
+    let password = match &server.password {
+        Some(p) => {
+            std::env::set_var("E2E_PG_PASSWORD", p);
+            ", password_env: E2E_PG_PASSWORD"
+        }
+        None => "",
+    };
+    let mut p = project();
+    p["log_groups"] = json!([{"id": "counts", "select": {"include": ["Sim/S1/N"]}, "trigger": {"kind": "on_change"},
+        "destination": "plant", "table": table, "layout": "wide", "create_table": false}]);
+    let mut node = Node::prepare("logger-pg-crash", p, false);
+    let yaml = node.dir.join("cfg/node.yaml");
+    let mut text = std::fs::read_to_string(&yaml).unwrap();
+    text.push_str(&format!(
+        "logger:\n  destinations:\n    plant: {{type: postgres, host: '{}', port: {}, database: '{}', user_env: E2E_PG_USER{password}, tls: false}}\n",
+        server.host, server.port, server.database
+    ));
+    std::fs::write(&yaml, text).unwrap();
+
+    let mut lives = 0;
+    node.start();
+    lives += 1;
+    until("rows in the database", || number(&server, &format!("SELECT count(*) FROM {table}")) >= 5);
+    for cycle in 0..6u64 {
+        std::thread::sleep(Duration::from_millis(700 + (cycle * 397) % 900));
+        match cycle % 3 {
+            0 => server.kill_connections(),
+            1 => {
+                server.crash();
+                std::thread::sleep(Duration::from_secs(2));
+                server.start();
+            }
+            _ => {
+                node.stop();
+                node.start();
+                lives += 1;
+            }
+        }
+        let n = number(&server, &format!("SELECT count(*) FROM {table}"));
+        until("the logger to write again", || number(&server, &format!("SELECT count(*) FROM {table}")) > n);
+    }
+    node.stop();
+
+    let values: Vec<i64> =
+        server.query(&format!("SELECT n FROM {table} ORDER BY seq")).iter().map(|v| v.parse().unwrap()).collect();
+    let mut runs: Vec<Vec<i64>> = vec![Vec::new()];
+    for v in &values {
+        if runs.last().unwrap().last().is_some_and(|last| v <= last) {
+            runs.push(Vec::new());
+        }
+        runs.last_mut().unwrap().push(*v);
+    }
+    assert_eq!(runs.len(), lives, "one run per life of the engine, nothing written twice: {values:?}");
+    for run in &runs {
+        assert!(run.windows(2).all(|w| w[1] == w[0] + 1), "a value is missing or repeated: {values:?}");
+    }
+    assert_eq!(
+        number(
+            &server,
+            &format!(
+                "SELECT count(*) FROM (SELECT time < lag(time) OVER (ORDER BY seq) AS back FROM {table}) t WHERE back"
+            )
+        ),
+        0,
+        "times only move forward"
+    );
 }

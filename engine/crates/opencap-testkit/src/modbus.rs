@@ -30,6 +30,8 @@ struct State {
     holding: HashMap<u16, u16>,
     input: HashMap<u16, u16>,
     behaviour: SlaveBehaviour,
+    /// Every request: when it arrived and the unit id it asked for (a test gives each client its own unit id).
+    log: Vec<(std::time::Instant, u8)>,
 }
 
 pub struct ModbusSlave {
@@ -65,6 +67,7 @@ impl ModbusSlave {
                         }
                         let (reply, close) = {
                             let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
+                            s.log.push((std::time::Instant::now(), head[6]));
                             handle(&mut s, &pdu)
                         };
                         let Some(reply) = reply else {
@@ -94,6 +97,11 @@ impl ModbusSlave {
 
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Every request so far: its time and unit id.
+    pub fn requests(&self) -> Vec<(std::time::Instant, u8)> {
+        self.with(|s| s.log.clone())
     }
 
     pub fn set_behaviour(&self, b: SlaveBehaviour) {

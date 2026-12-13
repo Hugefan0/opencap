@@ -268,6 +268,7 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.sparkplug.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.writes.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.streams.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.redundancy.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::outbox_layout::validate_distinct(&poller).map_err(|e| invalid(format!("{}: {e}", path.display())))?;

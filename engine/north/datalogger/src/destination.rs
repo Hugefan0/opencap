@@ -348,11 +348,20 @@ impl Destination {
     /// Drain until `stop`. A write in progress is finished first.
     pub async fn run(self: Arc<Self>, mut sink: Box<dyn Sink>, backoff: Backoff, stop: CancellationToken) {
         let mut wait = backoff.first;
+        let mut last_idle = std::time::Instant::now();
         while !stop.is_cancelled() {
             let batch = self.next_batch();
             if batch.is_empty() {
                 // a paused or unavailable outbox has nothing to wake this loop: look again every second
                 let (nap, quiet) = if lock(&self.outbox).needs_attention() { (RECHECK, true) } else { (IDLE, false) };
+                // a destination that gets a row every second never sleeps the whole nap: housekeeping (pruning, the
+                // age of a file) is also due by the clock
+                if !quiet && last_idle.elapsed() >= IDLE {
+                    last_idle = std::time::Instant::now();
+                    if let Err(e) = sink.idle().await {
+                        self.failed(&e.to_string());
+                    }
+                }
                 tokio::select! {
                     () = stop.cancelled() => break,
                     () = self.wake.notified() => {}
@@ -360,6 +369,7 @@ impl Destination {
                         if quiet {
                             continue;
                         }
+                        last_idle = std::time::Instant::now();
                         if let Err(e) = sink.idle().await {
                             self.failed(&e.to_string());
                         }

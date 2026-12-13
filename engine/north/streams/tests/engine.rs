@@ -224,7 +224,7 @@ async fn streams_that_cannot_be_built_are_reported_and_the_others_run() {
     let mut bad_template = stream("bad-t", json!({"kind": "on_change"}));
     bad_template["shape"]["template"] = json!("{{value | nosuch}}");
     let mut script = stream("script", json!({"kind": "on_change"}));
-    script["shape"] = json!({"kind": "script", "source": "export default (f) => f"});
+    script["shape"] = json!({"kind": "script", "source": "return 1"});
     let mut off = stream("off", json!({"kind": "on_change"}));
     off["enabled"] = json!(false);
     let specs = [spec(bad_template), spec(script), spec(off), spec(stream("ok", json!({"kind": "on_change"})))];
@@ -232,7 +232,7 @@ async fn streams_that_cannot_be_built_are_reported_and_the_others_run() {
     let (problems, probe) = (&info.problems, &info);
     assert_eq!(problems.len(), 2);
     assert!(problems.iter().any(|p| p.stream == "bad-t" && p.message.contains("unknown filter")));
-    assert!(problems.iter().any(|p| p.stream == "script" && p.message.contains("not available")));
+    assert!(problems.iter().any(|p| p.stream == "script" && p.message.contains("export default")));
     assert_eq!(probe.selected, [("ok".to_string(), 2)]);
     let ids: Vec<String> = probe.stats.iter().map(|(i, _)| i.clone()).collect();
     assert_eq!(ids.len(), 3, "the disabled one is not listed: {ids:?}");

@@ -205,3 +205,50 @@ async fn sqlite_writes_typed_rows_once_and_tells_refused_rows_apart() {
     assert!(matches!(s.write("w", &[missing]).await, Err(SinkError::Unavailable(_))));
     assert_eq!(rows(&db, "SELECT writer || ':' || last_id FROM opencap_logger_state"), ["w:3"]);
 }
+
+/// A one-row entry stamped `days_ago` days before now.
+fn aged(id: i64, table: &str, name: &str, days_ago: i64) -> Entry {
+    let mut e = entry(id, table, name, "1");
+    let t = Utc::now() - chrono::Duration::days(days_ago);
+    e.record.rows[0][0] = Some(t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    e
+}
+
+#[tokio::test]
+async fn sqlite_prunes_rows_older_than_the_retention_once_an_hour_and_skips_a_missing_table() {
+    use opencap_datalogger::sink::Retention;
+    let d = Dir::new("prune");
+    let db = d.0.join("log.sqlite");
+    let mut s = SqliteSink::new(db.clone());
+    s.set_retention(vec![
+        Retention { table: "t".into(), time_column: "time".into(), days: 30 },
+        Retention { table: "not_yet".into(), time_column: "time".into(), days: 30 },
+        Retention { table: "kept".into(), time_column: "time".into(), days: 1 },
+    ]);
+    // nothing to prune before the file exists
+    s.idle().await.unwrap();
+    let batch = [aged(1, "t", "old", 100), aged(2, "t", "edge", 29), aged(3, "t", "new", 0), aged(4, "kept", "x", 50)];
+    s.write("w", &batch).await.unwrap();
+    // the first idle ran before the table existed and counts as this hour's pass: a second one does nothing
+    s.idle().await.unwrap();
+    assert_eq!(rows(&db, "SELECT tag FROM t ORDER BY rowid"), ["old", "edge", "new"]);
+}
+
+#[tokio::test]
+async fn sqlite_prune_deletes_old_rows_and_only_from_tables_with_a_rule() {
+    use opencap_datalogger::sink::Retention;
+    let d = Dir::new("prune2");
+    let db = d.0.join("log.sqlite");
+    let mut s = SqliteSink::new(db.clone());
+    let batch =
+        [aged(1, "t", "old", 100), aged(2, "t", "edge", 29), aged(3, "t", "new", 0), aged(4, "other", "x", 500)];
+    s.write("w", &batch).await.unwrap();
+    s.set_retention(vec![Retention { table: "t".into(), time_column: "time".into(), days: 30 }]);
+    s.idle().await.unwrap();
+    assert_eq!(rows(&db, "SELECT tag FROM t ORDER BY rowid"), ["edge", "new"]);
+    assert_eq!(rows(&db, "SELECT tag FROM other"), ["x"], "a table without a rule is never touched");
+    // a later row that is already too old is deleted by the next pass, an hour on (not before)
+    s.write("w", &[aged(5, "t", "late", 90)]).await.unwrap();
+    s.idle().await.unwrap();
+    assert_eq!(rows(&db, "SELECT tag FROM t ORDER BY rowid"), ["edge", "new", "late"]);
+}

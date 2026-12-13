@@ -429,7 +429,13 @@ mod tests {
     }
 
     #[test]
-    fn a_script_shape_says_it_is_not_built_yet() {
+    fn a_script_shape_previews_and_a_broken_one_reports_its_error() {
+        let mut s = good();
+        s["shape"] = json!({"kind": "script", "source": "export default (frame) => ({n: frame.samples.length})"});
+        let out = run(s, None, true);
+        assert_eq!(out["ok"], json!(true), "{out}");
+        assert!(out["messages"][0]["payload"].as_str().unwrap().starts_with("{\"n\":"), "{out}");
+        assert_eq!(out["messages"][0]["topic"], "plant/plc1/data");
         let mut s = good();
         s["shape"] = json!({"kind": "script", "source": "x"});
         let out = run(s, None, true);

@@ -16,6 +16,8 @@ use crate::record::{Cell, ColType, Record};
 pub struct Writer {
     path: PathBuf,
     db: Option<Connection>,
+    rules: Vec<super::Retention>,
+    pruned_at: Option<std::time::Instant>,
 }
 
 fn failed(e: rusqlite::Error) -> SinkError {
@@ -125,7 +127,48 @@ pub struct SqliteSink(Option<Writer>);
 
 impl SqliteSink {
     pub fn new(path: PathBuf) -> Self {
-        Self(Some(Writer { path, db: None }))
+        Self(Some(Writer { path, db: None, rules: Vec::new(), pruned_at: None }))
+    }
+}
+
+impl Writer {
+    /// Delete what the retention rules say, at most once an hour. A table that does not exist yet is skipped.
+    fn prune(&mut self) -> Result<(), SinkError> {
+        if self.rules.is_empty() || self.pruned_at.is_some_and(|t| t.elapsed() < super::PRUNE_EVERY) {
+            return Ok(());
+        }
+        self.pruned_at = Some(std::time::Instant::now());
+        let db = match self.db.take() {
+            Some(db) => db,
+            None => self.open()?,
+        };
+        for r in &self.rules {
+            let cutoff = opencap_core::value::iso_utc(chrono::Utc::now() - chrono::Duration::days(i64::from(r.days)));
+            let sql = format!(
+                "DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {c} < ?1 LIMIT {n})",
+                t = quoted_table(&r.table),
+                c = quoted(&r.time_column),
+                n = super::PRUNE_CHUNK
+            );
+            let mut total = 0;
+            for _ in 0..super::PRUNE_MAX_CHUNKS {
+                match db.execute(&sql, [&cutoff]) {
+                    Ok(0) => break,
+                    Ok(n) => total += n,
+                    // no such table (yet) or column: nothing to prune
+                    Err(e) if e.to_string().contains("no such") => break,
+                    Err(e) => {
+                        self.db = Some(db);
+                        return Err(failed(e));
+                    }
+                }
+            }
+            if total > 0 {
+                tracing::info!(table = %r.table, rows = total, days = r.days, "logger.pruned");
+            }
+        }
+        self.db = Some(db);
+        Ok(())
     }
 }
 
@@ -134,5 +177,15 @@ impl Sink for SqliteSink {
     async fn write(&mut self, writer: &str, entries: &[Entry]) -> Result<(), SinkError> {
         let (writer, entries) = (writer.to_string(), entries.to_vec());
         blocking(&mut self.0, move |w| w.write(&writer, &entries)).await
+    }
+
+    fn set_retention(&mut self, rules: Vec<super::Retention>) {
+        if let Some(w) = self.0.as_mut() {
+            w.rules = rules;
+        }
+    }
+
+    async fn idle(&mut self) -> Result<(), SinkError> {
+        blocking(&mut self.0, Writer::prune).await
     }
 }

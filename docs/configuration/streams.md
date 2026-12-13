@@ -5,8 +5,9 @@ Each stream is an entry of `streams` in `project.json`; where the messages go is
 `node.yaml`. A node with no stream behaves exactly as without the feature: the MQTT agent, Sparkplug B and the data logger
 are separate and unchanged.
 
-A stream shapes with a **template** or a **jq program** and sends to an **MQTT broker**, a **web service (HTTP)** or a
-**file**. The JavaScript shape, the other sinks (Kafka, NATS, SQL, InfluxDB) and the built-in presets come later; a stream
+A stream shapes with a **template** or a **jq program** and sends to an **MQTT broker**, a **web service (HTTP)**, a
+**file** or a **PostgreSQL, MySQL/MariaDB or SQL Server database** (one SQL statement per message). Shapes can also be **JavaScript**. The other sinks (Kafka,
+NATS, InfluxDB) and the built-in presets come later; a stream
 that asks for what this build cannot do is listed with its reason and the others run.
 
 ## How a stream works
@@ -32,7 +33,7 @@ that asks for what this build cannot do is listed with its reason and the others
 }]
 ```
 
-`node.yaml` holds the **connections** (MQTT, HTTP and file) and the limits. A stream names a connection, never a host: a project that is copied or
+`node.yaml` holds the **connections** (MQTT, HTTP, PostgreSQL, MySQL, SQL Server and file) and the limits. A stream names a connection, never a host: a project that is copied or
 imported cannot make the node send data to an address of its own choosing.
 
 ```yaml
@@ -40,6 +41,7 @@ connections:
   historian: {type: mqtt, host: 192.0.2.30, port: 8883, tls: true, username: opencap, password_env: HISTORIAN_PASSWORD, client_id: opencap-historian}
   erp:       {type: http, base_url: "https://erp.example/api/", auth: bearer_env, token_env: ERP_TOKEN, timeout_ms: 5000}
   exports:   {type: file, directory: /var/lib/opencap/exports}
+  reports:   {type: postgres, host: 192.0.2.20, database: plant, user_env: PG_USER, password_env: PG_PASSWORD}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -58,6 +60,7 @@ streams:
 | `mqtt` | `topic` (template), `qos` 0-2, `retain` | `host`, `port`, `tls`, `username`, `password_env`, `client_id` | publishes through the connection's MQTT 3.1.1 link |
 | `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file |
+| `sql` | `statement` (one SQL statement), `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too; `tls: false` only, see below) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
 message stays at the head of its connection's outbox and is tried again with the backoff of `delivery.retry`, so a wrong
@@ -74,7 +77,55 @@ absolute path, an empty part, `.` or `..` makes the message a shape error, so a 
 directory. Lines are synced to disk before they leave the outbox; after a crash the last batch may be written twice.
 One writer per node writes a file; do not point two connections at the same directory.
 
-The outbox of an HTTP or file connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
+**SQL (PostgreSQL).** The shape makes a JSON object, and `params` says which field of it becomes each `$n`; a dotted name
+(`sample.value`) reaches into an object, a JSON `null` is SQL `NULL`, an object or array arrives as its JSON text, and `_key`,
+`_stream` and `_at` are the message's own stable key, stream id and time. Every parameter is sent as **text**, so the
+statement casts it. The user and the password come from environment variables named by the connection, TLS with
+certificate checks is on unless `tls: false`, and a statement is one statement (no `;` followed by more).
+
+```json
+{"id": "levels-to-db",
+ "select": {"include": ["Plant A/**/LEVEL"]}, "trigger": {"kind": "on_change"},
+ "shape": {"kind": "jq", "program": "{ts: .at, tag: .samples[0].path, value: .samples[0].value}"},
+ "sink": {"type": "sql", "connection": "reports",
+          "statement": "INSERT INTO levels (key, ts, tag, value) VALUES ($1, $2::timestamptz, $3, $4::double precision) ON CONFLICT (key) DO NOTHING",
+          "params": ["_key", "ts", "tag", "value"]}}
+```
+
+- **Delivery.** The messages of a batch run in one transaction that is committed before they leave the outbox; each message
+  runs under a savepoint. A lost connection, a stopped or crashed server, a timeout, a missing table or a wrong statement
+  **waits**: the message stays at the head of the outbox and is retried, and the reason shows in the connection's status.
+  What the database refuses for what it is (SQLSTATE class 22 data, 23 constraint) becomes a **dead letter** with the
+  database's message, and the stream goes on.
+- **At least once.** After a crash between the commit and the outbox delete a batch is run again. Put `_key` in a unique column with
+  `ON CONFLICT (key) DO NOTHING` to make it exactly once; the key is the same at every retry.
+- **MySQL and MariaDB: no TLS yet.** The client library's TLS support bundles a list of certificate authorities under a licence
+  (`CDLA-Permissive-2.0`, `webpki-roots`) that the project's licence gate (ADR-0007, `engine/deny.toml`) has not accepted, so this
+  build talks to MySQL in plain TCP. A MySQL connection must say `tls: false` on purpose (the load refuses the default and tells you
+  why): use it for a database on the same machine or a closed network, or reach the database through a TLS tunnel. The password
+  is not sent in the clear (the handshake hashes it); the rows are not encrypted. PostgreSQL and SQL Server have TLS.
+- **MySQL and MariaDB** work the same way with `?` as the placeholder, `SAVEPOINT`s inside a transaction per batch, and
+  `INSERT ... ON DUPLICATE KEY UPDATE k = k` (or `INSERT IGNORE`) for exactly once. A duplicate key (1062), a NOT NULL (1048),
+  a value out of range, truncated or too long (1264, 1265, 1292, 1366, 1406), a foreign key (1451, 1452) and a CHECK (3819, 4025)
+  make the message a dead letter; a deadlock, a lost connection or a missing table wait. Cast text explicitly
+  (`CAST(? AS DATETIME(3))`) and keep the server in strict mode (the default since MySQL 5.7) so a value that does not
+  fit is refused and not changed. `streams_mysql_e2e` is the acceptance test (outage, killed node, refused row).
+- **SQL Server** is reached natively over TDS: no ODBC driver to install on the node. The placeholders are `@P1`, `@P2`, ... (all sent as
+  text, so `CAST(@P2 AS datetime2)`, `CAST(@P3 AS float)`); the batch runs in one `BEGIN TRANSACTION`, committed before the outbox
+  delete, each message after a `SAVE TRANSACTION`. A duplicate key (2601, 2627), a NOT NULL (515), a CHECK or foreign key (547), a
+  value that does not convert, is out of range or is too long (241, 242, 245, 220, 8114, 8115, 8152, 2628) make the message a dead
+  letter; a deadlock victim, a lost connection, a missing table or a wrong statement wait. Exactly once: a `MERGE`, or
+  `INSERT ... SELECT ... WHERE NOT EXISTS (SELECT 1 FROM t WHERE k = @P1)` on a unique column filled from `_key`.
+  `tls: true` (the default) encrypts the connection and verifies the server's certificate against the system's authorities or
+  `ca_file`; SQL Server's own self-signed certificate needs `trust_server_certificate: true` (encrypted, server not verified: a
+  test server, not a plant) or the certificate's authority in `ca_file`. `tls: false` encrypts the login only (a server on the same
+  machine or a closed network). `streams_mssql_e2e` is the acceptance test (outage, killed node, refused row).
+- The statement and the table are yours: the sink creates nothing. Give the database user `INSERT` (and `UPDATE` for an upsert) on
+  the table and nothing else.
+- The acceptance test (`streams_pg_e2e`) stops the database, crashes the server and kills the node while a stream writes a
+  counter, and finds every value once, in order, with the refused value as a dead letter.
+
+The outbox of an HTTP, file or SQL connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
 pause, resume, purge). A non-durable stream (`delivery.durable: false`) is for MQTT only; the load refuses it for the others.
 
 ### Shapes
@@ -92,6 +143,31 @@ its stream reports the error for every frame until the next reload, so it cannot
 only an error of that frame. Because jaq cannot be interrupted, the worker thread of such a program keeps running until the
 node restarts; the node allows four of them, and after that no new jq program is built (the preview and a reload say why).
 Fix the program and restart. jaq is not 100 % jq (see its manual for the differences).
+
+**JavaScript.** `"shape": {"kind": "script", "source": "..."}`: one file with one `export default function (frame, ctx)` (the
+editor has a Script tab with completion for the API in [`schema/opencap-script.d.ts`](https://github.com/openscada-projects/opencap/blob/main/schema/opencap-script.d.ts)).
+
+```js
+export default function (frame, ctx) {
+  ctx.state.n = (ctx.state.n || 0) + 1;                  // kept across calls, up to 64 KiB
+  const out = {};
+  for (const s of frame.samples) out[s.tag] = ctx.units.convert(s.value, "degC", "degF");
+  return { payload: { seq: ctx.state.n, at: frame.at, data: out }, key: "seq-" + ctx.state.n };
+}
+```
+
+- **Returns** a message (`{payload, topic?, key?, headers?, contentType?, file?, table?}`), an array of messages, a payload alone
+  (a string is sent as text, a `Uint8Array` as bytes, anything else as JSON) or `null` (nothing to send). `ctx.emit(message)` adds a message
+  as well. A topic or file name the script sets passes the same checks as the sink's own; with none, the sink's template is used.
+- **`ctx`**: `now` (the frame's time), `stream`, `state`, `log` (to the node's log, at most 20 lines a call), `units.convert`, `text`
+  (`utf8Encode`, `utf8Decode`, `hex`, `base64`, `fromBase64`), `tags.get` and `tags.find` (**the samples of this frame only**, not the whole tag
+  store, in this release), `emit`.
+- **Sandbox.** It runs in QuickJS on its own thread. No `eval`, `Function`, `fetch`, `require`, `process`, timers or modules; `Date` is the
+  frame's time and `Math.random` a seeded generator, so a call is repeatable. A script cannot write to a tag or a device. Limits (node `streams.script`):
+  `wall_ms` per call, 16 MiB of heap, `output_max_bytes` and 1000 messages per call. A call over a limit is dropped and counted as a script error
+  and the script is built again (its `ctx.state` is lost); ten failed calls in a row suspend it for a minute.
+- **Not yet:** `persist: true` is accepted but `ctx.state` is lost at a reload or restart; `kind: "script"` with a `file` is refused (use
+  `source`); `ctx.tags` does not reach tags outside the frame.
 
 ### Delivery
 
@@ -147,8 +223,8 @@ read-only **Built in** table.
 
 ## Limits of this release
 
-- Shapes: templates and jq. The JavaScript shape is planned; the editor shows its tab disabled.
-- Sinks: MQTT (3.1.1), HTTP and file. Kafka, NATS and SQL/InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
+- Shapes: templates, jq and JavaScript (see the limits above).
+- Sinks: MQTT (3.1.1), HTTP, file and SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now). Kafka, NATS and InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
 - HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
 - The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).

@@ -58,7 +58,7 @@
   function blank() {
     return { id: "", name: "", description: "", enabled: true, include: "", exclude: "", quality: "any", system: false,
              kind: "interval", every: "1000", deadband: "", heartbeat: "",
-             destination: "", table: "", create: true, layout: "narrow", timeColumn: "",
+             destination: "", table: "", create: true, layout: "narrow", timeColumn: "", retain: "",
              narrow: { tag: "", value: "", text: "", quality: "" }, wide: [] };
   }
 
@@ -68,7 +68,7 @@
     f.id = g.id; f.name = g.name || ""; f.description = g.description || ""; f.enabled = g.enabled !== false;
     f.include = (sel.include || []).join("\n"); f.exclude = (sel.exclude || []).join("\n"); f.quality = sel.quality || "any"; f.system = !!sel.system;
     f.kind = trg.kind || "interval"; f.every = text(trg.every_ms || 1000); f.deadband = trg.deadband ? String(trg.deadband) : ""; f.heartbeat = text(trg.heartbeat_ms);
-    f.destination = g.destination || ""; f.table = g.table || ""; f.create = g.create_table !== false; f.layout = g.layout || "narrow"; f.timeColumn = g.time_column || "";
+    f.destination = g.destination || ""; f.table = g.table || ""; f.create = g.create_table !== false; f.layout = g.layout || "narrow"; f.timeColumn = g.time_column || ""; f.retain = g.retain_days ? String(g.retain_days) : "";
     NARROW.forEach(function (k) { f.narrow[k] = f.layout === "narrow" && cols[k] ? cols[k] : ""; });
     f.wide = (sel.include || []).filter(function (p) { return !isPattern(p); }).map(function (p) { return { path: p, name: f.layout === "wide" && cols[p] ? cols[p] : "" }; });
     return f;
@@ -116,6 +116,10 @@
       if (!f.destination) errs.destination = tr("logger.need_destination"); else s.destination = f.destination;
       if (!TABLE.test(f.table.trim())) errs.table = tr("logger.bad_table"); else s.table = f.table.trim();
       if (!f.create) s.create_table = false;
+      if (String(f.retain).trim() !== "") {
+        var days = number(f.retain, "retain", errs, whole(1, 36500), tr("logger.bad_retain"));
+        if (days !== undefined) s.retain_days = days;
+      }
       if (f.layout === "wide") {
         s.layout = "wide";
         if (include.some(isPattern)) errs.include = tr("logger.wide_exact");

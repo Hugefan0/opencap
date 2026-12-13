@@ -17,6 +17,7 @@ pub mod frame;
 pub mod jq;
 pub mod pattern;
 pub mod preview;
+pub mod script;
 pub mod shape;
 pub mod template;
 pub mod trigger;

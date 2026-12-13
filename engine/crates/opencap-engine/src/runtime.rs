@@ -118,6 +118,41 @@ struct StreamsRun {
     connection_of: HashMap<String, String>,
 }
 
+/// How often the supervisor looks at the north agents.
+const SUPERVISE_EVERY: Duration = Duration::from_secs(5);
+/// An agent that has run this long since its last restart has recovered: its next failure starts the pause over.
+const RECOVERED_AFTER: Duration = Duration::from_secs(60);
+
+/// Pauses between restarts of an agent that keeps failing: 5 s, 10 s, 20 s, 40 s, then 60 s.
+#[derive(Default)]
+struct RestartBackoff {
+    /// agent -> (restarts in a row, when it was last restarted)
+    state: HashMap<&'static str, (u32, std::time::Instant)>,
+}
+
+impl RestartBackoff {
+    fn pause(tries: u32) -> Duration {
+        Duration::from_secs((5u64 << tries.saturating_sub(1).min(4)).min(60))
+    }
+
+    /// Is a restart of `name` allowed now?
+    fn due(&self, name: &str, now: std::time::Instant) -> bool {
+        self.state.get(name).is_none_or(|(tries, at)| now.duration_since(*at) >= Self::pause(*tries))
+    }
+
+    /// A restart happened now; returns how many in a row.
+    fn record(&mut self, name: &'static str, now: std::time::Instant) -> u32 {
+        let e = self.state.entry(name).or_insert((0, now));
+        *e = (e.0 + 1, now);
+        e.0
+    }
+
+    /// Agents that are not failing and were restarted long ago start from the beginning next time.
+    fn forget_healthy(&mut self, failed: &[&'static str], now: std::time::Instant) {
+        self.state.retain(|name, (_, at)| failed.contains(name) || now.duration_since(*at) < RECOVERED_AFTER);
+    }
+}
+
 pub struct Poller {
     config_dir: PathBuf,
     only: Option<HashSet<String>>,
@@ -156,6 +191,22 @@ pub struct Poller {
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     reload_lock: tokio::sync::Mutex<()>,
+    /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
+    /// Always true without `redundancy`.
+    active: std::sync::atomic::AtomicBool,
+    /// The pair's fence (RFC 0003 §10): the channel workers send no request after its deadline. Never closes without a pair.
+    fence: opencap_core::worker::Fence,
+    /// What the OPC UA server shows as `ServiceLevel`: 255 without a pair; with one, 200 on the active node, 100 on a
+    /// standby and 0 on a node that is neither (RFC 0003 §9).
+    opcua_level: Arc<std::sync::atomic::AtomicU8>,
+    /// The pair (RFC 0003), when `redundancy.enabled`.
+    pair: StdMutex<Option<crate::redundancy::Handle>>,
+    pair_task: StdMutex<Option<JoinHandle<()>>>,
+    /// North agents whose task ended while the node runs (a panic or an error), until the supervisor has them back.
+    north_failed: StdMutex<Vec<String>>,
+    /// How many times the supervisor restarted a north agent since the node started.
+    north_restarts: std::sync::atomic::AtomicU64,
+    supervisor_task: StdMutex<Option<JoinHandle<()>>>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
     revision: StdMutex<String>,
     /// `config_status` for the pair (disk revision, running revision) it was computed for.
@@ -227,6 +278,14 @@ impl Poller {
             logger_task: tokio::sync::Mutex::new(None),
             logger_status: StdMutex::new(Err("the logger has not started yet".into())),
             reload_lock: tokio::sync::Mutex::new(()),
+            active: std::sync::atomic::AtomicBool::new(true),
+            fence: opencap_core::worker::open_fence(),
+            opcua_level: Arc::new(std::sync::atomic::AtomicU8::new(255)),
+            pair: StdMutex::new(None),
+            pair_task: StdMutex::new(None),
+            north_failed: StdMutex::new(Vec::new()),
+            north_restarts: std::sync::atomic::AtomicU64::new(0),
+            supervisor_task: StdMutex::new(None),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
             t0: std::time::Instant::now(),
@@ -277,19 +336,88 @@ impl Poller {
         ));
         *lock(&self.link_task) = Some(tokio::spawn(link.clone().run()));
         *lock(&self.link) = Some(link);
-        let channels = rlock(&self.loaded).channels.clone();
-        self.apply_channels(&channels);
         self.systags.rebuild();
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
-        self.restart_derived().await;
         self.open_alarms(&cfg);
-        self.restart_alarms().await;
-        self.restart_logger().await;
-        self.restart_streams().await;
-        self.systags.rebuild();
-        self.restart_publisher().await;
-        self.restart_sparkplug(true).await;
-        self.restart_opcua(true).await;
+        if cfg.redundancy.enabled {
+            // RFC 0003: this node does nothing south or north until the pair says it is the active one; its OPC UA
+            // server is the exception: it runs on a standby too, with a low ServiceLevel, so a client that follows the
+            // ServiceLevel finds the other server at once
+            self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.opcua_level.store(0, std::sync::atomic::Ordering::SeqCst);
+            self.fence.store(0, std::sync::atomic::Ordering::SeqCst);
+            self.restart_opcua(true).await;
+            let state_dir = PathBuf::from(&cfg.saf.dir);
+            let hooks = cfg.redundancy.project_sync.then(|| {
+                let me = self.me.clone();
+                let (snap_me, apply_me) = (self.me.clone(), self.me.clone());
+                let alarms = Some(crate::redundancy::AlarmHooks {
+                    snapshot: Arc::new(move || snap_me.upgrade().map(|p| p.alarm_snapshot()).unwrap_or_default()),
+                    apply: Arc::new(move |records| match apply_me.upgrade() {
+                        Some(p) => p.apply_alarm_state(records),
+                        None => Err("the node is stopping".to_string()),
+                    }),
+                });
+                crate::redundancy::SyncHooks {
+                    alarms,
+                    dir: self.config_dir.clone(),
+                    apply: Arc::new(move |bundle| {
+                        let me = me.clone();
+                        Box::pin(async move {
+                            match me.upgrade() {
+                                Some(p) => p.apply_synced_project(bundle).await,
+                                None => Err("the node is stopping".to_string()),
+                            }
+                        })
+                    }),
+                }
+            });
+            let handle = crate::redundancy::start(
+                &cfg.redundancy,
+                &cfg.mqtt,
+                &cfg.instance,
+                &state_dir,
+                FIRM_VERSION,
+                hooks,
+                self.fence.clone(),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let mut role = handle.role.clone();
+            *lock(&self.pair) = Some(handle);
+            let me = self.me.clone();
+            *lock(&self.pair_task) = Some(tokio::spawn(async move {
+                loop {
+                    let info = *role.borrow_and_update();
+                    let Some(poller) = me.upgrade() else { return };
+                    // what OPC UA clients are told: they leave a node as soon as it stops being the active one, and
+                    // come to it once it polls
+                    let level = |n: u8| poller.opcua_level.store(n, std::sync::atomic::Ordering::SeqCst);
+                    match info.role {
+                        crate::redundancy::Role::Active => {
+                            poller.set_active(true).await;
+                            level(200);
+                        }
+                        crate::redundancy::Role::Standby
+                        | crate::redundancy::Role::Starting
+                        | crate::redundancy::Role::Isolated => {
+                            level(if info.role == crate::redundancy::Role::Standby { 100 } else { 0 });
+                            poller.set_active(false).await;
+                            // a planned hand-over waits for this before it gives the lease up
+                            if let Some(h) = lock(&poller.pair).as_ref() {
+                                h.deactivated();
+                            }
+                        }
+                    }
+                    drop(poller);
+                    if role.changed().await.is_err() {
+                        return;
+                    }
+                }
+            }));
+        } else {
+            self.activate(true).await;
+        }
         let devices: usize = self.active_channels().iter().map(|c| c.devices.len()).sum();
         info!(
             version = FIRM_VERSION,
@@ -305,7 +433,99 @@ impl Poller {
         Ok(())
     }
 
+    /// Poll the devices and run every north agent: what an active node does (and a node without a pair, always).
+    async fn activate(&self, restart_opcua: bool) {
+        let channels = rlock(&self.loaded).channels.clone();
+        self.apply_channels(&channels);
+        self.systags.rebuild();
+        self.restart_derived().await;
+        self.restart_alarms().await;
+        self.restart_logger().await;
+        self.restart_streams().await;
+        self.systags.rebuild();
+        self.restart_publisher().await;
+        self.restart_sparkplug(true).await;
+        // a pair keeps its OPC UA server across a change of role; it is built anew only if the devices changed
+        self.restart_opcua(restart_opcua).await;
+    }
+
+    /// Stop polling and every north agent: what a standby node does. The API, the system tags and the MQTT link stay.
+    async fn deactivate(&self) {
+        self.stop_derived().await;
+        self.stop_alarms().await;
+        self.stop_logger().await;
+        self.stop_streams().await;
+        self.stop_stream_links(|_| false).await;
+        self.stop_publisher().await;
+        if let Some(h) = self.sparkplug.lock().await.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        *lock(&self.sparkplug_outbox) = None;
+        // the OPC UA server stays: a standby serves with a low ServiceLevel (RFC 0003 §9)
+        let workers: Vec<Arc<ChannelWorker>> = wlock(&self.state).workers.drain(..).map(|(_, w)| w).collect();
+        wlock(&self.state).channel_cfg.clear();
+        for w in workers {
+            w.stop().await;
+        }
+    }
+
+    /// This node's alarm state as JSON records (what the standby copies).
+    fn alarm_snapshot(&self) -> Vec<Value> {
+        match self.alarms.get() {
+            Some(Ok(a)) => a.snapshot().iter().map(|r| r.to_state()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The standby got the active node's alarm state (RFC 0003 phase R5).
+    fn apply_alarm_state(&self, records: Vec<Value>) -> Result<(), String> {
+        let Some(Ok(a)) = self.alarms.get() else { return Err("this node has no alarms".into()) };
+        let parsed: Vec<opencap_alarms::Record> =
+            records.iter().filter_map(opencap_alarms::Record::from_state).collect();
+        if parsed.len() != records.len() {
+            return Err("the active node sent an alarm record this version cannot read".into());
+        }
+        a.replace_state(parsed).map_err(|e| e.to_string())
+    }
+
+    /// The standby got the active node's project (RFC 0003 §8): check it against this node's own files, write it, load it.
+    /// A project that does not load here is refused and the running one stays.
+    async fn apply_synced_project(&self, bundle: crate::projsync::Bundle) -> Result<(), String> {
+        let dir = self.config_dir.clone();
+        let b = bundle.clone();
+        tokio::task::spawn_blocking(move || b.validate(&dir)).await.map_err(|e| e.to_string())??;
+        let dir = self.config_dir.clone();
+        tokio::task::spawn_blocking(move || bundle.apply(&dir)).await.map_err(|e| e.to_string())??;
+        self.reload().await.map(|_| ()).map_err(|e| format!("the project was copied but does not load: {e}"))?;
+        info!("pair.project_synced");
+        Ok(())
+    }
+
+    /// The pair changed this node's role (RFC 0003). Serialised with reloads.
+    async fn set_active(&self, active: bool) {
+        let _guard = self.reload_lock.lock().await;
+        if self.active.swap(active, std::sync::atomic::Ordering::SeqCst) == active {
+            return;
+        }
+        if active {
+            self.activate(false).await;
+            info!("node_active");
+        } else {
+            self.deactivate().await;
+            info!("node_standby");
+        }
+    }
+
     pub async fn stop(&self) {
+        if let Some(t) = lock(&self.pair_task).take() {
+            t.abort();
+        }
+        if let Some(h) = lock(&self.pair).take() {
+            h.stop();
+        }
+        if let Some(t) = lock(&self.supervisor_task).take() {
+            t.abort();
+        }
         if let Some(t) = lock(&self.systags_task).take() {
             t.abort();
         }
@@ -338,6 +558,71 @@ impl Poller {
             lock(link.saf()).close();
         }
         info!("poller_stopped");
+    }
+
+    /// Watch the north agents (alarms, logger, streams, MQTT publisher, Sparkplug, OPC UA): one whose task has ended
+    /// while the node runs (a panic or an error) is started again, with a pause that doubles from 5 s to 60 s while it
+    /// keeps failing. Until then `/health` says `degraded` and names it (`north_failed`).
+    pub fn spawn_supervisor(self: &Arc<Self>) {
+        let me = self.clone();
+        *lock(&self.supervisor_task) = Some(tokio::spawn(async move { me.supervise().await }));
+    }
+
+    async fn supervise(&self) {
+        let mut backoff = RestartBackoff::default();
+        loop {
+            tokio::time::sleep(SUPERVISE_EVERY).await;
+            let failed = self.finished_north().await;
+            *lock(&self.north_failed) = failed.iter().map(|s| s.to_string()).collect();
+            let now = std::time::Instant::now();
+            backoff.forget_healthy(&failed, now);
+            for name in failed {
+                if !backoff.due(name, now) {
+                    continue;
+                }
+                let _reload = self.reload_lock.lock().await;
+                let tries = backoff.record(name, std::time::Instant::now());
+                self.restart_north(name).await;
+                self.north_restarts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                warn!(agent = name, attempt = tries, "north.plugin_restarted");
+            }
+        }
+    }
+
+    async fn finished_north(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let done = |h: &Option<NorthHandle>| h.as_ref().is_some_and(NorthHandle::is_finished);
+        if done(&*self.alarm_task.lock().await) {
+            out.push("alarms");
+        }
+        if done(&*self.logger_task.lock().await) {
+            out.push("logger");
+        }
+        if done(&*self.streams_task.lock().await) {
+            out.push("streams");
+        }
+        if done(&*self.north.lock().await) {
+            out.push("mqtt");
+        }
+        if done(&self.sparkplug.lock().await.1) {
+            out.push("sparkplug");
+        }
+        if done(&self.opcua.lock().await.1) {
+            out.push("opcua");
+        }
+        out
+    }
+
+    async fn restart_north(&self, name: &str) {
+        match name {
+            "alarms" => self.restart_alarms().await,
+            "logger" => self.restart_logger().await,
+            "streams" => self.restart_streams().await,
+            "mqtt" => self.restart_publisher().await,
+            "sparkplug" => self.restart_sparkplug(true).await,
+            "opcua" => self.restart_opcua(true).await,
+            _ => {}
+        }
     }
 
     /// What the engine says about an outbox file at start (SAF-03): the problems `opencap check` also reports, as
@@ -507,7 +792,12 @@ impl Poller {
                     p.check_ready();
                 }
             });
-            let opts = WorkerOptions { stats_interval_s, on_cycle: Some(on_cycle), ..Default::default() };
+            let opts = WorkerOptions {
+                stats_interval_s,
+                on_cycle: Some(on_cycle),
+                fence: Some(self.fence.clone()),
+                ..Default::default()
+            };
             let worker = ChannelWorker::new(ch, &plans, self.store.clone(), self.factory.clone(), opts);
             worker.start();
             st.workers.insert(name.clone(), worker);
@@ -1048,7 +1338,7 @@ impl Poller {
         let endpoint = cfg.endpoint.clone();
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
         let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
-            Ok(n) => n,
+            Ok(n) => n.with_service_level(self.opcua_level.clone()),
             Err(e) => {
                 error!(endpoint = %endpoint, error = %e, "opcua_server_start_failed");
                 // the status page says why instead of showing nothing
@@ -1102,6 +1392,13 @@ impl Poller {
         #[cfg(feature = "writes")]
         if let Some(svc) = self.write_service.get() {
             svc.reconfigure(rlock(&self.loaded).poller.writes.clone());
+        }
+        if !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            // a standby keeps the new project and polls nothing; it applies it when it becomes active
+            // the standby's OPC UA server follows the project (its address space is built from the devices)
+            self.restart_opcua(false).await;
+            info!("config_reloaded_standby");
+            return Ok(json!({"started": [], "restarted": [], "stopped": [], "unchanged": [], "standby": true}));
         }
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
@@ -1193,6 +1490,38 @@ impl Poller {
 
 #[async_trait]
 impl EngineView for Poller {
+    fn standby_peer(&self) -> Option<String> {
+        let cfg = rlock(&self.loaded).poller.redundancy.clone();
+        if !cfg.enabled || !cfg.project_sync || self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        // the nodes' API ports are not the redundancy port: the host is what an operator needs
+        Some(cfg.peer.rsplit_once(':').map_or(cfg.peer.clone(), |(h, _)| h.to_string()))
+    }
+
+    async fn redundancy_switchover(&self, who: &str) -> Result<Value, String> {
+        // the handle is cloned out of the lock: the call waits for the pair's answer
+        let (commands, status) = {
+            let g = lock(&self.pair);
+            let h = g.as_ref().ok_or("this node has no pair (redundancy.enabled is false)")?;
+            (h.commander(), h.status())
+        };
+        commands.switchover(who).await?;
+        Ok(json!({"ok": true, "from": status.role, "epoch": status.epoch,
+                  "note": "this node stops polling, then releases the lease; the peer takes over"}))
+    }
+
+    fn redundancy(&self) -> Value {
+        let cfg = rlock(&self.loaded).poller.redundancy.clone();
+        match lock(&self.pair).as_ref().map(|h| h.status()) {
+            Some(st) => {
+                json!({"enabled": true, "pair": cfg.pair, "priority": cfg.priority, "witness": cfg.witness.kind,
+                    "heartbeat_ms": cfg.heartbeat_ms, "takeover_ms": cfg.takeover_ms, "status": st})
+            }
+            None => json!({"enabled": cfg.enabled, "role": "active"}),
+        }
+    }
+
     fn opcua_server(&self) -> Value {
         let cfg = rlock(&self.loaded).poller.opcua_server.clone();
         match lock(&self.opcua_status).clone() {
@@ -1259,6 +1588,8 @@ impl EngineView for Poller {
             }
         }
         let link = self.link();
+        let north_failed = lock(&self.north_failed).clone();
+        let pair = lock(&self.pair).as_ref().map(|h| h.status());
         // an outbox that is not fine does not stop the node; it says so (`degraded`, `saf_problem`)
         let statuses = self.outbox_statuses();
         let problems: Vec<&str> =
@@ -1267,7 +1598,12 @@ impl EngineView for Poller {
             .into_iter()
             .find(|p| statuses.iter().any(|(_, st)| st.problem_name() == Some(*p)));
         json!({
-            "status": if problems.is_empty() { "ok" } else { "degraded" },
+            "status": if problems.is_empty() && north_failed.is_empty() && pair.as_ref().is_none_or(|p| p.peer_up) { "ok" } else { "degraded" },
+            "role": pair.as_ref().map_or("active", |p| p.role.map_or("starting", |r| r.as_str())),
+            "epoch": pair.as_ref().map(|p| p.epoch),
+            "pair_ok": pair.as_ref().map(|p| p.peer_up),
+            "north_failed": north_failed,
+            "north_restarts": self.north_restarts.load(std::sync::atomic::Ordering::Relaxed),
             "version": FIRM_VERSION,
             "instance": rlock(&self.loaded).poller.instance,
             "mqtt_connected": link.as_ref().is_some_and(|l| l.connected()),
@@ -1283,6 +1619,10 @@ impl EngineView for Poller {
     }
 
     fn readiness(&self) -> Value {
+        // a standby has nothing to scan: it is ready to serve, and says which role it has
+        if lock(&self.pair).is_some() && !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            return json!({"ready": true, "waiting": [], "role": "standby"});
+        }
         self.check_ready();
         let ready = self.ready_ms.get().is_some();
         let waiting = if ready { Vec::new() } else { self.waiting_devices() };
@@ -2155,6 +2495,10 @@ fn outbox_state(st: &SafStatus) -> Outbox {
 #[cfg(feature = "writes")]
 #[async_trait]
 impl opencap_core::writes::WriteHost for Poller {
+    fn is_active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn device(&self, id: &str) -> Option<opencap_core::config::Device> {
         rlock(&self.state).registry.device(id).cloned()
     }
@@ -2208,6 +2552,35 @@ impl opencap_core::writes::WriteHost for Poller {
 mod tests {
     use super::*;
     use opencap_core::value::Value as V;
+
+    #[test]
+    fn a_failing_agent_is_restarted_after_pauses_that_double_to_a_minute_and_start_over_once_it_has_recovered() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut b = RestartBackoff::default();
+        assert!(b.due("opcua", at(0)), "the first failure is restarted at once");
+        assert_eq!(b.record("opcua", at(0)), 1);
+        assert!(!b.due("opcua", at(4)) && b.due("opcua", at(5)));
+        assert_eq!(b.record("opcua", at(5)), 2);
+        assert!(!b.due("opcua", at(14)) && b.due("opcua", at(15)), "10 s after the second");
+        b.record("opcua", at(15));
+        b.record("opcua", at(55));
+        b.record("opcua", at(115));
+        assert_eq!(b.record("opcua", at(175)), 6);
+        assert!(!b.due("opcua", at(234)) && b.due("opcua", at(235)), "never longer than a minute");
+        // another agent is not held back by it
+        assert!(b.due("logger", at(176)));
+        // running for a minute after its last restart, it is forgotten: the next failure restarts at once
+        b.forget_healthy(&[], at(200));
+        assert!(!b.due("opcua", at(200)), "not yet recovered");
+        b.forget_healthy(&[], at(236));
+        assert!(b.due("opcua", at(236)) && b.state.is_empty());
+        // one that is still failing is kept
+        b.record("alarms", at(300));
+        b.forget_healthy(&["alarms"], at(900));
+        assert_eq!(b.record("alarms", at(900)), 2);
+    }
+
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

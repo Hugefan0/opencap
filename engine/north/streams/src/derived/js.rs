@@ -142,6 +142,8 @@ pub enum Source {
     Expression(String),
     /// A function body.
     Body(String),
+    /// A stream shape: a file with one `export default function (frame, ctx)` (RFC 0006 §9.3).
+    Shape(String),
 }
 
 #[derive(Debug, Clone)]
@@ -187,11 +189,40 @@ impl std::fmt::Display for JsError {
     }
 }
 
+/// What a stream script's payload is, which decides the content type and how it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadKind {
+    Text,
+    Json,
+    Bytes,
+}
+
+/// One message a stream script made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeMsg {
+    pub kind: PayloadKind,
+    pub payload: Vec<u8>,
+    pub topic: Option<String>,
+    pub key: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub content_type: Option<String>,
+    pub file: Option<String>,
+    pub table: Option<String>,
+}
+
+/// What one call of a stream script returned: its messages and what it logged (level, text).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ShapeOut {
+    pub messages: Vec<ShapeMsg>,
+    pub logs: Vec<(String, String)>,
+}
+
 pub type ScriptId = u64;
 
 enum Job {
     Compile { id: ScriptId, spec: ScriptSpec, reply: Sender<Result<(), String>> },
     Call { id: ScriptId, now_ms: i64, args: Vec<JsVal>, reply: oneshot::Sender<Result<JsOut, JsError>> },
+    Shape { id: ScriptId, now_ms: i64, frame: String, reply: Sender<Result<ShapeOut, JsError>> },
     Drop(ScriptId),
 }
 
@@ -249,6 +280,18 @@ impl ScriptHost {
         rx.await.map_err(|_| JsError::Failed("the script thread stopped".into()))?
     }
 
+    /// Run a stream script on `frame` (its JSON) and wait for the answer on this thread: the shape step of a stream is
+    /// synchronous, and the script's own wall time (`limits.wall`) bounds the wait.
+    pub fn shape_blocking(&self, id: ScriptId, now_ms: i64, frame: String) -> Result<ShapeOut, JsError> {
+        let (reply, rx) = channel();
+        self.tx
+            .send(Job::Shape { id, now_ms, frame, reply })
+            .map_err(|_| JsError::Failed("the script thread stopped".into()))?;
+        // the queue may hold other scripts' calls (each at most one wall time): a generous bound, not a limit
+        rx.recv_timeout(self.limits.wall * 20 + Duration::from_secs(2))
+            .map_err(|_| JsError::Failed("the script host did not answer".into()))?
+    }
+
     pub fn forget(&self, id: ScriptId) {
         let _ = self.tx.send(Job::Drop(id));
         let mut n = self.count.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,6 +338,13 @@ impl Worker {
                     };
                     let _ = reply.send(r);
                 }
+                Job::Shape { id, now_ms, frame, reply } => {
+                    let r = match self.scripts.get_mut(&id) {
+                        Some(s) => s.shape(&self.limits, now_ms, &frame),
+                        None => Err(JsError::Failed("no such script".into())),
+                    };
+                    let _ = reply.send(r);
+                }
                 Job::Drop(id) => {
                     self.scripts.remove(&id);
                 }
@@ -305,6 +355,15 @@ impl Worker {
 
 impl Script {
     fn call(&mut self, limits: &JsLimits, now_ms: i64, args: &[JsVal]) -> Result<JsOut, JsError> {
+        self.guarded(limits, |live| live.call(limits, now_ms, args))
+    }
+
+    fn shape(&mut self, limits: &JsLimits, now_ms: i64, frame: &str) -> Result<ShapeOut, JsError> {
+        self.guarded(limits, |live| live.shape(limits, now_ms, frame))
+    }
+
+    /// The suspension, the rebuild after a limit and the failure count that every call goes through.
+    fn guarded<T>(&mut self, limits: &JsLimits, run: impl FnOnce(&Live) -> Result<T, JsError>) -> Result<T, JsError> {
         if let Some(until) = self.suspended_until {
             if Instant::now() < until {
                 return Err(JsError::Suspended);
@@ -317,7 +376,7 @@ impl Script {
             self.live = Some(Live::build(&self.spec, limits).map_err(JsError::Failed)?);
         }
         let live = self.live.as_ref().expect("built above");
-        let r = live.call(limits, now_ms, args);
+        let r = run(live);
         match &r {
             Ok(_) => self.fails = 0,
             Err(e) => {
@@ -460,23 +519,164 @@ const LOCKDOWN: &str = r#"
 
 fn lockdown() -> String {
     let mut keep: Vec<String> = ALLOWED_GLOBALS.iter().map(|s| format!("{s:?}")).collect();
-    keep.extend(["globalThis", "__derive", "__run", "__ctx", "__setNow"].map(|s| format!("{s:?}")));
+    keep.extend(
+        ["globalThis", "__derive", "__run", "__run_shape", "__units_convert", "__ctx", "__setNow"]
+            .map(|s| format!("{s:?}")),
+    );
     LOCKDOWN.replace("%KEEP%", &format!("[{}]", keep.join(",")))
 }
 
 /// Number of lines the generated text puts before the user's text (so an error line can be translated back).
-fn wrap(spec: &ScriptSpec) -> (String, usize) {
+fn wrap(spec: &ScriptSpec) -> Result<(String, usize), String> {
     let params = spec.inputs.join(", ");
     let sep = if params.is_empty() { "" } else { ", " };
-    match &spec.source {
+    Ok(match &spec.source {
         Source::Expression(e) => {
             (format!("globalThis.__derive = function ({params}{sep}ctx) {{\"use strict\"; return (\n{e}\n);\n}};\n"), 1)
         }
         Source::Body(b) => {
             (format!("globalThis.__derive = function ({params}{sep}ctx) {{\"use strict\";\n{b}\n}};\n"), 1)
         }
-    }
+        Source::Shape(src) => (shape_module(src)?, 0),
+    })
 }
+
+/// A stream script is one file with one `export default`: it becomes the assignment of that function, on the same
+/// line, so an error's line is the user's own. Any other `import` or `export` is refused (there are no modules).
+fn shape_module(src: &str) -> Result<String, String> {
+    let mut found = false;
+    let mut out = String::with_capacity(src.len() + 32);
+    for (n, line) in src.lines().enumerate() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("export default") {
+            if found {
+                return Err(format!("line {}: a script has one `export default`", n + 1));
+            }
+            found = true;
+            let lead = &line[..line.len() - t.len()];
+            out.push_str(&format!("{lead}globalThis.__derive ={rest}\n"));
+        } else if t.starts_with("import ") || t.starts_with("import{") || t.starts_with("export ") {
+            return Err(format!("line {}: a script is one file: no import and no export but `export default`", n + 1));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !found {
+        return Err("a script needs `export default function (frame, ctx) { ... }`".into());
+    }
+    Ok(out)
+}
+
+/// The runtime of a stream script: `ctx` (state, log, tags of the frame, units, text helpers, emit) and `__run_shape`,
+/// which calls the user's function and turns what it returns into messages.
+const SHAPE_PRELUDE: &str = r#"
+(function (g) {
+  "use strict";
+  const state = {};
+  const utf8Encode = (s) => {
+    const out = [];
+    for (const ch of String(s)) {
+      const c = ch.codePointAt(0);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return new Uint8Array(out);
+  };
+  const utf8Decode = (b) => {
+    let s = "";
+    for (let i = 0; i < b.length;) {
+      const c = b[i++];
+      let cp;
+      if (c < 0x80) cp = c;
+      else if (c < 0xe0) cp = ((c & 31) << 6) | (b[i++] & 63);
+      else if (c < 0xf0) { const x = (b[i++] & 63) << 6; cp = ((c & 15) << 12) | x | (b[i++] & 63); }
+      else { const x = (b[i++] & 63) << 12, y = (b[i++] & 63) << 6; cp = ((c & 7) << 18) | x | y | (b[i++] & 63); }
+      s += String.fromCodePoint(cp);
+    }
+    return s;
+  };
+  const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  const T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const base64 = (b) => {
+    let o = "";
+    for (let i = 0; i < b.length; i += 3) {
+      const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
+      o += T[(n >> 18) & 63] + T[(n >> 12) & 63] + (i + 1 < b.length ? T[(n >> 6) & 63] : "=") + (i + 2 < b.length ? T[n & 63] : "=");
+    }
+    return o;
+  };
+  const fromBase64 = (s) => {
+    const clean = String(s).replace(/=+$/, "");
+    const out = [];
+    let bits = 0, acc = 0;
+    for (const ch of clean) {
+      const v = T.indexOf(ch);
+      if (v < 0) throw new RangeError("fromBase64: not base64");
+      acc = (acc << 6) | v; bits += 6;
+      if (bits >= 8) { bits -= 8; out.push((acc >> bits) & 255); }
+    }
+    return new Uint8Array(out);
+  };
+  const glob = (p) => {
+    const q = String(p);
+    let re = "";
+    for (let i = 0; i < q.length; i++) {
+      const c = q[i];
+      if (c === "*" && q[i + 1] === "*") { re += ".*"; i++; }
+      else if (c === "*") re += "[^/]*";
+      else if (c === "?") re += ".";
+      else if ("\\^$.|+()[]{}".indexOf(c) >= 0) re += "\\" + c;
+      else re += c;
+    }
+    return new RegExp("^" + re + "$");
+  };
+  g.__run_shape = (nowMs, frameJson) => {
+    g.__setNow(nowMs);
+    const frame = JSON.parse(frameJson);
+    const samples = frame.samples || [];
+    const emitted = [], logs = [];
+    const log = (lvl) => (m, d) => { if (logs.length < 20) logs.push([lvl, String(m) + (d === undefined ? "" : " " + JSON.stringify(d))]); };
+    const ctx = Object.freeze({
+      get now() { return new Date(nowMs); },
+      stream: Object.freeze({ id: frame.stream, name: frame.stream }),
+      tags: Object.freeze({
+        get: (p) => samples.find((x) => x.path === p),
+        find: (p) => { const re = glob(p); return samples.filter((x) => re.test(x.path)).slice(0, 10000); },
+      }),
+      state,
+      log: Object.freeze({ debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") }),
+      units: Object.freeze({ convert: (v, a, b) => g.__units_convert(Number(v), String(a), String(b)) }),
+      text: Object.freeze({ utf8Encode, utf8Decode, hex, base64, fromBase64 }),
+      emit: (m) => { emitted.push(m); },
+    });
+    const r = g.__derive(frame, ctx);
+    if (r !== null && r !== undefined && typeof r.then === "function") throw new TypeError("a shape must not be async");
+    if (JSON.stringify(state).length > 65536) throw new RangeError("ctx.state is larger than 64 KiB");
+    const list = [];
+    const add = (x) => { if (x === null || x === undefined) return; if (Array.isArray(x)) x.forEach(add); else list.push(x); };
+    add(emitted); add(r);
+    if (list.length > 1000) throw new RangeError("a shape made " + list.length + " messages; the limit is 1000");
+    const str = (v, what) => { if (v === undefined || v === null) return null; if (typeof v !== "string") throw new TypeError(what + " must be a string"); return v; };
+    const norm = (x) => {
+      const isMsg = typeof x === "object" && !(x instanceof Uint8Array) && Object.prototype.hasOwnProperty.call(x, "payload");
+      const m = isMsg ? x : { payload: x };
+      const p = m.payload;
+      let k, v;
+      if (typeof p === "string") { k = "t"; v = p; }
+      else if (p instanceof Uint8Array) { k = "b"; v = base64(p); }
+      else if (p !== undefined && p !== null) { k = "j"; v = JSON.stringify(p); if (v === undefined) throw new TypeError("the payload cannot be turned into JSON"); }
+      else throw new TypeError("a message has no payload");
+      const headers = [];
+      if (m.headers) for (const h of Object.keys(m.headers)) headers.push([h, String(m.headers[h])]);
+      return { k, v, topic: str(m.topic, "topic"), key: str(m.key, "key"), headers, ct: str(m.contentType, "contentType"), file: str(m.file, "file"), table: str(m.table, "table") };
+    };
+    return JSON.stringify({ messages: list.map(norm), logs });
+  };
+})(globalThis);
+"#;
 
 impl Live {
     fn build(spec: &ScriptSpec, limits: &JsLimits) -> Result<Live, String> {
@@ -495,14 +695,55 @@ impl Live {
             })));
         }
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
-        let (text, offset) = wrap(spec);
+        let (text, offset) = wrap(spec)?;
         ctx.with(|c| {
+            let units = Function::new(c.clone(), |cx: rquickjs::Ctx<'_>, v: f64, from: String, to: String| {
+                crate::units::convert(v, &from, &to).map_err(|m| rquickjs::Exception::throw_message(&cx, &m))
+            })
+            .map_err(|e| e.to_string())?;
+            c.globals().set("__units_convert", units).map_err(|e| e.to_string())?;
             c.eval::<(), _>(prelude(spec.seed)).map_err(|e| format!("script prelude: {}", describe(&c, e, 0)))?;
+            c.eval::<(), _>(SHAPE_PRELUDE).map_err(|e| format!("script prelude: {}", describe(&c, e, 0)))?;
             c.eval::<(), _>(text).map_err(|e| describe(&c, e, offset))?;
             c.eval::<(), _>(lockdown()).map_err(|e| format!("script lockdown: {}", describe(&c, e, 0)))?;
             Ok::<(), String>(())
         })?;
         Ok(Live { _rt: rt, ctx, deadline, ticks_left })
+    }
+
+    /// Run `__run_shape` on a frame under the same limits as a derived tag's call.
+    fn shape(&self, limits: &JsLimits, now_ms: i64, frame: &str) -> Result<ShapeOut, JsError> {
+        *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + limits.wall);
+        self.ticks_left.store(limits.ticks, Ordering::Relaxed);
+        let started = Instant::now();
+        let r = self.ctx.with(|c| {
+            let f: Function = c.globals().get("__run_shape").map_err(|e| e.to_string())?;
+            f.call::<_, String>((now_ms as f64, frame.to_string())).map_err(|e| describe(&c, e, 0))
+        });
+        *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        match r {
+            Ok(text) if text.len() > limits.output_max => {
+                Err(JsError::Limit(format!("the result is larger than the limit of {} bytes", limits.output_max)))
+            }
+            Ok(text) => parse_shape(&text).map_err(JsError::Failed),
+            Err(m) => Err(self.classify(started, &m, limits)),
+        }
+    }
+
+    fn classify(&self, started: Instant, m: &str, limits: &JsLimits) -> JsError {
+        let limit = started.elapsed() >= limits.wall
+            || self.ticks_left.load(Ordering::Relaxed) <= 1
+            || m.contains("interrupted")
+            || m.contains("out of memory")
+            || m.contains("stack overflow")
+            || m.contains("Maximum call stack")
+            || m.contains("64 KiB")
+            || m.contains("non-error");
+        if limit {
+            JsError::Limit(limit_text(m, limits))
+        } else {
+            JsError::Failed(m.to_string())
+        }
     }
 
     fn call(&self, limits: &JsLimits, now_ms: i64, args: &[JsVal]) -> Result<JsOut, JsError> {
@@ -595,6 +836,43 @@ fn parse_out(text: &str) -> Result<JsOut, String> {
         _ => JsVal::Null,
     };
     Ok(JsOut { value, quality: v[2].as_str().map(str::to_string) })
+}
+
+fn parse_shape(text: &str) -> Result<ShapeOut, String> {
+    use base64::Engine as _;
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let opt = |m: &serde_json::Value, k: &str| m[k].as_str().map(str::to_string);
+    let mut out = ShapeOut::default();
+    for m in v["messages"].as_array().into_iter().flatten() {
+        let body = m["v"].as_str().unwrap_or_default();
+        let (kind, payload) = match m["k"].as_str() {
+            Some("b") => (
+                PayloadKind::Bytes,
+                base64::engine::general_purpose::STANDARD.decode(body).map_err(|e| format!("payload: {e}"))?,
+            ),
+            Some("j") => (PayloadKind::Json, body.as_bytes().to_vec()),
+            _ => (PayloadKind::Text, body.as_bytes().to_vec()),
+        };
+        out.messages.push(ShapeMsg {
+            kind,
+            payload,
+            topic: opt(m, "topic"),
+            key: opt(m, "key"),
+            headers: m["headers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| Some((h[0].as_str()?.to_string(), h[1].as_str()?.to_string())))
+                .collect(),
+            content_type: opt(m, "ct"),
+            file: opt(m, "file"),
+            table: opt(m, "table"),
+        });
+    }
+    for l in v["logs"].as_array().into_iter().flatten() {
+        out.logs.push((l[0].as_str().unwrap_or("info").to_string(), l[1].as_str().unwrap_or_default().to_string()));
+    }
+    Ok(out)
 }
 
 /// The text of a pending exception: message, and `line N, column M` of the user's own text where the engine says.
@@ -723,7 +1001,7 @@ mod tests {
         let JsVal::Str(names) = run(&h, id, vec![]).unwrap().value else { panic!("a string") };
         let have: Vec<&str> = names.split(',').collect();
         let mut allowed: Vec<&str> = ALLOWED_GLOBALS.to_vec();
-        allowed.extend(["globalThis", "__derive", "__run", "__ctx", "__setNow"]);
+        allowed.extend(["globalThis", "__derive", "__run", "__run_shape", "__units_convert", "__ctx", "__setNow"]);
         let extra: Vec<&&str> = have.iter().filter(|n| !allowed.contains(n)).collect();
         assert!(extra.is_empty(), "globals outside the allow-list: {extra:?}");
         for banned in [

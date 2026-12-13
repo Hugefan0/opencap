@@ -102,6 +102,20 @@ pub struct RoutingSink {
     routes: HashMap<String, Route>,
 }
 
+/// The route of a stream that sends through the outbox and drain of an HTTP, file or SQL connection.
+fn out_route(out: &Arc<StreamOut>, target: &str, s: &StreamSpec) -> (Via, String, i64, bool) {
+    use opencap_core::config::streams::{ContentType, ShapeSpec};
+    let content_type = match &s.shape {
+        ShapeSpec::Template { content_type, .. } => Some(match content_type {
+            ContentType::Json => "application/json",
+            ContentType::Csv => "text/csv",
+            ContentType::Text => "text/plain",
+        }),
+        _ => None,
+    };
+    (Via::Out { out: out.clone(), content_type }, target.to_string(), 1, false)
+}
+
 impl RoutingSink {
     /// One route for every stream in `specs` whose connection has a link in `links`. A stream without a link is
     /// left out (its messages are counted by the engine and go nowhere); the caller reports it.
@@ -111,7 +125,7 @@ impl RoutingSink {
         outs: &HashMap<String, Arc<StreamOut>>,
         dead: &Arc<DeadLetters>,
     ) -> (RoutingSink, HashMap<String, Arc<DeliveryStats>>) {
-        use opencap_core::config::streams::{ContentType, ShapeSpec, SinkSpec};
+        use opencap_core::config::streams::SinkSpec;
         let mut routes = HashMap::new();
         let mut stats = HashMap::new();
         for s in specs.iter().filter(|s| s.enabled) {
@@ -122,15 +136,11 @@ impl RoutingSink {
                 }
                 SinkSpec::Http { connection, path, .. } | SinkSpec::File { connection, path, .. } => {
                     let Some(out) = outs.get(connection) else { continue };
-                    let content_type = match &s.shape {
-                        ShapeSpec::Template { content_type, .. } => Some(match content_type {
-                            ContentType::Json => "application/json",
-                            ContentType::Csv => "text/csv",
-                            ContentType::Text => "text/plain",
-                        }),
-                        _ => None,
-                    };
-                    (Via::Out { out: out.clone(), content_type }, path.clone(), 1, false)
+                    out_route(out, path, s)
+                }
+                SinkSpec::Sql { connection, .. } => {
+                    let Some(out) = outs.get(connection) else { continue };
+                    out_route(out, "sql", s)
                 }
             };
             let st = Arc::new(DeliveryStats::default());

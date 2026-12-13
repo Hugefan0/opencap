@@ -144,7 +144,21 @@ impl LoggerPlugin {
         for (name, cfg) in &node.destinations {
             let opts = SafOptions::from_cfg(&format!("logger-{name}"), saf);
             let d = Destination::open(name, cfg.kind(), cfg.target(), directory, node.outbox_max_bytes, opts);
-            sinks.push((d.clone(), sink::open(cfg, env.clone())));
+            let mut sink = sink::open(cfg, env.clone());
+            sink.set_retention(
+                groups
+                    .iter()
+                    .filter(|g| g.enabled && g.destination == *name)
+                    .filter_map(|g| {
+                        g.retain_days.map(|days| sink::Retention {
+                            table: g.table.clone(),
+                            time_column: g.time_column().to_string(),
+                            days,
+                        })
+                    })
+                    .collect(),
+            );
+            sinks.push((d.clone(), sink));
             destinations.insert(name.clone(), d);
         }
         let mut counts = BTreeMap::new();

@@ -118,6 +118,8 @@ pub struct SafOptions {
     /// The shortest time between two looks at the free space.
     pub disk_check: Duration,
     pub free_space: FreeSpace,
+    /// `PRAGMA synchronous=FULL` instead of `NORMAL` (`saf.sync: full`).
+    pub full_sync: bool,
 }
 
 impl Default for SafOptions {
@@ -131,6 +133,7 @@ impl Default for SafOptions {
             retry: Duration::from_secs(30),
             disk_check: Duration::from_secs(1),
             free_space: Arc::new(disk_free),
+            full_sync: false,
         }
     }
 }
@@ -147,6 +150,7 @@ impl SafOptions {
             min_free_bytes: cfg.min_free_bytes,
             disk_policy: cfg.disk_policy,
             memory_max: usize::try_from(cfg.memory_max_messages).unwrap_or(10_000),
+            full_sync: cfg.sync == opencap_core::config::SafSync::Full,
             ..Self::default()
         }
     }
@@ -354,7 +358,7 @@ impl StoreAndForward {
 
     /// Open the file or fail: for tools and tests. The engine uses [`StoreAndForward::open_or_degraded`].
     pub fn open_with(path: &Path, max_bytes: i64, opts: SafOptions) -> Result<Self, SafError> {
-        let (db, count, bytes) = open_db(path, false)?;
+        let (db, count, bytes) = open_db(path, false, opts.full_sync)?;
         let mut s = Self::empty(path, max_bytes, opts);
         s.db = Some(db);
         s.count = count;
@@ -367,9 +371,10 @@ impl StoreAndForward {
     /// messages wait in memory and the open is tried again every `opts.retry`. A file that is not a database is
     /// moved aside (`saf.corrupt`), never deleted, and a new one is made.
     pub fn open_or_degraded(path: &Path, max_bytes: i64, opts: SafOptions) -> Self {
+        let full_sync = opts.full_sync;
         let mut s = Self::empty(path, max_bytes, opts);
         s.last_attempt = Some(Instant::now());
-        match open_db(path, true) {
+        match open_db(path, true, full_sync) {
             Ok((db, count, bytes)) => {
                 s.db = Some(db);
                 s.count = count;
@@ -510,7 +515,7 @@ impl StoreAndForward {
     }
 
     fn recover(&mut self) {
-        let (mut db, _, _) = match open_db(&self.path, true) {
+        let (mut db, _, _) = match open_db(&self.path, true, self.opts.full_sync) {
             Ok(x) => x,
             Err(e) => {
                 self.fail("open", e.to_string());
@@ -1015,28 +1020,28 @@ fn query_oldest(db: &Connection) -> Option<f64> {
 /// Open (creating the directory and the file), set the journal and the schema, and count the rows.
 /// `repair`: a file that is not a database is moved aside to `<file>.corrupt-<unix time>` (`saf.corrupt`) and a new
 /// one is made.
-fn open_db(path: &Path, repair: bool) -> Result<(Connection, i64, i64), SafError> {
+fn open_db(path: &Path, repair: bool, full_sync: bool) -> Result<(Connection, i64, i64), SafError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| SafError::Io(format!("cannot create {}: {e}", parent.display())))?;
     }
-    match open_file(path) {
+    match open_file(path, full_sync) {
         Err(SafError::Sqlite(e)) if repair && is_corrupt(&e) => {
             let aside = move_aside(path)?;
             error!(path = %path.display(), moved_to = %aside.display(), reason = %e, "saf.corrupt");
-            open_file(path)
+            open_file(path, full_sync)
         }
         other => other,
     }
 }
 
-fn open_file(path: &Path) -> Result<(Connection, i64, i64), SafError> {
+fn open_file(path: &Path, full_sync: bool) -> Result<(Connection, i64, i64), SafError> {
     let db = Connection::open(path)?;
     let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
         warn!(path = %path.display(), journal_mode = %mode, "saf_not_wal");
     }
-    db.execute_batch("PRAGMA synchronous=NORMAL")?;
+    db.execute_batch(if full_sync { "PRAGMA synchronous=FULL" } else { "PRAGMA synchronous=NORMAL" })?;
     db.execute_batch(SCHEMA)?;
     let (count, size): (i64, i64) =
         db.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM outbox", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1192,6 +1197,19 @@ mod tests {
         s2.close();
         let s3 = StoreAndForward::open(&path, 3).unwrap(); // smaller cap trims on open
         assert_eq!(s3.count(), 1);
+    }
+
+    #[test]
+    fn saf_sync_full_makes_every_commit_durable_and_the_default_stays_normal() {
+        let path = tmp("sync-full");
+        let opts = SafOptions { full_sync: true, ..SafOptions::default() };
+        let mut s = StoreAndForward::open_with(&path, 1_000_000, opts).unwrap();
+        let sync: i64 = s.db().unwrap().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(sync, 2, "FULL");
+        s.close();
+        let cfg: opencap_core::config::SafCfg = serde_json::from_str(r#"{"sync": "full"}"#).unwrap();
+        assert!(SafOptions::from_cfg("mqtt", &cfg).full_sync);
+        assert!(!SafOptions::from_cfg("mqtt", &opencap_core::config::SafCfg::default()).full_sync);
     }
 
     // ---- degraded mode (SAF-04)

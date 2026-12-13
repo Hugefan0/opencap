@@ -359,6 +359,41 @@ impl Service {
         rows
     }
 
+    /// Every condition's record, the state the standby copies (RFC 0003 phase R5).
+    pub fn snapshot(&self) -> Vec<Record> {
+        self.core().records.values().cloned().collect()
+    }
+
+    /// Take the active node's alarm state as this node's own: what stands, what was acknowledged by whom and when, the
+    /// occurrence counts. Nothing is published and no history row is written (the history is each node's own); the
+    /// monitors of the running definitions are put back to the copied state, so that after a takeover a standing alarm
+    /// goes on where it was (an acknowledged alarm stays acknowledged, and is not raised again).
+    pub fn replace_state(&self, records: Vec<Record>) -> Result<(), StoreError> {
+        let mut core = self.core();
+        let new: BTreeMap<String, Record> = records.into_iter().map(|r| (r.key.clone(), r)).collect();
+        let mut writes: Vec<Write> =
+            new.values().map(|r| Write { record: r.clone(), event: None, who: None, delete: false }).collect();
+        for (key, old) in &core.records {
+            if !new.contains_key(key) {
+                writes.push(Write { record: old.clone(), event: None, who: None, delete: true });
+            }
+        }
+        core.store.apply(&writes, false)?;
+        for slot in core.slots.values_mut() {
+            let spec = slot.monitor.spec().clone();
+            for c in spec.conditions() {
+                match new.get(&spec.key(c)) {
+                    Some(r) => slot.monitor.restore(c, r.state, r.occurrence),
+                    None => slot.monitor.restore(c, AlarmState::Cleared, 0),
+                };
+            }
+        }
+        core.records = new;
+        drop(core);
+        self.changed.notify_one();
+        Ok(())
+    }
+
     /// The devices and tags the definitions watch.
     pub fn watched(&self) -> BTreeMap<String, Vec<String>> {
         let core = self.core();

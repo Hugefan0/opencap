@@ -36,8 +36,24 @@ pub enum SinkError {
 /// Reads one environment variable.
 pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Delete the rows of `table` whose `time_column` is older than `days` (a log group's `retain_days`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retention {
+    pub table: String,
+    pub time_column: String,
+    pub days: u32,
+}
+
+/// How often a sink prunes (at most), and the most rows one pass deletes from one table before it comes back later.
+pub(crate) const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+pub(crate) const PRUNE_CHUNK: i64 = 10_000;
+pub(crate) const PRUNE_MAX_CHUNKS: usize = 50;
+
 #[async_trait]
 pub trait Sink: Send {
+    /// What to delete when there is time (default: nothing is ever deleted).
+    fn set_retention(&mut self, _rules: Vec<Retention>) {}
+
     /// Write the entries in order, all or none. Entries at or before the last id this destination remembers for
     /// `writer` (the outbox) are already there and are skipped.
     async fn write(&mut self, writer: &str, entries: &[Entry]) -> Result<(), SinkError>;

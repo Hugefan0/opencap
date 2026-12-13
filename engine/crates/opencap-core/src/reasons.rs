@@ -148,6 +148,7 @@ pub fn event_default(event: &str, error: Option<&str>) -> &'static str {
         | "channel.on_cycle_error"
         | "north.lagged"
         | "north.plugin_failed"
+        | "north.plugin_restarted"
         | "publisher_loop_ended" => return "internal",
         "north.plugin_stop_timeout" => return "timeout",
         "reload_failed" | "mqtt_settings_changed" | "sparkplug.command_invalid" => return "invalid",

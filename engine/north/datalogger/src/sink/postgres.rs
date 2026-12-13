@@ -71,11 +71,12 @@ pub(crate) fn insert_sql(r: &Record, rows: usize) -> String {
 }
 
 /// SQLSTATE classes 22 (data) and 23 (constraint): the rows themselves are refused.
-fn refuses_rows(code: &str) -> bool {
+pub fn refuses_rows(code: &str) -> bool {
     code.starts_with("22") || code.starts_with("23")
 }
 
-fn described(e: &tokio_postgres::Error) -> String {
+/// What a PostgreSQL error says, with its SQLSTATE (also used by the streams' SQL sink).
+pub fn described(e: &tokio_postgres::Error) -> String {
     match e.as_db_error() {
         Some(db) => format!("postgres: {} ({})", db.message(), db.code().code()),
         None => match std::error::Error::source(e) {
@@ -96,7 +97,9 @@ fn insert_failed(e: tokio_postgres::Error) -> SinkError {
     }
 }
 
-fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, SinkError> {
+/// A rustls connector that verifies the server against `ca_file` or the system's authorities (also used by the
+/// streams' SQL sink).
+pub fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, SinkError> {
     let bad = |m: String| SinkError::Unavailable(m);
     let mut roots = rustls::RootCertStore::empty();
     match ca_file {
@@ -138,11 +141,62 @@ pub struct PostgresSink {
     cfg: DestinationCfg,
     env: Env,
     session: Option<Session>,
+    rules: Vec<super::Retention>,
+    pruned_at: Option<std::time::Instant>,
 }
 
 impl PostgresSink {
     pub fn new(cfg: DestinationCfg, env: Env) -> Self {
-        Self { cfg, env, session: None }
+        Self { cfg, env, session: None, rules: Vec::new(), pruned_at: None }
+    }
+
+    /// Delete what the retention rules say, at most once an hour, in chunks so no pass holds a lock for long.
+    async fn prune(&mut self) -> Result<(), SinkError> {
+        if self.rules.is_empty() || self.pruned_at.is_some_and(|t| t.elapsed() < super::PRUNE_EVERY) {
+            return Ok(());
+        }
+        self.pruned_at = Some(std::time::Instant::now());
+        let session = match self.session.take() {
+            Some(s) if !s.client.is_closed() => s,
+            _ => self.connect().await?,
+        };
+        let mut result = Ok(());
+        'rules: for r in &self.rules {
+            let cutoff = opencap_core::value::iso_utc(chrono::Utc::now() - chrono::Duration::days(i64::from(r.days)));
+            let (t, c) = (quoted_table(&r.table), quoted(&r.time_column));
+            let sql = format!(
+                "DELETE FROM {t} WHERE ctid IN (SELECT ctid FROM {t} WHERE {c} < $1::text::timestamptz LIMIT {})",
+                super::PRUNE_CHUNK
+            );
+            let mut total = 0;
+            for _ in 0..super::PRUNE_MAX_CHUNKS {
+                let run = async {
+                    session.client.batch_execute("SET statement_timeout = '60s'").await?;
+                    session.client.execute(&sql, &[&cutoff]).await
+                };
+                match tokio::time::timeout(WRITE_TIMEOUT, run).await {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(n)) => total += n,
+                    // 42P01 no such table, 42703 no such column: nothing to prune yet
+                    Ok(Err(e)) if matches!(e.code().map(|c| c.code()), Some("42P01" | "42703")) => break,
+                    Ok(Err(e)) => {
+                        result = Err(unavailable(e));
+                        break 'rules;
+                    }
+                    Err(_) => {
+                        result = Err(SinkError::Unavailable("postgres: pruning timed out".into()));
+                        break 'rules;
+                    }
+                }
+            }
+            if total > 0 {
+                tracing::info!(table = %r.table, rows = total, days = r.days, "logger.pruned");
+            }
+        }
+        if result.is_ok() {
+            self.session = Some(session);
+        }
+        result
     }
 
     async fn connect(&self) -> Result<Session, SinkError> {
@@ -229,6 +283,14 @@ impl PostgresSink {
 
 #[async_trait]
 impl Sink for PostgresSink {
+    fn set_retention(&mut self, rules: Vec<super::Retention>) {
+        self.rules = rules;
+    }
+
+    async fn idle(&mut self) -> Result<(), SinkError> {
+        self.prune().await
+    }
+
     async fn write(&mut self, writer: &str, entries: &[Entry]) -> Result<(), SinkError> {
         let work = async {
             let mut session = match self.session.take() {

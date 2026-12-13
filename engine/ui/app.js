@@ -361,6 +361,7 @@
     if (k.type === "mqtt") return k.connection + " · " + k.topic;
     if (k.type === "http") return k.connection + " · " + (k.method || "POST") + " " + k.path;
     if (k.type === "file") return k.connection + " · " + k.path;
+    if (k.type === "sql") return k.connection + " · " + tr("streams.sink_sql");
     return "";
   }
   // `Name: value` lines <-> the headers of an http sink
@@ -382,7 +383,7 @@
       tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
-      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false,
+      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false, statement: "", params: "",
       method: "POST", headers: "", rotate: "none", rotate_mb: "10", max_files: "0", file_header: "",
       durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: "", dead_max: "1000"
     };
@@ -409,6 +410,7 @@
     f.method = k.method || "POST"; f.headers = headersToText(k.headers);
     f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(k.rotate.max_bytes / 1048576) : "10";
     f.max_files = String(k.max_files || 0); f.file_header = k.header || "";
+    f.statement = k.statement || ""; f.params = (k.params || []).join("\n");
     f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
     f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
     f.rate = d.rate_limit && d.rate_limit.messages_per_s ? String(d.rate_limit.messages_per_s) : "";
@@ -475,6 +477,17 @@
       s.sink = { type: "http", connection: f.connection.trim(), path: target, method: f.method };
       var hdr = textToHeaders(f.headers, errs);
       if (Object.keys(hdr).length) s.sink.headers = hdr;
+    } else if (f.stype === "sql") {
+      s.sink = { type: "sql", connection: f.connection.trim(), statement: f.statement.trim(), params: lines(f.params) };
+      if (!s.sink.statement) errs["sink.statement"] = tr("streams.need_statement");
+      else {
+        var top = 0, m, re = /\$(\d+)/g;
+        while ((m = re.exec(s.sink.statement))) top = Math.max(top, parseInt(m[1], 10));
+        var at = /@P(\d+)/gi;
+        while ((m = at.exec(s.sink.statement))) top = Math.max(top, parseInt(m[1], 10));
+        if (!top) top = (s.sink.statement.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "").match(/\?/g) || []).length;
+        if (top !== s.sink.params.length) errs["sink.params"] = tr("streams.params_mismatch", { used: top, named: s.sink.params.length });
+      }
     } else if (f.stype === "file") {
       s.sink = { type: "file", connection: f.connection.trim(), path: target };
       if (f.rotate === "size") {
@@ -488,7 +501,8 @@
     } else s.sink = { type: "mqtt", connection: f.connection.trim(), topic: target, qos: parseInt(f.qos, 10), retain: !!f.retain };
     if (!s.sink.connection) errs["sink.connection"] = tr("streams.need_connection");
     else if (!STREAM_ID.test(s.sink.connection)) errs["sink.connection"] = tr("streams.bad_id");
-    if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
+    if (f.stype === "sql") { /* a SQL sink has no topic or path */ }
+    else if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
     else if (f.stype === "mqtt" && /[+#]/.test(target)) errs["sink.topic"] = tr("streams.topic_wildcards");
     else if (f.stype !== "mqtt" && /(^|\/)\.\.(\/|$)/.test(target)) errs["sink.topic"] = tr("streams.path_dotdot");
     var d = { durable: f.stype === "mqtt" ? !!f.durable : true, drop: f.drop, retry: {} };
@@ -581,7 +595,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null, setupNeeded: false, setup: null });
+    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, pair: null, flash: null, writes: null, setupNeeded: false, setup: null });
 
     // ------------------------------------------------------------ shell
     Alpine.data("shell", function () {
@@ -593,6 +607,7 @@
           // the page shows once the strings and the caller are known (no flash of empty labels)
           Promise.all([this.whoami(), STRINGS_READY]).then(function (r) { self.signIn(r[0]); self.language = strings().lang; self.route(); });
           this.stopPending = poll(function () { self.loadPending(); }, 30000);
+          this.stopPair = poll(function () { self.loadPair(); }, 3000);
         },
         app: function () { return Alpine.store("app"); },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
@@ -643,6 +658,35 @@
           if (!s.name) return;
           call("GET", "/api/v1/project/pending").then(function (p) { s.pending = p; }).catch(function () { /* keep */ });
           loadWritesInfo();
+          this.loadPair();
+        },
+        // the node's place in its active and standby pair (RFC 0003), when it has one
+        loadPair: function () {
+          var s = Alpine.store("app");
+          if (!s.name) return;
+          call("GET", "/api/v1/redundancy").then(function (p) { s.pair = p && p.enabled && p.status ? p : null; }).catch(function () { /* keep */ });
+        },
+        pairShown: function () { return !!Alpine.store("app").pair; },
+        pairRole: function () { var p = Alpine.store("app").pair; return p && p.status && p.status.role ? p.status.role : "starting"; },
+        pairClass: function () { return this.pairRole() === "active" ? "banner info" : "banner warn"; },
+        pairText: function () {
+          var p = Alpine.store("app").pair;
+          if (!p) return "";
+          var st = p.status || {}, role = this.pairRole();
+          var peer = st.peer_up ? tr("pair.peer_up", { role: tr("pair.role_" + (st.peer_role || "starting")) }) : tr("pair.peer_down");
+          return tr("pair." + role, { epoch: st.epoch === undefined ? 0 : st.epoch, peer: peer });
+        },
+        canSwitch: function () {
+          var p = Alpine.store("app").pair;
+          return !!p && this.isAdmin() && this.pairRole() === "active" && p.witness !== "none" && !!(p.status && p.status.peer_up);
+        },
+        switchover: function () {
+          var self = this;
+          if (!window.confirm(tr("pair.confirm_switch"))) return;
+          call("POST", "/api/v1/redundancy/switchover").then(function () {
+            self.flash(tr("pair.switched"), "ok");
+            self.loadPair();
+          }).catch(function (e) { self.flash(e.message, "error"); });
         },
         pendingShown: function () { var p = Alpine.store("app").pending; return !!(p && p.available && p.pending_reload); },
         pendingText: function () {
@@ -3809,15 +3853,13 @@
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
         showFrame: function () { setTimeout(function () { makeEditorFrame("stream-script-host"); }, 0); },
-        // templates and jq run; the JavaScript tab is for streams that already have a script (it comes after the first release)
-        tabDisabled: function (name) { return name === "script" && this.origKind !== name; },
-        tabTitle: function (name) { return this.tabDisabled(name) ? tr("streams.tab_later") : ""; },
-        laterNote: function () { return !this.keep.shape && this.tabDisabled("script"); },
-        usesLater: function () { return !this.keep.shape && this.origKind === "script" && this.tab === "script"; },
+        // templates, jq and JavaScript all run
+        tabDisabled: function () { return false; },
+        tabTitle: function () { return ""; },
         // the sink: its type decides the fields, and the connections offered are those of that type
         isSink: function (t) { return this.form.stype === t; },
         pickSink: function (t) { this.form.stype = t; if (this.form.connection && this.connectionList().indexOf(this.form.connection) === -1) this.form.connection = ""; },
-        connectionList: function () { var t = this.form.stype; return (this.connections || []).filter(function (c) { return c.type === t; }).map(function (c) { return c.name; }); },
+        connectionList: function () { var t = this.form.stype; return (this.connections || []).filter(function (c) { return t === "sql" ? (c.type === "postgres" || c.type === "mysql" || c.type === "sqlserver") : c.type === t; }).map(function (c) { return c.name; }); },
         targetLabel: function () { return tr(this.form.stype === "mqtt" ? "streams.topic" : "streams.path"); },
         pickTab: function (name) {
           if (this.keep.shape || this.tabDisabled(name)) return;

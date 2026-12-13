@@ -32,6 +32,9 @@ KillSignal=SIGTERM
 TimeoutStopSec=30
 Restart=on-failure
 RestartSec=5
+# The engine sends WATCHDOG=1 every 30 s while its runtime and poller answer; systemd restarts it when the pings stop
+# (a deadlock or a hung runtime), which Restart=on-failure alone would never notice.
+WatchdogSec=60
 
 StandardOutput=journal
 StandardError=journal

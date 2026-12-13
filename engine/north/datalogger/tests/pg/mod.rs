@@ -162,6 +162,25 @@ impl Pg {
         assert!(!self.answers(), "the server still answers after it was stopped");
     }
 
+    /// The server dies without a clean shutdown (`pg_ctl stop -m immediate`: connections are cut mid-statement and
+    /// recovery runs at the next start). An external server uses `OPENCAP_TEST_PG_CRASH` when it is set, else `_STOP`.
+    pub fn crash(&mut self) {
+        match &self.control {
+            Control::External { stop, .. } => shell(&std::env::var("OPENCAP_TEST_PG_CRASH").unwrap_or(stop.clone())),
+            Control::Local { bin, dir } => run(Command::new(bin.join("pg_ctl"))
+                .args(["stop", "-w", "-m", "immediate", "-D"])
+                .arg(dir.join("data"))
+                .stdout(Stdio::null())),
+        }
+        self.running = false;
+        assert!(!self.answers(), "the server still answers after it crashed");
+    }
+
+    /// Cut every other connection (a network reset, a failover, an idle-timeout) while the server stays up.
+    pub fn kill_connections(&self) {
+        self.query("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname IS NOT NULL");
+    }
+
     pub fn start(&mut self) {
         match &self.control {
             Control::External { start, .. } => shell(start),

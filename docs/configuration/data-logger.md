@@ -73,6 +73,20 @@ Example query on a narrow table:
 SELECT time, value FROM tanks WHERE tag = 'Plant A/PLC1/LEVEL' AND quality = 'good' ORDER BY time;
 ```
 
+### Keeping the database small: `retain_days`
+
+```json
+{"id": "tanks-1s", "select": {"include": ["Plant A/PLC1/*"]}, "trigger": {"kind": "interval", "every_ms": 1000},
+ "destination": "historian", "table": "tanks", "retain_days": 90}
+```
+
+Rows of the table older than `retain_days` (by the group's time column) are deleted, **PostgreSQL and SQLite only** (a CSV
+destination keeps `keep_files` files instead; an ODBC destination is not pruned: use the database's own job). The node
+looks at most once an hour, deletes 10 000 rows at a time (at most 500 000 per table in a pass, the rest in the next one)
+so a pass never holds a lock for long, skips a table that does not exist yet, and logs `logger.pruned` with the row count.
+Without `retain_days` nothing is ever deleted. Several groups may write one table: give them the same `retain_days`, or the
+smallest one wins.
+
 ## 3. When something is wrong
 
 - The database cannot be reached, the login fails, a table or a right is missing: the rows wait; the log says
@@ -120,4 +134,4 @@ they are safe to copy or move away.
 
 ## Not available yet
 
-Start and stop triggers and triggers on a condition; pruning old database rows; importing KEPServerEX DataLogger log groups.
+Start and stop triggers and triggers on a condition; pruning of ODBC destinations; importing KEPServerEX DataLogger log groups.

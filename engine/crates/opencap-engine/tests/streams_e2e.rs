@@ -19,7 +19,7 @@ fn project() -> Value {
          "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
          "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/data"}},
         {"id": "needs-script", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
-         "shape": {"kind": "script", "source": "export default function shape(frame) { return null; }"},
+         "shape": {"kind": "script", "source": "return null;"},
          "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/script"}},
         {"id": "off", "enabled": false, "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
          "shape": {"kind": "template", "content_type": "json", "template": "{}"},
@@ -61,7 +61,7 @@ fn streams_run_report_their_numbers_and_follow_a_reload() {
     assert_eq!((s["state"].clone(), s["selected_tags"].clone()), (json!("running"), json!(1)), "{s}");
     let script = stream(&st, "needs-script");
     assert_eq!(script["state"], json!("error"), "{script}");
-    assert!(script["reason"].as_str().unwrap().contains("not available"), "{script}");
+    assert!(script["reason"].as_str().unwrap().contains("export default"), "{script}");
     assert_eq!(stream(&st, "off")["state"], json!("disabled"));
     // the old MQTT output is listed as a built-in preset, and Sparkplug (off) is not
     let builtin: Vec<&str> = st["builtin"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();

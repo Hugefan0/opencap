@@ -288,6 +288,220 @@
           ],
           "title": "FileConnection",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ca_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "database": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "host": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "port": {
+              "default": 5432,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "statement_timeout_ms": {
+              "default": 30000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": true,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "postgres",
+              "type": "string"
+            },
+            "user_env": {
+              "maxLength": 128,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "database",
+            "user_env"
+          ],
+          "title": "PostgresConnection",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ca_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "database": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "host": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "port": {
+              "default": 3306,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "statement_timeout_ms": {
+              "default": 30000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": true,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "mysql",
+              "type": "string"
+            },
+            "user_env": {
+              "maxLength": 128,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "database",
+            "user_env"
+          ],
+          "title": "MysqlConnection",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ca_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "database": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "host": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "port": {
+              "default": 1433,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "statement_timeout_ms": {
+              "default": 30000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": true,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "sqlserver",
+              "type": "string"
+            },
+            "user_env": {
+              "maxLength": 128,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            "trust_server_certificate": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "database",
+            "user_env"
+          ],
+          "title": "SqlserverConnection",
+          "type": "object"
         }
       ],
       "title": "ConnectionCfg"
@@ -973,6 +1187,14 @@
           "type": "integer",
           "minimum": 1,
           "description": "messages kept in memory while the outbox file cannot be opened"
+        },
+        "sync": {
+          "default": "normal",
+          "enum": [
+            "normal",
+            "full"
+          ],
+          "type": "string"
         }
       },
       "title": "SafCfg",
@@ -1217,6 +1439,101 @@
       },
       "title": "WritesCfg",
       "type": "object"
+    },
+    "RedundancyCfg": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "pair": {
+          "default": "",
+          "type": "string"
+        },
+        "priority": {
+          "default": "primary",
+          "enum": [
+            "primary",
+            "secondary"
+          ],
+          "type": "string"
+        },
+        "peer": {
+          "default": "",
+          "type": "string"
+        },
+        "listen": {
+          "default": "0.0.0.0:4850",
+          "type": "string"
+        },
+        "secret_env": {
+          "default": "",
+          "type": "string"
+        },
+        "heartbeat_ms": {
+          "default": 1000,
+          "maximum": 60000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "takeover_ms": {
+          "default": 6000,
+          "maximum": 600000,
+          "minimum": 300,
+          "type": "integer"
+        },
+        "witness": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "default": "mqtt",
+              "enum": [
+                "mqtt",
+                "host",
+                "none"
+              ],
+              "type": "string"
+            },
+            "host": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "i_accept_split_brain": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "give_back": {
+          "default": "manual",
+          "enum": [
+            "manual",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "give_back_after_s": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 30,
+          "type": "integer"
+        },
+        "project_sync": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "title": "RedundancyCfg",
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/node.schema.json",
@@ -1281,6 +1598,9 @@
     },
     "writes": {
       "$ref": "#/$defs/WritesCfg"
+    },
+    "redundancy": {
+      "$ref": "#/$defs/RedundancyCfg"
     }
   },
   "title": "NodeConfig",

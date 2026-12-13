@@ -100,6 +100,13 @@ jobs:
         run: |
           sudo install -m 0755 engine/target/debug/opencap-engine /usr/local/bin/opencap-engine
           systemd-analyze verify deploy/opencapd.service
+      - name: Redundancy with the broker as witness (RFC 0003, mosquitto)
+        run: |
+          sudo apt-get install -y --no-install-recommends mosquitto
+          cargo test --locked -p opencap-engine --test redundancy_mqtt_e2e -- --ignored
+      - name: systemd unit of the witness (deploy/opencap-witness.service)
+        working-directory: .
+        run: systemd-analyze verify deploy/opencap-witness.service
       - name: Licence and supply-chain gate (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
@@ -193,6 +200,65 @@ jobs:
           sc query opencap-engine
           exit 0
 
+  streams-sql-servers:
+    name: streams SQL sink against SQL Server and MariaDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Real servers in service containers; the tests stop and start them with docker to prove that a stream writes every
+    # message once across a database outage, a killed node and a refused row (docs/configuration/streams.md). The passwords
+    # belong to these throwaway containers only.
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: "Opencap-ci-only-1"
+        ports: ["1433:1433"]
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: opencap-ci-only
+          MARIADB_DATABASE: opencap_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 3s --health-timeout 5s --health-retries 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false        # the build-test job writes the shared cache
+      - name: SQL Server (the server takes a while to accept logins)
+        env:
+          OPENCAP_TEST_MSSQL_HOST: 127.0.0.1
+          OPENCAP_TEST_MSSQL_PORT: "1433"
+          OPENCAP_TEST_MSSQL_USER: sa
+          OPENCAP_TEST_MSSQL_PASSWORD: Opencap-ci-only-1
+          OPENCAP_TEST_MSSQL_DB: opencap_test
+          OPENCAP_TEST_MSSQL_STOP: docker stop ${{ job.services.mssql.id }}
+          OPENCAP_TEST_MSSQL_START: docker start ${{ job.services.mssql.id }}
+        run: cargo test --locked -p opencap-engine --test streams_mssql_e2e -- --ignored --nocapture
+      - name: MariaDB
+        env:
+          OPENCAP_TEST_MYSQL_HOST: 127.0.0.1
+          OPENCAP_TEST_MYSQL_PORT: "3306"
+          OPENCAP_TEST_MYSQL_USER: root
+          OPENCAP_TEST_MYSQL_PASSWORD: opencap-ci-only
+          OPENCAP_TEST_MYSQL_DB: opencap_test
+          OPENCAP_TEST_MYSQL_STOP: docker stop ${{ job.services.mariadb.id }}
+          OPENCAP_TEST_MYSQL_START: docker start ${{ job.services.mariadb.id }}
+        run: |
+          sudo apt-get install -y --no-install-recommends mariadb-client
+          cargo test --locked -p opencap-engine --test streams_mysql_e2e -- --ignored --nocapture
+
   logger-postgres:
     name: data logger against PostgreSQL
     runs-on: ubuntu-latest
@@ -249,4 +315,6 @@ jobs:
         env:
           OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
           OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
-        run: cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
+        run: |
+          cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
+          cargo test --locked -p opencap-engine --test streams_pg_e2e -- --ignored --nocapture

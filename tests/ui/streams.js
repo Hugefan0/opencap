@@ -29,11 +29,12 @@ async function main() {
   const port = await w.freePort();
   fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
     `instance: ui-streams\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-streams}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADMIN}\n    - {name: vera, role: viewer, token_env: UI_VIEWER}\n` +
-    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n  erp: {type: http, base_url: "http://127.0.0.1:1/api/", timeout_ms: 500}\n  exports: {type: file, directory: '${dir}/exports'}\n`);
+    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n  erp: {type: http, base_url: "http://127.0.0.1:1/api/", timeout_ms: 500}\n  exports: {type: file, directory: '${dir}/exports'}\n  reports: {type: postgres, host: 127.0.0.1, port: 1, database: plant, user_env: UI_PG_USER, tls: false}\n`);
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir, env: Object.assign({}, process.env, { UI_ADMIN: ADMIN, UI_VIEWER: VIEWER }) }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p, token, body) => (await http(port, method, p, token || ADMIN, body)).json;
   await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
+  const stat2 = async (id) => ((await api("GET", "/api/v1/streams/_status")).streams || []).find((s) => s.id === id) || {};
   const stat = async () => ((await api("GET", "/api/v1/streams/_status")).streams || []).find((s) => s.id === "to-hist") || {};
   await waitFor(async () => (await stat()).queued >= 2, "messages queued for the broker", 30000);
 
@@ -46,7 +47,7 @@ async function main() {
       watch(page, pseudo ? "pseudo" : "en");
       const data = pseudo ? await w.collectData(page) : new Set();
       // what the engine says, not the page: stream and connection ids, topics, the numbers
-      for (const s of ["to-hist", "hist", "plant/data", "mqtt", "template", "interval"]) data.add(s);
+      for (const s of ["to-hist", "hist", "plant/data", "mqtt", "template", "interval", "to-db", "reports", "js-shape", "plant/js"]) data.add(s);
       const translated = w.translator(page, data, pseudo);
       await w.login(page, base);
       await page.goto(base + "/ui/#/streams");
@@ -165,6 +166,54 @@ async function main() {
         await page.goto(base + "/ui/#/stream/jq-to-erp");
         await page.waitForSelector("input[name=rotate_mb]");
         check((await page.inputValue("input[name=rotate_mb]")) === "0.5", "the editor shows a size under 1 MiB as it is");
+
+        // ---- a JavaScript shape: the Script tab can be picked, and a stream that has a script opens on it with its preview
+        await page.goto(base + "/ui/#/streamnew");
+        await page.waitForSelector("select[name=stype]");
+        check(!(await page.locator("#tab-script").isDisabled()), "the Script tab can be picked");
+        const status = (await http(port, "GET", "/api/v1/project/status", ADMIN)).json;
+        const body = { id: "js-shape", select: { include: ["Plant A/**"] },
+          trigger: { kind: "interval", every_ms: 1000 },
+          shape: { kind: "script", source: "export default function (frame, ctx) {\n  ctx.state.n = (ctx.state.n || 0) + 1;\n  return { payload: { tags: frame.samples.length, stream: ctx.stream.id }, key: 'k' + ctx.state.n };\n}\n" },
+          sink: { type: "mqtt", connection: "hist", topic: "plant/js" }, delivery: { retry: { initial_ms: 100, max_ms: 500 } } };
+        const resp = await fetch(`http://127.0.0.1:${port}/api/v1/streams`, { method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + ADMIN, "If-Match": String(status.revision) }, body: JSON.stringify(body) });
+        check(resp.status === 201 || resp.status === 200, "a stream with a script shape is accepted: " + resp.status + " " + (await resp.text()));
+        await page.goto(base + "/ui/#/stream/js-shape");
+        await page.waitForSelector("#tab-script[aria-selected=true]");
+        await waitFor(async () => (await page.locator("#stream-preview .preview-msg pre").count()) > 0, "the preview of the script", 20000);
+        const jsOut = await page.locator("#stream-preview .preview-msg").first().innerText();
+        check(jsOut.includes('"tags":1') && jsOut.includes('"stream":"js-shape"') && jsOut.includes("plant/js"), "the preview shows what the script made: " + jsOut);
+        check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload");
+        await waitFor(async () => (await stat2("js-shape")).queued >= 1, "the script stream making messages in the engine", 20000);
+
+        // ---- a database sink: a statement and the fields for its parameters, no topic or path
+        await page.goto(base + "/ui/#/streamnew");
+        await page.waitForSelector("select[name=stype]");
+        await page.fill("input[name=id]", "to-db");
+        await page.fill("textarea[name=include]", "Plant A/**");
+        await page.click("#tab-jq");
+        await page.fill("textarea[name=program]", "{ts: .at, tag: .samples[0].tag, value: .samples[0].value}");
+        await page.selectOption("select[name=stype]", "sql");
+        check(await page.locator("textarea[name=statement]").isVisible() && !(await page.locator("input[name=topic]").isVisible()), "a database sink shows the statement, not a topic");
+        const offered = (await page.locator("select[name=connection] option").allInnerTexts()).join(",");
+        check(offered.includes("reports") && !offered.includes("erp") && !offered.includes("hist"), "only the PostgreSQL connections are offered: " + offered);
+        await page.selectOption("select[name=connection]", "reports");
+        await page.fill("textarea[name=statement]", "INSERT INTO levels (key, ts, tag, value) VALUES ($1, $2::timestamptz, $3, $4::double precision) ON CONFLICT (key) DO NOTHING");
+        await page.fill("textarea[name=params]", "_key\nts\ntag");
+        await page.click("#stream-save");
+        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").includes("4 parameter"), "the mismatch between the statement and its fields", 15000);
+        check(true, "a statement with four parameters and three fields named is refused before it is sent");
+        await page.fill("textarea[name=params]", "_key\nts\ntag\nvalue");
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/to-db")).sink || {}).type === "sql", "the stream saved with a database sink", 15000);
+        const q = (await api("GET", "/api/v1/streams/to-db")).sink;
+        check(q.connection === "reports" && q.params.join() === "_key,ts,tag,value" && q.statement.startsWith("INSERT INTO levels"), "the database sink keeps its statement and fields");
+        await page.waitForSelector("#streams-table");
+        await page.goto(base + "/ui/#/stream/to-db");
+        await page.waitForSelector("textarea[name=statement]");
+        check((await page.inputValue("textarea[name=params]")).split("\n").length === 4, "the editor shows the fields again, one per line");
+        await shot(page, "streams-edit-sql");
       }
       await ctx.close();
 

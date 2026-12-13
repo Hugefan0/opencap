@@ -18,6 +18,25 @@ pub fn notify(state: &str) {
     }
 }
 
+/// How often to send `WATCHDOG=1`, when systemd supervises this process (`WatchdogSec=` in the unit): half of
+/// `$WATCHDOG_USEC`, as `sd_watchdog_enabled(3)` recommends. `None` without a watchdog, or when the watchdog is for
+/// another process (`$WATCHDOG_PID`).
+pub fn watchdog_interval() -> Option<std::time::Duration> {
+    watchdog_interval_from(
+        std::env::var("WATCHDOG_USEC").ok().as_deref(),
+        std::env::var("WATCHDOG_PID").ok().as_deref(),
+        std::process::id(),
+    )
+}
+
+fn watchdog_interval_from(usec: Option<&str>, pid: Option<&str>, own: u32) -> Option<std::time::Duration> {
+    let usec: u64 = usec?.trim().parse().ok().filter(|u| *u > 0)?;
+    if pid.is_some_and(|p| p.trim().parse::<u32>().ok() != Some(own)) {
+        return None;
+    }
+    Some(std::time::Duration::from_micros(usec / 2))
+}
+
 /// Send `state` to the notification socket `socket`.
 pub fn notify_to(socket: &Path, state: &str) -> io::Result<()> {
     use std::os::unix::net::UnixDatagram;
@@ -50,6 +69,17 @@ mod tests {
         let mut buf = [0u8; 256];
         let n = sock.recv(&mut buf).expect("a datagram");
         String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+
+    #[test]
+    fn the_watchdog_runs_at_half_the_time_systemd_gives_and_only_for_this_process() {
+        use std::time::Duration;
+        assert_eq!(watchdog_interval_from(Some("60000000"), None, 7), Some(Duration::from_secs(30)));
+        assert_eq!(watchdog_interval_from(Some("60000000"), Some("7"), 7), Some(Duration::from_secs(30)));
+        assert_eq!(watchdog_interval_from(Some("60000000"), Some("8"), 7), None, "meant for another process");
+        assert_eq!(watchdog_interval_from(None, None, 7), None);
+        assert_eq!(watchdog_interval_from(Some("0"), None, 7), None);
+        assert_eq!(watchdog_interval_from(Some("soon"), None, 7), None);
     }
 
     #[test]

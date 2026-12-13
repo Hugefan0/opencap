@@ -1,0 +1,37 @@
+# systemd unit for the witness of a redundant pair (RFC 0003, docs/configuration/redundancy.md): a small UDP service on
+# a THIRD machine that holds the lease deciding which node of the pair is active. Not on either of the two nodes.
+#
+#   /etc/opencap/opencap.env     OPENCAP_PAIR_SECRET=<the secret of the pair>, mode 0640
+#   /var/lib/opencap-witness/    where the epoch is kept (a restart never gives one out twice)
+#
+# Edit --pair (the `redundancy.pair` of the nodes) and, if you want, --listen, then:  systemctl enable --now opencap-witness
+[Unit]
+Description=opencap witness (lease of an active and standby pair)
+Documentation=https://github.com/openscada-projects/opencap
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=opencap
+Group=opencap
+EnvironmentFile=-/etc/opencap/opencap.env
+ExecStart=/usr/local/bin/opencap-engine witness --pair plant-a --listen 0.0.0.0:4851 --state-dir /var/lib/opencap-witness
+Restart=always
+RestartSec=2
+StateDirectory=opencap-witness
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

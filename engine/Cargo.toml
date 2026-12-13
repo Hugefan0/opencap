@@ -79,7 +79,7 @@ thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }   # RFC 0006 §6 HTTP sink (D-439): blocking client, MIT OR Apache-2.0, run on a blocking thread; the roots are the OS trust store (rustls-native-certs), not webpki-roots or webpki-root-certs (CDLA-Permissive-2.0 is not in deny.toml)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp"] }
-tokio-util = { version = "0.7", default-features = false }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 tokio-serial = { version = "5.4", default-features = false }   # MIT; serialport is MPL-2.0 (unmodified, ADR-0007), no libudev
 windows-service = "0.8"   # MIT OR Apache-2.0: the native Windows service (#57)
 tower = { version = "0.5", features = ["util"] }

@@ -27,6 +27,7 @@ pub mod opcua_edit;
 pub mod outbox_layout;
 pub mod outbox_sizing;
 pub mod reader;
+pub mod redundancy;
 mod references;
 pub mod setup;
 pub mod stream_edit;

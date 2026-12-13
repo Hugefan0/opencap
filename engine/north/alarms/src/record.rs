@@ -40,6 +40,41 @@ pub struct Record {
 }
 
 impl Record {
+    /// Every field, for the copy of an alarm state to the standby node (RFC 0003 phase R5). Not the item of the API
+    /// ([`Record::to_json`]): this one can be read back.
+    pub fn to_state(&self) -> Json {
+        json!({
+            "key": self.key, "alarm": self.alarm, "condition": self.condition.as_str(), "tag": self.tag,
+            "state": self.state.as_str(), "severity": self.severity, "message": self.message, "value": self.value,
+            "quality": self.quality, "occurrence": self.occurrence, "active_since": self.active_since,
+            "cleared_at": self.cleared_at, "ack_by": self.ack_by, "ack_at": self.ack_at, "comment": self.comment,
+            "last_change": self.last_change,
+        })
+    }
+
+    /// The record of [`Record::to_state`]; `None` for anything this version cannot read.
+    pub fn from_state(v: &Json) -> Option<Record> {
+        let text = |k: &str| v[k].as_str().map(str::to_string);
+        Some(Record {
+            key: text("key")?,
+            alarm: text("alarm")?,
+            condition: opencap_core::config::alarms::ConditionKind::parse(v["condition"].as_str()?)?,
+            tag: text("tag")?,
+            state: crate::machine::AlarmState::parse(v["state"].as_str()?)?,
+            severity: v["severity"].as_i64()?,
+            message: text("message")?,
+            value: v["value"].clone(),
+            quality: text("quality")?,
+            occurrence: v["occurrence"].as_u64()?,
+            active_since: text("active_since"),
+            cleared_at: text("cleared_at"),
+            ack_by: text("ack_by"),
+            ack_at: text("ack_at"),
+            comment: text("comment"),
+            last_change: text("last_change")?,
+        })
+    }
+
     /// `Channel/Device` of the tag.
     pub fn device(&self) -> &str {
         split_tag_path(&self.tag).map_or("", |(d, _)| d)

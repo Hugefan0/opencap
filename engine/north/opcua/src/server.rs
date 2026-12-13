@@ -49,6 +49,9 @@ pub struct OpcUaNorth {
     /// to another socket in between.
     listener: std::sync::Arc<std::sync::Mutex<Option<tokio::net::TcpListener>>>,
     status: OpcUaStatus,
+    /// The `ServiceLevel` the server shows, which its owner may change while it runs (a node of a redundant pair:
+    /// high on the active node, low on the standby, RFC 0003 §9). 255 without a pair.
+    service_level: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl OpcUaNorth {
@@ -61,7 +64,20 @@ impl OpcUaNorth {
         cfg.validate()?;
         let users = users_of(&cfg, env)?;
         let status = OpcUaStatus::new(&cfg);
-        Ok(Self { cfg, devices, users, listener: Default::default(), status })
+        Ok(Self {
+            cfg,
+            devices,
+            users,
+            listener: Default::default(),
+            status,
+            service_level: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(255)),
+        })
+    }
+
+    /// Show the `ServiceLevel` held in `level`; the server follows it within a second. The default is 255.
+    pub fn with_service_level(mut self, level: std::sync::Arc<std::sync::atomic::AtomicU8>) -> Self {
+        self.service_level = level;
+        self
     }
 
     /// The live numbers of this server (sessions, subscriptions, monitored items, refusals, the last error). Take it
@@ -352,6 +368,16 @@ impl OpcUaNorth {
                 }
             }
         };
+        // a tag that has no value yet is Bad (waiting for initial data), never a good zero: on a standby node of a
+        // pair, which polls nothing, every tag stays so until the node becomes the active one
+        for vars in map.values() {
+            for v in vars.values() {
+                pending.insert(
+                    v.node.clone(),
+                    (v.data_type, TagValue::new(None, opencap_core::value::Quality::Stale, None)),
+                );
+            }
+        }
         for dev in &self.devices {
             load(&mut pending, &dev.id, &ctx.store);
         }
@@ -365,6 +391,8 @@ impl OpcUaNorth {
         let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
         let mut mirror_tick = tokio::time::interval(Duration::from_secs(5));
         let mut tick = tokio::time::interval(update);
+        let mut shown_level = self.service_level.load(std::sync::atomic::Ordering::Relaxed);
+        handle.set_service_level(shown_level);
         loop {
             // when the next monitored item is due for its second look (D-490)
             let look = async {
@@ -388,6 +416,13 @@ impl OpcUaNorth {
                 }
                 _ = tick.tick() => flush(&mut pending),
                 _ = stats_tick.tick() => {
+                    // the owner may have changed the service level (a standby becomes the active node)
+                    let level = self.service_level.load(std::sync::atomic::Ordering::Relaxed);
+                    if level != shown_level {
+                        handle.set_service_level(level);
+                        shown_level = level;
+                        info!(service_level = level, "opcua_server.service_level");
+                    }
                     let n = |id: VariableId| match info.diagnostics.get(id).and_then(|d| d.value) {
                         Some(Variant::UInt32(n)) => n,
                         _ => 0,

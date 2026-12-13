@@ -42,6 +42,7 @@ driver-dnp3 = ["opencap-drivers/driver-dnp3"]
 writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 
 [dev-dependencies]
+opcua = { package = "async-opcua", version = "0.19", default-features = false, features = ["client"] }
 opencap-testkit = { path = "../opencap-testkit" }
 opencap-bacnet.workspace = true
 rand.workspace = true
@@ -56,6 +57,16 @@ rusqlite.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 rustls-native-certs = "0.8"
+rumqttc.workspace = true
+hmac = "0.12"
+sha2 = "0.10"
+rand.workspace = true
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls"] }
+# no `rustls-tls`: it bundles webpki-roots (CDLA-Permissive-2.0), which the licence gate (ADR-0007) has not accepted; a MySQL
+# connection is therefore without TLS for now (docs/configuration/streams.md)
+mysql_async = { version = "0.36", default-features = false, features = ["minimal"] }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 serde.workspace = true
 base64.workspace = true
 opencap-north-sparkplug = { path = "../../north/sparkplug" }
