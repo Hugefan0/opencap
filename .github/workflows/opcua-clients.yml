@@ -1,0 +1,66 @@
+name: OPC UA clients
+
+# opencap's OPC UA server (async-opcua) against open62541's client, a stack that shares no code with it (D-522; IF-06
+# acceptance). The client is the scenario client in tests/scada/open62541-client/ (MPL-2.0, built from a pinned,
+# commit-checked tag by build.sh, a separate test process, never linked or shipped). The test browses, reads, subscribes
+# and tries to write; it fails (instead of skipping) when the client is missing because OPENCAP_REQUIRE_OPCUA_PEER is set.
+# Eclipse Milo (tests/scada/milo-client) is not run here yet: see docs/northbound/opcua-server/gaps.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/north/opcua/**"
+      - "engine/crates/opencap-core/src/config/**"
+      - "engine/deny.toml"
+      - "tests/scada/open62541-client/**"
+      - ".github/workflows/opcua-clients.yml"
+  pull_request:
+    paths:
+      - "engine/north/opcua/**"
+      - "engine/crates/opencap-core/src/config/**"
+      - "engine/deny.toml"
+      - "tests/scada/open62541-client/**"
+      - ".github/workflows/opcua-clients.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opcua-clients-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  OPENCAP_REQUIRE_OPCUA_PEER: "1"
+
+jobs:
+  open62541:
+    name: opencap-north-opcua against the open62541 client
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libssl-dev
+      - name: open62541 build cache
+        # the library only (the tag and commit are in build.sh, so the key changes with the pin)
+        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        with:
+          path: tests/scada/open62541-client/.deps
+          key: open62541-${{ runner.os }}-${{ hashFiles('tests/scada/open62541-server/build.sh', 'tests/scada/open62541-client/build.sh') }}
+      - name: Build the open62541 scenario client (MPL-2.0, separate process, never shipped)
+        run: |
+          bash tests/scada/open62541-client/build.sh
+          echo "OPENCAP_OPEN62541_CLIENT=$GITHUB_WORKSPACE/tests/scada/open62541-client/build/scada_l1_open62541" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Test against open62541
+        working-directory: engine
+        run: cargo test --locked -p opencap-north-opcua --test open62541_client

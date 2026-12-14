@@ -1,0 +1,130 @@
+//! The OPC UA server against open62541's client, a stack that shares no code with async-opcua (IF-06 acceptance names
+//! Eclipse Milo, open62541 and asyncua; this is the open62541 one, D-522).
+//!
+//! The client is the scenario client of `tests/scada/open62541-client/` (open62541 v1.4.22, MPL-2.0, built by the
+//! `build.sh` next to it, a separate process that is never linked). It browses, reads, subscribes and tries to write;
+//! each test judges the one JSON line it prints.
+//!
+//! Where the binary is: `OPENCAP_OPEN62541_CLIENT`, else the build directory of the script. Without it the tests print
+//! that they are skipped and pass, unless `OPENCAP_REQUIRE_OPCUA_PEER` is set: `.github/workflows/opcua-clients.yml`
+//! builds the client and sets it, so the peer is never silently missing in CI.
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::Value as Json;
+
+use opencap_core::value::Value;
+
+use common::*;
+
+fn binary() -> Option<PathBuf> {
+    let path = std::env::var_os("OPENCAP_OPEN62541_CLIENT").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/scada/open62541-client/build/scada_l1_open62541")
+    });
+    if cfg!(unix) && path.is_file() {
+        return Some(path);
+    }
+    assert!(
+        std::env::var_os("OPENCAP_REQUIRE_OPCUA_PEER").is_none(),
+        "OPENCAP_REQUIRE_OPCUA_PEER is set and the open62541 client is not built at {} (tests/scada/open62541-client/build.sh)",
+        path.display()
+    );
+    eprintln!("skipped: the open62541 client is not built (tests/scada/open62541-client/build.sh)");
+    None
+}
+
+/// Runs one scenario against the server on `port` and returns its `result` object.
+async fn run(bin: PathBuf, port: u16, scenario: &str, extra: Vec<(String, String)>) -> Json {
+    let scenario = scenario.to_string();
+    let out = tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(bin);
+        cmd.args(["--scenario", &scenario, "--endpoint", &url(port), "--policy", "None", "--mode", "None"]);
+        for (k, v) in extra {
+            cmd.arg(format!("--{k}")).arg(v);
+        }
+        cmd.output().expect("the open62541 client did not start")
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout.lines().rev().find(|l| l.starts_with('{')).unwrap_or_else(|| {
+        panic!("no JSON from the client (status {:?}): {stdout}\n{}", out.status, String::from_utf8_lossy(&out.stderr))
+    });
+    let v: Json = serde_json::from_str(last).unwrap_or_else(|e| panic!("bad JSON {last}: {e}"));
+    assert!(v["result"]["error"].is_null(), "client error: {last}\n{}", String::from_utf8_lossy(&out.stderr));
+    v["result"].clone()
+}
+
+fn nodes_file(tag: &str, ids: &[&str]) -> (String, String) {
+    let path = std::env::temp_dir().join(format!("opencap-o62541-{}-{tag}.txt", std::process::id()));
+    std::fs::write(&path, ids.join("\n")).unwrap();
+    ("nodes".into(), path.to_string_lossy().into_owned())
+}
+
+const BAD_NODE_ID_UNKNOWN: &str = "0x80340000";
+const BAD_NOT_WRITABLE: &str = "0x803B0000";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open62541_browses_reads_subscribes_and_is_refused_writes() {
+    let Some(bin) = binary() else { return };
+    let mut rig = rig(3, |_| {}).await;
+    let port = rig.port;
+
+    // browse: channel, device, group and tags are all there, as objects and variables
+    let r = run(bin.clone(), port, "browse", vec![]).await;
+    let nodes = r["nodes"].as_array().expect("nodes");
+    let ids: Vec<&str> = nodes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+    for want in
+        ["ns=2;s=SITE", "ns=2;s=SITE.PLC", "ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw", "ns=2;s=SITE.PLC.G.T0000"]
+    {
+        assert!(ids.contains(&want), "{want} is not browsable: {ids:?}");
+    }
+    let variables = nodes.iter().filter(|n| n["class"] == 2).count();
+    assert!(variables >= 5, "3 grouped tags, Level and Raw (and their properties): {ids:?}");
+
+    // read: scaled and raw values, read-only access levels, the description
+    let (k, v) = nodes_file("read", &["ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw", "ns=2;s=SITE.PLC.Nope"]);
+    let r = run(bin.clone(), port, "read", vec![(k, v)]).await;
+    let n = r["nodes"].as_array().unwrap();
+    assert_eq!(n[0]["status"], "0x00000000");
+    assert_eq!(n[0]["value"].as_f64(), Some(50.0), "{}", n[0]);
+    assert_eq!(n[0]["description"], "Tank level");
+    assert_eq!(n[1]["value"].as_i64(), Some(-4), "{}", n[1]);
+    for item in n.iter().take(2) {
+        assert_eq!(item["accessLevel"].as_u64(), Some(1), "CurrentRead only: {}", item);
+        assert_eq!(item["userAccessLevel"].as_u64(), Some(1), "CurrentRead only: {}", item);
+        assert!(item["source_ts"].is_string(), "{}", item);
+    }
+    assert_eq!(n[2]["status"], BAD_NODE_ID_UNKNOWN, "{}", n[2]);
+
+    // subscribe: the first value arrives and a later change is notified (the test moves both values)
+    let writer = rig.writers.remove(0);
+    let ticker = tokio::spawn(async move {
+        for i in 1..=200i64 {
+            let level = good(Value::Int(500 + i));
+            let raw = good(Value::Int(-4 - i));
+            writer.update([("Level", &level), ("Raw", &raw)]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let (k, v) = nodes_file("sub", &["ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw"]);
+    let r = run(bin.clone(), port, "subscribe", vec![(k, v), ("timeout".into(), "20".into())]).await;
+    ticker.abort();
+    assert_eq!(r["created_ok"], 2, "{r}");
+    assert_eq!(r["initial"], 2, "{r}");
+    assert_eq!(r["changed"], 2, "both values were seen to change: {r}");
+
+    // write: refused with BadNotWritable and the value is unchanged
+    let r = run(bin.clone(), port, "write", vec![("node".into(), "ns=2;s=SITE.PLC.Raw".into())]).await;
+    assert_eq!(r["status"], BAD_NOT_WRITABLE, "{r}");
+    assert_eq!(r["service_fault"], false, "{r}");
+    assert_ne!(r["after"].as_i64(), Some(7), "the write must not reach the value: {r}");
+    let r = run(bin, port, "write", vec![("node".into(), "ns=2;s=SITE.PLC.Level".into())]).await;
+    assert_eq!(r["status"], BAD_NOT_WRITABLE, "{r}");
+
+    rig.stop().await;
+}

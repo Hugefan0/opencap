@@ -5280,6 +5280,44 @@ merge" are left as they are: that line is about the choice of the `snmp2` crate 
 **Check.** The tests named above; this entry records the lead's decision on the wording of D-494, D-497, D-498 and D-501 and
 ADR-0016, ADR-0019 and ADR-0020, none of which was left marked as pending (checked by reading them).
 
+### D-522 OPC UA server: an independent client in CI (open62541), Milo still open
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `north/opcua/tests/open62541_client.rs` starts the server on a loopback port and runs the existing open62541 scenario client
+  (`tests/scada/open62541-client/`, v1.4.22, MPL-2.0, a separate process, never linked) through its `browse`, `read`, `subscribe` and
+  `write` scenarios: every channel, device, group and tag is browsable; values, the description and the read-only access levels are as
+  served; a subscription sees the first value and a later change on both items; a write to a scaled and to a raw tag answers
+  `BadNotWritable` and leaves the value alone; an unknown node answers `BadNodeIdUnknown`. `.github/workflows/opcua-clients.yml` builds
+  the client on the runner and sets `OPENCAP_REQUIRE_OPCUA_PEER`, so the test fails (not skips) there when the client is missing.
+- **Not done:** Eclipse Milo (`tests/scada/milo-client`) is not run: it needs Maven and a Java 17 set-up and a Rust driver for its report,
+  and open62541 already covers a stack that shares no code with async-opcua. asyncua stays out (D-156). A secure-channel run
+  (Basic256Sha256 with a user) is left to the existing async-opcua client tests.
+- **Check:** the test could not be run on the machine that wrote it (no cmake, no network to fetch it): it compiled and skipped. The
+  first run is the CI job; read its result before relying on it.
+
+### D-523 OPC UA Alarms and Conditions: not built, what the stack has and what a build needs
+Status: finding recorded by the lead's task; nothing built, owner to decide.
+
+- **Finding (async-opcua 0.19, read in the sources):** the generated namespace has the event types (`ConditionType`,
+  `AcknowledgeableConditionType`, `AlarmConditionType` and the limit alarm types as `Event` structs) and the server can deliver an event
+  to event monitored items on a notifier node (`SubscriptionCache::notify_events`). It has **no** condition instance: no node that holds
+  the condition's state, no `ConditionRefresh`/`ConditionRefresh2` (nothing in the server crate mentions them), no `Acknowledge`,
+  `Confirm`, `AddComment`, `Enable` or `Disable` method (`NodeManager::call` answers `BadServiceUnsupported` by default; we would write
+  every method and its argument checks), no retained-condition list, and no `AuditConditionAcknowledgeEvent`.
+- **Why not a slice now:** the cheap slice is events only (an `AlarmConditionType` event on each state change, no instances). A client
+  that connects after an alarm went active would see nothing until the next change, because the state it needs comes from
+  `ConditionRefresh`, which every A&C client (Ignition, UaExpert, KEPServerEX's own clients) calls on subscribing. Events without a
+  refresh show alarms that cannot be recovered after a reconnect, which is worse than none, and the repository has no A&C client to
+  test it with (Milo is not run, D-522). Acknowledge would also be a write-like path (ADR-0008, RFC 0002), so it needs a decision of its
+  own.
+- **What a build needs (the smallest honest one):** (1) a retained-condition table kept by the OPC UA plugin from the `north/alarms`
+  state stream (active, acknowledged, severity, message, time, one `ConditionId` per alarm); (2) `ConditionRefresh` and
+  `ConditionRefresh2` on the `ConditionType` node that replay the table as `RefreshStartEvent`, the retained events and
+  `RefreshEndEvent`; (3) live `AlarmConditionType` events on change to monitors of the Server object and the device node (event
+  notifier bits set); (4) tests with an event-monitoring client and a second stack. Read-only: no `Acknowledge`, so
+  `AcknowledgedState` is shown and `Acknowledge` answers `BadNotImplemented`. Acknowledge through OPC UA would be RFC 0002 phase 2.
+- **Not done:** all of it. `gaps.md` and the ROADMAP row keep the item open, with this entry as the reason.
+
 ### D-128 Advisories RUSTSEC-2026-0346 and RUSTSEC-2026-0349 (rustls 0.21 via tiberius) are ignored, owner decision
 Status: accepted by the owner (instruction in the PR #431 session, 2026-12-13: ignore for now, merge, record the notes).
 
