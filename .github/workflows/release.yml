@@ -285,9 +285,15 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.ci.result == 'success' }}
     uses: ./.github/workflows/windows-installer.yml
 
+  linux-packages:
+    name: Linux packages for the engine (deb, rpm)
+    needs: [plan, ci]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.ci.result == 'success' }}
+    uses: ./.github/workflows/linux-packages.yml
+
   release:
     name: GitHub Release
-    needs: [plan, binaries, image-test, image-push, desktop, windows-installer]
+    needs: [plan, binaries, image-test, image-push, desktop, windows-installer, linux-packages]
     if: github.event_name != 'pull_request'      # it checks the complete asset set; a PR dry run builds a part
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -315,6 +321,10 @@ jobs:
           pattern: opencap-desktop-*      # desktop.yml: the Linux and the Windows installers
           path: assets
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: opencap-linux-packages      # linux-packages.yml: the engine's deb and rpm
+          path: assets
       - name: The release attaches exactly these files
         working-directory: assets
         run: |
@@ -328,7 +338,13 @@ jobs:
           # plus one installer of each kind (named by Tauri after the desktop app's own version), and the
           # engine's own Windows installer (windows-installer.yml), which is checked by name
           test -f "opencap-engine-$VERSION-windows-x86_64.msi" || { echo "::error::the engine MSI is missing"; ls -l; exit 1; }
-          actual="$(find . -mindepth 1 -printf '%P\n' | grep -vE '\.(deb|AppImage|msi)$' | LC_ALL=C sort)"
+          # the engine's own packages (linux-packages.yml; a pre-release version has "~" for "-" in them)
+          for ext in deb rpm; do
+            if [ "$(find . -maxdepth 1 -name "opencap-engine-*.$ext" | wc -l)" -ne 1 ]; then
+              echo "::error::expected exactly one engine .$ext"; ls -l; exit 1
+            fi
+          done
+          actual="$(find . -mindepth 1 -printf '%P\n' | grep -vE '\.(deb|rpm|AppImage|msi)$' | LC_ALL=C sort)"
           if [ "$actual" != "$(echo "$expected" | sed 's/^ *//' | LC_ALL=C sort)" ]; then
             echo "::error::unexpected release assets:"; ls -l; exit 1
           fi

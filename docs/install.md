@@ -22,6 +22,7 @@ Each release lists these files:
 | File | For |
 |---|---|
 | `opencap-engine-X.Y.Z-linux-x86_64.tar.gz` | Linux x86_64 |
+| `opencap-engine-X.Y.Z-linux-amd64.deb`, `opencap-engine-X.Y.Z-1.x86_64.rpm` | Debian, Ubuntu, Fedora, RHEL and relatives: installs the service, [Linux packages](#linux-deb-and-rpm) |
 | `opencap-engine-X.Y.Z-windows-x86_64.msi` | Windows x86_64: installs the service, [Install on Windows](install-windows.md) |
 | `opencap-engine-X.Y.Z-windows-x86_64.zip` | Windows x86_64, portable (service scripts included) |
 | `opencap-desktop` installers (`.msi`, `.deb`, `.AppImage`) | the desktop app, see below |
@@ -29,6 +30,32 @@ Each release lists these files:
 | `SHA256SUMS`, SBOMs | verification and inventory |
 
 Check the download against `SHA256SUMS` before you run it.
+
+## Linux: deb and rpm
+
+```bash
+sudo apt install ./opencap-engine-*-linux-amd64.deb          # Debian, Ubuntu
+sudo dnf install ./opencap-engine-*.x86_64.rpm               # Fedora, RHEL, Rocky, Alma
+```
+
+The package installs `/usr/bin/opencap-engine`, the systemd service `opencapd`
+(`/usr/lib/systemd/system/opencapd.service`), the `opencap` service user, a first config in
+`/etc/opencap/` (written by `opencap-engine init`, only when none is there), a secrets file
+`/etc/opencap/opencap.env` (mode 0640, from the template) and the working directory
+`/var/lib/opencap` with the outbox. An example project is in `/usr/share/opencap/example-config`.
+The service is **not started** by the install: set `OPENCAP_API_TOKEN` and the broker, then
+
+```bash
+sudoedit /etc/opencap/opencap.env
+sudo systemctl enable --now opencapd
+journalctl -u opencapd -f -o cat
+```
+
+An upgrade keeps your config and secrets and restarts a running service. `apt remove` /
+`dnf remove` keep `/etc/opencap`, `/var/lib/opencap` (the outbox holds messages the broker has not
+acknowledged) and the user; `apt purge` deletes them. CI installs, upgrades, removes and purges both
+packages on every change to `deploy/linux/` ([linux-packages.yml](https://github.com/openscada-projects/opencap/blob/main/.github/workflows/linux-packages.yml));
+amd64 only so far, and neither package is signed.
 
 ## Linux: tarball
 

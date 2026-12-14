@@ -1,0 +1,81 @@
+name: linux-packages
+
+# The Linux packages for the Rust engine: a .deb (dpkg-deb) and an .rpm (rpmbuild), built by deploy/linux/build-packages.sh
+# from the release binary. Each is then installed, upgraded over itself, removed and purged by deploy/linux/test-package.sh:
+# the deb on the runner (a real systemd, the unit is verified), the rpm in a Fedora container. The checks: the opencap user,
+# /etc/opencap (sticky, config owned by opencap, opencap.env 0640), the service not started by the install, edits and secrets
+# kept by an upgrade, data and user kept by a remove and deleted only by a purge. amd64 only for now.
+# The release workflow calls this one and attaches the files (release.yml); it publishes nothing itself.
+#
+# A pull request runs it only when it touches deploy/linux/, the unit, or this file.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/linux/**"
+      - "deploy/opencapd.service"
+      - "deploy/opencap.env.example"
+      - ".github/workflows/linux-packages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/linux/**"
+      - "deploy/opencapd.service"
+      - ".github/workflows/linux-packages.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packages-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  packages:
+    name: deb and rpm (build, install, upgrade, remove, purge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Release binary and version
+        id: v
+        run: |
+          cargo build --release --locked --manifest-path engine/Cargo.toml -p opencap-engine
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' engine/Cargo.toml | head -n 1)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm fakeroot
+          deploy/linux/build-packages.sh engine/target/release/opencap-engine "${{ steps.v.outputs.version }}" amd64 out
+          ls -l out
+          test "$(ls out/*.deb | wc -l)" = 1
+          test "$(ls out/*.rpm | wc -l)" = 1
+      - name: Package metadata
+        run: |
+          dpkg-deb -I out/*.deb
+          rpm -qpi out/*.rpm
+          rpm -qpl out/*.rpm
+      - name: deb - install, upgrade, remove, purge (on the runner)
+        run: sudo deploy/linux/test-package.sh "$PWD"/out/*.deb
+      - name: rpm - install, upgrade, remove, purge (Fedora container)
+        run: |
+          docker run --rm -v "$PWD:/w:ro" fedora:43 bash -c 'dnf -q -y install rpm shadow-utils >/dev/null 2>&1 || true; /w/deploy/linux/test-package.sh /w/out/*.rpm'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opencap-linux-packages
+          path: out/
+          if-no-files-found: error
