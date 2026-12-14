@@ -104,6 +104,7 @@ nav:
       - SNMP: drivers/snmp/index.md
       - Beckhoff ADS: drivers/ads/index.md
       - IEC 60870-5-104: drivers/iec104/index.md
+      - EtherNet/IP (generic): drivers/enip/index.md
       - OPC UA client: drivers/opcua-client/index.md
       - Simulator: drivers/simulator/index.md
       - Field validation: drivers/field-validation.md
@@ -111,6 +112,7 @@ nav:
       - MQTT and payload: northbound/index.md
       - IoT Gateway JSON payload: northbound/payload-iotgw-json.md
       - OPC UA server: northbound/opcua-server/index.md
+      - Modbus TCP server: northbound/modbus-server.md
   - Web UI guide: web-ui.md
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md

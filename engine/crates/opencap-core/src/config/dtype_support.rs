@@ -13,7 +13,15 @@ pub fn driver_reads(driver: &str, dtype: DType) -> bool {
         // a byte in the device's memory, or a value that says its own type and is checked against the range
         DType::Int8 | DType::Uint8 => matches!(
             driver,
-            "s7" | "ab_logix" | "opcua_client" | "ads" | "bacnet_ip" | "snmp" | "dnp3" | "iec104" | "simulator"
+            "s7" | "ab_logix"
+                | "opcua_client"
+                | "ads"
+                | "bacnet_ip"
+                | "snmp"
+                | "dnp3"
+                | "iec104"
+                | "enip"
+                | "simulator"
         ),
         // the word-based protocols: BCD is a way to read a 16 or 32 bit word
         DType::Bcd16 | DType::Bcd32 => matches!(

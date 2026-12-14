@@ -44,3 +44,4 @@ an ADR in a PR.
 | [0019](0019-snmp-on-snmp2.md) | SNMP: the `snmp2` crate behind a read-only gate; credentials from environment variables only; net-snmp as the independent peer | Accepted |
 | [0020](0020-ads-native-codec.md) | ADS: a native read-only codec (three request types); pyads and ads-rs as the independent checks; notifications on change since the amendment of 2026-12-10 (D-498, D-516) | Accepted |
 | [0021](0021-windows-service-and-msi.md) | Windows: a native service on `windows-service` (LocalService, ACLs), an MSI built with WiX 5, installed and tested in CI | Accepted |
+| [0022](0022-enip-native-codec.md) | Generic EtherNet/IP: a native read-only CIP codec (two read services, no connected messaging); libplctag cannot carry generic CIP; no independent peer available yet | Accepted |

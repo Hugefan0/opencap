@@ -32,16 +32,17 @@ Every driver reads. Writes exist for `modbus_tcp`, `ab_logix` and `simulator` on
 | [`snmp`](drivers/snmp/index.md) | SNMP v1, v2c, v3 | switches, UPSs, meters, any SNMP agent | ✅ | ✅ simulator and net-snmp `snmpd`, `snmptrap`, `snmpinform`; v1/v2c traps and informs received (D-500); MIB files and v3 notifications open |
 | [`iec104`](drivers/iec104/index.md) | IEC 60870-5-104 controlling station | RTUs, substation gateways, protection relays | ✅ | ✅ simulator and lib60870-C; no redundancy groups or TLS |
 | [`ads`](drivers/ads/index.md) | Beckhoff ADS / TwinCAT | TwinCAT 2 and 3 PLCs, CX controllers | ✅ | ✅ simulator, pyads test server and ads-rs; notifications on change (`update_mode: subscribe`, D-497); not field-tested |
+| [`enip`](drivers/enip/index.md) | EtherNet/IP generic: assembly instances and CIP attributes (read-only) | drives, I/O blocks, meters, any non-Logix EtherNet/IP device | ✅ | ✅ simulator only; not field-tested |
 | [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads or subscriptions | any OPC UA server | ✅ | ✅ simulator and an independent open62541 server (reads and subscriptions; secured sessions with Basic256Sha256 and the Aes policies against our own server and open62541); no real PLC or commercial server |
 | [`simulator`](drivers/simulator/index.md) | none (computed values) | demos and testing | | ✅ built in |
 
-That is **15 drivers**: 14 for real protocols and the simulator.
+That is **16 drivers**: 15 for real protocols and the simulator.
 
 ## Drivers that are planned
 
 | Driver | What it will read | Status |
 |---|---|---|
-| EtherNet/IP generic (CIP explicit and assembly) | assembly instances and CIP attributes of non-Logix devices: drives, I/O blocks | 📋 |
+| EtherNet/IP generic (CIP explicit and assembly) | assembly instances and CIP attributes of non-Logix devices: drives, I/O blocks | ✅ built: the `enip` driver (D-519); field check open |
 | OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | ✅ built: `update_mode: subscribe` (D-461); field check open |
 | OPC DA client (Windows) | classic OPC DA servers through COM, so DA-only data sources can migrate | 📋 |
 | Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA; the tool is [`opencap-engine field-check`](commissioning/field-check.md), the results go to [Field validation](drivers/field-validation.md) | 📋 |

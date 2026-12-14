@@ -9,7 +9,7 @@ use super::models::API_DEVICE_NAMES;
 
 /// Drivers that open a network connection to `host:port`: port 0 cannot work for them. The serial drivers (a local
 /// port or a gateway), the simulator and `opcua_client` (its `endpoint` parameter names the port) are not here.
-const NEEDS_PORT: [&str; 11] = [
+const NEEDS_PORT: [&str; 12] = [
     "modbus_tcp",
     "ab_logix",
     "ab_pccc",
@@ -21,6 +21,7 @@ const NEEDS_PORT: [&str; 11] = [
     "snmp",
     "ads",
     "iec104",
+    "enip",
 ];
 
 const PORT_MAX: i64 = 65_535;

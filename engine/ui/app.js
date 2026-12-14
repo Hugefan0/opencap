@@ -1124,9 +1124,9 @@
     // right. It uses only the routes every engine serves: /api/v1/status, /devices/<id>/status and /values, and
     // /system/tags. The route is #/tree/<kind>/<path>: ch/<channel>, dev/<channel>/<device>,
     // tag/<channel>/<device>/<tag>, sys, sys/<path>.
-    var DRIVER_NAMES = ["modbus_tcp", "modbus_rtu", "ab_logix", "ab_pccc", "ab_df1", "s7", "melsec_mc", "omron_fins", "bacnet_ip", "opcua_client", "simulator", "dnp3", "snmp", "ads", "iec104"];
+    var DRIVER_NAMES = ["modbus_tcp", "modbus_rtu", "ab_logix", "ab_pccc", "ab_df1", "s7", "melsec_mc", "omron_fins", "bacnet_ip", "opcua_client", "simulator", "dnp3", "snmp", "ads", "iec104", "enip"];
     // the well-known TCP port of a driver: a new device starts with it, as KEPServerEX's device wizard does
-    var DEFAULT_PORTS = { modbus_tcp: "502", ab_logix: "44818", ab_pccc: "44818", s7: "102", omron_fins: "9600", bacnet_ip: "47808", opcua_client: "4840", dnp3: "20000", snmp: "161", ads: "48898", iec104: "2404" };
+    var DEFAULT_PORTS = { modbus_tcp: "502", ab_logix: "44818", ab_pccc: "44818", s7: "102", omron_fins: "9600", bacnet_ip: "47808", opcua_client: "4840", dnp3: "20000", snmp: "161", ads: "48898", iec104: "2404", enip: "44818" };
     // KEPServerEX's data type names, for tag CSV files exported from it
     var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string",
                        char: "int8", byte: "uint8", bcd: "bcd16", lbcd: "bcd32", date: "date" };

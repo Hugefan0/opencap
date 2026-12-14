@@ -1,0 +1,15 @@
+{
+ "format": 1,
+ "area": "enip/frames",
+ "description": "Reply frames and what they decode to.",
+ "generated_by": "written by hand from ODVA's public description of EtherNet/IP encapsulation and the CIP common services; frames built by make_vectors.py with struct.pack, independent of the driver. Not captured from a device.",
+ "vectors": [
+ {"id":"register-ok","description":"the RegisterSession reply","input":{"frame":"65000400010000010000000001020304050607080000000001000000"},"expected":{"kind":"register","session":16777217}},
+ {"id":"register-refused","description":"RegisterSession refused: unsupported protocol revision","input":{"frame":"65000400000000006900000001020304050607080000000001000000"},"expected":{"kind":"register-error"}},
+ {"id":"single-data","description":"Get_Attribute_Single answered with a UINT","input":{"frame":"6f0016000700000000000000010203040506070800000000000000000000020000000000b20006008e0000003412"},"expected":{"kind":"cip","service":142,"status":0,"extended":[],"data":"3412"}},
+ {"id":"single-not-supported","description":"attribute not supported","input":{"frame":"6f0014000700000000000000010203040506070800000000000000000000020000000000b20004008e001400"},"expected":{"kind":"cip","service":142,"status":20,"extended":[],"data":""}},
+ {"id":"single-extended","description":"path destination unknown with an additional status word","input":{"frame":"6f0016000700000000000000010203040506070800000000000000000000020000000000b20006008e0005010000"},"expected":{"kind":"cip","service":142,"status":5,"extended":[0],"data":""}},
+ {"id":"all-identity","description":"Get_Attributes_All of the Identity object","input":{"frame":"6f0030000700000000000000010203040506070800000000000000000000020000000000b20020008100000001000c002b00030b3000eeffc0000d506f776572466c657820353235"},"expected":{"kind":"cip","service":129,"status":0,"extended":[],"data":"01000c002b00030b3000eeffc0000d506f776572466c657820353235","identity":{"vendor_id":1,"device_type":12,"product_code":43,"revision":"3.011","serial":12648430,"product_name":"PowerFlex 525"}}},
+ {"id":"bad-session","description":"SendRRData refused with invalid session handle","input":{"frame":"6f0000000700000064000000010203040506070800000000"},"expected":{"kind":"encap-error","status":100}}
+ ]
+}

@@ -40,6 +40,7 @@ fn address(driver: &str, dtype: DType) -> &'static str {
         ("bacnet_ip", _) => "AI:1",
         ("snmp", _) => "1.3.6.1.2.1.1.3.0",
         ("ads", _) => "MAIN.nValue",
+        ("enip", _) => "asm:100",
         ("iec104", Date) => "1.1001.TIME",
         ("iec104", _) => "1.1001",
         (other, _) => panic!("the test has no address for the driver {other}"),

@@ -1,0 +1,11 @@
+{
+  "document": "poller",
+  "expected_error": "allow_remote",
+  "semantic": true,
+  "data": {
+    "modbus_server": {
+      "enabled": true,
+      "bind": "0.0.0.0"
+    }
+  }
+}

@@ -268,6 +268,7 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.sparkplug.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.writes.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.streams.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.modbus_server.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.redundancy.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
@@ -502,7 +503,7 @@ mod tests {
         write(&d, PROJECT_FILE, &project(c).to_string());
         let e = load_config(&d).unwrap_err().to_string();
         assert!(e.contains("Site 001/8 PUMP: driver: Input should be 'modbus_tcp', 'ab_logix'"), "{e}");
-        assert!(e.contains("'ads' or 'iec104' (got 'profibus')"), "{e}");
+        assert!(e.contains("'iec104' or 'enip' (got 'profibus')"), "{e}");
     }
 
     #[test]

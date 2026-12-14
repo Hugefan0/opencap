@@ -1534,6 +1534,132 @@
       },
       "title": "RedundancyCfg",
       "type": "object"
+    },
+    "ModbusServerCfg": {
+      "additionalProperties": false,
+      "description": "The tag store as a Modbus TCP slave (north, read-only). Every write function code is answered with exception 01. Served by the Rust engine (`engine/north/modbus`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bind": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 5020,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "unit_ids": {
+          "default": [
+            1
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 16,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "idle_timeout_s": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "allow_remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "on_bad_quality": {
+          "default": "exception",
+          "enum": [
+            "exception",
+            "zero"
+          ],
+          "type": "string"
+        },
+        "fill_gaps": {
+          "default": false,
+          "type": "boolean"
+        },
+        "map": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModbusMapEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ModbusMapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "<channel>.<device>.<tag>",
+          "type": "string"
+        },
+        "table": {
+          "enum": [
+            "holding",
+            "input",
+            "coils",
+            "discrete"
+          ],
+          "type": "string"
+        },
+        "address": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "int64",
+            "uint64",
+            "float32",
+            "float64"
+          ],
+          "type": "string"
+        },
+        "word_order": {
+          "default": "big",
+          "enum": [
+            "big",
+            "little"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "table",
+        "address",
+        "type"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/node.schema.json",
@@ -1601,6 +1727,9 @@
     },
     "redundancy": {
       "$ref": "#/$defs/RedundancyCfg"
+    },
+    "modbus_server": {
+      "$ref": "#/$defs/ModbusServerCfg"
     }
   },
   "title": "NodeConfig",

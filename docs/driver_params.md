@@ -222,6 +222,18 @@ Quality: IV, OV, an invalid counter or a non-finite float is `bad_decode`; NT is
 `bool`, the integer and float types, `string` (for `.TIME`). KEPServerEX import: driver "IEC 60870-5-104 Client",
 properties read by key suffix and not verified; tag addresses are kept as they are.
 
+## enip  (generic EtherNet/IP, CIP explicit messaging; read-only)
+Addresses `asm:<instance>`, `attr:<class>/<instance>/<attribute>` or `all:<class>/<instance>`, with `+<byte offset>`, `.<bit>` and
+`:short`, `:string` or `:ascii` for a string (`asm:100+2`, `asm:100+12.3`, `attr:0x01/1/7`; [driver page](drivers/enip/index.md)).
+`host`/`port` are the device's TCP address (44818). There is no secret. Only Get_Attribute_Single and Get_Attributes_All are sent.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `max_reply_bytes` | int 16-65000 | 4096 | the most data bytes one reply may hold: a tag reaching past it is refused at planning, a longer frame is not read |
+
+dtypes: `bool`, `int8`, `uint8`, the 16, 32 and 64 bit integers, `float32`, `float64`, `string`. `bcd16`, `bcd32` and `date` are refused
+with what to use instead. No KEPServerEX import: KEPServerEX has no generic EtherNet/IP device.
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|

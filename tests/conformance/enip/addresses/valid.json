@@ -1,0 +1,28 @@
+{
+ "format": 1,
+ "area": "enip/addresses",
+ "description": "EtherNet/IP tag addresses that parse, with the canonical text opencap writes back.",
+ "generated_by": "written by hand from ODVA's public description of EtherNet/IP encapsulation and the CIP common services; frames built by make_vectors.py with struct.pack, independent of the driver. Not captured from a device.",
+ "vectors": [
+ {"id":"asm","description":"an assembly instance","input":{"address":"asm:100"},"expected":{"kind":"assembly","text":"asm:100","offset":0,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-hex","description":"an instance in hexadecimal","input":{"address":"asm:0x64"},"expected":{"kind":"assembly","text":"asm:100","offset":0,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-case","description":"prefixes are not case sensitive","input":{"address":"ASM:100"},"expected":{"kind":"assembly","text":"asm:100","offset":0,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-long","description":"the long prefix","input":{"address":"assembly:100"},"expected":{"kind":"assembly","text":"asm:100","offset":0,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-offset","description":"a byte offset","input":{"address":"asm:100+4"},"expected":{"kind":"assembly","text":"asm:100+4","offset":4,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-offset-hex","description":"an offset in hexadecimal","input":{"address":"asm:100+0x10"},"expected":{"kind":"assembly","text":"asm:100+16","offset":16,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-bit","description":"bit 3 of byte 2","input":{"address":"asm:101+2.3"},"expected":{"kind":"assembly","text":"asm:101+2.3","offset":2,"bit":3,"text_kind":null,"instance":101}},
+ {"id":"asm-bit-only","description":"a bit counted from byte 0","input":{"address":"asm:101.12"},"expected":{"kind":"assembly","text":"asm:101.12","offset":0,"bit":12,"text_kind":null,"instance":101}},
+ {"id":"asm-spaces","description":"spaces are ignored","input":{"address":"  asm:100 + 4 "},"expected":{"kind":"assembly","text":"asm:100+4","offset":4,"bit":null,"text_kind":null,"instance":100}},
+ {"id":"asm-ascii","description":"text up to a NUL","input":{"address":"asm:100+8:ascii"},"expected":{"kind":"assembly","text":"asm:100+8:ascii","offset":8,"bit":null,"text_kind":"ascii","instance":100}},
+ {"id":"attr","description":"an attribute","input":{"address":"attr:0x01/1/7"},"expected":{"kind":"attribute","text":"attr:0x01/1/7","offset":0,"bit":null,"text_kind":null,"class":1,"instance":1,"attribute":7}},
+ {"id":"attr-bare","description":"the bare form is an attribute","input":{"address":"0x01/1/7"},"expected":{"kind":"attribute","text":"attr:0x01/1/7","offset":0,"bit":null,"text_kind":null,"class":1,"instance":1,"attribute":7}},
+ {"id":"attr-decimal","description":"decimal numbers","input":{"address":"attr:15/7/2"},"expected":{"kind":"attribute","text":"attr:0x0f/7/2","offset":0,"bit":null,"text_kind":null,"class":15,"instance":7,"attribute":2}},
+ {"id":"attr-spaces","description":"spaces in the path","input":{"address":" attr: 1 / 1 / 7 "},"expected":{"kind":"attribute","text":"attr:0x01/1/7","offset":0,"bit":null,"text_kind":null,"class":1,"instance":1,"attribute":7}},
+ {"id":"attr-class-instance-0","description":"instance 0 is the class itself","input":{"address":"attr:0x04/0/1"},"expected":{"kind":"attribute","text":"attr:0x04/0/1","offset":0,"bit":null,"text_kind":null,"class":4,"instance":0,"attribute":1}},
+ {"id":"attr-wide","description":"a class above 255","input":{"address":"attr:0x300/1/2"},"expected":{"kind":"attribute","text":"attr:0x300/1/2","offset":0,"bit":null,"text_kind":null,"class":768,"instance":1,"attribute":2}},
+ {"id":"attr-short-string","description":"a SHORT_STRING attribute","input":{"address":"attr:1/1/7:short"},"expected":{"kind":"attribute","text":"attr:0x01/1/7:short","offset":0,"bit":null,"text_kind":"short","class":1,"instance":1,"attribute":7}},
+ {"id":"attr-string","description":"a STRING attribute","input":{"address":"attr:0x64/3/5:string"},"expected":{"kind":"attribute","text":"attr:0x64/3/5:string","offset":0,"bit":null,"text_kind":"string","class":100,"instance":3,"attribute":5}},
+ {"id":"all","description":"every attribute of an instance","input":{"address":"all:0x01/1"},"expected":{"kind":"all","text":"all:0x01/1","offset":0,"bit":null,"text_kind":null,"class":1,"instance":1}},
+ {"id":"all-offset","description":"a field of the Get_Attributes_All reply","input":{"address":"all:1/1+14:short"},"expected":{"kind":"all","text":"all:0x01/1+14:short","offset":14,"bit":null,"text_kind":"short","class":1,"instance":1}}
+ ]
+}

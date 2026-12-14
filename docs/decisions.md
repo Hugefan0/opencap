@@ -5280,6 +5280,44 @@ merge" are left as they are: that line is about the choice of the `snmp2` crate 
 **Check.** The tests named above; this entry records the lead's decision on the wording of D-494, D-497, D-498 and D-501 and
 ADR-0016, ADR-0019 and ADR-0020, none of which was left marked as pending (checked by reading them).
 
+### D-522 OPC UA server: an independent client in CI (open62541), Milo still open
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `north/opcua/tests/open62541_client.rs` starts the server on a loopback port and runs the existing open62541 scenario client
+  (`tests/scada/open62541-client/`, v1.4.22, MPL-2.0, a separate process, never linked) through its `browse`, `read`, `subscribe` and
+  `write` scenarios: every channel, device, group and tag is browsable; values, the description and the read-only access levels are as
+  served; a subscription sees the first value and a later change on both items; a write to a scaled and to a raw tag answers
+  `BadNotWritable` and leaves the value alone; an unknown node answers `BadNodeIdUnknown`. `.github/workflows/opcua-clients.yml` builds
+  the client on the runner and sets `OPENCAP_REQUIRE_OPCUA_PEER`, so the test fails (not skips) there when the client is missing.
+- **Not done:** Eclipse Milo (`tests/scada/milo-client`) is not run: it needs Maven and a Java 17 set-up and a Rust driver for its report,
+  and open62541 already covers a stack that shares no code with async-opcua. asyncua stays out (D-156). A secure-channel run
+  (Basic256Sha256 with a user) is left to the existing async-opcua client tests.
+- **Check:** the test could not be run on the machine that wrote it (no cmake, no network to fetch it): it compiled and skipped. The
+  first run is the CI job; read its result before relying on it.
+
+### D-523 OPC UA Alarms and Conditions: not built, what the stack has and what a build needs
+Status: finding recorded by the lead's task; nothing built, owner to decide.
+
+- **Finding (async-opcua 0.19, read in the sources):** the generated namespace has the event types (`ConditionType`,
+  `AcknowledgeableConditionType`, `AlarmConditionType` and the limit alarm types as `Event` structs) and the server can deliver an event
+  to event monitored items on a notifier node (`SubscriptionCache::notify_events`). It has **no** condition instance: no node that holds
+  the condition's state, no `ConditionRefresh`/`ConditionRefresh2` (nothing in the server crate mentions them), no `Acknowledge`,
+  `Confirm`, `AddComment`, `Enable` or `Disable` method (`NodeManager::call` answers `BadServiceUnsupported` by default; we would write
+  every method and its argument checks), no retained-condition list, and no `AuditConditionAcknowledgeEvent`.
+- **Why not a slice now:** the cheap slice is events only (an `AlarmConditionType` event on each state change, no instances). A client
+  that connects after an alarm went active would see nothing until the next change, because the state it needs comes from
+  `ConditionRefresh`, which every A&C client (Ignition, UaExpert, KEPServerEX's own clients) calls on subscribing. Events without a
+  refresh show alarms that cannot be recovered after a reconnect, which is worse than none, and the repository has no A&C client to
+  test it with (Milo is not run, D-522). Acknowledge would also be a write-like path (ADR-0008, RFC 0002), so it needs a decision of its
+  own.
+- **What a build needs (the smallest honest one):** (1) a retained-condition table kept by the OPC UA plugin from the `north/alarms`
+  state stream (active, acknowledged, severity, message, time, one `ConditionId` per alarm); (2) `ConditionRefresh` and
+  `ConditionRefresh2` on the `ConditionType` node that replay the table as `RefreshStartEvent`, the retained events and
+  `RefreshEndEvent`; (3) live `AlarmConditionType` events on change to monitors of the Server object and the device node (event
+  notifier bits set); (4) tests with an event-monitoring client and a second stack. Read-only: no `Acknowledge`, so
+  `AcknowledgedState` is shown and `Acknowledge` answers `BadNotImplemented`. Acknowledge through OPC UA would be RFC 0002 phase 2.
+- **Not done:** all of it. `gaps.md` and the ROADMAP row keep the item open, with this entry as the reason.
+
 ### D-128 Advisories RUSTSEC-2026-0346 and RUSTSEC-2026-0349 (rustls 0.21 via tiberius) are ignored, owner decision
 Status: accepted by the owner (instruction in the PR #431 session, 2026-12-13: ignore for now, merge, record the notes).
 
@@ -5292,3 +5330,87 @@ Status: accepted by the owner (instruction in the PR #431 session, 2026-12-13: i
   tiberius releases. Alternatives not taken: dropping the sink for the data logger's ODBC destination; forking tiberius.
 - **Related, still open:** the MySQL sink has no TLS (`tls: true` is refused) because mysql_async's `rustls-tls` bundles
   `webpki-roots` (CDLA-Permissive-2.0, not in the licence allow list). Allowing that licence is a separate owner decision.
+
+### D-517 Modbus TCP server (north): a read-only register map, off by default
+Status: built by the lead's instruction ("do them all"); owner to confirm at merge.
+
+- **What:** `modbus_server:` in `node.yaml` serves tags as a Modbus TCP slave (`engine/north/modbus`, docs/northbound/modbus-server.md).
+  Reads 01 to 04 come from the tag store at the time of the request; every other function code is exception 01.
+- **Why a map in `node.yaml`:** the project is portable between sites, a register map is a property of one SCADA integration.
+  Entries name tags as `<channel>.<device>.<tag>` like the OPC UA address space, so one name works in both.
+- **Read-only (ADR-0008):** the crate has no write path and a test (`tests/no_write_path.rs`) fails if it depends on a driver
+  crate, the serial crate, the FFI crate or the `writes` feature. `modbus_server` stays in `WRITE_INTERFACES` of the grants for
+  the future; no setting enables a write today.
+- **Safe by default:** off; loopback bind unless `allow_remote: true` (Modbus has no authentication); optional `allowed_clients`;
+  `max_connections` and `idle_timeout_s` bound the resources; a standby node does not serve (RFC 0003).
+- **Choices:** a value that is not good is exception 04 (or zeros by `on_bad_quality: zero`), never a stale number; an
+  unmapped address is exception 02 unless `fill_gaps`; a unit id not in `unit_ids` is 0B (gateway target failed); a float is
+  rounded for an integer type and a value outside the type's range is not served; a map entry whose tag is gone is skipped and
+  logged, so a renamed device does not take the rest off the air.
+- **Not done:** a status API and system tags; strings, arrays and bit-of-register; a field check with a commercial client;
+  `allowed_clients` accepts addresses, not networks.
+- **Check:** `north/modbus` unit and integration tests (an independent `tokio-modbus` client, raw frames, limits, allow-list,
+  stop), the config tests and fixtures, and a manual run of the engine with the demo project.
+
+### D-518 OPC UA server: X.509 user tokens
+Status: built by the lead's instruction ("do them all"); owner to confirm at merge. Replaces the "accepted and logged as unsupported" line of D-399.
+
+- **What:** with `x509_users: true` every `.der`, `.pem` or `.crt` file in `<pki_dir>/users/` is a user (its file name is the user name);
+  the stack's own authenticator compares the thumbprint of the certificate the client signed its login with. The user token policy is
+  offered on the endpoints that sign (Sign, SignAndEncrypt) only. The wrapper that counts and logs a refused login already covered it.
+- **Not done:** the certificate is not checked against a CA or a validity period beyond what the stack does for the secure channel;
+  a user's rights are those of every user (read); users are read when the server starts (a reload restarts the server when its
+  config changes, not when a file appears in `users/`).
+- **Check:** `north/opcua/tests/security.rs::x509_users_log_in_with_a_certificate_listed_in_users_and_nobody_else_does`.
+
+### D-519 Generic EtherNet/IP driver `enip`: native codec, addresses, planner
+Status: built by the lead's instruction (ROADMAP row "EtherNet/IP generic"); owner to confirm at merge. ADR-0022.
+
+- **What:** driver `enip` (`engine/drivers/enip`) reads assembly instances and CIP attributes of non-Logix EtherNet/IP devices
+  (drives, I/O blocks) over TCP 44818, read-only. Tags: `asm:<instance>` (class 0x04, attribute 3), `attr:<class>/<instance>/<attribute>`
+  (Get_Attribute_Single) or `all:<class>/<instance>` (Get_Attributes_All), then `+<byte offset>`, `.<bit>` (bool) and `:short|:string|:ascii`
+  (string). Instance 0 (the class) is allowed for `attr:`, not for `asm:`.
+- **Why native, not libplctag:** libplctag's API is tag based (a PLC family and a symbolic or data table name); it cannot ask for an
+  arbitrary class, instance and attribute, and its raw tag would leave the codec to us on top of a write-capable C stack. A
+  dependency on `ab_logix`'s `cip.rs` would put the Logix write vocabulary in this driver's build, so the framing was read, not
+  reused. About 700 lines with unit tests.
+- **Planner:** one request per object. Every tag of one assembly or attribute is a slice of one reply, whatever its offset; the
+  `asm:100` and `attr:4/100/3` spellings are one object. Different objects are different requests, in class, instance order.
+  Refused at planning with a reason: a bit on a non-bool, a text form on a non-string, `bcd16`, `bcd32`, `date` (read the number
+  as `uint16` or `uint32`), an array (one tag per element), a tag that reaches past `params.max_reply_bytes` (default 4096),
+  an address that is a write.
+- **Qualities:** CIP statuses 0x04, 0x05, 0x08, 0x0F, 0x14, 0x16, 0x20, 0x26 are `bad_config`; other statuses `bad_comm`; data shorter than the
+  tag, a NaN or an infinity, a string length past the data are `bad_decode`; a status 0x06 (partial transfer) is read as the data it
+  carries. No answer within `timeout_ms` closes the connection.
+- **Identity** is Get_Attributes_All of class 0x01 instance 1 (vendor id, model, firmware, device type, product code, serial,
+  status); no browse (a device describes its objects in an EDS file, not on the wire); no KEPServerEX import (KEPServerEX has no generic
+  EtherNet/IP device); no UI beyond the driver list, the default port and the address help.
+- **Tests first:** `tests/address.rs` and `tests/plan.rs` were written before the parser and the planner.
+
+### D-520 `enip` is read-only: two CIP services, no connection
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **What:** `codec::Request` has four variants: RegisterSession (0x65), UnregisterSession (0x66) and, inside SendRRData (0x6F),
+  Get_Attribute_Single (0x0E) and Get_Attributes_All (0x01). A read has no data after its path. No Set_Attribute, Reset, Start,
+  Stop, Apply_Attributes, Multiple Service Packet (it can carry any service), Unconnected_Send, Forward_Open or SendUnitData: **no
+  I/O connection is opened**, so the driver cannot start a cyclic exchange or take a connection slot a scanner needs.
+- **Gate:** `tests/read_only.rs` encodes 8,000 requests (including the numbers where the path changes size) and checks every
+  frame's command and service byte and that nothing follows the path; it scans the sources (comments and strings blanked) for the
+  write and connection vocabulary, checks that `write_all` is called once, in `conn.rs`, with an encoded request, and that the
+  service constants are the two reads. The simulator counts every command and service that reaches it (`not_reads()`, `services()`) and
+  the driver and engine tests assert none but 0x0E and 0x01 arrived. Checked by hand that the tests fail when a service byte or a
+  name is changed.
+- **Not done:** Multiple Service Packet reads (several objects in one frame); routing through a bridge (Unconnected_Send); CIP Security.
+
+### D-521 `enip` evidence: a simulator and a second encoder, no independent peer
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **What was checked:** the testkit `EnipSim` (its own encapsulation and CIP parser: Identity, assemblies, attributes, refusals, a
+  device that does not answer, a closed connection, counters); the conformance vectors `enip/addresses`, `enip/values`,
+  `enip/frames` (`tests/conformance/enip/make_vectors.py` builds the request frames with `struct.pack` from the specification's layout, a second
+  encoder, and writes the reply frames the decoder must read); an engine end to end test (`check` without a socket, `run`, a change
+  showing at the next scan, a refused attribute, `read`, `identity`, counters).
+- **What was not:** no open-source EtherNet/IP stack was available offline (no Rust crate in the registry; no OpENer, cpppo or pycomm3
+  server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
+  was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
+  The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.

@@ -31,6 +31,7 @@ fn address(driver: &str) -> &'static str {
         "snmp" => "1.3.6.1.2.1.1.3.0",
         "ads" => "MAIN.aValues",
         "iec104" => "1.1001",
+        "enip" => "asm:100",
         other => panic!("the test has no address for the driver {other}"),
     }
 }

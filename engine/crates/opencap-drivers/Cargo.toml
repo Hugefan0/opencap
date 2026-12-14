@@ -12,7 +12,7 @@ publish.workspace = true
 # One feature per driver crate in engine/drivers/<name>; `default` = every driver that exists.
 # A build without a feature still knows the driver's name and reports "not compiled in".
 [features]
-default = ["driver-modbus-tcp", "driver-modbus-rtu", "driver-ab-logix", "driver-melsec-mc", "driver-s7", "driver-omron-fins", "driver-ab-df1", "driver-simulator", "driver-ab-pccc", "driver-opcua-client", "driver-dnp3", "driver-bacnet-ip", "driver-snmp", "driver-ads", "driver-iec104"]
+default = ["driver-modbus-tcp", "driver-modbus-rtu", "driver-ab-logix", "driver-melsec-mc", "driver-s7", "driver-omron-fins", "driver-ab-df1", "driver-simulator", "driver-ab-pccc", "driver-opcua-client", "driver-dnp3", "driver-bacnet-ip", "driver-snmp", "driver-ads", "driver-enip", "driver-iec104"]
 driver-modbus-tcp = ["dep:opencap-driver-modbus-tcp"]
 driver-modbus-rtu = ["dep:opencap-driver-modbus-rtu", "dep:opencap-serial"]
 driver-ab-logix = ["dep:opencap-driver-ab-logix"]
@@ -23,6 +23,7 @@ driver-simulator = ["dep:opencap-driver-simulator"]
 driver-bacnet-ip = ["dep:opencap-driver-bacnet-ip"]
 driver-snmp = ["dep:opencap-driver-snmp"]
 driver-ads = ["dep:opencap-driver-ads"]
+driver-enip = ["dep:opencap-driver-enip"]
 driver-iec104 = ["dep:opencap-driver-iec104"]
 driver-opcua-client = ["dep:opencap-driver-opcua-client"]
 driver-ab-df1 = ["dep:opencap-driver-ab-df1", "dep:opencap-serial"]
@@ -44,6 +45,7 @@ opencap-driver-simulator = { path = "../../drivers/simulator", optional = true }
 opencap-driver-bacnet-ip = { path = "../../drivers/bacnet_ip", optional = true }
 opencap-driver-snmp = { path = "../../drivers/snmp", optional = true }
 opencap-driver-ads = { path = "../../drivers/ads", optional = true }
+opencap-driver-enip = { path = "../../drivers/enip", optional = true }
 opencap-driver-iec104 = { path = "../../drivers/iec104", optional = true }
 opencap-driver-opcua-client = { path = "../../drivers/opcua_client", optional = true }
 opencap-driver-ab-df1 = { path = "../../drivers/ab_df1", optional = true }

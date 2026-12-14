@@ -131,6 +131,11 @@ enum Ended {
 
 pub struct MqttLink {
     cfg: MqttCfg,
+    /// A user name is configured but its password is not available (`password_env` empty or unset): the broker would
+    /// refuse every connection, so nothing is queued for it (see [`credentials_missing`]).
+    no_credentials: bool,
+    /// Messages not queued for that reason.
+    skipped_no_credentials: AtomicU64,
     pub lwt_topic: String,
     pub client_id: String,
     saf: Arc<StdMutex<StoreAndForward>>,
@@ -161,13 +166,37 @@ fn qos_of(q: i64) -> QoS {
     }
 }
 
+/// True when `cfg` names a user but the password is not there: `username` is set and the variable `password_env` names is
+/// unset or empty. A broker without a user name (anonymous, as in the demo) is not affected. The environment is read when
+/// the link is built, so a password set later takes effect at the next start (D-028: the link is built once).
+pub fn credentials_missing(cfg: &MqttCfg) -> bool {
+    credentials_missing_with(cfg, &|name| std::env::var(name).ok())
+}
+
+pub fn credentials_missing_with(cfg: &MqttCfg, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let named = cfg.username.as_deref().is_some_and(|u| !u.is_empty());
+    named && !cfg.password_env.as_deref().filter(|e| !e.is_empty()).and_then(env).is_some_and(|p| !p.is_empty())
+}
+
 impl MqttLink {
     pub fn new(cfg: MqttCfg, instance: &str, saf: Arc<StdMutex<StoreAndForward>>, opts: LinkOptions) -> Self {
         // Test instrumentation (conformance suite): every message handed to the link is also
         // appended to this file, as JSON lines, BEFORE it enters the outbox.
         let tap = std::env::var_os("OPENCAP_PUBLISH_TAP")
             .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(StdMutex::new));
+        let no_credentials = credentials_missing(&cfg);
+        if no_credentials {
+            warn!(
+                host = %cfg.host,
+                port = cfg.port,
+                username = cfg.username.as_deref().unwrap_or_default(),
+                password_env = cfg.password_env.as_deref().unwrap_or_default(),
+                "mqtt_credentials_missing: a user name is set but its password is not; nothing is queued for MQTT until it is (set the variable and restart)"
+            );
+        }
         Self {
+            no_credentials,
+            skipped_no_credentials: AtomicU64::new(0),
             client_id: cfg.client_id.clone().unwrap_or_else(|| instance.to_string()),
             lwt_topic: lwt_topic(instance, &cfg.topic_prefix),
             cfg,
@@ -183,6 +212,19 @@ impl MqttLink {
             tap,
             volatile: StdMutex::new((VecDeque::new(), 0)),
         }
+    }
+
+    /// Messages that were not queued because the MQTT credentials are missing (zero when they are not).
+    pub fn skipped_no_credentials(&self) -> u64 {
+        self.skipped_no_credentials.load(Ordering::Relaxed)
+    }
+
+    /// Count a message that is not queued; true when that is the case.
+    fn skip_without_credentials(&self) -> bool {
+        if self.no_credentials {
+            self.skipped_no_credentials.fetch_add(1, Ordering::Relaxed);
+        }
+        self.no_credentials
     }
 
     /// Why a message can never be sent (an invalid topic, a packet over the link's limit), or `None`. The link
@@ -213,6 +255,9 @@ impl MqttLink {
         drop_newest: bool,
     ) -> Result<usize, String> {
         check_topic(topic)?;
+        if self.skip_without_credentials() {
+            return Ok(0);
+        }
         let size = topic.len() + payload.len();
         let mut dropped = 0;
         {
@@ -268,6 +313,9 @@ impl MqttLink {
     /// Queue a message (outbox first). Never waits on the network.
     pub fn publish(&self, topic: &str, payload: &[u8], retain: bool) -> Result<(), String> {
         check_topic(topic)?;
+        if self.skip_without_credentials() {
+            return Ok(());
+        }
         if let Some(tap) = &self.tap {
             let line = serde_json::json!({
                 "topic": topic,
@@ -284,6 +332,9 @@ impl MqttLink {
     /// Queue a message with its own QoS (outbox first). Never waits on the network.
     pub fn publish_qos(&self, topic: &str, payload: &[u8], qos: i64, retain: bool) -> Result<(), String> {
         check_topic(topic)?;
+        if self.skip_without_credentials() {
+            return Ok(());
+        }
         lock(&self.saf).put(topic, payload, qos, retain).map_err(|e| e.to_string())?;
         self.wake.notify_one();
         Ok(())
@@ -608,5 +659,65 @@ mod volatile_tests {
         assert!(l.reject_reason("plant/#", b"{}").unwrap().contains("wildcard"));
         assert!(l.reject_reason("", b"{}").is_some());
         assert!(l.reject_reason("plant/level", &[0u8; 2000]).unwrap().contains("payload too large"));
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+
+    fn cfg(user: Option<&str>, env: Option<&str>) -> MqttCfg {
+        let mut c: MqttCfg = serde_json::from_value(serde_json::json!({})).expect("defaults");
+        c.username = user.map(String::from);
+        c.password_env = env.map(String::from);
+        c
+    }
+
+    #[test]
+    fn only_a_user_without_a_password_counts_as_missing() {
+        let set = |n: &str| (n == "PW").then(|| "secret".to_string());
+        let empty = |n: &str| (n == "PW").then(String::new);
+        let none = |_: &str| None;
+        // anonymous broker: never missing
+        assert!(!credentials_missing_with(&cfg(None, Some("PW")), &none));
+        assert!(!credentials_missing_with(&cfg(Some(""), Some("PW")), &none));
+        // user and password
+        assert!(!credentials_missing_with(&cfg(Some("u"), Some("PW")), &set));
+        // user, password variable unset / empty / not named
+        assert!(credentials_missing_with(&cfg(Some("u"), Some("PW")), &none));
+        assert!(credentials_missing_with(&cfg(Some("u"), Some("PW")), &empty));
+        assert!(credentials_missing_with(&cfg(Some("u"), None), &set));
+        assert!(credentials_missing_with(&cfg(Some("u"), Some("")), &set));
+    }
+
+    fn link_with(user: Option<&str>) -> MqttLink {
+        let dir = std::env::temp_dir().join(format!(
+            "opencap-creds-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
+            user.is_some()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saf = StoreAndForward::open(dir.join("o.sqlite"), 1 << 20).unwrap();
+        let mut cfg = cfg(user, Some("OPENCAP_TEST_MQTT_PASSWORD_NEVER_SET"));
+        cfg.client_id = Some("t".into());
+        MqttLink::new(cfg, "t", Arc::new(StdMutex::new(saf)), LinkOptions::default())
+    }
+
+    #[test]
+    fn a_user_without_a_password_queues_nothing_and_an_anonymous_broker_queues_as_before() {
+        let l = link_with(Some("operator"));
+        assert_eq!(l.publish("a/b", b"x", false), Ok(()));
+        assert_eq!(l.publish_qos("a/c", b"x", 1, false), Ok(()));
+        assert_eq!(l.publish_volatile("a/d", b"x", 1, false, 1000, false), Ok(0));
+        assert_eq!(l.saf().lock().unwrap().count(), 0, "the outbox stays empty");
+        assert_eq!(l.volatile_backlog(), (0, 0), "so does the memory queue");
+        assert_eq!(l.skipped_no_credentials(), 3);
+        assert!(l.publish("bad/+", b"x", false).is_err(), "an invalid topic is still an error");
+
+        let anon = link_with(None);
+        assert_eq!(anon.publish("a/b", b"x", false), Ok(()));
+        assert_eq!(anon.saf().lock().unwrap().count(), 1);
+        assert_eq!(anon.skipped_no_credentials(), 0);
     }
 }

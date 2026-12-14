@@ -2473,6 +2473,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-driver-enip"
+version = "1.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "opencap-core",
+ "opencap-testkit",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "opencap-driver-iec104"
 version = "1.0.1"
 dependencies = [
@@ -2613,6 +2626,7 @@ dependencies = [
  "opencap-driver-ads",
  "opencap-driver-bacnet-ip",
  "opencap-driver-dnp3",
+ "opencap-driver-enip",
  "opencap-driver-iec104",
  "opencap-driver-melsec-mc",
  "opencap-driver-modbus-rtu",
@@ -2647,6 +2661,7 @@ dependencies = [
  "opencap-datalogger",
  "opencap-drivers",
  "opencap-north",
+ "opencap-north-modbus",
  "opencap-north-opcua",
  "opencap-north-sparkplug",
  "opencap-streams",
@@ -2696,6 +2711,20 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "opencap-north-modbus"
+version = "1.0.1"
+dependencies = [
+ "async-trait",
+ "opencap-core",
+ "opencap-north",
+ "serde_json",
+ "tokio",
+ "tokio-modbus",
  "tokio-util",
  "tracing",
 ]

@@ -13,6 +13,9 @@ opencap is one long-running process: `opencap run`. It needs:
 - **secrets in environment variables**: `node.yaml` only names the variables
   (`mqtt.password_env`, `api.token_env`). The template is
   [`deploy/opencap.env.example`](../deploy/opencap.env.example).
+  **MQTT without its password:** if `mqtt.username` is set but the variable `mqtt.password_env` names is empty or unset, the broker would
+  refuse every connection, so opencap **queues nothing for MQTT** (the outbox stays empty instead of filling up) and logs
+  `mqtt_credentials_missing` once at start. Set the variable and restart. A broker with no `mqtt.username` (anonymous) is not affected.
 - **network access** to the PLCs, the MQTT broker and, if you use it, the admin API port.
 
 Pick one of the three ways below. Each restarts opencap when it fails, sends the JSON logs to

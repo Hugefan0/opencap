@@ -190,6 +190,8 @@ pub struct Poller {
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
+    /// The Modbus TCP server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
+    modbus: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
     /// Always true without `redundancy`.
@@ -273,6 +275,7 @@ impl Poller {
             paused_streams: StdMutex::new(std::collections::HashSet::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
+            modbus: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
@@ -447,6 +450,7 @@ impl Poller {
         self.restart_sparkplug(true).await;
         // a pair keeps its OPC UA server across a change of role; it is built anew only if the devices changed
         self.restart_opcua(restart_opcua).await;
+        self.restart_modbus(false).await;
     }
 
     /// Stop polling and every north agent: what a standby node does. The API, the system tags and the MQTT link stay.
@@ -542,6 +546,13 @@ impl Poller {
         if let Some(h) = self.opcua.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
         }
+        {
+            let mut modbus = self.modbus.lock().await;
+            if let Some(h) = modbus.1.take() {
+                h.stop(NORTH_STOP_GRACE).await;
+            }
+            modbus.0 = None; // the next activation starts it again
+        }
         let workers: Vec<Arc<ChannelWorker>> = wlock(&self.state).workers.drain(..).map(|(_, w)| w).collect();
         wlock(&self.state).channel_cfg.clear();
         for w in workers {
@@ -610,6 +621,9 @@ impl Poller {
         if done(&self.opcua.lock().await.1) {
             out.push("opcua");
         }
+        if done(&self.modbus.lock().await.1) {
+            out.push("modbus");
+        }
         out
     }
 
@@ -621,6 +635,7 @@ impl Poller {
             "mqtt" => self.restart_publisher().await,
             "sparkplug" => self.restart_sparkplug(true).await,
             "opcua" => self.restart_opcua(true).await,
+            "modbus" => self.restart_modbus(true).await,
             _ => {}
         }
     }
@@ -1353,6 +1368,34 @@ impl Poller {
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
 
+    /// (Re)start the Modbus TCP server when its config or the device set changed (the map is resolved against the
+    /// devices), or always with `force`. Clients reconnect to the new server.
+    async fn restart_modbus(&self, force: bool) {
+        let (cfg, devices) = (rlock(&self.loaded).poller.modbus_server.clone(), self.publish_devices());
+        let fingerprint = json!({"modbus_server": cfg, "devices": devices});
+        let mut guard = self.modbus.lock().await;
+        if !force && guard.0.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        if let Some(h) = guard.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        guard.0 = Some(fingerprint);
+        if !cfg.enabled {
+            return;
+        }
+        let bind = format!("{}:{}", cfg.bind, cfg.port);
+        let north = match opencap_north_modbus::ModbusNorth::new(cfg, &devices) {
+            Ok(n) => n,
+            Err(e) => {
+                error!(bind = %bind, error = %e, "modbus_server_start_failed");
+                return;
+            }
+        };
+        let ctx = NorthContext::new(opencap_north_modbus::KIND, self.store.reader(), self.status_reader());
+        guard.1 = Some(plugin::spawn(Box::new(north), ctx));
+    }
+
     async fn stop_publisher(&self) {
         if let Some(old) = self.north.lock().await.take() {
             old.stop(NORTH_STOP_GRACE).await;
@@ -1410,6 +1453,7 @@ impl Poller {
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
+        self.restart_modbus(false).await;
         let n = |k: &str| changed[k].as_array().map(|a| a.len()).unwrap_or(0);
         let revision = config_revision(&self.config_dir);
         macro_rules! reloaded {

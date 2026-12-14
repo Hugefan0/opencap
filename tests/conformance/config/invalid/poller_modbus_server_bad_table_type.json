@@ -1,0 +1,17 @@
+{
+  "document": "poller",
+  "expected_error": "holds bits",
+  "semantic": true,
+  "data": {
+    "modbus_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "table": "coils",
+          "address": 0,
+          "type": "uint16"
+        }
+      ]
+    }
+  }
+}

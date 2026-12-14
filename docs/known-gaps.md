@@ -12,9 +12,15 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
 
 ## Not tested
 
-- **Clock steps** (NTP jump, manual change, DST): the pair uses monotonic time for leases, but nothing was run with a stepped clock
-  (no libfaketime in the test environment). Wall-clock use in logger retention and alarm timestamps is unaudited.
-- **ODBC** data-logger destination and its tests: not run (no unixODBC in the test environment).
+- **Clock steps** (NTP jump, manual change, DST): still not run with a stepped clock (no libfaketime in the test environment).
+  Audited by reading instead, and held by `engine/crates/opencap-engine/tests/clock_audit.rs`, which fails when wall-clock time
+  enters the timing code: the redundancy leases, the witness table and the alarm delays and rate windows run on the monotonic
+  clock; the wall clock only stamps records, alarm events and the "last synced" labels. **One wall-clock decision remains:** the
+  logger's retention cutoff (`retain_days`, SQLite and PostgreSQL) is `now - days`, so a clock that jumps far forward and stays
+  there makes the next hourly prune delete rows that are younger than `retain_days` by the true time. Nothing guards it yet; keep
+  the clock disciplined (NTP/chrony with a step limit) on a node that logs with retention on.
+- **ODBC** data-logger destination and its tests: not run on the development machine (no unixODBC); they are in the
+  `logger-postgres` CI job (`--features odbc`, SQLite and PostgreSQL through psqlodbc), which has not run on GitHub yet.
 - **PostgreSQL TLS** logger test: skipped (needs a non-root `initdb`).
 - **CI jobs** added in `.github/workflows/rust-engine.yml` (`streams-sql-servers` with SQL Server and MariaDB service containers, the
   mosquitto step, the witness unit check): written and each step run by hand locally, but the workflow itself has not run on GitHub.

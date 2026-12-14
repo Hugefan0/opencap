@@ -22,6 +22,7 @@ pub mod kep_import;
 pub mod loader;
 pub mod logger;
 pub mod logger_edit;
+pub mod modbus_server;
 pub mod models;
 pub mod opcua_edit;
 pub mod outbox_layout;

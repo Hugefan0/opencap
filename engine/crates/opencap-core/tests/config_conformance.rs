@@ -40,6 +40,7 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.api.validate().map_err(|e| format!("api: {e}"))?;
             p.payload.validate()?;
             p.opcua_server.validate()?;
+            p.modbus_server.validate()?;
             p.sparkplug.validate()?;
             p.writes.validate()?;
             p.streams.validate()?;
