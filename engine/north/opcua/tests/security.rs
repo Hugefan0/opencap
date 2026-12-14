@@ -251,3 +251,46 @@ async fn a_user_whose_environment_variable_is_missing_stops_the_start() {
         opencap_north_opcua::OpcUaNorth::new(cfg, vec![], &|_| None).err().expect("must not start without its user");
     assert!(e.contains("OPC_U"), "{e}");
 }
+
+/// A user certificate and key made by the stack (the same way a client makes its own), as DER and PEM paths.
+fn user_identity(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let own = scratch(tag);
+    let uri = format!("urn:user:{tag}");
+    drop(builder(&own).application_uri(uri).client().unwrap());
+    (own.clone(), own.join("own/cert.der"), own.join("private/private.pem"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn x509_users_log_in_with_a_certificate_listed_in_users_and_nobody_else_does() {
+    let (spki, cpki) = (scratch("x509-s"), scratch("x509-c"));
+    // the client's application certificate is trusted (the secure channel), the user certificates are a different thing
+    let app = client_cert(&cpki);
+    trust_file(&app, &spki.join("trusted"));
+    let (alice_dir, alice_cert, alice_key) = user_identity("alice");
+    let (mallory_dir, mallory_cert, mallory_key) = user_identity("mallory");
+    std::fs::create_dir_all(spki.join("users")).unwrap();
+    std::fs::copy(&alice_cert, spki.join("users/alice.der")).unwrap();
+    let pki = spki.to_string_lossy().to_string();
+    let r = rig(1, |c| {
+        c.pki_dir = Some(pki.clone());
+        c.anonymous = false;
+        c.x509_users = true;
+        c.security_policies = vec!["Basic256Sha256_SignAndEncrypt".into()];
+    })
+    .await;
+    let login = |cert: &Path, key: &Path| {
+        let id = IdentityToken::new_x509_path(cert, key).unwrap();
+        read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, id)
+    };
+    assert_eq!(login(&alice_cert, &alice_key).await, Ok(Variant::from(-4i16)), "a listed user logs in and reads");
+    let refused = login(&mallory_cert, &mallory_key).await;
+    assert!(refused.is_err(), "a certificate that is not in users/ must be refused: {refused:?}");
+    let anonymous =
+        read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous).await;
+    assert!(anonymous.is_err(), "anonymous is off: {anonymous:?}");
+    assert!(r.status.snapshot()["auth_failures"].as_u64().unwrap_or(0) >= 1, "a refused login is counted");
+    r.stop().await;
+    for d in [spki, cpki, alice_dir, mallory_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

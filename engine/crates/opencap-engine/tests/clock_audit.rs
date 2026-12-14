@@ -20,7 +20,9 @@ fn wall_clock_lines(file: &Path) -> Vec<String> {
     code.lines()
         .map(str::trim)
         .filter(|l| !l.starts_with("//"))
-        .filter(|l| l.contains("Utc::now") || l.contains("now_utc()") || l.contains("SystemTime") || l.contains("UNIX_EPOCH"))
+        .filter(|l| {
+            l.contains("Utc::now") || l.contains("now_utc()") || l.contains("SystemTime") || l.contains("UNIX_EPOCH")
+        })
         .map(String::from)
         .collect()
 }
@@ -39,7 +41,10 @@ fn audit(file: &str, allowed: &[&str]) {
 #[test]
 fn the_redundancy_pair_keeps_time_with_the_monotonic_clock() {
     // two labels shown on the status page: when the standby last copied the alarms and the project
-    audit("crates/opencap-engine/src/redundancy.rs", &["alarm_synced_at = Some(chrono::Utc::now()", "project_synced_at = Some(chrono::Utc::now()"]);
+    audit(
+        "crates/opencap-engine/src/redundancy.rs",
+        &["alarm_synced_at = Some(chrono::Utc::now()", "project_synced_at = Some(chrono::Utc::now()"],
+    );
     // the witness table's leases are `Instant`s
     audit("crates/opencap-engine/src/witness.rs", &[]);
 }
@@ -61,7 +66,11 @@ fn the_data_logger_stamps_records_with_the_wall_clock_and_nothing_else() {
     // record, status and error times; the retention cutoff is the one wall-clock decision (docs/known-gaps.md, "Clock steps")
     audit(
         "north/datalogger/src/engine.rs",
-        &["c.last_row = Some(iso_utc(Utc::now()))", "running.group.changed(d, &values, now, Utc::now())", "running.group.fire(&values, now, Utc::now())"],
+        &[
+            "c.last_row = Some(iso_utc(Utc::now()))",
+            "running.group.changed(d, &values, now, Utc::now())",
+            "running.group.fire(&values, now, Utc::now())",
+        ],
     );
     audit("north/datalogger/src/destination.rs", &["iso_utc(Utc::now())"]);
     audit("north/datalogger/src/sink/sqlite.rs", &["chrono::Utc::now() - chrono::Duration::days"]);

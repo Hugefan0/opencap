@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use opcua::server::address_space::{AccessLevel, VariableBuilder};
 use opcua::server::{diagnostics::NamespaceMetadata, ServerBuilder, ServerEndpoint, ServerUserToken};
 use opcua::types::{
-    DataTypeId, EUInformation, ExtensionObject, LocalizedText, NodeId, ObjectId, QualifiedName, Range, UAString,
-    VariableId, VariableTypeId, Variant,
+    DataTypeId, EUInformation, ExtensionObject, LocalizedText, MessageSecurityMode, NodeId, ObjectId, QualifiedName,
+    Range, UAString, VariableId, VariableTypeId, Variant,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -93,13 +93,41 @@ impl OpcUaNorth {
         self
     }
 
-    /// The first user token ids offered on an endpoint.
-    fn token_ids(&self) -> Vec<String> {
+    /// The certificates of the X.509 users: the `.der` and `.pem` files of `<pki_dir>/users/` (`x509_users: true`), by name.
+    /// A user logs in by signing with the key of one of them; the thumbprint is what the server compares.
+    fn x509_files(&self) -> Vec<std::path::PathBuf> {
+        if !self.cfg.x509_users {
+            return Vec::new();
+        }
+        let dir = crate::trust::pki_root(&self.cfg).join("users");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| matches!(e, "der" | "pem" | "crt"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    /// The first user token ids offered on an endpoint; the X.509 users only on an endpoint that signs (their proof is a
+    /// signature made with the user's key under the endpoint's security policy).
+    fn token_ids(&self, secure: bool) -> Vec<String> {
         let mut ids = Vec::new();
         if self.cfg.anonymous {
             ids.push(USER_ANONYMOUS.to_string());
         }
         ids.extend((0..self.users.len()).map(|i| format!("user{i}")));
+        if secure {
+            ids.extend((0..self.x509_files().len()).map(|i| format!("x509_{i}")));
+        }
         ids
     }
 
@@ -161,16 +189,31 @@ impl OpcUaNorth {
         }
         // fail closed: a client certificate is accepted only when it sits in the trusted store
         b = b.trust_client_certs(false).check_cert_time(true);
-        let ids = self.token_ids();
         let mut tokens = std::collections::BTreeMap::new();
         for (i, (user, pass)) in self.users.iter().enumerate() {
             let t = ServerUserToken::user_pass(user.clone(), pass.clone());
             tokens.insert(format!("user{i}"), t.clone());
             b = b.add_user_token(format!("user{i}"), t);
         }
+        let x509 = self.x509_files();
+        for (i, file) in x509.iter().enumerate() {
+            let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or("x509");
+            let mut t = ServerUserToken::x509(name, file);
+            t.read_thumbprint();
+            if t.thumbprint.is_none() {
+                warn!(file = %file.display(), "opcua_server.x509_user_unreadable");
+                continue;
+            }
+            tokens.insert(format!("x509_{i}"), t.clone());
+            b = b.add_user_token(format!("x509_{i}"), t);
+        }
+        if cfg.x509_users {
+            info!(users = tokens.keys().filter(|k| k.starts_with("x509_")).count(), "opcua_server.x509_users");
+        }
         b = b.with_authenticator(std::sync::Arc::new(Authenticator::new(tokens, self.status.clone())));
         for name in &cfg.security_policies {
             let (policy, mode) = policy_of(name).ok_or_else(|| format!("unknown security policy {name}"))?;
+            let ids = self.token_ids(mode != MessageSecurityMode::None);
             b = b.add_endpoint(name.clone(), ServerEndpoint::new(path.clone(), policy, mode, &ids));
         }
         b.build()
@@ -295,9 +338,6 @@ impl NorthPlugin for OpcUaNorth {
 impl OpcUaNorth {
     async fn serve(&self, ctx: &mut NorthContext, status: &OpcUaStatus) -> Result<(), NorthError> {
         let token = ctx.shutdown.child_token();
-        if self.cfg.x509_users {
-            warn!("opcua_server.x509_users is accepted but not served by this build: only user names and anonymous log in (D-399)");
-        }
         let (server, handle) = self.build(token.clone()).map_err(NorthError::Config)?;
         let nm = handle
             .node_managers()

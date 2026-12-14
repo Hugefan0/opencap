@@ -5313,3 +5313,14 @@ Status: built by the lead's instruction ("do them all"); owner to confirm at mer
   `allowed_clients` accepts addresses, not networks.
 - **Check:** `north/modbus` unit and integration tests (an independent `tokio-modbus` client, raw frames, limits, allow-list,
   stop), the config tests and fixtures, and a manual run of the engine with the demo project.
+
+### D-518 OPC UA server: X.509 user tokens
+Status: built by the lead's instruction ("do them all"); owner to confirm at merge. Replaces the "accepted and logged as unsupported" line of D-399.
+
+- **What:** with `x509_users: true` every `.der`, `.pem` or `.crt` file in `<pki_dir>/users/` is a user (its file name is the user name);
+  the stack's own authenticator compares the thumbprint of the certificate the client signed its login with. The user token policy is
+  offered on the endpoints that sign (Sign, SignAndEncrypt) only. The wrapper that counts and logs a refused login already covered it.
+- **Not done:** the certificate is not checked against a CA or a validity period beyond what the stack does for the secure channel;
+  a user's rights are those of every user (read); users are read when the server starts (a reload restarts the server when its
+  config changes, not when a file appears in `users/`).
+- **Check:** `north/opcua/tests/security.rs::x509_users_log_in_with_a_certificate_listed_in_users_and_nobody_else_does`.
