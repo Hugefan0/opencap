@@ -2647,6 +2647,7 @@ dependencies = [
  "opencap-datalogger",
  "opencap-drivers",
  "opencap-north",
+ "opencap-north-modbus",
  "opencap-north-opcua",
  "opencap-north-sparkplug",
  "opencap-streams",
@@ -2696,6 +2697,20 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "opencap-north-modbus"
+version = "1.0.1"
+dependencies = [
+ "async-trait",
+ "opencap-core",
+ "opencap-north",
+ "serde_json",
+ "tokio",
+ "tokio-modbus",
  "tokio-util",
  "tracing",
 ]

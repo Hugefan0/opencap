@@ -1,0 +1,23 @@
+{
+  "document": "poller",
+  "expected_error": "overlaps map.0",
+  "semantic": true,
+  "data": {
+    "modbus_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "table": "holding",
+          "address": 0,
+          "type": "float32"
+        },
+        {
+          "tag": "S.P.B",
+          "table": "holding",
+          "address": 1,
+          "type": "uint16"
+        }
+      ]
+    }
+  }
+}

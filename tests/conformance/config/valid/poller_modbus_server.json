@@ -1,0 +1,40 @@
+{
+  "document": "poller",
+  "data": {
+    "modbus_server": {
+      "enabled": true,
+      "bind": "0.0.0.0",
+      "allow_remote": true,
+      "allowed_clients": [
+        "10.0.0.5"
+      ],
+      "unit_ids": [
+        1,
+        2
+      ],
+      "on_bad_quality": "zero",
+      "fill_gaps": true,
+      "map": [
+        {
+          "tag": "SITE.PLC.Level",
+          "table": "holding",
+          "address": 0,
+          "type": "float32",
+          "word_order": "little"
+        },
+        {
+          "tag": "SITE.PLC.Count",
+          "table": "input",
+          "address": 0,
+          "type": "uint32"
+        },
+        {
+          "tag": "SITE.PLC.Run",
+          "table": "coils",
+          "address": 0,
+          "type": "bool"
+        }
+      ]
+    }
+  }
+}

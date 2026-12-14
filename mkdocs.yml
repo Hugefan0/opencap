@@ -111,6 +111,7 @@ nav:
       - MQTT and payload: northbound/index.md
       - IoT Gateway JSON payload: northbound/payload-iotgw-json.md
       - OPC UA server: northbound/opcua-server/index.md
+      - Modbus TCP server: northbound/modbus-server.md
   - Web UI guide: web-ui.md
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md

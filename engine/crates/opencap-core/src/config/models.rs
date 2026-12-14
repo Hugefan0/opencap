@@ -1548,6 +1548,9 @@ pub struct PollerConfig {
     /// docs/spec/data-logger.md: the destinations log groups may write to (per node, never in the project).
     #[serde(default, skip_serializing_if = "super::logger::LoggerNodeCfg::is_default")]
     pub logger: super::logger::LoggerNodeCfg,
+    /// The tag store as a Modbus TCP slave (north, read-only): `engine/north/modbus`. Off by default.
+    #[serde(default, skip_serializing_if = "super::modbus_server::ModbusServerCfg::is_default")]
+    pub modbus_server: super::modbus_server::ModbusServerCfg,
     /// RFC 0003: this node's place in an active and standby pair. Off by default.
     #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
     pub redundancy: super::redundancy::RedundancyCfg,

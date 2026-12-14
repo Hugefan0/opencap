@@ -5292,3 +5292,24 @@ Status: accepted by the owner (instruction in the PR #431 session, 2026-12-13: i
   tiberius releases. Alternatives not taken: dropping the sink for the data logger's ODBC destination; forking tiberius.
 - **Related, still open:** the MySQL sink has no TLS (`tls: true` is refused) because mysql_async's `rustls-tls` bundles
   `webpki-roots` (CDLA-Permissive-2.0, not in the licence allow list). Allowing that licence is a separate owner decision.
+
+### D-517 Modbus TCP server (north): a read-only register map, off by default
+Status: built by the lead's instruction ("do them all"); owner to confirm at merge.
+
+- **What:** `modbus_server:` in `node.yaml` serves tags as a Modbus TCP slave (`engine/north/modbus`, docs/northbound/modbus-server.md).
+  Reads 01 to 04 come from the tag store at the time of the request; every other function code is exception 01.
+- **Why a map in `node.yaml`:** the project is portable between sites, a register map is a property of one SCADA integration.
+  Entries name tags as `<channel>.<device>.<tag>` like the OPC UA address space, so one name works in both.
+- **Read-only (ADR-0008):** the crate has no write path and a test (`tests/no_write_path.rs`) fails if it depends on a driver
+  crate, the serial crate, the FFI crate or the `writes` feature. `modbus_server` stays in `WRITE_INTERFACES` of the grants for
+  the future; no setting enables a write today.
+- **Safe by default:** off; loopback bind unless `allow_remote: true` (Modbus has no authentication); optional `allowed_clients`;
+  `max_connections` and `idle_timeout_s` bound the resources; a standby node does not serve (RFC 0003).
+- **Choices:** a value that is not good is exception 04 (or zeros by `on_bad_quality: zero`), never a stale number; an
+  unmapped address is exception 02 unless `fill_gaps`; a unit id not in `unit_ids` is 0B (gateway target failed); a float is
+  rounded for an integer type and a value outside the type's range is not served; a map entry whose tag is gone is skipped and
+  logged, so a renamed device does not take the rest off the air.
+- **Not done:** a status API and system tags; strings, arrays and bit-of-register; a field check with a commercial client;
+  `allowed_clients` accepts addresses, not networks.
+- **Check:** `north/modbus` unit and integration tests (an independent `tokio-modbus` client, raw frames, limits, allow-list,
+  stop), the config tests and fixtures, and a manual run of the engine with the demo project.
