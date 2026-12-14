@@ -478,7 +478,7 @@ fn d_30000() -> i64 {
 }
 
 /// Drivers the Python reference engine knows (its `DriverName` literal, same order).
-pub const KNOWN_DRIVERS: [&str; 15] = [
+pub const KNOWN_DRIVERS: [&str; 16] = [
     "modbus_tcp",
     "ab_logix",
     "ab_pccc",
@@ -494,6 +494,7 @@ pub const KNOWN_DRIVERS: [&str; 15] = [
     "snmp",
     "ads",
     "iec104",
+    "enip",
 ];
 
 /// pydantic's message shape for the `DriverName` literal.

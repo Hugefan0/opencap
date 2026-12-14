@@ -12,7 +12,7 @@ What is planned is on the [roadmap](roadmap.md).
 
 | Feature | What it does | Page |
 |---|---|---|
-| **15 drivers** | Modbus TCP and RTU, Allen-Bradley Logix, PCCC and DF1, Siemens S7, Mitsubishi MC, Omron FINS, DNP3, BACnet/IP, SNMP, IEC 60870-5-104, Beckhoff ADS, OPC UA client and a built-in simulator | [Drivers](drivers/index.md) |
+| **16 drivers** | Modbus TCP and RTU, Allen-Bradley Logix, PCCC and DF1, Siemens S7, Mitsubishi MC, Omron FINS, DNP3, BACnet/IP, SNMP, IEC 60870-5-104, Beckhoff ADS, generic EtherNet/IP, OPC UA client and a built-in simulator | [Drivers](drivers/index.md) |
 | **Polling engine** | One request on the wire per channel, retries with backoff, automatic demotion of a failing device, stale marking, scaling | [Configuration](configuration/index.md) |
 | **Push updates** | Subscriptions for OPC UA client, BACnet COV, DNP3 events, ADS notifications and SNMP traps and informs | [Drivers](drivers/index.md) |
 | **Data types** | Integers, floats, strings, BCD, dates and one- and two-dimensional arrays | [Configuration](configuration/index.md) |

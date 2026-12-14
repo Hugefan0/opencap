@@ -2022,6 +2022,51 @@
       "supports_browse": true,
       "supports_identity": true,
       "transport": "tcp (IEC 60870-5-104, port 2404)"
+    },
+    {
+      "address_examples": [
+        "asm:100",
+        "asm:100+2",
+        "asm:100+12.3",
+        "attr:0x01/1/7:short",
+        "attr:0x0F/7/2",
+        "all:0x01/1+14:short"
+      ],
+      "arrays": false,
+      "dtypes": [
+        "bool",
+        "int16",
+        "uint16",
+        "int32",
+        "uint32",
+        "int64",
+        "uint64",
+        "float32",
+        "float64",
+        "string",
+        "int8",
+        "uint8"
+      ],
+      "name": "enip",
+      "params_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": true,
+        "description": "Unknown keys are ignored by the driver; a null value means the default. EtherNet/IP explicit messaging has no password: access control is the device's. See docs/drivers/enip/index.md.",
+        "properties": {
+          "max_reply_bytes": {
+            "default": 4096,
+            "description": "the most data bytes one reply may hold: a tag that reaches past it is refused when it is planned, a longer frame is not read",
+            "maximum": 65000,
+            "minimum": 16,
+            "type": "integer"
+          }
+        },
+        "title": "enip params",
+        "type": "object"
+      },
+      "supports_browse": false,
+      "supports_identity": true,
+      "transport": "tcp (EtherNet/IP CIP explicit messaging, port 44818)"
     }
   ]
 }

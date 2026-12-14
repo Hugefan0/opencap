@@ -38,6 +38,9 @@ tests/conformance/
   iec104/addresses/*.json  IEC 104 `[CA.]IOA[.TYPE][.ATTR]` addresses; refused write prefixes (D-343)
   iec104/frames/*.json     IEC 104 ASDUs to decoded objects: captured from lib60870-C 2.4.1 (`lib60870.json`), hand-laid-out types, SQ, quality bits, CP24/CP56 edge cases, control ASDUs, unreadable ones, and APCI frames (D-342, D-348)
   ads/frames/*.json        ADS request frames as Beckhoff's AdsLib builds them, and pyads server replies with what they decode to (D-383)
+  enip/addresses/*.json    EtherNet/IP `asm:`, `attr:` and `all:` addresses; refused write prefixes (D-519)
+  enip/values/*.json       bytes of a CIP reply to opencap values and quality (D-520)
+  enip/frames/*.json       EtherNet/IP and CIP request frames and replies, built by `make_vectors.py` with an independent encoder (not captured from a device) (D-521)
   dnp3/addresses/*.json    DNP3 point addresses, opencap and KEPServerEX forms (D-325); see dnp3/README.md
   dnp3/decode/*.json       DNP3 response fragments captured from opendnp3 and their points (D-321)
   melsec_mc/plan/*.json    MELSEC MC address parsing, block planning, params (D-054, D-055)

@@ -50,6 +50,7 @@ opencap-driver-ab-pccc-eip = { path = "drivers/ab_pccc_eip" }
 opencap-driver-bacnet-ip = { path = "drivers/bacnet_ip" }
 opencap-driver-snmp = { path = "drivers/snmp" }
 opencap-driver-ads = { path = "drivers/ads" }
+opencap-driver-enip = { path = "drivers/enip" }
 opencap-driver-iec104 = { path = "drivers/iec104" }
 opencap-plctag-sys = { path = "crates/opencap-plctag-sys" }
 

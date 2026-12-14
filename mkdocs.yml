@@ -104,6 +104,7 @@ nav:
       - SNMP: drivers/snmp/index.md
       - Beckhoff ADS: drivers/ads/index.md
       - IEC 60870-5-104: drivers/iec104/index.md
+      - EtherNet/IP (generic): drivers/enip/index.md
       - OPC UA client: drivers/opcua-client/index.md
       - Simulator: drivers/simulator/index.md
       - Field validation: drivers/field-validation.md

@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "area": "enip/frames",
+ "description": "Request frames: the bytes the codec must produce.",
+ "generated_by": "written by hand from ODVA's public description of EtherNet/IP encapsulation and the CIP common services; frames built by make_vectors.py with struct.pack, independent of the driver. Not captured from a device.",
+ "vectors": [
+ {"id":"register","description":"RegisterSession","input":{"context":"0102030405060708","request":{"kind":"register"}},"expected":{"hex":"65000400000000000000000001020304050607080000000001000000"}},
+ {"id":"unregister","description":"UnregisterSession","input":{"context":"0102030405060708","request":{"kind":"unregister","session":287454020}},"expected":{"hex":"660000004433221100000000010203040506070800000000"}},
+ {"id":"identity-vendor","description":"Get_Attribute_Single of the Identity vendor id","input":{"context":"0102030405060708","request":{"kind":"single","session":287454020,"class":1,"instance":1,"attribute":1}},"expected":{"hex":"6f0018004433221100000000010203040506070800000000000000000a00020000000000b20008000e03200124013001"}},
+ {"id":"assembly-data","description":"Get_Attribute_Single of assembly 100 data","input":{"context":"0102030405060708","request":{"kind":"single","session":7,"class":4,"instance":100,"attribute":3}},"expected":{"hex":"6f0018000700000000000000010203040506070800000000000000000a00020000000000b20008000e03200424643003"}},
+ {"id":"wide-instance","description":"an instance above 255 uses a 16-bit segment","input":{"context":"0102030405060708","request":{"kind":"single","session":7,"class":4,"instance":300,"attribute":3}},"expected":{"hex":"6f001a000700000000000000010203040506070800000000000000000a00020000000000b2000a000e04200425002c013003"}},
+ {"id":"wide-class","description":"a class above 255 uses a 16-bit segment","input":{"context":"0102030405060708","request":{"kind":"single","session":7,"class":768,"instance":1,"attribute":2}},"expected":{"hex":"6f001a000700000000000000010203040506070800000000000000000a00020000000000b2000a000e042100000324013002"}},
+ {"id":"huge-instance","description":"an instance above 65535 uses a 32-bit segment","input":{"context":"0102030405060708","request":{"kind":"single","session":7,"class":100,"instance":70000,"attribute":1}},"expected":{"hex":"6f001c000700000000000000010203040506070800000000000000000a00020000000000b2000c000e0520642600701101003001"}},
+ {"id":"all-identity","description":"Get_Attributes_All of the Identity object","input":{"context":"0102030405060708","request":{"kind":"all","session":287454020,"class":1,"instance":1}},"expected":{"hex":"6f0016004433221100000000010203040506070800000000000000000a00020000000000b2000600010220012401"}}
+ ]
+}

@@ -105,6 +105,7 @@ Each device in `project.json` has a `driver` name, and each tag has an `address`
 | BACnet/IP | `bacnet_ip` | `AI:1`, `AV:3.PV` | Building controllers. Browse lists the device's objects. |
 | SNMP agent | `snmp` | `sysUpTime.0`, `1.3.6.1.2.1.2.2.1.10.2` | Read-only SNMP v1, v2c, v3; community and passwords come from environment variables. Browse walks the agent. |
 | Beckhoff TwinCAT | `ads` | `MAIN.nCounter`, `0x4020:100`, `%MW50` | Read-only ADS over TCP 48898; the PLC needs a route for opencap's AMS NetId. Browse lists the PLC's symbols. |
+| EtherNet/IP device (drive, I/O block) | `enip` | `asm:100+2`, `attr:0x01/1/7`, `asm:100+12.3` | Read-only CIP explicit messaging over TCP 44818: assembly data and attributes by byte offset and bit. Not for Logix (use `ab_logix`). |
 | RTUs, substations (IEC 104) | `iec104` | `47.1001`, `47.1001.M_ME_NC_1`, `47.1003.SP` | Read-only controlling station over TCP 2404: the common address and the object address; browse lists what the station reports. Never sends a command. |
 | OPC UA server | `opcua_client` | `ns=2;s=Name` or `i=2259` | Polled reads of NodeIds. Security policy `None` is the tested path. |
 | Simulator | `simulator` | `SINE(60000, 20, 95)` | No network. Used for the quick start. |

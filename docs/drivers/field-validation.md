@@ -22,6 +22,7 @@ way until a field report for it has been reviewed.
 | `snmp` | | | | | not yet validated | |
 | `iec104` | | | | | not yet validated | |
 | `ads` | | | | | not yet validated | |
+| `enip` | | | | | not yet validated | |
 | `opcua_client` | | | | | not yet validated | |
 
 The `simulator` driver talks to no device and has no row.

@@ -56,6 +56,10 @@ pub fn single_value_advice(driver: &str) -> &'static str {
             "a DNP3 point is read by its own index and the protocol has no array of points; make one tag per point \
              (AI:0, AI:1, ...), or put the tags in a tag group"
         }
+        "enip" => {
+            "an EtherNet/IP tag is one value at a byte offset of an assembly or an attribute; make one tag per value \
+             (asm:100+0, asm:100+2, ...)"
+        }
         "iec104" => {
             "an IEC 60870-5-104 point is one information object with its own address; make one tag per \
              information object address"

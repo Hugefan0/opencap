@@ -60,7 +60,8 @@
             "bacnet_ip",
             "snmp",
             "ads",
-            "iec104"
+            "iec104",
+            "enip"
           ],
           "title": "Driver",
           "type": "string"

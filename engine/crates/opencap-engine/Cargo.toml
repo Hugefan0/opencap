@@ -17,7 +17,7 @@ path = "src/main.rs"
 # `default` = every driver that exists; e.g. a Modbus-only build:
 #   cargo build -p opencap-engine --no-default-features --features driver-modbus-tcp
 [features]
-default = ["writes", "driver-modbus-tcp", "driver-modbus-rtu", "driver-ab-logix", "driver-melsec-mc", "driver-s7", "driver-omron-fins", "driver-ab-df1", "driver-simulator", "driver-ab-pccc", "driver-opcua-client", "driver-dnp3", "driver-bacnet-ip", "driver-snmp", "driver-ads", "driver-iec104"]
+default = ["writes", "driver-modbus-tcp", "driver-modbus-rtu", "driver-ab-logix", "driver-melsec-mc", "driver-s7", "driver-omron-fins", "driver-ab-df1", "driver-simulator", "driver-ab-pccc", "driver-opcua-client", "driver-dnp3", "driver-bacnet-ip", "driver-snmp", "driver-ads", "driver-iec104", "driver-enip"]
 driver-modbus-tcp = ["opencap-drivers/driver-modbus-tcp"]
 driver-modbus-rtu = ["opencap-drivers/driver-modbus-rtu"]
 driver-ab-logix = ["opencap-drivers/driver-ab-logix"]
@@ -28,6 +28,7 @@ driver-bacnet-ip = ["opencap-drivers/driver-bacnet-ip"]
 driver-snmp = ["opencap-drivers/driver-snmp"]
 driver-ads = ["opencap-drivers/driver-ads"]
 driver-iec104 = ["opencap-drivers/driver-iec104"]
+driver-enip = ["opencap-drivers/driver-enip"]
 # The data logger's ODBC destination (`type: odbc`). Not in `default`: it links the system's ODBC driver manager (unixODBC
 # on Linux), which the build needs the headers of and the host needs the library and the drivers of. Without it a
 # configured ODBC destination loads and shows "built without ODBC" while its rows wait in the outbox.

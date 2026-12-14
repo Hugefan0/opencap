@@ -5324,3 +5324,55 @@ Status: built by the lead's instruction ("do them all"); owner to confirm at mer
   a user's rights are those of every user (read); users are read when the server starts (a reload restarts the server when its
   config changes, not when a file appears in `users/`).
 - **Check:** `north/opcua/tests/security.rs::x509_users_log_in_with_a_certificate_listed_in_users_and_nobody_else_does`.
+
+### D-519 Generic EtherNet/IP driver `enip`: native codec, addresses, planner
+Status: built by the lead's instruction (ROADMAP row "EtherNet/IP generic"); owner to confirm at merge. ADR-0022.
+
+- **What:** driver `enip` (`engine/drivers/enip`) reads assembly instances and CIP attributes of non-Logix EtherNet/IP devices
+  (drives, I/O blocks) over TCP 44818, read-only. Tags: `asm:<instance>` (class 0x04, attribute 3), `attr:<class>/<instance>/<attribute>`
+  (Get_Attribute_Single) or `all:<class>/<instance>` (Get_Attributes_All), then `+<byte offset>`, `.<bit>` (bool) and `:short|:string|:ascii`
+  (string). Instance 0 (the class) is allowed for `attr:`, not for `asm:`.
+- **Why native, not libplctag:** libplctag's API is tag based (a PLC family and a symbolic or data table name); it cannot ask for an
+  arbitrary class, instance and attribute, and its raw tag would leave the codec to us on top of a write-capable C stack. A
+  dependency on `ab_logix`'s `cip.rs` would put the Logix write vocabulary in this driver's build, so the framing was read, not
+  reused. About 700 lines with unit tests.
+- **Planner:** one request per object. Every tag of one assembly or attribute is a slice of one reply, whatever its offset; the
+  `asm:100` and `attr:4/100/3` spellings are one object. Different objects are different requests, in class, instance order.
+  Refused at planning with a reason: a bit on a non-bool, a text form on a non-string, `bcd16`, `bcd32`, `date` (read the number
+  as `uint16` or `uint32`), an array (one tag per element), a tag that reaches past `params.max_reply_bytes` (default 4096),
+  an address that is a write.
+- **Qualities:** CIP statuses 0x04, 0x05, 0x08, 0x0F, 0x14, 0x16, 0x20, 0x26 are `bad_config`; other statuses `bad_comm`; data shorter than the
+  tag, a NaN or an infinity, a string length past the data are `bad_decode`; a status 0x06 (partial transfer) is read as the data it
+  carries. No answer within `timeout_ms` closes the connection.
+- **Identity** is Get_Attributes_All of class 0x01 instance 1 (vendor id, model, firmware, device type, product code, serial,
+  status); no browse (a device describes its objects in an EDS file, not on the wire); no KEPServerEX import (KEPServerEX has no generic
+  EtherNet/IP device); no UI beyond the driver list, the default port and the address help.
+- **Tests first:** `tests/address.rs` and `tests/plan.rs` were written before the parser and the planner.
+
+### D-520 `enip` is read-only: two CIP services, no connection
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **What:** `codec::Request` has four variants: RegisterSession (0x65), UnregisterSession (0x66) and, inside SendRRData (0x6F),
+  Get_Attribute_Single (0x0E) and Get_Attributes_All (0x01). A read has no data after its path. No Set_Attribute, Reset, Start,
+  Stop, Apply_Attributes, Multiple Service Packet (it can carry any service), Unconnected_Send, Forward_Open or SendUnitData: **no
+  I/O connection is opened**, so the driver cannot start a cyclic exchange or take a connection slot a scanner needs.
+- **Gate:** `tests/read_only.rs` encodes 8,000 requests (including the numbers where the path changes size) and checks every
+  frame's command and service byte and that nothing follows the path; it scans the sources (comments and strings blanked) for the
+  write and connection vocabulary, checks that `write_all` is called once, in `conn.rs`, with an encoded request, and that the
+  service constants are the two reads. The simulator counts every command and service that reaches it (`not_reads()`, `services()`) and
+  the driver and engine tests assert none but 0x0E and 0x01 arrived. Checked by hand that the tests fail when a service byte or a
+  name is changed.
+- **Not done:** Multiple Service Packet reads (several objects in one frame); routing through a bridge (Unconnected_Send); CIP Security.
+
+### D-521 `enip` evidence: a simulator and a second encoder, no independent peer
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **What was checked:** the testkit `EnipSim` (its own encapsulation and CIP parser: Identity, assemblies, attributes, refusals, a
+  device that does not answer, a closed connection, counters); the conformance vectors `enip/addresses`, `enip/values`,
+  `enip/frames` (`tests/conformance/enip/make_vectors.py` builds the request frames with `struct.pack` from the specification's layout, a second
+  encoder, and writes the reply frames the decoder must read); an engine end to end test (`check` without a socket, `run`, a change
+  showing at the next scan, a refused attribute, `read`, `identity`, counters).
+- **What was not:** no open-source EtherNet/IP stack was available offline (no Rust crate in the registry; no OpENer, cpppo or pycomm3
+  server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
+  was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
+  The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.

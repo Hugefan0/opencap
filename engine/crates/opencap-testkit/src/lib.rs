@@ -5,6 +5,7 @@
 pub mod ads;
 pub mod bacnet;
 pub mod dnp3;
+pub mod enip;
 pub mod iec104;
 pub mod logix;
 pub mod modbus;
@@ -14,6 +15,7 @@ pub mod snmp;
 pub use ads::{AdsOptions, AdsSim, SimField, SimSymbol, SimType};
 pub use bacnet::{BacnetOptions, BacnetSim};
 pub use dnp3::Dnp3Outstation;
+pub use enip::{EnipOptions, EnipSim};
 pub use iec104::Iec104Sim;
 pub use logix::{Atomic, LogixBehaviour, LogixSim};
 pub use modbus::{ModbusSlave, SlaveBehaviour};
