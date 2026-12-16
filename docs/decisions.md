@@ -5434,8 +5434,9 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening", 100k-node
   arrive; it failed in round 12 before the change.
 - **Found, not fixed:** TranslateBrowsePathsToNodeIds is linear in the number of children of each folder on the path, per path: in a
   folder of 100,000 tags 200 paths take 12.9 to 13.6 s. The stack has no hook for the service in `InMemoryNodeManagerImpl`; a fix is a
-  wrapper `NodeManager` that delegates the other methods and finds a child by the NodeId rule this server uses, which was not worth
-  its surface for a service SCADA clients rarely use in bulk. The heavy flat-device test records the number.
+  wrapper `NodeManager` around the tag manager (the pattern D-582 uses for the core one) that finds a child by the NodeId rule this server
+  uses, which was not worth its surface for a service SCADA clients rarely use in bulk and that is slow only in a folder of tens of
+  thousands of tags. The heavy flat-device test records the number.
 - **Not shown:** a client over a network, a secure channel at this size, 250,000 tags, many clients at once. The numbers are of one
   4-vCPU VM, with the client in the same process as the server.
 - **Check:** `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>` for each of the three
@@ -5488,7 +5489,7 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
 - **Events.** `Retain` = the alarm is active or not yet acknowledged; a cleared and acknowledged, removed or disabled alarm is one more event
   with `Retain` false and leaves the table. The notifier of an event is the device folder of the alarm's tag (the stack also delivers it to
   monitors on the Server object); the folder gets `EventNotifier = SubscribeToEvents` only when alarms are served. `SourceNode` is the tag's
-  variable. EventIds are 16 bytes (boot time, counter). The event type is a struct of this crate (`ConditionEvent`) that implements the
+  variable (the NodeId rule `<folder>.<tag>`; a first version kept a table of every tag, which cost 20 MB at 100,000 tags and was dropped, the 100k test showed it). EventIds are 16 bytes (boot time, counter). The event type is a struct of this crate (`ConditionEvent`) that implements the
   stack's `Event` trait: the generated `AlarmConditionType` has no `ConditionId` and answers nothing for a `TwoStateVariable` value.
 - **`ConditionRefresh`.** A `Call` is given to the first node manager that owns the method's NodeId, and the core namespace's manager answers
   `BadNotSupported` to a method it does not know, so `WithConditions` wraps the core manager (it builds it with the stack's own builder, and

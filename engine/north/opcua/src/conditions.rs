@@ -212,15 +212,14 @@ impl Event for ConditionEvent {
     }
 }
 
-/// Where the alarms' tags are in the address space: the folder of each device (the notifier its events leave from) and the
-/// variable of each tag (the source of the event).
+/// Where the alarms' tags are in the address space: the folder of each device (the notifier its events leave from); a
+/// tag's variable is `<folder>.<tag>` (the NodeId rule of this server), so no table of tags is kept (100,000 of them took
+/// 20 MB).
 #[derive(Debug, Default, Clone)]
 pub struct Sources {
-    /// device id (`Channel/Device`) -> its folder
-    pub folders: HashMap<String, NodeId>,
-    /// (device id, tag name) -> its variable
-    pub tags: HashMap<(String, String), NodeId>,
-    /// the namespace of the tag nodes, for the ids of conditions
+    /// device id (`Channel/Device`) -> the string of its folder's NodeId, `<channel>.<device>`
+    pub folders: HashMap<String, String>,
+    /// the namespace of the tag nodes
     pub namespace: u16,
 }
 
@@ -299,12 +298,14 @@ impl Conditions {
         ByteString::from(id)
     }
 
-    /// The event for a record that is in `state` now; `row_event` and `who` say what has just happened to it, if anything.
+    /// The event for a record: `retain` is whether the condition stays of interest, `what` says what has just happened to it
+    /// (empty for an alarm that has just gone active).
     fn build(&self, inner: &mut Inner, r: &Record, retain: bool, what: &str) -> Emit {
         let (device, tag) = split_tag_path(&r.tag).unwrap_or(("", &r.tag));
-        let emitter = inner.sources.folders.get(device).cloned().unwrap_or_else(|| ObjectId::Server.into());
-        let source =
-            inner.sources.tags.get(&(device.to_string(), tag.to_string())).cloned().unwrap_or_else(|| emitter.clone());
+        let ns = inner.sources.namespace;
+        let base = inner.sources.folders.get(device);
+        let emitter = base.map_or_else(|| ObjectId::Server.into(), |b| NodeId::new(ns, b.clone()));
+        let source = base.map_or_else(|| emitter.clone(), |b| NodeId::new(ns, format!("{b}.{tag}")));
         let active = r.state.raised();
         let acked = !r.state.unacknowledged();
         let now = DateTime::now();
@@ -877,8 +878,7 @@ mod tests {
 
     fn sources() -> Sources {
         let mut s = Sources { namespace: 2, ..Sources::default() };
-        s.folders.insert("Plant/PLC1".into(), NodeId::new(2, "Plant.PLC1"));
-        s.tags.insert(("Plant/PLC1".into(), "LEVEL".into()), NodeId::new(2, "Plant.PLC1.LEVEL"));
+        s.folders.insert("Plant/PLC1".into(), "Plant.PLC1".into());
         s
     }
 
@@ -988,7 +988,7 @@ mod tests {
     fn a_refresh_event_has_the_base_fields_and_a_device_folder_gets_only_its_own_conditions() {
         let c = Conditions::new();
         let mut s = sources();
-        s.folders.insert("Plant/PLC2".into(), NodeId::new(2, "Plant.PLC2"));
+        s.folders.insert("Plant/PLC2".into(), "Plant.PLC2".into());
         c.set_sources(s);
         c.follow(&row(AlarmEvent::Activated, record(AlarmState::Active, "level:hi")));
         let other = Record { tag: "Plant/PLC2/TEMP".into(), ..record(AlarmState::Active, "temp:hi") };

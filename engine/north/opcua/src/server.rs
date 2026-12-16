@@ -395,12 +395,7 @@ impl OpcUaNorth {
                 dev.id.clone(),
                 add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels, self.alarms.is_some()),
             );
-            sources.folders.insert(dev.id.clone(), NodeId::new(ns, plan.base.clone()));
-        }
-        for (device, vars) in &map {
-            for (tag, v) in vars {
-                sources.tags.insert((device.clone(), tag.clone()), v.node.clone());
-            }
+            sources.folders.insert(dev.id.clone(), plan.base.clone());
         }
         sources.namespace = ns;
         self.conditions.set_sources(sources);
