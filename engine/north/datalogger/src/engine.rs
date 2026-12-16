@@ -44,6 +44,10 @@ struct GroupCounts {
     rows: u64,
     last_row: Option<String>,
     error: Option<String>,
+    /// Inside its `run` window (`None`: it has none).
+    active: Option<bool>,
+    /// Whether the condition of its trigger held at the last look (`None`: it has none).
+    condition: Option<bool>,
 }
 
 /// What a running logger shows: its destinations (with their backlogs) and groups.
@@ -80,7 +84,8 @@ impl LoggerStatus {
             .iter()
             .map(|(id, g)| {
                 json!({"id": id, "destination": g.destination, "enabled": g.enabled, "tags": g.tags,
-                       "firings": g.firings, "rows": g.rows, "last_row": g.last_row, "error": g.error})
+                       "firings": g.firings, "rows": g.rows, "last_row": g.last_row, "error": g.error,
+                       "active": g.active, "condition": g.condition})
             })
             .collect()
     }
@@ -89,8 +94,6 @@ impl LoggerStatus {
 struct Running {
     group: Group,
     destination: Arc<Destination>,
-    /// The next interval firing.
-    next: Option<i64>,
 }
 
 pub struct LoggerPlugin {
@@ -188,7 +191,7 @@ impl LoggerPlugin {
                         if c.tags == 0 {
                             c.error = Some("no tag matches the selection".into());
                         }
-                        running.push(Running { group, destination, next: None });
+                        running.push(Running { group, destination });
                     }
                     Err(e) => {
                         error!(group = %spec.id, error = %e, "logger.config_failed");
@@ -226,7 +229,20 @@ impl LoggerPlugin {
         }
     }
 
-    /// Every on_change group looks at one device (or, with `None`, at all of its devices).
+    /// What a group shows of its window and its condition, after a look at it.
+    fn note(status: &LoggerStatus, running: &Running) {
+        let g = &running.group;
+        let state = (g.window_open(), g.condition_holds());
+        if state == (None, None) {
+            return;
+        }
+        if let Some(c) = lock(&status.groups).get_mut(&g.spec().id) {
+            (c.active, c.condition) = state;
+        }
+    }
+
+    /// Every group that watches one device (or, with `None`, all of the devices it watches) looks at it: an on_change
+    /// group logs what moved, a condition and a window are looked at again.
     fn look(&mut self, store: &TagStoreReader, device: Option<&str>, now: i64, index: &HashMap<String, Vec<usize>>) {
         let devices: Vec<&str> = match device {
             Some(d) => vec![d],
@@ -240,32 +256,26 @@ impl LoggerPlugin {
                 if let Some(record) = running.group.changed(d, &values, now, Utc::now()) {
                     Self::emit(&self.status, running, &record);
                 }
+                Self::note(&self.status, running);
             }
         }
     }
 
-    /// Fire the interval groups and heartbeats that are due.
+    /// Fire the interval groups, the periods of the condition groups and the heartbeats that are due.
     fn timers(&mut self, store: &TagStoreReader, now: i64) {
         let values = Values { store, snapshot: None };
         for running in &mut self.groups {
-            let due = match (running.group.every_ms(), running.next) {
-                (Some(every), Some(next)) if next <= now => {
-                    // a missed period is skipped, not made up
-                    running.next = Some(next + ((now - next) / every + 1) * every);
-                    true
-                }
-                _ => running.group.heartbeat_at().is_some_and(|t| t <= now),
-            };
-            if due {
-                if let Some(record) = running.group.fire(&values, now, Utc::now()) {
+            if running.group.due_at().is_some_and(|t| t <= now) {
+                if let Some(record) = running.group.tick(&values, now, Utc::now()) {
                     Self::emit(&self.status, running, &record);
                 }
+                Self::note(&self.status, running);
             }
         }
     }
 
     fn deadline(&self) -> Option<i64> {
-        self.groups.iter().filter_map(|r| r.next.into_iter().chain(r.group.heartbeat_at()).min()).min()
+        self.groups.iter().filter_map(|r| r.group.due_at()).min()
     }
 
     async fn serve(mut self, mut ctx: NorthContext) {
@@ -277,14 +287,14 @@ impl LoggerPlugin {
         let start = Instant::now();
         let elapsed = |at: Instant| i64::try_from(at.duration_since(start).as_millis()).unwrap_or(i64::MAX);
         let mut index: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, r) in self.groups.iter_mut().enumerate() {
-            match r.group.every_ms() {
-                Some(every) => r.next = Some(every),
-                None => {
-                    for d in r.group.devices() {
-                        index.entry(d.to_string()).or_default().push(i);
-                    }
+        {
+            let values = Values { store: &ctx.store, snapshot: None };
+            for (i, r) in self.groups.iter_mut().enumerate() {
+                r.group.start(&values, 0);
+                for d in r.group.watched_devices() {
+                    index.entry(d.to_string()).or_default().push(i);
                 }
+                Self::note(&self.status, r);
             }
         }
         self.look(&ctx.store, None, 0, &index);

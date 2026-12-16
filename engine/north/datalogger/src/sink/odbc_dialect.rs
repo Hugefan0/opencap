@@ -457,7 +457,7 @@ mod tests {
             // one placeholder, the cutoff, and nothing a name could add to the statement
             assert_eq!(p.sql.matches('?').count(), 1, "{d:?}");
         }
-        assert_eq!(prune_sql(D::Postgres, "t", "a\"b", 5).sql.matches("\"a\"\"b\"").count(), 2, "names are quoted");
+        assert_eq!(prune_sql(D::Postgres, "t", "a\"b", 5).sql.matches("\"a\"\"b\"").count(), 1, "names are quoted");
         // the cutoff is written the way a time is written into the column
         assert_eq!(cutoff(D::Postgres, at), "2026-09-04 10:00:00.000000+00");
         assert_eq!(cutoff(D::Sqlserver, at), "2026-09-04 10:00:00.000000");

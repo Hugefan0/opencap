@@ -222,3 +222,42 @@ fn a_delete_is_refused_while_a_literal_names_the_tag_and_a_pattern_does_not_coun
     w.delete_tag(&audit, &actor(), ID, "Pump.Speed", Some(&rev)).unwrap();
     fs::remove_dir_all(&d).unwrap();
 }
+
+/// The tags of a log group's conditions (its `condition` trigger and its `run` window) follow a rename and stand in the way
+/// of a delete, like every other literal reference.
+#[test]
+fn a_log_groups_condition_tags_follow_a_rename_and_refuse_a_delete() {
+    let extra = json!({"log_groups": [{
+        "id": "gated", "select": {"include": ["Plant A/PLC1/LEVEL"]}, "destination": "files", "table": "g",
+        "trigger": {"kind": "condition", "mode": "while_true", "every_ms": 1000, "when": {"and": [
+            {"tag": "Plant A/PLC1/Pump.Speed", "op": ">", "value": 10},
+            {"tag": "Plant A/PLC1/Spare", "op": "==", "value": 1}]}},
+        "run": {"start": {"tag": "Plant A/PLC1/Pump.Run", "op": "==", "value": true},
+                "stop": {"or": [{"tag": "Plant A/PLC1/Pump.Speed", "op": "<", "value": 1},
+                                {"tag": "Plant A/PLC1/LEVEL", "op": ">=", "value": 99}]}}}]});
+    let (d, w, audit) = setup("conditions", extra);
+    let rev = config_revision(&d);
+    // a delete names every place
+    let e = w.delete_tag(&audit, &actor(), ID, "Pump.Speed", Some(&rev)).unwrap_err();
+    assert_eq!(e.status, 409);
+    let locs: Vec<String> = e.errors.iter().map(|x| x["loc"].to_string()).collect();
+    assert_eq!(
+        locs,
+        [r#"["log_groups","gated","trigger.when.and[0].tag"]"#, r#"["log_groups","gated","run.stop.or[0].tag"]"#,]
+    );
+    let e = w.delete_tag(&audit, &actor(), ID, "Pump.Run", Some(&rev)).unwrap_err();
+    assert_eq!(e.errors[0]["loc"], json!(["log_groups", "gated", "run.start.tag"]));
+    // a rename rewrites each of them, and the project still loads
+    let o = w.update_tag(&audit, &actor(), ID, "Pump.Speed", &json!({"name": "Rpm"}), true, Some(&rev)).unwrap();
+    let f = file(&d);
+    assert_eq!(f["log_groups"][0]["trigger"]["when"]["and"][0]["tag"], "Plant A/PLC1/Rpm");
+    assert_eq!(f["log_groups"][0]["trigger"]["when"]["and"][1]["tag"], "Plant A/PLC1/Spare");
+    assert_eq!(f["log_groups"][0]["run"]["stop"]["or"][0]["tag"], "Plant A/PLC1/Rpm");
+    let fields: Vec<&str> = o.references_updated.iter().map(|u| u["field"].as_str().unwrap()).collect();
+    assert_eq!(fields, ["trigger.when.and[0].tag", "run.stop.or[0].tag"]);
+    let rev = config_revision(&d);
+    w.update_tag(&audit, &actor(), ID, "Pump.Run", &json!({"name": "Go"}), true, Some(&rev)).unwrap();
+    assert_eq!(file(&d)["log_groups"][0]["run"]["start"]["tag"], "Plant A/PLC1/Go");
+    load_config(&d).expect("the project loads with the new names");
+    fs::remove_dir_all(&d).unwrap();
+}
