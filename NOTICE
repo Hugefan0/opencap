@@ -29,6 +29,7 @@ This product includes vendored third-party files, kept unmodified with their lic
   engine/ui/vendor/monaco-0.58.0/codicon-NOTICE.txt
 
 - lib60870-C 2.4.1 (https://github.com/mz-automation/lib60870, GPL-3.0) is used only as a test peer in CI
-  (.github/workflows/iec104-peer.yml, engine/drivers/iec104/tests/lib60870_peer/). It is cloned and built on the
+  (.github/workflows/iec104-peer.yml, engine/drivers/iec104/tests/lib60870_peer/ and
+  engine/north/iec104/tests/lib60870_client/). It is cloned and built on the
   CI runner into a separate executable that the tests start as its own process and talk to over TCP. It is not part
   of opencap: none of its code is linked into the engine, copied or vendored into this repository, or distributed.
