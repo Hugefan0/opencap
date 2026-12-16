@@ -79,6 +79,22 @@ shared by the layout and the index). The bus keeps only batches some subscriber 
 yet: at most `capacity` × batch size, 4,096 × ~1.9 KB ≈ 7.6 MB for 25-tag batches, reached
 only by a subscriber a full ring behind.
 
+### Measured: the OPC UA server at 100,000 tags (D-580)
+
+`cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture` (same VM class as above, 4 vCPU Xeon @ 2.3
+GHz, rustc 1.97.0, 2026-12-16; the async-opcua client in the same process). 100,000 tags in 100 devices, 111,105 nodes:
+
+| | Measured |
+|---|---|
+| Address space built; all values served | about 0.4 s; about 0.5 s |
+| Memory of the address space | **1.92 KB per node** (+209 MB over the 69 MB tag store, 278 MB in all); the estimate above was 0.6 to 2 KB |
+| Browse of every node, 50 references a page with continuation points | 0.36 to 0.56 s |
+| Read of 10,000 nodes in one request | 13 to 18 ms |
+| 100,000 monitored items, every tag changing every 2 s | 58,300 notifications/s; p99 latency 1.1 to 1.3 s on a 1 s interval; 0.27 to 0.30 cores of the process (client, server and writer together) |
+
+The CPU row is lower than the "about 1 core" estimate for 250,000 monitored items sampled at 1 s in the target-node table; the test
+does not reach 250,000 tags. Details, the one slow case and what the test does not show: `docs/northbound/opcua-server/gaps.md`.
+
 ### Measured: a read through the Python driver host (#49)
 
 `plugin_read_latency` example (`engine/crates/opencap-plugin/examples/`, release build) against the

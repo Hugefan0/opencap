@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
-use tokio::sync::Notify;
+use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
 
 use opencap_core::config::alarms::{AlarmSpec, AlarmsNodeCfg, ConditionKind};
@@ -121,7 +121,12 @@ struct Core {
     /// device id -> tag name -> ids of the definitions that watch it.
     watched: HashMap<String, HashMap<String, Vec<String>>>,
     records: BTreeMap<String, Record>,
+    /// Every history row, as it is committed (see [`Service::subscribe`]).
+    rows: broadcast::Sender<HistoryRow>,
 }
+
+/// Rows a subscriber may be behind by before it loses some (and is told so).
+const ROW_BACKLOG: usize = 1024;
 
 pub struct Service {
     core: Mutex<Core>,
@@ -184,11 +189,19 @@ fn scan_ms(channels: &[Channel], spec: &AlarmSpec) -> i64 {
 }
 
 impl Core {
+    /// Hand the committed rows to whoever follows the service (nobody is not an error).
+    fn announce(&self, rows: &[HistoryRow]) {
+        for row in rows {
+            let _ = self.rows.send(row.clone());
+        }
+    }
+
     /// Persist, log and return the history rows. A failed write keeps the changes in memory and says so.
     fn commit(&mut self, writes: Vec<Write>) -> Vec<HistoryRow> {
         match self.store.apply(&writes, self.publish) {
             Ok(rows) => {
                 rows.iter().for_each(log);
+                self.announce(&rows);
                 rows
             }
             Err(e) => {
@@ -258,6 +271,7 @@ impl Core {
             .collect();
         let rows = self.store.apply(&writes, self.publish)?;
         rows.iter().for_each(log);
+        self.announce(&rows);
         for r in records {
             if let Some(slot) = self.slots.get_mut(&r.alarm) {
                 // checked by the caller under the same lock
@@ -276,12 +290,21 @@ impl Service {
         let records: BTreeMap<String, Record> = store.states()?.into_iter().map(|r| (r.key.clone(), r)).collect();
         let standing = records.values().filter(|r| r.state != AlarmState::Cleared).count();
         info!(path = %path.display(), standing, "alarm.store_opened");
-        let core = Core { store, publish: cfg.mqtt, slots: BTreeMap::new(), watched: HashMap::new(), records };
+        let (rows, _) = broadcast::channel(ROW_BACKLOG);
+        let core = Core { store, publish: cfg.mqtt, slots: BTreeMap::new(), watched: HashMap::new(), records, rows };
         Ok(Arc::new(Service { core: Mutex::new(core), changed: Notify::new() }))
     }
 
     fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Follow the conditions: every history row committed from now on (a condition that became active, was cleared or
+    /// acknowledged, or was removed), in order, as it is written. A follower that falls more than 1,024 rows behind
+    /// gets `RecvError::Lagged` and is expected to take [`Service::standing`] as the state it is in. The OPC UA server
+    /// turns these into alarm and condition events. Nothing about this can change a condition.
+    pub fn subscribe(&self) -> broadcast::Receiver<HistoryRow> {
+        self.core().rows.subscribe()
     }
 
     /// Resolves when something changed that the engine task has to look at (a new history row, new definitions).

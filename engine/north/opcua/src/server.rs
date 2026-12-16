@@ -21,6 +21,7 @@ use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
 
 use crate::address::{plan_device, DevicePlan, VarPlan};
 use crate::auth::Authenticator;
+use crate::conditions::{self, Conditions, Sources, WithConditionsBuilder};
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
@@ -52,6 +53,10 @@ pub struct OpcUaNorth {
     /// The `ServiceLevel` the server shows, which its owner may change while it runs (a node of a redundant pair:
     /// high on the active node, low on the standby, RFC 0003 §9). 255 without a pair.
     service_level: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// The alarms of the node, shown as Alarms and Conditions events (`None`: no alarms are served).
+    alarms: Option<std::sync::Arc<opencap_alarms::Service>>,
+    /// The retained conditions; the core node manager's method calls answer from them.
+    conditions: std::sync::Arc<Conditions>,
 }
 
 impl OpcUaNorth {
@@ -71,7 +76,17 @@ impl OpcUaNorth {
             listener: Default::default(),
             status,
             service_level: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(255)),
+            alarms: None,
+            conditions: Conditions::new(),
         })
+    }
+
+    /// Serve the alarms of the node to OPC UA clients as Alarms and Conditions events (`docs/northbound/opcua-server`):
+    /// `AlarmConditionType` events on the Server object and on the device folders, and `ConditionRefresh`. Read-only:
+    /// the methods that would acknowledge or change a condition are refused.
+    pub fn with_alarms(mut self, alarms: std::sync::Arc<opencap_alarms::Service>) -> Self {
+        self.alarms = Some(alarms);
+        self
     }
 
     /// Show the `ServiceLevel` held in `level`; the server follows it within a second. The default is 255.
@@ -134,7 +149,12 @@ impl OpcUaNorth {
     fn build(&self, token: CancellationToken) -> Result<(opcua::server::Server, opcua::server::ServerHandle), String> {
         let cfg = &self.cfg;
         let (host, port, path) = split_endpoint(&cfg.endpoint)?;
+        // the core node manager is the one that answers the methods of the condition types (ConditionRefresh), and it
+        // must be asked first: the stack gives a Call to the first node manager that owns the method's NodeId
         let mut b = ServerBuilder::new()
+            .without_node_managers()
+            .with_node_manager(WithConditionsBuilder { conditions: self.conditions.clone() })
+            .with_node_manager(opcua::server::diagnostics::DiagnosticsNodeManagerBuilder)
             .application_name(cfg.server_name.clone())
             .application_uri(cfg.application_uri.clone())
             .product_uri(cfg.application_uri.clone())
@@ -227,6 +247,7 @@ fn add_device(
     channel: &str,
     dev: &Device,
     channels: &mut std::collections::HashSet<String>,
+    events: bool,
 ) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
     let mut sp = nm.address_space().write();
@@ -235,12 +256,18 @@ fn add_device(
         sp.add_folder(&NodeId::new(ns, channel.to_string()), QualifiedName::new(ns, channel), channel, &objects);
     }
     let dev_node = NodeId::new(ns, plan.base.clone());
-    sp.add_folder(
+    // a device folder is the notifier of its tags' alarm events when alarms are served: a client may subscribe to events on it
+    let mut folder = opcua::server::address_space::ObjectBuilder::new(
         &dev_node,
         QualifiedName::new(ns, dev.name.as_str()),
         dev.name.as_str(),
-        &NodeId::new(ns, channel.to_string()),
-    );
+    )
+    .is_folder()
+    .organized_by(NodeId::new(ns, channel.to_string()));
+    if events {
+        folder = folder.event_notifier(opcua::nodes::EventNotifier::SUBSCRIBE_TO_EVENTS);
+    }
+    folder.insert(&mut *sp);
     for f in &plan.folders {
         let (id, parent) = (NodeId::new(ns, f.path.clone()), NodeId::new(ns, f.parent.clone()));
         match &f.description {
@@ -358,13 +385,20 @@ impl OpcUaNorth {
         // device id -> tag -> variable
         let mut map: HashMap<String, HashMap<String, Var>> = HashMap::new();
         let mut channels = std::collections::HashSet::new();
+        let mut sources = Sources::default();
         for dev in &self.devices {
             let plan = plan_device(dev);
             for (tag, why) in &plan.skipped {
                 warn!(device = %dev.id, tag = %tag, error = %why, "opcua_server.tag_skipped");
             }
-            map.insert(dev.id.clone(), add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels));
+            map.insert(
+                dev.id.clone(),
+                add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels, self.alarms.is_some()),
+            );
+            sources.folders.insert(dev.id.clone(), plan.base.clone());
         }
+        sources.namespace = ns;
+        self.conditions.set_sources(sources);
 
         let given = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
         status.set_running(true);
@@ -423,6 +457,14 @@ impl OpcUaNorth {
         }
         flush(&mut pending);
 
+        // the alarms: the retained conditions start as they stand, and every row the alarm service commits after this point
+        // is an event (a follower is taken before the state is read, so nothing falls in between)
+        let mut rows = self.alarms.as_ref().map(|a| a.subscribe());
+        if let Some(a) = &self.alarms {
+            self.conditions.load(&a.standing());
+        }
+        let mut reconcile_tick = tokio::time::interval(Duration::from_secs(2));
+
         let pki = crate::trust::pki_root(&self.cfg);
         let rejected_dir = Some(pki.join("rejected"));
         let trusted_src = self.cfg.trusted_certs_dir.clone().filter(|d| !d.is_empty());
@@ -441,13 +483,47 @@ impl OpcUaNorth {
                     None => std::future::pending().await,
                 }
             };
+            // the next row of the alarm service, `None` once it has gone or when there are no alarms
+            let row = async {
+                match rows.as_mut() {
+                    Some(r) => Some(r.recv().await),
+                    None => std::future::pending().await,
+                }
+            };
+            let mut rows_closed = false;
             tokio::select! {
                 _ = ctx.shutdown.cancelled() => break,
                 _ = look => crate::manager::resample_held(&nm, &subs),
+                Some(got) = row => match got {
+                    Ok(r) => {
+                        if let Some(e) = self.conditions.follow(&r) {
+                            conditions::emit(&subs, std::slice::from_ref(&e));
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        warn!(missed, "opcua_server.alarm_rows_lagged");
+                        if let Some(a) = &self.alarms {
+                            conditions::emit(&subs, &self.conditions.reconcile(&a.standing()));
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => rows_closed = true,
+                },
+                _ = reconcile_tick.tick() => {
+                    // what the stream cannot show: a state copied in on a standby node, a row that was missed
+                    if let Some(a) = &self.alarms {
+                        conditions::emit(&subs, &self.conditions.reconcile(&a.standing()));
+                    }
+                }
                 // the server ends only on shutdown; if it ends before, say why (a port already in use
                 // was only visible as a log line, and the plugin went on as if it served)
                 ended = &mut server_task => {
                     token.cancel();
+                    // the shutdown token ends the server too, and both can be ready when this loop looks: the server
+                    // ending because it was told to is a clean stop, not a failure (it was reported as one, and
+                    // logged by the runtime, whenever the loop was busy at that moment)
+                    if ctx.shutdown.is_cancelled() {
+                        return Ok(());
+                    }
                     return Err(NorthError::Other(match ended {
                         Ok(Ok(())) => "opcua: the server stopped on its own".to_string(),
                         Ok(Err(e)) => format!("opcua: the server stopped: {e}"),
@@ -513,6 +589,10 @@ impl OpcUaNorth {
                         }
                     }
                 },
+            }
+            if rows_closed {
+                // the alarm service is gone; what stands stays as it was
+                rows = None;
             }
         }
         token.cancel();

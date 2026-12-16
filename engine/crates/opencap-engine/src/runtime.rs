@@ -1457,7 +1457,14 @@ impl Poller {
         let endpoint = cfg.endpoint.clone();
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
         let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
-            Ok(n) => n.with_service_level(self.opcua_level.clone()),
+            Ok(n) => {
+                let n = n.with_service_level(self.opcua_level.clone());
+                // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
+                match self.alarms.get() {
+                    Some(Ok(alarms)) => n.with_alarms(alarms.clone()),
+                    _ => n,
+                }
+            }
             Err(e) => {
                 error!(endpoint = %endpoint, error = %e, "opcua_server_start_failed");
                 // the status page says why instead of showing nothing

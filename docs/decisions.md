@@ -5970,3 +5970,103 @@ Status: built by the lead's instruction; owner to confirm at merge.
   password (the token path was run; the user path has unit tests of the config and the variables only). (4) TLS for Kafka and NATS with a client certificate. (5) No
   run was longer than the 30 s soaks (ADR-0018 asks for a short soak: that is it). (6) The release build was not measured. (7) Windows: nothing here is
   platform-specific, but the tests start Unix processes (`#![cfg(unix)]`).
+### D-580 OPC UA server at 100,000 tags: a measured gate, a shutdown race fixed, one slow service recorded
+Status: built from the lead's task (ROADMAP "OPC UA server hardening", 100k-node scale); owner to confirm at merge.
+
+- **What:** `north/opcua/tests/scale.rs` serves 100,000 tags (5 channels, 100 devices, tag groups, one tag in twenty scaled with
+  `EURange` and `EngineeringUnits`) and runs the async-opcua client against it: start-up and address-space build time, a Browse of the
+  whole tree paged with continuation points (225 Browse and 2 BrowseNext calls), TranslateBrowsePaths on 5,000 paths, one Read of
+  10,000 nodes and a Read of every node, a subscription of 5,000 items and one of 100,000 items (40 subscriptions) while the store changes
+  every tag every two seconds (notifications a second, the time from the store's update to the client's notification, how long a
+  one-node Read waits meanwhile, process CPU), and memory from `/proc/self/status`. One JSON line is printed; bounds are asserted at
+  about ten times the measurement (memory three to four times). `ten_thousand_tags` runs with `cargo test` (a debug build, about 7 s);
+  the 100k tests are `#[ignore]`d and run one per process, in release (`gaps.md` has the command and the numbers, with the machine
+  and the date). No server code was changed to meet them: at 100,000 nodes the server was already inside the bounds the task asked
+  for (built in 0.3 to 0.4 s, 1.92 KB a node).
+- **Found and fixed:** stopping the plugin could return `opcua: the server stopped on its own` as an error, because the shutdown token also
+  ends the server and the loop's `select!` took the "server ended" branch when both were ready (the runtime logged an error at a clean
+  stop). The branch now returns `Ok` when the shutdown token is cancelled. `tests/shutdown.rs` stops the plugin 40 times while values
+  arrive; it failed in round 12 before the change.
+- **Found, not fixed:** TranslateBrowsePathsToNodeIds is linear in the number of children of each folder on the path, per path: in a
+  folder of 100,000 tags 200 paths take 12.9 to 13.6 s. The stack has no hook for the service in `InMemoryNodeManagerImpl`; a fix is a
+  wrapper `NodeManager` around the tag manager (the pattern D-582 uses for the core one) that finds a child by the NodeId rule this server
+  uses, which was not worth its surface for a service SCADA clients rarely use in bulk and that is slow only in a folder of tens of
+  thousands of tags. The heavy flat-device test records the number.
+- **Not shown:** a client over a network, a secure channel at this size, 250,000 tags, many clients at once. The numbers are of one
+  4-vCPU VM, with the client in the same process as the server.
+- **Check:** `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>` for each of the three
+  heavy tests (three runs each, 2026-12-16, all inside their bounds), `cargo test -p opencap-north-opcua --test scale` (debug),
+  `--test shutdown`.
+
+### D-581 OPC UA server: the Eclipse Milo client (Ignition's stack) runs in CI, and was run here
+Status: built from the lead's task (L1 of `docs/architecture/scada-compatibility.md`); owner to confirm at merge.
+
+- **What:** `engine/north/opcua/tests/milo_client.rs` starts the server on a loopback port with policies `None` and `Basic256Sha256_SignAndEncrypt`
+  (a `pki_dir`, the client's certificate copied into `trusted/` the way an administrator does), anonymous and one user from environment
+  variables, and runs the existing Milo scenario client (`tests/scada/milo-client`, Milo `sdk-client` 0.6.16, EPL-2.0, Java 17, Maven; a
+  separate process) as one JVM a scenario: `endpoints` (both endpoints, anonymous and user name tokens, the server certificate on the
+  secure one), `connect` (anonymous on both, the user on the secure one, a wrong password refused on both; then a second client whose
+  certificate is not trusted: refused on the secure endpoint, fine on `None`, its certificate waits in `rejected/`), `browse` two references
+  a page (continuation points), `translate` (two paths and a miss: `BadNoMatch`), `read` over the secure channel (value, data type,
+  `AccessLevel` and `UserAccessLevel` 1, `EURange`, `EngineeringUnits`, description, `BadNodeIdUnknown`), `subscribe` (both items changed),
+  and `write` on both channels (`BadNotWritable`, value unchanged). It prints `milo-report: {...}` and writes the same JSON to
+  `OPENCAP_MILO_REPORT`. The client got two options for this: `--anonymous true` and a PEM key (`--key`, PKCS#1 or PKCS#8, read with
+  BouncyCastle, which Milo already depends on), because async-opcua writes its key as `private/private.pem`.
+  `.github/workflows/opcua-clients.yml` has a `milo` job beside the open62541 one (Java 17 and Maven are on the runner image, so no
+  `setup-java` action whose pinned hash could not be looked up here; the Maven repository is cached; `OPENCAP_REQUIRE_OPCUA_PEER` makes
+  a missing client fail), and `docs/ci.md` lists it.
+- **Run here:** Java 21 (OpenJDK) and Maven 3.9.11, `mvn -B -q -f tests/scada/milo-client/pom.xml package` (Milo 0.6.16 from Maven
+  Central), then `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test --release -p opencap-north-opcua --test milo_client -- --nocapture`: passed in 17.6 s,
+  2026-12-16. Milo reported `0x80210000` (`BadIdentityTokenRejected`) for the wrong password on both endpoints and `BadNotWritable` for the writes.
+  The GitHub job itself has not run (Java 17 from `JAVA_HOME_17_X64` and the runner's Maven are assumptions from the runner image).
+- **Found on the way:** both client tests looked for their binary at `../../tests/scada/...` from the crate (`engine/tests/scada`, which does
+  not exist; it is `../../../tests/scada`): CI sets the variable, a local run did not find it. Fixed in both. The open62541 test expected
+  50.0 for the scaled tag `Level` where the store holds 500 (a driver scales before the store; the server serves the store's value, as Milo
+  shows): corrected to 500.0. That test has still not run against the real open62541 client.
+- **Not done:** Milo's `reconnect` and `deadband` scenarios (in the client, no Rust driver yet), Aes128 and Aes256 policies with Milo, a
+  user certificate (X.509 token) with Milo, TLS-level checks of what Milo negotiates.
+- **Check:** the run above; `tests/milo_client.rs` fails (not skips) with `OPENCAP_REQUIRE_OPCUA_PEER` set and no client.
+
+### D-582 OPC UA Alarms and Conditions: built read-only (the build D-523 asked for), with what the stack could not do worked around
+Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to confirm at merge. Replaces the "not built" of D-523 and D-402.
+
+- **Decision.** The alarms of the node are served as OPC UA events, read-only. D-523's smallest honest build, as written: (1) a
+  retained-condition table (`north/opcua/src/conditions.rs`, `Conditions`), (2) `ConditionRefresh` and `ConditionRefresh2`, (3) live
+  `AlarmConditionType` events on change, (4) tests with two client stacks; no `Acknowledge`. The server does not ship events without the
+  refresh: the three go together or none (the check D-523 named: a client that connects after an alarm went active must get it).
+- **The feed.** `opencap_alarms::Service::subscribe()` is new: a `tokio::sync::broadcast` of every history row the service commits
+  (`commit` and the acknowledgement), 1,024 deep, and the only change to the alarms crate (it reads the tag store and has no write path;
+  its dependency test passes). The OPC UA plugin takes `with_alarms(service)` (the engine passes it in `restart_opcua`), takes the
+  receiver, then fills the table from `Service::standing()` (a receiver first, so nothing falls between). A row becomes an event only if it
+  changes what the table holds (so the periodic check and the stream never both say a thing); every 2 s, and on a lagged receiver, the
+  table is checked against `standing()` and the differences are events. That is what makes a standby node, whose alarm state is copied in
+  with `replace_state` and no rows, show its alarms (RFC 0003 R5), and what recovers from a missed row.
+- **Events.** `Retain` = the alarm is active or not yet acknowledged; a cleared and acknowledged, removed or disabled alarm is one more event
+  with `Retain` false and leaves the table. The notifier of an event is the device folder of the alarm's tag (the stack also delivers it to
+  monitors on the Server object); the folder gets `EventNotifier = SubscribeToEvents` only when alarms are served. `SourceNode` is the tag's
+  variable (the NodeId rule `<folder>.<tag>`; a first version kept a table of every tag, which cost 20 MB at 100,000 tags and was dropped, the 100k test showed it). EventIds are 16 bytes (boot time, counter). The event type is a struct of this crate (`ConditionEvent`) that implements the
+  stack's `Event` trait: the generated `AlarmConditionType` has no `ConditionId` and answers nothing for a `TwoStateVariable` value.
+- **`ConditionRefresh`.** A `Call` is given to the first node manager that owns the method's NodeId, and the core namespace's manager answers
+  `BadNotSupported` to a method it does not know, so `WithConditions` wraps the core manager (it builds it with the stack's own builder, and
+  delegates the other 29 methods of `NodeManager` unchanged) and is registered first. It answers the five methods below and `ConditionRefresh`
+  itself: for each event monitored item of the named subscription (of the calling session only; `BadSubscriptionIdInvalid` otherwise) it
+  queues `RefreshStartEvent`, the retained conditions in the scope of the item's node (the Server object: all; a device folder: its own),
+  `RefreshEndEvent`, with the public `Subscription::notify_event`, so that only that subscription sees them. **A full event queue drops its
+  oldest event without a signal** (read in `monitored_item.rs`), so the replay is given a queue's worth at a time and only into an empty
+  queue: the first batch inside the call, the rest by a task that polls every 50 ms and gives up after 60 s. The test refreshes 150
+  conditions into a queue of 20 and gets 152 events. Live events have no such pacing: a burst bigger than the client's queue loses events for
+  that client, which the stack does not report and the client repairs with a refresh (gaps.md).
+- **The ConditionId select clause.** The standard way for a client to ask for the `ConditionId` (the `NodeId` attribute of `ConditionType`,
+  an empty browse path) is rejected by the stack's filter validation, which then *drops* the clause, shifting every later field in the
+  event; a test shows the shift (12 fields where 13 were asked). `init` registers the three condition types in the type tree with an empty
+  path and a made-up property id.
+- **Refused.** `Acknowledge`, `Confirm`, `AddComment`, `Enable`, `Disable` are `BadUserAccessDenied` for every user, whatever the object:
+  acknowledging changes a record, which is a write path (ADR-0008, RFC 0002 phase 2), not an OPC UA method. Nothing changes.
+- **Not done** (gaps.md has the list): condition instances as address-space nodes (the `ConditionId` names none), limit alarm types,
+  `ConfirmedState`, branches, shelving and suppression, event history, `HasNotifier` references, the overflow event, a status line for the
+  conditions on the settings page.
+- **Check.** `tests/conditions.rs` (6 tests, async-opcua client), `tests/milo_client.rs` (Milo over `Basic256Sha256SignAndEncrypt` with a user: the
+  refresh delivers the alarm that was active before it connected, 13 fields including the ConditionId, then the acknowledgement and the
+  clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
+  Ignition or UaExpert.
+

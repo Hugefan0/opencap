@@ -2843,6 +2843,7 @@ dependencies = [
  "async-opcua",
  "async-trait",
  "chrono",
+ "opencap-alarms",
  "opencap-core",
  "opencap-north",
  "prometheus",

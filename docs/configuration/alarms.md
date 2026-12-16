@@ -100,5 +100,5 @@ Back the file up with the node: it holds the standing alarms and their history.
 
 ## Not available yet
 
-Deviation alarms, shelving and suppression, alarm areas, notifications by e-mail or SMS, OPC UA Alarms & Conditions,
+Deviation alarms, shelving and suppression, alarm areas, notifications by e-mail or SMS, acknowledging from an OPC UA client (the OPC UA server shows the alarms as events and answers `ConditionRefresh`, read-only),
 and importing KEPServerEX Alarms & Events conditions.

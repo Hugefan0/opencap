@@ -1,10 +1,14 @@
 name: OPC UA clients
 
-# opencap's OPC UA server (async-opcua) against open62541's client, a stack that shares no code with it (D-522; IF-06
-# acceptance). The client is the scenario client in tests/scada/open62541-client/ (MPL-2.0, built from a pinned,
-# commit-checked tag by build.sh, a separate test process, never linked or shipped). The test browses, reads, subscribes
-# and tries to write; it fails (instead of skipping) when the client is missing because OPENCAP_REQUIRE_OPCUA_PEER is set.
-# Eclipse Milo (tests/scada/milo-client) is not run here yet: see docs/northbound/opcua-server/gaps.md.
+# opencap's OPC UA server (async-opcua) against two client stacks that share no code with it (IF-06 acceptance):
+# - open62541's client (D-522): the scenario client in tests/scada/open62541-client/ (MPL-2.0, built from a pinned,
+#   commit-checked tag by build.sh, a separate test process, never linked or shipped); browses, reads, subscribes and tries
+#   to write;
+# - Eclipse Milo's client (D-581), the stack of Ignition's OPC UA connection: the Java scenario client in
+#   tests/scada/milo-client/ (Milo 0.6.16, EPL-2.0, built by Maven on the runner, a separate process, never shipped);
+#   connects with policy None and with Basic256Sha256 SignAndEncrypt (a trusted certificate and a user), refuses an untrusted
+#   certificate and a wrong password, browses with continuation points, translates paths, reads, subscribes and tries to write.
+# Each test fails (instead of skipping) when its client is missing because OPENCAP_REQUIRE_OPCUA_PEER is set.
 
 on:
   push:
@@ -14,6 +18,7 @@ on:
       - "engine/crates/opencap-core/src/config/**"
       - "engine/deny.toml"
       - "tests/scada/open62541-client/**"
+      - "tests/scada/milo-client/**"
       - ".github/workflows/opcua-clients.yml"
   pull_request:
     paths:
@@ -21,6 +26,7 @@ on:
       - "engine/crates/opencap-core/src/config/**"
       - "engine/deny.toml"
       - "tests/scada/open62541-client/**"
+      - "tests/scada/milo-client/**"
       - ".github/workflows/opcua-clients.yml"
   workflow_dispatch:
 
@@ -64,3 +70,48 @@ jobs:
       - name: Test against open62541
         working-directory: engine
         run: cargo test --locked -p opencap-north-opcua --test open62541_client
+
+  milo:
+    name: opencap-north-opcua against the Eclipse Milo client
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Java 17 and Maven (both are on the runner image)
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$JAVA_HOME_17_X64/bin/java" -version
+          mvn -v
+      - name: Maven repository cache
+        # Milo 0.6.16 and its dependencies (the versions are in the pom, so the key changes with them)
+        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('tests/scada/milo-client/pom.xml') }}
+      - name: Build the Milo scenario client (EPL-2.0, separate process, never shipped)
+        run: |
+          mvn -B -q -f tests/scada/milo-client/pom.xml package
+          echo "OPENCAP_MILO_CLIENT=$GITHUB_WORKSPACE/tests/scada/milo-client/target/scada-l1-milo-client.jar" >> "$GITHUB_ENV"
+          echo "OPENCAP_MILO_REPORT=$RUNNER_TEMP/milo-report.json" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Test against Milo
+        working-directory: engine
+        run: cargo test --locked -p opencap-north-opcua --test milo_client -- --nocapture
+      - name: Report
+        if: always()
+        run: |
+          if [ -f "$OPENCAP_MILO_REPORT" ]; then
+            { echo '### Eclipse Milo against opencap-north-opcua'; echo '```json'; cat "$OPENCAP_MILO_REPORT"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: milo-report
+          path: ${{ runner.temp }}/milo-report.json
+          if-no-files-found: ignore

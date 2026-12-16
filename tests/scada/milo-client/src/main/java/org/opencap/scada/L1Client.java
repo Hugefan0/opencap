@@ -3,6 +3,7 @@ package org.opencap.scada;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -29,7 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.openssl.PEMKeyPair;
+import org.bouncycastle.openssl.PEMParser;
+import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.api.UaSession;
@@ -65,6 +70,11 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathTarget;
@@ -125,6 +135,7 @@ public final class L1Client {
             case "deadband": return deadband();
             case "write": return write();
             case "reconnect": return reconnect();
+            case "events": return events();
             default: throw new IllegalArgumentException("unknown scenario " + scenario);
         }
     }
@@ -162,13 +173,33 @@ public final class L1Client {
         return out;
     }
 
+    /**
+     * The client certificate (DER) and its key: `--key-der` is a PKCS#8 DER file, `--key` a PEM file (PKCS#1 or PKCS#8,
+     * what async-opcua writes to `own/private/private.pem`).
+     */
     private static void loadPki() throws Exception {
-        if (args.get("cert") == null || args.get("key-der") == null) return;
+        if (args.get("cert") == null || (args.get("key-der") == null && args.get("key") == null)) return;
         try (var in = Files.newInputStream(Path.of(args.get("cert")))) {
             certificate = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
         }
-        PrivateKey key = KeyFactory.getInstance("RSA").generatePrivate(
-            new PKCS8EncodedKeySpec(Files.readAllBytes(Path.of(args.get("key-der")))));
+        PrivateKey key;
+        if (args.get("key-der") != null) {
+            key = KeyFactory.getInstance("RSA").generatePrivate(
+                new PKCS8EncodedKeySpec(Files.readAllBytes(Path.of(args.get("key-der")))));
+        } else {
+            try (Reader reader = Files.newBufferedReader(Path.of(args.get("key")), StandardCharsets.US_ASCII);
+                 PEMParser parser = new PEMParser(reader)) {
+                Object object = parser.readObject();
+                JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
+                if (object instanceof PEMKeyPair) {
+                    key = converter.getKeyPair((PEMKeyPair) object).getPrivate();
+                } else if (object instanceof PrivateKeyInfo) {
+                    key = converter.getPrivateKey((PrivateKeyInfo) object);
+                } else {
+                    throw new IllegalArgumentException("--key is not a PEM private key: " + object);
+                }
+            }
+        }
         keyPair = new KeyPair(certificate.getPublicKey(), key);
     }
 
@@ -181,6 +212,7 @@ public final class L1Client {
     }
 
     private static IdentityProvider userIdentity() {
+        if ("true".equals(args.get("anonymous"))) return new AnonymousProvider();
         return new UsernameProvider(arg("user", null), arg("password", ""));
     }
 
@@ -490,6 +522,91 @@ public final class L1Client {
             }
             Object after = jsonValue(client.readValue(0.0, TimestampsToReturn.Neither, node).get().getValue().getValue());
             return map("status", status, "service_fault", fault, "before", before, "after", after);
+        } finally {
+            close(client);
+        }
+    }
+
+
+    // --- events (Alarms and Conditions) -------------------------------------------------------
+
+    /** The fields every `events` result lists, in this order: (type definition, browse path with "/" between names). */
+    private static final String[][] EVENT_FIELDS = {
+        {"BaseEventType", "EventId"}, {"BaseEventType", "EventType"}, {"BaseEventType", "SourceNode"},
+        {"BaseEventType", "SourceName"}, {"BaseEventType", "Message"}, {"BaseEventType", "Severity"},
+        {"ConditionType", "ConditionName"}, {"ConditionType", "Retain"}, {"AlarmConditionType", "ActiveState/Id"},
+        {"AcknowledgeableConditionType", "AckedState/Id"}, {"ConditionType", "ClientUserId"},
+        {"BaseEventType", "Time"}, {"ConditionType", "ConditionId"},
+    };
+
+    private static NodeId typeId(String name) {
+        switch (name) {
+            case "BaseEventType": return Identifiers.BaseEventType;
+            case "ConditionType": return Identifiers.ConditionType;
+            case "AcknowledgeableConditionType": return Identifiers.AcknowledgeableConditionType;
+            case "AlarmConditionType": return Identifiers.AlarmConditionType;
+            default: throw new IllegalArgumentException(name);
+        }
+    }
+
+    /**
+     * Subscribe to the events of the Server object (or --notifier), the way an alarm client does: select the fields of
+     * EVENT_FIELDS (the ConditionId as the NodeId attribute of the condition type with an empty browse path), call
+     * ConditionRefresh (--refresh true) and wait for RefreshEnd, signal `ready`, and go on listening for --live seconds.
+     * The result lists every event received, in order.
+     */
+    private static Object events() throws Exception {
+        OpcUaClient client = connectDefault();
+        try {
+            List<Object> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+            AtomicBoolean refreshEnd = new AtomicBoolean();
+            NodeId notifier = args.get("notifier") == null ? Identifiers.Server : NodeId.parse(args.get("notifier"));
+            UaSubscription sub = client.getSubscriptionManager().createSubscription(250.0).get(20, TimeUnit.SECONDS);
+            SimpleAttributeOperand[] select = new SimpleAttributeOperand[EVENT_FIELDS.length];
+            for (int i = 0; i < select.length; i++) {
+                String path = EVENT_FIELDS[i][1];
+                if (path.equals("ConditionId")) {
+                    select[i] = new SimpleAttributeOperand(typeId(EVENT_FIELDS[i][0]), new QualifiedName[0],
+                        AttributeId.NodeId.uid(), null);
+                } else {
+                    String[] names = path.split("/");
+                    QualifiedName[] browsePath = new QualifiedName[names.length];
+                    for (int k = 0; k < names.length; k++) browsePath[k] = new QualifiedName(0, names[k]);
+                    select[i] = new SimpleAttributeOperand(typeId(EVENT_FIELDS[i][0]), browsePath,
+                        AttributeId.Value.uid(), null);
+                }
+            }
+            EventFilter filter = new EventFilter(select, new ContentFilter(null));
+            ReadValueId rv = new ReadValueId(notifier, AttributeId.EventNotifier.uid(), null, QualifiedName.NULL_VALUE);
+            MonitoringParameters mp = new MonitoringParameters(uint(1), 0.0,
+                ExtensionObject.encode(client.getStaticSerializationContext(), filter), uint(200), true);
+            List<UaMonitoredItem> items = sub.createMonitoredItems(TimestampsToReturn.Both,
+                List.of(new MonitoredItemCreateRequest(rv, MonitoringMode.Reporting, mp)),
+                (item, idx) -> item.setEventConsumer((i, values) -> {
+                    Map<String, Object> e = new LinkedHashMap<>();
+                    for (int k = 0; k < EVENT_FIELDS.length && k < values.length; k++) {
+                        e.put(EVENT_FIELDS[k][1], jsonValue(values[k].getValue()));
+                    }
+                    e.put("fields", values.length);
+                    received.add(e);
+                    Object type = e.get("EventType");
+                    if (type != null && type.toString().endsWith("i=2788")) refreshEnd.set(true);
+                })).get(20, TimeUnit.SECONDS);
+            StatusCode created = items.get(0).getStatusCode();
+            String refreshStatus = null;
+            if ("true".equals(arg("refresh", "false"))) {
+                CallMethodResult r = client.call(List.of(new CallMethodRequest(Identifiers.ConditionType,
+                    Identifiers.ConditionType_ConditionRefresh,
+                    new Variant[] {new Variant(sub.getSubscriptionId())}))).get(20, TimeUnit.SECONDS).getResults()[0];
+                refreshStatus = hex(r.getStatusCode());
+                long end = System.nanoTime() + (long) (num("timeout", 20) * 1e9);
+                while (!refreshEnd.get() && System.nanoTime() < end) Thread.sleep(50);
+            }
+            emit(map("event", "ready"));
+            Thread.sleep((long) (num("live", 0) * 1000));
+            client.getSubscriptionManager().deleteSubscription(sub.getSubscriptionId()).get(10, TimeUnit.SECONDS);
+            return map("created", hex(created), "refresh", refreshStatus, "refresh_end_seen", refreshEnd.get(),
+                "events", new ArrayList<>(received));
         } finally {
             close(client);
         }
