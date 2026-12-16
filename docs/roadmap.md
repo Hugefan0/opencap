@@ -53,7 +53,7 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 |---|---|---|
 | **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | derived-tag time-window aggregates and a persisted totalizer |
 | **Publishing** | MQTT QoS 1 with a store-and-forward outbox; retained status topics and last will; Sparkplug B and IoT Gateway JSON payloads | Sparkplug B compatibility checks against Eclipse Tahu |
-| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; OPC UA Alarms & Conditions |
+| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page; the alarms as Alarms & Conditions events with `ConditionRefresh` (read-only) | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; acknowledging alarms from an OPC UA client |
 | **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | edit the device map and overrides in the UI |
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |

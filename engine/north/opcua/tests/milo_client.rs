@@ -15,8 +15,9 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use opcua::client::ClientBuilder;
@@ -312,6 +313,136 @@ async fn milo_connects_browses_reads_subscribes_and_is_refused_writes() {
     }
     rig.stop().await;
     for d in [cpki, stranger, spki] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The `events` scenario: the client signals `ready` once it has subscribed and refreshed; `during` runs then (the test
+/// changes the alarms), and the result comes when the client's listening time is over.
+async fn run_events(
+    m: &Milo,
+    port: u16,
+    login: &Login<'_>,
+    extra: &[(&str, String)],
+    during: impl std::future::Future<Output = ()>,
+) -> Json {
+    let mut cmd = Command::new(&m.java);
+    cmd.arg("-jar")
+        .arg(&m.jar)
+        .args(["--scenario", "events", "--endpoint", &url(port), "--ns", "2"])
+        .args(login.args());
+    for (k, v) in extra {
+        cmd.arg(format!("--{k}")).arg(v);
+    }
+    let mut child = cmd.stdout(Stdio::piped()).spawn().expect("java did not start");
+    let stdout = child.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let reader = std::thread::spawn(move || {
+        let mut ready_tx = Some(ready_tx);
+        let mut lines = Vec::new();
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line.starts_with("{\"event\":\"ready\"") {
+                if let Some(tx) = ready_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+            lines.push(line);
+        }
+        lines
+    });
+    tokio::time::timeout(Duration::from_secs(90), ready_rx)
+        .await
+        .expect("the Milo client did not get ready in time")
+        .expect("the Milo client ended before it was ready");
+    during.await;
+    let lines = tokio::task::spawn_blocking(move || reader.join().unwrap()).await.unwrap();
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
+    let last = lines.iter().rev().find(|l| l.starts_with("{\"result\"")).unwrap_or_else(|| {
+        panic!("no result from Milo (status {status:?}): {lines:?}");
+    });
+    let v: Json = serde_json::from_str(last).unwrap_or_else(|e| panic!("bad JSON {last}: {e}"));
+    assert!(v["result"]["error"].is_null(), "Milo reported an error in events: {last}");
+    v["result"].clone()
+}
+
+fn is_type(event: &Json, suffix: &str) -> bool {
+    event["EventType"].as_str().is_some_and(|t| t.ends_with(suffix))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn milo_gets_an_alarm_that_went_active_before_it_connected_by_condition_refresh_and_the_changes_after() {
+    let Some(m) = milo() else { return };
+    const URI: &str = "urn:opencap:test:milo-events";
+    let cpki = client_pki("events-client", URI);
+    let spki = scratch("events-server");
+    let der = std::fs::read(cpki.join("own/cert.der")).unwrap();
+    let cert = opcua::crypto::X509::from_der(&der).unwrap();
+    std::fs::create_dir_all(spki.join("trusted")).unwrap();
+    std::fs::write(spki.join("trusted").join(opcua::crypto::CertificateStore::cert_file_name(&cert)), der).unwrap();
+    let dir = Dir::new("milo-events");
+    let service = open_alarms(&dir, 1);
+
+    let pki = spki.to_string_lossy().into_owned();
+    let rig = rig_full(
+        1,
+        |c| {
+            c.username_env = Some("MILO_TEST_USER".into());
+            c.password_env = Some("MILO_TEST_PASSWORD".into());
+            c.pki_dir = Some(pki.clone());
+            c.security_policies = vec!["Basic256Sha256_SignAndEncrypt".into()];
+        },
+        &env_users,
+        Some(service.clone()),
+    )
+    .await;
+    // the alarm is active, and nobody has acknowledged it, before the client exists
+    level(&service, 85.0, 1);
+    let secure = Login::Secure(&cpki, URI);
+
+    let svc = service.clone();
+    let r = run_events(
+        &m,
+        rig.port,
+        &secure,
+        &[("refresh", "true".into()), ("live", "5".into()), ("timeout", "30".into())],
+        async move {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            ack(&svc, "level:hi", 2);
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            level(&svc, 10.0, 3);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        },
+    )
+    .await;
+    assert_eq!(r["created"], "0x00000000", "the event item: {r}");
+    assert_eq!(r["refresh"], "0x00000000", "ConditionRefresh: {r}");
+    assert_eq!(r["refresh_end_seen"], true, "{r}");
+    let ev = r["events"].as_array().expect("events");
+    assert!(ev.iter().all(|e| e["fields"] == 13), "every selected field came back, the ConditionId included: {r}");
+    // RefreshStart, the alarm as it stood, RefreshEnd; then the acknowledgement, then the clearing
+    assert!(is_type(&ev[0], "i=2787"), "RefreshStartEvent first: {r}");
+    assert!(is_type(&ev[1], "i=2915"), "AlarmConditionType: {r}");
+    assert_eq!(ev[1]["ConditionName"], "level:hi", "{r}");
+    assert_eq!(ev[1]["ConditionId"], "ns=2;s=Alarms.level:hi", "{r}");
+    assert_eq!(ev[1]["SourceName"], "SITE/PLC/Level", "{r}");
+    assert_eq!(ev[1]["Severity"], 700, "{r}");
+    assert_eq!(
+        (&ev[1]["Retain"], &ev[1]["ActiveState/Id"], &ev[1]["AckedState/Id"]),
+        (&json!(true), &json!(true), &json!(false)),
+        "{r}"
+    );
+    assert!(is_type(&ev[2], "i=2788"), "RefreshEndEvent: {r}");
+    assert_eq!(ev.len(), 5, "the refresh (3), the acknowledgement, the clearing: {r}");
+    assert_eq!(
+        (&ev[3]["AckedState/Id"], &ev[3]["ActiveState/Id"], &ev[3]["ClientUserId"]),
+        (&json!(true), &json!(true), &json!("operator1")),
+        "{r}"
+    );
+    assert_eq!((&ev[4]["Retain"], &ev[4]["ActiveState/Id"]), (&json!(false), &json!(false)), "{r}");
+    println!("milo-events-report: {}", json!({"events": ev.len(), "refresh": r["refresh"], "first": ev[1]}));
+
+    rig.stop().await;
+    for d in [cpki, spki] {
         let _ = std::fs::remove_dir_all(d);
     }
 }

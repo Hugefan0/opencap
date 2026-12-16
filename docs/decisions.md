@@ -5471,3 +5471,46 @@ Status: built from the lead's task (L1 of `docs/architecture/scada-compatibility
   user certificate (X.509 token) with Milo, TLS-level checks of what Milo negotiates.
 - **Check:** the run above; `tests/milo_client.rs` fails (not skips) with `OPENCAP_REQUIRE_OPCUA_PEER` set and no client.
 
+### D-582 OPC UA Alarms and Conditions: built read-only (the build D-523 asked for), with what the stack could not do worked around
+Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to confirm at merge. Replaces the "not built" of D-523 and D-402.
+
+- **Decision.** The alarms of the node are served as OPC UA events, read-only. D-523's smallest honest build, as written: (1) a
+  retained-condition table (`north/opcua/src/conditions.rs`, `Conditions`), (2) `ConditionRefresh` and `ConditionRefresh2`, (3) live
+  `AlarmConditionType` events on change, (4) tests with two client stacks; no `Acknowledge`. The server does not ship events without the
+  refresh: the three go together or none (the check D-523 named: a client that connects after an alarm went active must get it).
+- **The feed.** `opencap_alarms::Service::subscribe()` is new: a `tokio::sync::broadcast` of every history row the service commits
+  (`commit` and the acknowledgement), 1,024 deep, and the only change to the alarms crate (it reads the tag store and has no write path;
+  its dependency test passes). The OPC UA plugin takes `with_alarms(service)` (the engine passes it in `restart_opcua`), takes the
+  receiver, then fills the table from `Service::standing()` (a receiver first, so nothing falls between). A row becomes an event only if it
+  changes what the table holds (so the periodic check and the stream never both say a thing); every 2 s, and on a lagged receiver, the
+  table is checked against `standing()` and the differences are events. That is what makes a standby node, whose alarm state is copied in
+  with `replace_state` and no rows, show its alarms (RFC 0003 R5), and what recovers from a missed row.
+- **Events.** `Retain` = the alarm is active or not yet acknowledged; a cleared and acknowledged, removed or disabled alarm is one more event
+  with `Retain` false and leaves the table. The notifier of an event is the device folder of the alarm's tag (the stack also delivers it to
+  monitors on the Server object); the folder gets `EventNotifier = SubscribeToEvents` only when alarms are served. `SourceNode` is the tag's
+  variable. EventIds are 16 bytes (boot time, counter). The event type is a struct of this crate (`ConditionEvent`) that implements the
+  stack's `Event` trait: the generated `AlarmConditionType` has no `ConditionId` and answers nothing for a `TwoStateVariable` value.
+- **`ConditionRefresh`.** A `Call` is given to the first node manager that owns the method's NodeId, and the core namespace's manager answers
+  `BadNotSupported` to a method it does not know, so `WithConditions` wraps the core manager (it builds it with the stack's own builder, and
+  delegates the other 29 methods of `NodeManager` unchanged) and is registered first. It answers the five methods below and `ConditionRefresh`
+  itself: for each event monitored item of the named subscription (of the calling session only; `BadSubscriptionIdInvalid` otherwise) it
+  queues `RefreshStartEvent`, the retained conditions in the scope of the item's node (the Server object: all; a device folder: its own),
+  `RefreshEndEvent`, with the public `Subscription::notify_event`, so that only that subscription sees them. **A full event queue drops its
+  oldest event without a signal** (read in `monitored_item.rs`), so the replay is given a queue's worth at a time and only into an empty
+  queue: the first batch inside the call, the rest by a task that polls every 50 ms and gives up after 60 s. The test refreshes 150
+  conditions into a queue of 20 and gets 152 events. Live events have no such pacing: a burst bigger than the client's queue loses events for
+  that client, which the stack does not report and the client repairs with a refresh (gaps.md).
+- **The ConditionId select clause.** The standard way for a client to ask for the `ConditionId` (the `NodeId` attribute of `ConditionType`,
+  an empty browse path) is rejected by the stack's filter validation, which then *drops* the clause, shifting every later field in the
+  event; a test shows the shift (12 fields where 13 were asked). `init` registers the three condition types in the type tree with an empty
+  path and a made-up property id.
+- **Refused.** `Acknowledge`, `Confirm`, `AddComment`, `Enable`, `Disable` are `BadUserAccessDenied` for every user, whatever the object:
+  acknowledging changes a record, which is a write path (ADR-0008, RFC 0002 phase 2), not an OPC UA method. Nothing changes.
+- **Not done** (gaps.md has the list): condition instances as address-space nodes (the `ConditionId` names none), limit alarm types,
+  `ConfirmedState`, branches, shelving and suppression, event history, `HasNotifier` references, the overflow event, a status line for the
+  conditions on the settings page.
+- **Check.** `tests/conditions.rs` (6 tests, async-opcua client), `tests/milo_client.rs` (Milo over `Basic256Sha256SignAndEncrypt` with a user: the
+  refresh delivers the alarm that was active before it connected, 13 fields including the ConditionId, then the acknowledgement and the
+  clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
+  Ignition or UaExpert.
+

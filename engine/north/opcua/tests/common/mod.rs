@@ -3,14 +3,18 @@
 //! check is `tests/scada/asyncua_smoke.py`, which runs the asyncua client against the same server).
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{TimeZone, Utc};
 use opcua::client::{ClientBuilder, IdentityToken, Session};
 use opcua::types::{AttributeId, DataValue, MessageSecurityMode, NodeId, ReadValueId, StatusCode, TimestampsToReturn};
 use tokio_util::sync::CancellationToken;
 
-use opencap_core::config::{DType, Device, OpcUaServerCfg, Scale, Tag};
+use opencap_alarms::{Now, Record, Service};
+use opencap_core::config::alarms::{AlarmKind, AlarmSpec, AlarmsNodeCfg, LimitSpec, Limits};
+use opencap_core::config::{Channel, DType, Device, OpcUaServerCfg, Scale, Tag};
 use opencap_core::health::{HealthStatus, State};
 use opencap_core::store::{DeviceWriter, TagStore};
 use opencap_core::value::{now_utc, Quality, TagValue, Value};
@@ -54,6 +58,16 @@ pub async fn rig(n: usize, edit: impl FnOnce(&mut OpcUaServerCfg)) -> Rig {
 }
 
 pub async fn rig_env(n: usize, edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&str) -> Option<String>) -> Rig {
+    rig_full(n, edit, env, None).await
+}
+
+/// As [`rig_env`], with the alarm service the server shows as Alarms and Conditions (`None`: no alarms).
+pub async fn rig_full(
+    n: usize,
+    edit: impl FnOnce(&mut OpcUaServerCfg),
+    env: &dyn Fn(&str) -> Option<String>,
+    alarms: Option<Arc<opencap_alarms::Service>>,
+) -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let dev = device(n);
@@ -71,7 +85,10 @@ pub async fn rig_env(n: usize, edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn
         ..OpcUaServerCfg::default()
     };
     edit(&mut cfg);
-    let north = OpcUaNorth::new(cfg, vec![dev], env).unwrap().with_listener(listener);
+    let mut north = OpcUaNorth::new(cfg, vec![dev], env).unwrap().with_listener(listener);
+    if let Some(alarms) = alarms {
+        north = north.with_alarms(alarms);
+    }
     let status = north.status();
     let st = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
     let mut ctx = NorthContext::new("opcua", store.reader(), st);
@@ -148,4 +165,62 @@ pub async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
         assert!(std::time::Instant::now() < deadline, "timed out waiting for: {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+// --- the alarm service the Alarms and Conditions tests run the server on ---
+
+pub struct Dir(pub PathBuf);
+
+impl Dir {
+    pub fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("opencap-opcua-cond-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An alarm on `Level` (hi at 80) and one on each of the first `n_tags` tags of the device (hi at 80, ids `a0000`...).
+pub fn definitions(n_tags: usize) -> Vec<AlarmSpec> {
+    let hi = || Limits { hi: Some(LimitSpec::at(80.0)), ..Default::default() };
+    let mut defs = vec![AlarmSpec {
+        limits: Some(hi()),
+        deadband: 1.0,
+        severity: Some(700),
+        ..AlarmSpec::new("level", "SITE/PLC/Level", AlarmKind::Limit)
+    }];
+    for i in 0..n_tags {
+        defs.push(AlarmSpec {
+            limits: Some(hi()),
+            ..AlarmSpec::new(&format!("a{i:04}"), &format!("SITE/PLC/G.T{i:04}"), AlarmKind::Limit)
+        });
+    }
+    defs
+}
+
+pub fn at(s: u32) -> Now {
+    Now { ms: i64::from(s) * 1000, utc: Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, s % 60).unwrap() }
+}
+
+pub fn open_alarms(dir: &Dir, n_tags: usize) -> Arc<Service> {
+    let cfg = AlarmsNodeCfg::default();
+    let service = Service::open(&dir.0.join("alarms.sqlite"), &cfg).unwrap();
+    let channels = vec![Channel { name: "SITE".into(), enabled: true, devices: vec![device(n_tags)] }];
+    service.configure(&definitions(n_tags), &channels, &cfg, at(0));
+    service
+}
+
+pub fn level(service: &Service, v: f64, sec: u32) {
+    let tv = TagValue::good(Value::Float(v), at(sec).utc);
+    service.observe("SITE/PLC", [("Level", &tv)], at(sec));
+}
+
+pub fn ack(service: &Service, key: &str, sec: u32) -> Record {
+    service.ack(key, None, "operator1", Some("seen"), at(sec), |_| Ok(())).unwrap()
 }

@@ -70,6 +70,11 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathTarget;
@@ -130,6 +135,7 @@ public final class L1Client {
             case "deadband": return deadband();
             case "write": return write();
             case "reconnect": return reconnect();
+            case "events": return events();
             default: throw new IllegalArgumentException("unknown scenario " + scenario);
         }
     }
@@ -516,6 +522,91 @@ public final class L1Client {
             }
             Object after = jsonValue(client.readValue(0.0, TimestampsToReturn.Neither, node).get().getValue().getValue());
             return map("status", status, "service_fault", fault, "before", before, "after", after);
+        } finally {
+            close(client);
+        }
+    }
+
+
+    // --- events (Alarms and Conditions) -------------------------------------------------------
+
+    /** The fields every `events` result lists, in this order: (type definition, browse path with "/" between names). */
+    private static final String[][] EVENT_FIELDS = {
+        {"BaseEventType", "EventId"}, {"BaseEventType", "EventType"}, {"BaseEventType", "SourceNode"},
+        {"BaseEventType", "SourceName"}, {"BaseEventType", "Message"}, {"BaseEventType", "Severity"},
+        {"ConditionType", "ConditionName"}, {"ConditionType", "Retain"}, {"AlarmConditionType", "ActiveState/Id"},
+        {"AcknowledgeableConditionType", "AckedState/Id"}, {"ConditionType", "ClientUserId"},
+        {"BaseEventType", "Time"}, {"ConditionType", "ConditionId"},
+    };
+
+    private static NodeId typeId(String name) {
+        switch (name) {
+            case "BaseEventType": return Identifiers.BaseEventType;
+            case "ConditionType": return Identifiers.ConditionType;
+            case "AcknowledgeableConditionType": return Identifiers.AcknowledgeableConditionType;
+            case "AlarmConditionType": return Identifiers.AlarmConditionType;
+            default: throw new IllegalArgumentException(name);
+        }
+    }
+
+    /**
+     * Subscribe to the events of the Server object (or --notifier), the way an alarm client does: select the fields of
+     * EVENT_FIELDS (the ConditionId as the NodeId attribute of the condition type with an empty browse path), call
+     * ConditionRefresh (--refresh true) and wait for RefreshEnd, signal `ready`, and go on listening for --live seconds.
+     * The result lists every event received, in order.
+     */
+    private static Object events() throws Exception {
+        OpcUaClient client = connectDefault();
+        try {
+            List<Object> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+            AtomicBoolean refreshEnd = new AtomicBoolean();
+            NodeId notifier = args.get("notifier") == null ? Identifiers.Server : NodeId.parse(args.get("notifier"));
+            UaSubscription sub = client.getSubscriptionManager().createSubscription(250.0).get(20, TimeUnit.SECONDS);
+            SimpleAttributeOperand[] select = new SimpleAttributeOperand[EVENT_FIELDS.length];
+            for (int i = 0; i < select.length; i++) {
+                String path = EVENT_FIELDS[i][1];
+                if (path.equals("ConditionId")) {
+                    select[i] = new SimpleAttributeOperand(typeId(EVENT_FIELDS[i][0]), new QualifiedName[0],
+                        AttributeId.NodeId.uid(), null);
+                } else {
+                    String[] names = path.split("/");
+                    QualifiedName[] browsePath = new QualifiedName[names.length];
+                    for (int k = 0; k < names.length; k++) browsePath[k] = new QualifiedName(0, names[k]);
+                    select[i] = new SimpleAttributeOperand(typeId(EVENT_FIELDS[i][0]), browsePath,
+                        AttributeId.Value.uid(), null);
+                }
+            }
+            EventFilter filter = new EventFilter(select, new ContentFilter(null));
+            ReadValueId rv = new ReadValueId(notifier, AttributeId.EventNotifier.uid(), null, QualifiedName.NULL_VALUE);
+            MonitoringParameters mp = new MonitoringParameters(uint(1), 0.0,
+                ExtensionObject.encode(client.getStaticSerializationContext(), filter), uint(200), true);
+            List<UaMonitoredItem> items = sub.createMonitoredItems(TimestampsToReturn.Both,
+                List.of(new MonitoredItemCreateRequest(rv, MonitoringMode.Reporting, mp)),
+                (item, idx) -> item.setEventConsumer((i, values) -> {
+                    Map<String, Object> e = new LinkedHashMap<>();
+                    for (int k = 0; k < EVENT_FIELDS.length && k < values.length; k++) {
+                        e.put(EVENT_FIELDS[k][1], jsonValue(values[k].getValue()));
+                    }
+                    e.put("fields", values.length);
+                    received.add(e);
+                    Object type = e.get("EventType");
+                    if (type != null && type.toString().endsWith("i=2788")) refreshEnd.set(true);
+                })).get(20, TimeUnit.SECONDS);
+            StatusCode created = items.get(0).getStatusCode();
+            String refreshStatus = null;
+            if ("true".equals(arg("refresh", "false"))) {
+                CallMethodResult r = client.call(List.of(new CallMethodRequest(Identifiers.ConditionType,
+                    Identifiers.ConditionType_ConditionRefresh,
+                    new Variant[] {new Variant(sub.getSubscriptionId())}))).get(20, TimeUnit.SECONDS).getResults()[0];
+                refreshStatus = hex(r.getStatusCode());
+                long end = System.nanoTime() + (long) (num("timeout", 20) * 1e9);
+                while (!refreshEnd.get() && System.nanoTime() < end) Thread.sleep(50);
+            }
+            emit(map("event", "ready"));
+            Thread.sleep((long) (num("live", 0) * 1000));
+            client.getSubscriptionManager().deleteSubscription(sub.getSubscriptionId()).get(10, TimeUnit.SECONDS);
+            return map("created", hex(created), "refresh", refreshStatus, "refresh_end_seen", refreshEnd.get(),
+                "events", new ArrayList<>(received));
         } finally {
             close(client);
         }
