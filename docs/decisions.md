@@ -5486,3 +5486,42 @@ Status: built by the lead's instruction; owner to confirm at merge. Nothing is v
 - **Not done.** `transport: serial` was never written through (the code path is the same line abstraction, tested over TCP only); a Modbus RTU device behind a real
   gateway; the live check is not extended (`docs/plan/writes-live-check.md` is Modbus TCP).
 
+### D-592 Mitsubishi MELSEC (MC protocol, 3E frame) can be written (RFC 0002 phase 3, second driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real PLC.
+
+- **Why this driver.** Of the three the lead named (PCCC, S7, MELSEC) it has the simplest well-specified write: the MC 3E batch write (command
+  1401) is the layout of the batch read the driver already builds, plus the write data; one request, one reply of an end code and no data; no session,
+  no negotiation, no job numbers (S7), no typed-write or file-number rules (PCCC). Its in-repo test PLC is a plain TCP server that could be
+  written from the frame layout.
+- **What is built.** `drivers/melsec_mc/src/write.rs` (feature `writes` only) implements `Writer` for `MelsecMcDriver`. A word is written
+  with 1401 in word units (subcommand 0000, iQ-R 0002): `D`, `W`, `R`, `ZR` with `int16`/`uint16` (one word) and `int32`/`uint32`/`float32` (two words
+  in the order of `first_word_low`, the exact inverse of the reader); a bit with 1401 in bit units (0001, iQ-R 0003), one point, one nibble: `M`, `L`,
+  `B` with `bool`, a native bit write with no read-modify-write. Refused before the socket (by `Writer::refusal`, so the pipeline answers with the
+  reason, and again in `write`): `X`, `Y`, `DX`, `DY`, `SB`, `SM`, `F`, `V`, the timer and counter contacts and coils, `SD`, `SW`, `TN`, `SN`, `CN`; a bit
+  inside a word (`D100.5`: the MC protocol has no masked write, RFC 0002 section 14.7); word access to a bit device; 64-bit types, strings, arrays, BCD.
+  `melsec_mc` is added to `WRITE_DRIVERS`.
+- **The read-only guard became an allow-list with its own door.** `Conn::exchange` (the read door) still passes only `check_read_only` frames, so
+  nothing in the read path can send a write. `Conn::exchange_write` (feature `writes`) passes only `write::check_write_frame`: command 1401 with one of four
+  subcommands, a length field that matches the frame, and one or two words (or one bit and one nibble) with the right data length. `read_only.rs` pins that the
+  module and the door sit behind the feature, that `write.rs` names no other write or control command code, that it uses the write door and never the read door, and that
+  the read door kept its guard; `frame.rs`'s `WRITE_COMMANDS` list and its refusals are untouched (its request builder became `pub(crate)` so the write module can use the same header), and the existing guard tests pass unchanged except that they skip `write.rs`.
+- **Outcomes.** End code 0 with no data is `Written`; an error end code is `Rejected` (`write.device_rejected`, the end code in the text) and the socket stays; no answer, a
+  lost connection, a bad frame or an end code 0 that carries data is `Unknown` and **the socket is closed** (3E replies carry no sequence number: a late reply must never be taken as the next
+  answer). Never retried; exactly one command per request, counted on the wire.
+- **Known limits, said in the docs.** The MC reference does not say whether a rejected write of two words leaves both words untouched, so a rejected 32-bit write is reported as
+  failed and the person is told to look at the value (the pipeline does not read back after a rejection). The identity map of this driver has the PLC's own `cpu_type` and
+  `cpu_code` (from read CPU model) and also `plc_type`, `protocol` and `frame`, which are the device's configuration: a pin on those proves nothing, and the docs say to pin `cpu_type`.
+  The PLC's own settings (remote password, write in RUN, Ethernet module permissions) can make it answer every write with an end code.
+- **Test support.** `opencap-testkit`: `McSim` (a MELSEC PLC for tests: it parses 3E frames itself, answers batch read in word units, batch write in word units and in bit units, read CPU model; checks the data length of every
+  request as a PLC does (end code 0xC061); packs bit devices 16 to a word; behaviours reject with an end code, swallow, drop the connection, discard, or acknowledge without storing) and `CountingProxy::start_mc` (parses
+  3E requests and records each as a class (read, CPU model, write, other) with its exact command and subcommand).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/melsec_mc/tests/mc_write.rs` (14): the request bytes for a word, a bit and iQ-R against the layout of the reference; value encodings in both word orders; every refused tag with zero
+  frames; the write door allows 1401 only (reads, every other write and control command, bad subcommands, three points, a wrong length are refused, and the read door refuses the write frames);
+  each tag type lands with exactly one command; what is written reads back as the same value (encoder against the reader's decoder, both word orders); iQ-R; a rejection keeps the socket;
+  no answer / no store / lost connection are `Unknown` with one frame and the socket closed; an acknowledged-and-ignored write is `Written` at the driver and found by the read-back; the identity is read.
+  `crates/opencap-engine/tests/writes_melsec_e2e.rs` (6, a real `opencap-engine run`): each layer alone (node, kill switch, device, grant, role, **identity pin** on `cpu_type`, type, range, **step**, scaled range, bit in a word, input device)
+  gives zero commands; an interlock; with every layer on a word, a float32, a uint32, a scaled uint16 and a bit are written with exactly one 1401 each (subcommands 0000 and 0001), a preview sends nothing, and the audit has the
+  pinned and observed identity; reject / swallow / discard / acknowledge-and-ignore give `failed`, `written` (confirmed by the read-back), `unknown` and `read_back_mismatch`; **all 64 combinations of the six layers put a 1401 on the wire if and only if all six are on**; two-person
+  approval, the kill switch across a restart, the audit chain.
+- **Not done.** UDP was not written through (the write door is the same for UDP, `Conn` is shared, and the test PLC is TCP only); the other MC commands (random write, remote control, memory) are not built and stay refused; strings and 64-bit values; nothing was run on a real PLC; the live check is not extended.
+

@@ -4,12 +4,12 @@
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 Phase 1 is REST writes (the web UI comes later) with a confirmation step and a two-person rule, for the
 **Modbus TCP** and **Logix** drivers, both native (no libplctag). Phase 3 adds drivers one at a time, each with its own
-simulator and its own tests and no shortcut past any layer (D-590): **Modbus RTU** so far ([D-591](../decisions.md)). Every
+simulator and its own tests and no shortcut past any layer (D-590): **Modbus RTU** (D-591) and **MELSEC MC** (D-592) so far. Every
 other driver is read-only: a grant on it is refused when the project loads. The **simulator** driver is the test double.
 
 !!! warning "Two known gaps"
     1. **Untested on a real PLC.** Every write path has been tested against simulators only (a Modbus TCP slave, a Modbus
-       RTU slave, and a ControlLogix simulator, with a counter on the wire). It has not run against a real controller until
+       RTU slave, a MELSEC MC PLC and a ControlLogix simulator, with a counter on the wire). It has not run against a real controller until
        you run the [live check](../plan/writes-live-check.md) (written for Modbus TCP: one spare register, kill switch
        tested first; use the same steps for another driver) and send back what you saw.
     2. **No fence between two nodes.** If two nodes both have writes on and a grant for the same tag, both can write it, and
@@ -195,6 +195,19 @@ arrays, BCD and a bit inside a register without FC22 are never written. The writ
 
 Tested against an RTU-over-TCP simulator only (the serial port itself, `transport: serial`, shares the code path but was never
 written to).
+
+### MELSEC (Mitsubishi MC, 3E frame)
+
+A word or a bit is written with the MC **batch write** (command 1401), one request, never retried: `D`, `W`, `R` and `ZR` with
+`int16`/`uint16` (one word) or `int32`/`uint32`/`float32` (two words, in the order of `first_word_low`), and `M`, `L` and `B` with `bool` (one
+bit, a native bit write). Everything else is refused before the socket: the inputs and outputs `X`, `Y`, `DX`, `DY`, the special and system
+devices (`SM`, `SD`, `SB`, `SW`), `F`, `V`, timers and counters, a bit inside a word (`D100.5`, because the MC protocol has no masked write),
+word access to a bit device, 64-bit types, strings, arrays and BCD. An error end code is a rejection (`write.device_rejected`, the end code in the
+text); no answer after sending is **unknown**, the socket is closed (3E replies carry no sequence number) and the read-back decides. The device's
+identity can be pinned on what the PLC itself reports, `cpu_type` and `cpu_code` (for example `"identity": {"cpu_type": "Q03UDVCPU"}`); the other
+keys of `opencap-engine identity` (`plc_type`, `protocol`, `frame`) are the device's configuration and prove nothing. The MC reference does not
+say whether a rejected write of two words leaves both untouched: look at the value after a rejected 32-bit write. The PLC itself may refuse
+writes from the Ethernet module (its remote-password and write-in-RUN settings). Tested against a simulated PLC only.
 
 ### Logix (ControlLogix, CompactLogix)
 

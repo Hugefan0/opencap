@@ -2508,6 +2508,7 @@ version = "1.0.1"
 dependencies = [
  "async-trait",
  "opencap-core",
+ "opencap-testkit",
  "regex",
  "serde_json",
  "tokio",

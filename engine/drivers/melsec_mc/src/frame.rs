@@ -68,7 +68,7 @@ pub fn monitoring_timer(timeout_ms: i64) -> u16 {
     t.clamp(1, 0xFFFF) as u16
 }
 
-fn request(p: &McParams, timer: u16, command: u16, sub: u16, data: &[u8]) -> Vec<u8> {
+pub(crate) fn request(p: &McParams, timer: u16, command: u16, sub: u16, data: &[u8]) -> Vec<u8> {
     let mut f = Vec::with_capacity(15 + data.len());
     f.extend_from_slice(&SUBHEADER_REQUEST);
     f.push(p.network);

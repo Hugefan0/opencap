@@ -13,9 +13,9 @@ use serde_json::Value as Json;
 use super::models::{Channel, DType, Device, ScaleType, Tag};
 
 /// Drivers that implement the `Writer` capability (the simulator is the test double): Modbus TCP and Logix from phase 1,
-/// Modbus RTU from phase 3 (D-590, D-591). A grant on any other driver is refused. Keep in step with the `Writer`
-/// implementations.
-pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "simulator"];
+/// Modbus RTU and MELSEC MC from phase 3 (D-590, D-591, D-592). A grant on any other driver is refused. Keep in step with the
+/// `Writer` implementations (`opencap-drivers/tests/writers.rs` fails when they disagree).
+pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "simulator"];
 /// Roles a tag may list (RFC 0005 does not exist yet: `admin` stands in for `engineer`, D-116).
 pub const WRITE_ROLES: &[&str] = &["operator", "admin"];
 /// Interfaces a write may arrive through (RFC 0002 §9). Phase 1 serves `rest` only.
@@ -645,7 +645,7 @@ mod tests {
     /// looks like, is refused both a tag grant and the device switch.
     #[test]
     fn only_the_listed_drivers_take_a_grant_or_a_device_switch() {
-        assert_eq!(WRITE_DRIVERS, ["modbus_tcp", "modbus_rtu", "ab_logix", "simulator"]);
+        assert_eq!(WRITE_DRIVERS, ["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "simulator"]);
         let mut refused = 0;
         for driver in crate::config::KNOWN_DRIVERS {
             if WRITE_DRIVERS.contains(&driver) {

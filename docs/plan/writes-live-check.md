@@ -266,3 +266,26 @@ number (1 to 247) and a serial capture instead of Wireshark on port 502, and nob
 
 Not covered: a real device or serial port (nothing is validated on one; on-site commissioning is the owner's), `transport: serial`, a gateway.
 
+### Simulator run: MELSEC MC on the wire
+
+Run on 2026-12-16 (phase 3, D-590 and D-592) against a real `opencap-engine run` polling a simulated MELSEC PLC (MC protocol, 3E binary frame, over TCP) **through a counting
+proxy that parses the 3E frames and records each request's command and subcommand**; the PLC and the proxy are in `opencap-testkit` (`McSim`, `CountingProxy::start_mc`). The
+same checks run on every PR in `engine/crates/opencap-engine/tests/writes_melsec_e2e.rs` and `engine/drivers/melsec_mc/tests/mc_write.rs`. The device pins its identity to the
+CPU the PLC reports (`cpu_type`). **This is not a real PLC.** This page's procedure is for Modbus TCP; nobody has run it for a MELSEC PLC.
+
+| Check | Seen |
+|---|---|
+| polling alone | only 0401 (batch read) and 0101 (read CPU model); `non-read []` |
+| `single` write of an int16 (interlock `STATUS == 1`), a float32, a uint32 (two words, low word first), a scaled uint16 (inverse scaling), then a bit (`M10`) after a preview | `MC 1401 ok` each; one 1401 per write: four with subcommand 0000, one with 0001; the preview sent nothing; each read-back `matches: true`; the PLC held the words and only bit 10 of the M range |
+| a bit inside a word (`D140.3`), an input (`X10`) with a grant | 422 `write.bit_in_word`, no command |
+| with each of node switch, kill switch, device switch, tag grant, role, identity pin off alone (and in all 64 combinations) | no write command at the proxy; only the all-on combination puts exactly one 1401 on the wire |
+| wrong identity pin, a value out of range, a step above `max_step`, a string for a number, a scaled value out of range | 403 `write.identity`, 422 `write.range`, 422 `write.step`, 422 `write.type`, 422 `write.range`; no command |
+| a PLC that answers a write with an error end code (0xC05C) | 502 `write.device_rejected` with the end code, the PLC keeps its value, one command |
+| a PLC that stores a write and never answers | one command, no retry, the socket is closed; the read-back shows the value, so the outcome is `written` ("unknown, confirmed by the read-back") |
+| a PLC that neither stores nor answers | one command, no retry; outcome `unknown`, not `failed` |
+| a PLC that answers "done" and keeps the old value | one command; the read-back differs: state `read_back_mismatch` |
+| two-person write, kill switch then a restart | the requester cannot approve; nothing goes out after the kill switch, also after a restart |
+| `opencap-engine audit-verify` | every line chained; the done lines list `failed`, `written`, `unknown`, `read_back_mismatch` in order |
+
+Not covered: a real PLC (nothing is validated on one; on-site commissioning is the owner's), UDP, a PLC whose Ethernet module refuses writes.
+

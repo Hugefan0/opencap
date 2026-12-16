@@ -45,5 +45,7 @@ fn a_driver_has_a_writer_if_and_only_if_it_is_enabled_for_writes() {
     {
         assert!(without.contains(&must_stay_read_only), "{must_stay_read_only} must have no writer: {without:?}");
     }
-    assert!(with.contains(&"modbus_tcp") && with.contains(&"ab_logix") && with.contains(&"modbus_rtu"), "{with:?}");
+    for must_write in ["modbus_tcp", "ab_logix", "modbus_rtu", "melsec_mc", "simulator"] {
+        assert!(with.contains(&must_write), "{must_write} has no writer: {with:?}");
+    }
 }

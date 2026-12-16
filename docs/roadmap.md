@@ -14,7 +14,7 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 
 ## Drivers that are built
 
-Every driver reads. Writes exist for `modbus_tcp`, `modbus_rtu`, `ab_logix` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
+Every driver reads. Writes exist for `modbus_tcp`, `modbus_rtu`, `ab_logix`, `melsec_mc` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
 `opencap-engine drivers`.
 
 | Driver | Protocol | Typical devices | Browse tags | Status |
@@ -58,7 +58,7 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |
 | **Operations** | health endpoints, Prometheus metrics, audit log with a hash chain, Linux archive, container image, Windows service and MSI | redundancy (active and warm standby); deb and rpm packages; code signing |
-| **Writes** | PLC writes for Modbus TCP, Modbus RTU and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for the other drivers (one per change, D-590); a fence between two nodes |
+| **Writes** | PLC writes for Modbus TCP, Modbus RTU, MELSEC MC and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for the other drivers (one per change, D-590); a fence between two nodes |
 
 ## What comes next
 

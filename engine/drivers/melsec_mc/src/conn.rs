@@ -95,6 +95,21 @@ impl Conn {
         if let Some(problem) = check_read_only(frame) {
             return Err(NetError::ReadOnly(problem));
         }
+        self.exchange_checked(frame).await
+    }
+
+    /// Send one approved device write (RFC 0002 phase 3, `writes` feature only) and return the whole reply frame.
+    /// A separate door from [`Conn::exchange`]: it passes only the batch writes of `write::check_write_frame`
+    /// (1401, one or two words, or one bit), so the read path still cannot send a write.
+    #[cfg(feature = "writes")]
+    pub async fn exchange_write(&mut self, frame: &[u8]) -> Result<Vec<u8>, NetError> {
+        if let Some(problem) = crate::write::check_write_frame(frame) {
+            return Err(NetError::ReadOnly(problem));
+        }
+        self.exchange_checked(frame).await
+    }
+
+    async fn exchange_checked(&mut self, frame: &[u8]) -> Result<Vec<u8>, NetError> {
         let limit = self.timeout;
         match timeout(limit, self.exchange_inner(frame)).await {
             Err(_) => Err(NetError::Timeout),
