@@ -428,6 +428,20 @@ fn packed_bits_and_events_are_cut_to_fit_too() {
 }
 
 #[test]
+fn an_object_that_cannot_fit_a_fragment_is_dropped_and_the_builder_does_not_loop() {
+    // a fragment of 10 octets has room for 16 (the least the builder allows); an event of 15 octets with a two-octet index
+    // and a five-octet header is 22
+    let mut b = Builder::new(10);
+    let big = encode_object(32, 8, Reading::Analog(1.0), 1, 1_700_000_000_000).unwrap();
+    assert_eq!(big.len(), 15);
+    b.prefixed(32, 8, 15, &[400], &[1], &big);
+    b.range(30, 6, 0, 9, &[0u8; 9].repeat(3));
+    b.packed(1, 1, 0, &[true; 400]);
+    let parts = b.finish();
+    assert!(parts.iter().all(|p| encode::HEADER + p.objects.len() <= 20), "{parts:?}");
+}
+
+#[test]
 fn a_builder_with_nothing_in_it_makes_one_empty_fragment() {
     let b = Builder::new(2048);
     assert!(b.is_empty());

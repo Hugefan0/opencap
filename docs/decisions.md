@@ -5488,7 +5488,7 @@ Status: recorded with D-540; owner to decide.
 ### D-545 DNP3 outstation: evidence, and what was not run
 Status: recorded with D-540.
 
-- **Run here, and passed:** the codec tests (`opencap-dnp3`: 26 new ones, with hex worked out from the layouts and a bit-by-bit CRC); the outstation's session tests (37, every request and its answer), its socket tests (14: raw frames with a refusal
+- **Run here, and passed:** the codec tests (`opencap-dnp3`: 27 new ones, with hex worked out from the layouts and a bit-by-bit CRC); the outstation's session tests (37, every request and its answer), its socket tests (14: raw frames with a refusal
   for **every** function code, link addressing and FCB, events from the change bus, two masters, limits), the tests with opencap's master driver as the master (6), `no_write_path` (4), the config tests and conformance fixtures; and **opendnp3 3.1.2 as a master**
   (8 tests, `tests/opendnp3_master.rs`, `#[ignore]` for a plain `cargo test`): integrity, class and range polls, other variations, events with their time and confirm, quality flags, a response in 300 points of fragments, every control (SELECT and OPERATE, DIRECT_OPERATE of a CROB and of an analog output)
   answered NOT_SUPPORTED, freeze, restart, enable and disable unsolicited refused and counted, and opendnp3's own start-up (DISABLE_UNSOLICITED refused, IIN1.7 cleared by its write, integrity poll, ENABLE_UNSOLICITED refused). The peer is `tests/opendnp3_master/master.cpp`,

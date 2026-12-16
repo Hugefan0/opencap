@@ -282,12 +282,7 @@ async fn serve_connection(
                             *shared.refusals.lock().unwrap_or_else(|e| e.into_inner()).entry(*f).or_default() += 1;
                             if refused_logged.insert(*f) {
                                 // once per connection and function: a master that retries must not fill the log
-                                warn!(
-                                    peer = %peer,
-                                    function = function::name(*f),
-                                    code = *f,
-                                    "dnp3_server_request_refused: this outstation is read-only"
-                                );
+                                warn!(peer = %peer, function = function::name(*f), code = *f, read_only = true, "dnp3_server_request_refused");
                             }
                         }
                         Kind::Ignored(why) => {

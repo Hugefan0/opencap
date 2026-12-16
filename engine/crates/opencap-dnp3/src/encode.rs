@@ -279,6 +279,9 @@ impl Builder {
             let first = start + done as u32;
             let (n, wide) = self.fit(first, size, total - done);
             if n == 0 {
+                if self.cur.objects.is_empty() {
+                    return; // an object larger than a whole fragment: nothing can be done with it
+                }
                 self.flush();
                 continue;
             }
@@ -302,6 +305,9 @@ impl Builder {
                 n = self.packed_fit(true, remaining);
             }
             if n == 0 {
+                if self.cur.objects.is_empty() {
+                    return;
+                }
                 self.flush();
                 continue;
             }
@@ -352,6 +358,9 @@ impl Builder {
                 .checked_sub(head)
                 .map_or(0, |b| (b / (prefix + size)).min(indices.len() - done).min(max_count));
             if fit == 0 {
+                if self.cur.objects.is_empty() {
+                    return;
+                }
                 self.flush();
                 continue;
             }

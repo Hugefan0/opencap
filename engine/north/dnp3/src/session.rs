@@ -301,7 +301,8 @@ impl Session {
 
     fn read(&mut self, head: &RequestHeader, rest: &[u8], src: &dyn TagSource, now: Instant, now_ms: u64) -> Handled {
         let Ok(blocks) = request::parse_blocks(rest, request::no_data) else {
-            return self.refuse(head, Iin::PARAMETER_ERROR);
+            // a READ that cannot be decoded is answered, and is no refusal: nothing was asked that is not allowed
+            return Handled { response: Some(self.bare(head.seq, Iin::PARAMETER_ERROR)), kind: Kind::Read };
         };
         let mut plan = Plan { out: Builder::new(self.cfg.max_fragment), extra: Iin(0), class0: false };
         let merge_classes = blocks.iter().filter(|b| class_of(b).is_some()).all(|b| b.range == Range::All);
