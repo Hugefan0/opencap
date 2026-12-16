@@ -203,6 +203,7 @@ fn names(dir: &Path) -> Vec<String> {
     n
 }
 
+#[cfg(unix)]
 const HEADER: &str = "time,tag,value\n";
 
 // a link out of the directory needs a Unix file system (a Windows runner may not create symbolic links)
