@@ -126,6 +126,7 @@ nav:
       - VTScada and zenon: scada/vtscada-zenon.md
       - DNP3 and IEC 104 masters: scada/dnp3-iec104.md
       - L2 checklist: scada/l2-checklist.md
+  - Stress test results: stress-test.md
   - Web UI guide: web-ui.md
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md
