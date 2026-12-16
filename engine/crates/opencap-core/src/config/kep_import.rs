@@ -273,6 +273,8 @@ pub struct ImportResult {
     pub same_address: Vec<SameAddressRow>,
     pub summary: Json,
     pub problems: Vec<String>,
+    /// The Data Logger's log groups as opencap's (disabled), D-572; `import_summary.json` has their report.
+    pub log_groups: Vec<super::logger::LogGroup>,
 }
 
 impl ImportResult {
@@ -377,13 +379,33 @@ impl ImportResult {
                 parts.push(format!("Custom Alarms ({} areas, {} opaque blobs)", n(&a["areas"]), n(&a["opaque_blobs"])));
             }
             if let Some(a) = ni.get("data_logger") {
-                parts.push(format!(
-                    "Data Logger ({} log groups, {} log items)",
-                    n(&a["log_groups"]),
-                    n(&a["log_items"])
-                ));
+                // the log groups that were made are reported on their own line below
+                if n(&s["log_groups"]["imported"]) == 0 {
+                    parts.push(format!(
+                        "Data Logger ({} log groups, {} log items)",
+                        n(&a["log_groups"]),
+                        n(&a["log_items"])
+                    ));
+                }
             }
-            lines.push(format!("  not imported: {} (docs/import)", parts.join(", ")));
+            if !parts.is_empty() {
+                lines.push(format!("  not imported: {} (docs/import)", parts.join(", ")));
+            }
+        }
+        if s["log_groups"].is_object() {
+            let l = &s["log_groups"];
+            lines.push(format!(
+                "  log groups: {} of {} imported, disabled ({} of {} log items mapped to a tag; destinations to define in node.yaml: {}); details in import_summary.json",
+                n(&l["imported"]),
+                n(&l["found"]),
+                n(&l["items"]["mapped"]),
+                n(&l["items"]["total"]),
+                l["destinations_needed"]
+                    .as_array()
+                    .map(|d| d.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "none".into())
+            ));
         }
         if let Some(out) = s["outputs"]["devices_map"].as_str() {
             lines.push(format!("  devices_map.yaml: {out}"));
@@ -1993,6 +2015,8 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
     }
     let sa_count = |f: &dyn Fn(&SameAddressRow) -> bool| same_address.iter().filter(|r| f(r)).count();
     let not_imported = not_imported_parts(&project);
+    let kept_devices: Vec<Channel> = devices_file.channels.clone();
+    let log = super::kep_logger::convert(&project, &kept_devices, &devices_file.excluded);
     let mut summary = json!({
         "source": {
             "file": file_name,
@@ -2028,7 +2052,16 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
     if !not_imported.is_empty() {
         summary["not_imported"] = Json::Object(not_imported);
     }
-    Ok(ImportResult { devices_file, same_address, summary, problems })
+    let mut log_groups = Vec::new();
+    if let Some(log) = log {
+        summary["log_groups"] = log.report;
+        if let Some(dl) = summary["not_imported"].get_mut("data_logger") {
+            dl["converted"] = json!(!log.groups.is_empty());
+        }
+        problems.extend(log.problems);
+        log_groups = log.groups;
+    }
+    Ok(ImportResult { devices_file, same_address, summary, problems, log_groups })
 }
 
 /// What the export holds that this importer does not convert, so it is never dropped without a word: aliases,
@@ -2160,7 +2193,7 @@ pub fn v2_from_import(result: &ImportResult) -> V2Import {
         excluded: result.devices_file.excluded.clone(),
         streams: Vec::new(),
         alarms: Vec::new(),
-        log_groups: Vec::new(),
+        log_groups: result.log_groups.clone(),
     };
     V2Import { project, stubs }
 }
@@ -2212,6 +2245,7 @@ pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_di
             &v2.project.excluded,
             v2.project.generated_from.as_deref(),
             &at,
+            &v2.project.log_groups,
         ),
     )?;
     written.push(base);

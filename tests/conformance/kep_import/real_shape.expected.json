@@ -150,6 +150,56 @@
       "converted": false
     }
   },
+  "log_groups": {
+    "found": 1,
+    "imported": 0,
+    "imported_disabled": true,
+    "skipped": [
+      {
+        "name": "LogGroup1",
+        "reason": "no log item names a tag that the import kept",
+        "items": 7,
+        "unresolved": [
+          {
+            "item": "QAQ 180QA QBL.QBK.QAO",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBP.QBK.QI QX QAL",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBP.QBK.QCY_QX_QAL",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBL.QBK.QAP",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBP.QBK.QAO",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBP.QBK.QAP",
+            "reason": "no channel and device of that name in the import"
+          },
+          {
+            "item": "QAQ 180QA QBP.QBK.QD_1",
+            "reason": "no channel and device of that name in the import"
+          }
+        ]
+      }
+    ],
+    "items": {
+      "total": 7,
+      "mapped": 0,
+      "unresolved": 7
+    },
+    "destinations_needed": [],
+    "groups": [],
+    "shape": "log-group keys read from one real KEPServerEX 6.x export (one disabled group); the meaning of the code numbers is unverified (docs/import/index.md)"
+  },
   "problems": [
     "QCB_02_Qcc/Device1: DF1 error checking df1.DEVICE_ERROR_CHECKING_METHOD=0 read as BCC (0 = BCC, 1 = CRC, unverified); confirm against the PLC channel setting",
     "QCB_02_Qcc/Device1: DF1 on COM118 is not mapped to a transport yet; the device is skipped until you add it with the transport, host and port that reach COM118 (docs/driver_params.md)",
@@ -163,6 +213,7 @@
     "Test_QFJ1/QEX+QEJ: kept although the channel looks like a test channel (needed to develop the opcua_client driver)",
     "QFS 100QA/QBK: Mitsubishi plc_type set to 'Q' (KEPServer model 5, CPU 1023); confirm before go-live",
     "QFS QFT/6 QC: KEPServer scans every tag at 1000 ms; device scan_ms=1000, tag rates dropped",
-    "QAA 70QA QBP/QBK: DEVICE_ID_STRING '10.77.0.24 ' has surrounding whitespace; using host '10.77.0.24'"
+    "QAA 70QA QBP/QBK: DEVICE_ID_STRING '10.77.0.24 ' has surrounding whitespace; using host '10.77.0.24'",
+    "log group \"LogGroup1\" was not imported: no log item names a tag that the import kept"
   ]
 }
