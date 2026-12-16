@@ -3,6 +3,7 @@ package org.opencap.scada;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -29,7 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.openssl.PEMKeyPair;
+import org.bouncycastle.openssl.PEMParser;
+import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.api.UaSession;
@@ -162,13 +167,33 @@ public final class L1Client {
         return out;
     }
 
+    /**
+     * The client certificate (DER) and its key: `--key-der` is a PKCS#8 DER file, `--key` a PEM file (PKCS#1 or PKCS#8,
+     * what async-opcua writes to `own/private/private.pem`).
+     */
     private static void loadPki() throws Exception {
-        if (args.get("cert") == null || args.get("key-der") == null) return;
+        if (args.get("cert") == null || (args.get("key-der") == null && args.get("key") == null)) return;
         try (var in = Files.newInputStream(Path.of(args.get("cert")))) {
             certificate = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
         }
-        PrivateKey key = KeyFactory.getInstance("RSA").generatePrivate(
-            new PKCS8EncodedKeySpec(Files.readAllBytes(Path.of(args.get("key-der")))));
+        PrivateKey key;
+        if (args.get("key-der") != null) {
+            key = KeyFactory.getInstance("RSA").generatePrivate(
+                new PKCS8EncodedKeySpec(Files.readAllBytes(Path.of(args.get("key-der")))));
+        } else {
+            try (Reader reader = Files.newBufferedReader(Path.of(args.get("key")), StandardCharsets.US_ASCII);
+                 PEMParser parser = new PEMParser(reader)) {
+                Object object = parser.readObject();
+                JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
+                if (object instanceof PEMKeyPair) {
+                    key = converter.getKeyPair((PEMKeyPair) object).getPrivate();
+                } else if (object instanceof PrivateKeyInfo) {
+                    key = converter.getPrivateKey((PrivateKeyInfo) object);
+                } else {
+                    throw new IllegalArgumentException("--key is not a PEM private key: " + object);
+                }
+            }
+        }
         keyPair = new KeyPair(certificate.getPublicKey(), key);
     }
 
@@ -181,6 +206,7 @@ public final class L1Client {
     }
 
     private static IdentityProvider userIdentity() {
+        if ("true".equals(args.get("anonymous"))) return new AnonymousProvider();
         return new UsernameProvider(arg("user", null), arg("password", ""));
     }
 

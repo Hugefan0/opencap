@@ -1,0 +1,317 @@
+//! The OPC UA server against Eclipse Milo's client, the stack of Ignition's OPC UA connection (level L1 of
+//! `docs/architecture/scada-compatibility.md`, D-581). Milo shares no code with async-opcua.
+//!
+//! The client is the scenario client of `tests/scada/milo-client/` (Milo 0.6.16, EPL-2.0, a Java program in a separate
+//! process, never linked or shipped; `mvn -B -q -f tests/scada/milo-client/pom.xml package`). It connects with the
+//! policy `None` and with `Basic256Sha256` `SignAndEncrypt` (a trusted client certificate and a user name), browses
+//! with continuation points, translates browse paths, reads, subscribes and tries to write. Each scenario prints one
+//! JSON line; this test judges it and prints one report, `milo-report: {...}`, which the CI job also writes to the file
+//! named by `OPENCAP_MILO_REPORT`.
+//!
+//! Where the pieces are: `OPENCAP_MILO_CLIENT` (the jar, else the Maven build directory of `tests/scada/milo-client`)
+//! and `OPENCAP_JAVA` (else `java` on the path). Without them the test prints that it is skipped and passes, unless
+//! `OPENCAP_REQUIRE_OPCUA_PEER` is set: `.github/workflows/opcua-clients.yml` builds the client and sets it, so the
+//! peer is never silently missing in CI.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use opcua::client::ClientBuilder;
+use serde_json::{json, Value as Json};
+
+use common::*;
+use opencap_core::value::Value;
+
+const USER: &str = "scada";
+const PASSWORD: &str = "s3cret-for-milo";
+const BAD_NODE_ID_UNKNOWN: &str = "0x80340000";
+const BAD_NOT_WRITABLE: &str = "0x803B0000";
+const BAD_NO_MATCH: &str = "0x806F0000";
+
+struct Milo {
+    java: String,
+    jar: PathBuf,
+}
+
+fn milo() -> Option<Milo> {
+    let java = std::env::var("OPENCAP_JAVA").unwrap_or_else(|_| "java".into());
+    let jar = std::env::var_os("OPENCAP_MILO_CLIENT").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/scada/milo-client/target/scada-l1-milo-client.jar")
+    });
+    let runs = Command::new(&java).arg("-version").output().is_ok_and(|o| o.status.success());
+    if runs && jar.is_file() {
+        return Some(Milo { java, jar });
+    }
+    assert!(
+        std::env::var_os("OPENCAP_REQUIRE_OPCUA_PEER").is_none(),
+        "OPENCAP_REQUIRE_OPCUA_PEER is set and the Milo client is not usable (java: {java} runs: {runs}; jar: {}; \
+         build it with mvn -B -q -f tests/scada/milo-client/pom.xml package)",
+        jar.display()
+    );
+    eprintln!("skipped: java or the Milo client jar is missing (tests/scada/milo-client)");
+    None
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("opencap-milo-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A client certificate and key made the way the stack makes its own; returns the folder (`own/cert.der`,
+/// `private/private.pem`).
+fn client_pki(tag: &str, uri: &str) -> PathBuf {
+    let pki = scratch(tag);
+    drop(
+        ClientBuilder::new()
+            .application_name("milo test client")
+            .application_uri(uri)
+            .product_uri(uri)
+            .create_sample_keypair(true)
+            .pki_dir(&pki)
+            .client()
+            .unwrap(),
+    );
+    pki
+}
+
+/// What a scenario is asked to connect with.
+#[derive(Clone)]
+enum Login<'a> {
+    /// policy None, anonymous
+    Plain,
+    /// Basic256Sha256 SignAndEncrypt, the user, the certificate in this client PKI folder
+    Secure(&'a Path, &'a str),
+}
+
+impl Login<'_> {
+    fn args(&self) -> Vec<String> {
+        match self {
+            Login::Plain => ["--policy", "None", "--mode", "None", "--anonymous", "true"].map(String::from).to_vec(),
+            Login::Secure(pki, uri) => [
+                "--policy".to_string(),
+                "Basic256Sha256".into(),
+                "--mode".into(),
+                "SignAndEncrypt".into(),
+                "--user".into(),
+                USER.into(),
+                "--password".into(),
+                PASSWORD.into(),
+                "--cert".into(),
+                pki.join("own/cert.der").to_string_lossy().into_owned(),
+                "--key".into(),
+                pki.join("private/private.pem").to_string_lossy().into_owned(),
+                "--app-uri".into(),
+                (*uri).into(),
+            ]
+            .to_vec(),
+        }
+    }
+}
+
+/// One scenario of the Milo client; returns its `result` object.
+async fn run(m: &Milo, port: u16, scenario: &str, login: &Login<'_>, extra: &[(&str, String)]) -> Json {
+    let mut cmd = Command::new(&m.java);
+    cmd.arg("-jar")
+        .arg(&m.jar)
+        .args(["--scenario", scenario, "--endpoint", &url(port), "--ns", "2"])
+        .args(login.args());
+    for (k, v) in extra {
+        cmd.arg(format!("--{k}")).arg(v);
+    }
+    let out = tokio::task::spawn_blocking(move || cmd.output().expect("java did not start")).await.unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout.lines().rev().find(|l| l.starts_with("{\"result\"")).unwrap_or_else(|| {
+        panic!("no result from Milo (status {:?}): {stdout}\n{}", out.status, String::from_utf8_lossy(&out.stderr))
+    });
+    let v: Json = serde_json::from_str(last).unwrap_or_else(|e| panic!("bad JSON {last}: {e}"));
+    assert!(
+        v["result"]["error"].is_null(),
+        "Milo reported an error in {scenario}: {last}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    v["result"].clone()
+}
+
+/// A text file with one entry a line, the way the client reads its lists; returns its path.
+fn list_file(tag: &str, lines: &[&str]) -> String {
+    let path = std::env::temp_dir().join(format!("opencap-milo-{}-{tag}.txt", std::process::id()));
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The data type of a read result, `ns=0;i=11` and `i=11` being the same node.
+fn datatype(node: &Json) -> String {
+    node["datatype"].as_str().unwrap_or_default().trim_start_matches("ns=0;").to_string()
+}
+
+fn env_users(name: &str) -> Option<String> {
+    match name {
+        "MILO_TEST_USER" => Some(USER.into()),
+        "MILO_TEST_PASSWORD" => Some(PASSWORD.into()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn milo_connects_browses_reads_subscribes_and_is_refused_writes() {
+    let Some(m) = milo() else { return };
+    const URI: &str = "urn:opencap:test:milo";
+    let (cpki, stranger) = (client_pki("client", URI), client_pki("stranger", "urn:opencap:test:stranger"));
+    let spki = scratch("server");
+    // the client certificate is trusted by copying it in, as an administrator does
+    let der = std::fs::read(cpki.join("own/cert.der")).unwrap();
+    let cert = opcua::crypto::X509::from_der(&der).unwrap();
+    std::fs::create_dir_all(spki.join("trusted")).unwrap();
+    std::fs::write(spki.join("trusted").join(opcua::crypto::CertificateStore::cert_file_name(&cert)), der).unwrap();
+
+    let pki = spki.to_string_lossy().into_owned();
+    let mut rig = rig_env(
+        3,
+        |c| {
+            c.anonymous = true;
+            c.username_env = Some("MILO_TEST_USER".into());
+            c.password_env = Some("MILO_TEST_PASSWORD".into());
+            c.pki_dir = Some(pki.clone());
+            c.security_policies = vec!["None".into(), "Basic256Sha256_SignAndEncrypt".into()];
+        },
+        &env_users,
+    )
+    .await;
+    let port = rig.port;
+    let (plain, secure) = (Login::Plain, Login::Secure(&cpki, URI));
+    let mut report = json!({ "client": "Eclipse Milo 0.6.16", "server": url(port) });
+
+    // endpoints: None and Basic256Sha256 SignAndEncrypt, with anonymous and user name tokens
+    let r = run(&m, port, "endpoints", &plain, &[]).await;
+    let eps = r["endpoints"].as_array().expect("endpoints");
+    let policies: Vec<(String, i64)> =
+        eps.iter().map(|e| (e["policy"].as_str().unwrap().to_string(), e["mode"].as_i64().unwrap())).collect();
+    assert_eq!(eps.len(), 2, "{policies:?}");
+    assert!(policies.contains(&("http://opcfoundation.org/UA/SecurityPolicy#None".into(), 1)), "{policies:?}");
+    assert!(
+        policies.contains(&("http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256".into(), 3)),
+        "{policies:?}"
+    );
+    for e in eps {
+        let tokens: Vec<i64> = e["tokens"].as_array().unwrap().iter().filter_map(Json::as_i64).collect();
+        assert!(tokens.contains(&0) && tokens.contains(&1), "anonymous and user name tokens on {e}");
+    }
+    assert!(
+        eps.iter().any(|e| e["mode"] == 3 && e["server_cert"] == true),
+        "the secure endpoint carries the server certificate"
+    );
+    report["endpoints"] = json!(policies);
+
+    // connect: anonymous on both endpoints, the user with the right password on the secure one, never a wrong
+    // password; a certificate nobody trusted is refused on the secure endpoint and fine on the plain one
+    let r = run(&m, port, "connect", &secure, &[]).await;
+    let attempts = r["attempts"].as_array().expect("attempts");
+    let ok = |mode: i64, token: &str| {
+        attempts.iter().find(|a| a["mode"] == mode && a["token"] == token).unwrap_or_else(|| panic!("{attempts:?}"))
+            ["ok"]
+            == true
+    };
+    assert!(ok(1, "anonymous") && ok(3, "anonymous"), "{attempts:?}");
+    assert!(ok(3, "username"), "the user logs in on the secure endpoint: {attempts:?}");
+    assert!(!ok(1, "bad_password") && !ok(3, "bad_password"), "a wrong password is refused: {attempts:?}");
+    report["connect"] = json!(attempts);
+    let r = run(&m, port, "connect", &Login::Secure(&stranger, "urn:opencap:test:stranger"), &[]).await;
+    let attempts = r["attempts"].as_array().unwrap();
+    let ok = |mode: i64, token: &str| {
+        attempts.iter().find(|a| a["mode"] == mode && a["token"] == token).unwrap_or_else(|| panic!("{attempts:?}"))
+            ["ok"]
+            == true
+    };
+    assert!(ok(1, "anonymous"), "{attempts:?}");
+    assert!(
+        !ok(3, "anonymous") && !ok(3, "username"),
+        "a certificate that is not in the trust list must be refused: {attempts:?}"
+    );
+    report["untrusted_certificate_refused"] = json!(true);
+    assert!(
+        std::fs::read_dir(spki.join("rejected")).is_ok_and(|d| d.count() >= 1),
+        "its certificate waits in rejected/"
+    );
+
+    // browse, paged two references at a time (continuation points)
+    let r = run(&m, port, "browse", &plain, &[("max-refs", "2".into())]).await;
+    let ids: Vec<&str> = r["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+    for want in
+        ["ns=2;s=SITE", "ns=2;s=SITE.PLC", "ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw", "ns=2;s=SITE.PLC.G.T0000"]
+    {
+        assert!(ids.contains(&want), "{want} is not browsable: {ids:?}");
+    }
+    assert!(r["browse_calls"].as_u64().unwrap() > ids.len() as u64 / 2, "the pages were followed: {r}");
+    report["browse"] = json!({ "nodes": ids.len(), "calls": r["browse_calls"] });
+
+    // translate browse paths
+    let paths = list_file("paths", &["SITE/PLC/Level", "SITE/PLC/G/T0001", "SITE/PLC/Nope"]);
+    let r = run(&m, port, "translate", &plain, &[("paths", paths)]).await;
+    let res = r["results"].as_array().unwrap();
+    assert_eq!(res[0]["targets"], json!(["ns=2;s=SITE.PLC.Level"]), "{r}");
+    assert_eq!(res[1]["targets"], json!(["ns=2;s=SITE.PLC.G.T0001"]), "{r}");
+    assert_eq!(res[2]["status"], BAD_NO_MATCH, "{r}");
+    report["translate"] = json!("ok");
+
+    // read over the secure channel with the user: value, access level, range, units, description
+    let nodes = list_file("read", &["ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw", "ns=2;s=SITE.PLC.Nope"]);
+    let r = run(&m, port, "read", &secure, &[("nodes", nodes)]).await;
+    let n = r["nodes"].as_array().unwrap();
+    assert_eq!(n[0]["status"], "0x00000000");
+    assert_eq!(n[0]["value"].as_f64(), Some(500.0), "the store's value, served as it is: {}", n[0]);
+    assert_eq!(datatype(&n[0]), "i=11", "Double: {}", n[0]);
+    assert_eq!(n[0]["description"], "Tank level");
+    assert_eq!(n[0]["euRange"], json!({"low": 0.0, "high": 100.0}), "{}", n[0]);
+    assert_eq!(n[0]["engineeringUnits"]["display"], "%", "{}", n[0]);
+    assert_eq!(n[1]["value"].as_i64(), Some(-4), "{}", n[1]);
+    assert_eq!(datatype(&n[1]), "i=4", "Int16: {}", n[1]);
+    for item in n.iter().take(2) {
+        assert_eq!(item["accessLevel"].as_u64(), Some(1), "CurrentRead only: {item}");
+        assert_eq!(item["userAccessLevel"].as_u64(), Some(1), "CurrentRead only: {item}");
+        assert!(item["source_ts"].is_string(), "{item}");
+    }
+    assert_eq!(n[2]["status"], BAD_NODE_ID_UNKNOWN, "{}", n[2]);
+    report["read"] = json!({ "level": n[0]["value"], "raw": n[1]["value"] });
+
+    // subscribe over the secure channel, both values change
+    let writer = rig.writers.remove(0);
+    let ticker = tokio::spawn(async move {
+        for i in 1..=300i64 {
+            let level = good(Value::Int(500 + i));
+            let raw = good(Value::Int(-4 - i));
+            writer.update([("Level", &level), ("Raw", &raw)]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let nodes = list_file("sub", &["ns=2;s=SITE.PLC.Level", "ns=2;s=SITE.PLC.Raw"]);
+    let r = run(&m, port, "subscribe", &secure, &[("nodes", nodes), ("timeout", "25".into())]).await;
+    ticker.abort();
+    assert_eq!(r["created_ok"], 2, "{r}");
+    assert_eq!(r["initial"], 2, "{r}");
+    assert_eq!(r["changed"], 2, "both values were seen to change: {r}");
+    report["subscribe"] = json!({ "notifications": r["notifications"], "changed": r["changed"] });
+
+    // writes: refused with BadNotWritable on both channels, the value stays
+    for (name, login) in [("plain", &plain), ("secure", &secure)] {
+        let r = run(&m, port, "write", login, &[("node", "ns=2;s=SITE.PLC.Raw".into())]).await;
+        assert_eq!(r["status"], BAD_NOT_WRITABLE, "{name}: {r}");
+        assert_eq!(r["service_fault"], false, "{name}: {r}");
+        assert_ne!(r["after"].as_i64(), Some(7), "{name}: the write must not reach the value: {r}");
+        report[format!("write_{name}")] = json!(r["status"]);
+    }
+
+    println!("milo-report: {report}");
+    if let Some(path) = std::env::var_os("OPENCAP_MILO_REPORT") {
+        std::fs::write(path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    }
+    rig.stop().await;
+    for d in [cpki, stranger, spki] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

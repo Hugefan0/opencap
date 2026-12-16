@@ -5441,3 +5441,33 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening", 100k-node
 - **Check:** `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>` for each of the three
   heavy tests (three runs each, 2026-12-16, all inside their bounds), `cargo test -p opencap-north-opcua --test scale` (debug),
   `--test shutdown`.
+
+### D-581 OPC UA server: the Eclipse Milo client (Ignition's stack) runs in CI, and was run here
+Status: built from the lead's task (L1 of `docs/architecture/scada-compatibility.md`); owner to confirm at merge.
+
+- **What:** `engine/north/opcua/tests/milo_client.rs` starts the server on a loopback port with policies `None` and `Basic256Sha256_SignAndEncrypt`
+  (a `pki_dir`, the client's certificate copied into `trusted/` the way an administrator does), anonymous and one user from environment
+  variables, and runs the existing Milo scenario client (`tests/scada/milo-client`, Milo `sdk-client` 0.6.16, EPL-2.0, Java 17, Maven; a
+  separate process) as one JVM a scenario: `endpoints` (both endpoints, anonymous and user name tokens, the server certificate on the
+  secure one), `connect` (anonymous on both, the user on the secure one, a wrong password refused on both; then a second client whose
+  certificate is not trusted: refused on the secure endpoint, fine on `None`, its certificate waits in `rejected/`), `browse` two references
+  a page (continuation points), `translate` (two paths and a miss: `BadNoMatch`), `read` over the secure channel (value, data type,
+  `AccessLevel` and `UserAccessLevel` 1, `EURange`, `EngineeringUnits`, description, `BadNodeIdUnknown`), `subscribe` (both items changed),
+  and `write` on both channels (`BadNotWritable`, value unchanged). It prints `milo-report: {...}` and writes the same JSON to
+  `OPENCAP_MILO_REPORT`. The client got two options for this: `--anonymous true` and a PEM key (`--key`, PKCS#1 or PKCS#8, read with
+  BouncyCastle, which Milo already depends on), because async-opcua writes its key as `private/private.pem`.
+  `.github/workflows/opcua-clients.yml` has a `milo` job beside the open62541 one (Java 17 and Maven are on the runner image, so no
+  `setup-java` action whose pinned hash could not be looked up here; the Maven repository is cached; `OPENCAP_REQUIRE_OPCUA_PEER` makes
+  a missing client fail), and `docs/ci.md` lists it.
+- **Run here:** Java 21 (OpenJDK) and Maven 3.9.11, `mvn -B -q -f tests/scada/milo-client/pom.xml package` (Milo 0.6.16 from Maven
+  Central), then `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test --release -p opencap-north-opcua --test milo_client -- --nocapture`: passed in 17.6 s,
+  2026-12-16. Milo reported `0x80210000` (`BadIdentityTokenRejected`) for the wrong password on both endpoints and `BadNotWritable` for the writes.
+  The GitHub job itself has not run (Java 17 from `JAVA_HOME_17_X64` and the runner's Maven are assumptions from the runner image).
+- **Found on the way:** both client tests looked for their binary at `../../tests/scada/...` from the crate (`engine/tests/scada`, which does
+  not exist; it is `../../../tests/scada`): CI sets the variable, a local run did not find it. Fixed in both. The open62541 test expected
+  50.0 for the scaled tag `Level` where the store holds 500 (a driver scales before the store; the server serves the store's value, as Milo
+  shows): corrected to 500.0. That test has still not run against the real open62541 client.
+- **Not done:** Milo's `reconnect` and `deadband` scenarios (in the client, no Rust driver yet), Aes128 and Aes256 policies with Milo, a
+  user certificate (X.509 token) with Milo, TLS-level checks of what Milo negotiates.
+- **Check:** the run above; `tests/milo_client.rs` fails (not skips) with `OPENCAP_REQUIRE_OPCUA_PEER` set and no client.
+
