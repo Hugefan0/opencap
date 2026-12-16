@@ -5725,3 +5725,116 @@ Status: built by the lead's instruction; owner to confirm at merge. Nothing is v
 **Why not remove on a re-import.** For a device an untouched one is removed when the export drops it. A log group writes into a database somebody reads; deleting its definition because an export no longer lists it is a change that should be an act of the operator, not a side effect, and a re-import cannot tell a dropped group from one the exporter failed to read. The cost is that a group deleted in KEPServerEX stays here until it is deleted here.
 
 **Tested.** `tests/kep_log_groups.rs`: the same export again changes nothing and the base holds the groups; an export that adds a group, changes a group the operator did not touch, changes one they did, drops one, and a project where the operator deleted one and added one (added, updated, conflict kept yours, note, nothing removed, the revision, the audit counts, a second run is quiet); `--prefer import`; no base; a staged import applied; groups that cannot be merged. All the existing import tests pass unchanged (`import_merge`, `import_merge_groups`, `import_merge_props`, `import_project`, `import_stage`, `kep_import`, `kep_arrays`, `kep_csv`, `kep_real_shape` with its golden updated as above, and the engine's `import_into_cli`, which kills the process during an apply).
+### D-550 Data logger retention reaches CSV and ODBC destinations
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `retain_days` now deletes for every destination type (spec section 5a). **CSV:** a finished file `<table>-<UTC start>[-n].csv`
+  goes when its **last record** is older than `now - retain_days`. The last record is read once per file (a quote-aware pass over the first
+  cell of each line, so a text value with a line break is not taken for a record; the result is cached by path and size) and only for a
+  file whose name already says it started before the cutoff. Never deleted: the current file `<table>.csv`, links (`file_type().is_file()`
+  is false for them, so nothing outside the configured directory is read or removed), directories, files that do not match the
+  finished-file name of a table with a rule, and a file whose last record is not a time. A file with a header and no record is dated by its
+  name. A delete that fails is a warning (`logger.prune_failed`), not an outage of the destination. **ODBC:** one `DELETE` per dialect
+  (`odbc_dialect::prune_sql`: `ctid`/`rowid` subselect with `LIMIT` for PostgreSQL and SQLite, `LIMIT` for MySQL, `TOP (n)` for SQL
+  Server, `ROWNUM <= n` for Oracle, one plain `DELETE` for `generic`), 10 000 rows per statement and each statement its own transaction, the
+  cutoff written as the column is written and cast in the statement. A missing table or column is skipped (SQLSTATE `42S02`, `42S22`,
+  `42P01`, `42703`, or `HY000` with "no such table/column": the SQLite driver).
+- **Why by the last record and not the name or the file's mtime:** the stamp in the name is when the file was *started*, so a file that
+  filled slowly would be old by name while its last rows are young; the mtime changes when a file is copied back from a backup, so it is
+  neither. The last record is the one thing that says what the file holds. A file is read only after its name says it could be old, and
+  anything that cannot be dated is kept: a file kept too long is recoverable, a deleted one is not (the rule the audit log's `prune`
+  already follows, D-166).
+- **Not done:** compressing or moving old files instead of deleting them; a retention rule on a CSV file written by two groups with
+  different `retain_days` (the smallest wins, as for the databases).
+
+### D-551 A retention pass is refused when the wall clock has stepped (the last wall-clock decision of docs/known-gaps.md)
+Status: built from the lead's task; owner to confirm at merge.
+
+- **Problem:** the cutoff is `now - retain_days`; a wall clock that jumps forward and stays makes the next pass delete rows that are
+  younger than `retain_days` by the true time.
+- **Decision:** `sink::prune::PruneGuard` (one per process, so a reload of the configuration does not forget; `PruneGuard::process()`)
+  is asked before every pass of every sink. It remembers the wall and the monotonic time of the last allowed pass and refuses a pass when
+  `(wall now - wall then) - (mono now - mono then)` is more than `logger.prune_step_limit_s` from zero, either way (default 3600, 60 to
+  604800, `node.yaml`). A refused pass deletes nothing, is counted (`PruneStats`), logged (`logger.prune_skipped`, warning) and shown in the
+  destination status as `retention {rules, passes, skipped, last_pass, last_skip{time, drift_s}, holding, step_limit_s}` (API
+  `LoggerDestinationStatus`). The reference moves only on an allowed pass, so a step that stays is refused at every pass, and the passes
+  go on when the clock is back. The first pass of a process has nothing to compare with and is allowed. The clocks are a trait
+  (`Clock { wall, mono }`), so tests step the wall clock by days: `north/datalogger/tests/retention.rs` (SQLite, CSV, the running logger and
+  its status), `odbc.rs`, `odbc_pg.rs`, `postgres.rs` (a pass refused on a real server), and `clock_audit.rs` (the injected-clock test and
+  the source audit that no sink reads the wall clock for a cutoff).
+- **Hold of 24 hours (a choice, not obvious):** if refusals were for ever, a node that boots before its clock is set (no RTC: 1970, then
+  NTP steps to the real date) would never prune again until restarted, although its clock is now right. So after 24 hours of refusals
+  counted from the first, the new clock is taken as the truth (`logger.prune_clock_accepted`). That bounds how long the guard protects
+  against a clock that is wrong for good, and bounds the cost of a clock that was corrected. Both are on the status page and in the log.
+- **Not done:** no reference exists for the first pass after a restart of the node, so a clock that is wrong when the node starts is
+  trusted once. A guard against a wrong clock at boot would need a persistent reference (the newest row of the table, or a file); the rows'
+  own times are the clock being doubted. A CSV file still closes after `max_age_s` by the wall clock; a step moves a rotation, it deletes
+  nothing.
+- **Rejected:** comparing only with the previous *look* (a step that stays would block one pass and the next hourly pass would delete);
+  using the file or table's newest row as the reference (a logger that was off for 100 days would never prune).
+
+### D-552 Data logger: condition triggers and a run window (start/stop)
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `trigger.kind: condition` with `when` and `mode: rising` (one firing of every tag of the group each time the condition turns
+  true) or `while_true` (a firing at once at that edge, then one per `every_ms` while it holds; missed periods are skipped). A group-level
+  `run: {start, stop?}` makes the group run only inside a window: `start` alone is a level; with `stop` it opens on the edge of `start`
+  and closes when `stop` holds (so a `start` that is still true after a stop does not reopen it). While closed nothing is logged and
+  nothing is timed; a window that opens makes an on_change group log what it sees once more, an interval group's first row is one
+  period later, a `while_true` group logs at once. Spec sections 4a and 4b.
+- **Quality:** a term is true only for a good tag whose value compares; bad or stale or never-read, missing, NaN, and a value of another
+  kind than the one it is compared with are false for every operator (so `!=` too). A condition that is false logs nothing and is no
+  error. A tag that goes bad and comes back while the comparison holds is therefore a false then a true: an edge, and a `rising` group
+  logs it. That follows "bad quality is false" literally; holding the last state through a fault would have made the condition true
+  while its tag is unknown.
+- **Starting point:** the conditions' state at logger start (and at a reload) is the baseline and is no edge. A tag not read yet is
+  false, so after a restart of the node the first reading that makes a condition true is an edge. (An on_change group likewise logs
+  its first good value.)
+- **Where it lives:** `group.rs` keeps the conditions, the window and the timers (`start`, `changed`, `tick`, `due_at`), so everything
+  is tested with the `now_ms` and the readings a test gives (`group::tests`, 9 new tests); `engine.rs` only calls them on bus changes of
+  the watched devices (items of an on_change group, tags of conditions) and on the timer. The tag store is read when a change is
+  reported, so a pulse shorter than the logger's reaction time can be missed; the engine test waits for each step as a poll would.
+- **References:** the tags of conditions and windows are references like the others (D-513 to D-515): a rename of a tag rewrites them
+  (`trigger.when.and[0].tag`, `run.start.tag`, ...), a delete is refused while they name it (`references.rs`, `tag_references.rs`). A
+  condition on a tag that is not in the configuration makes the group report an error and not run.
+- **Wired through:** `schema/project.schema.json` and `api/openapi.json` (`LogCondition`, `LogTerm`, `LogRunWindow`, the `condition`
+  trigger, `run`; `retain_days`, missing from the OpenAPI `LogGroup`, added; destination `retention`, group `active` and `condition`),
+  conformance vectors (`project_log_groups_conditions` and five invalid ones, `node_logger` with `prune_step_limit_s`), the group status
+  and the Data Logger page (a trigger kind, the condition and run-window fields, the list text, the state "Waiting for its start
+  condition"; `tests/ui/datalogger.js`).
+- **Not done:** conditions of more than two terms, nested ones, tag against tag, a trigger at a time of day, a falling-edge trigger.
+
+### D-553 A condition is a closed form, not the derived-tag expression language
+Status: built from the lead's task; owner to confirm at merge.
+
+- **Considered:** reusing the plain-expression path of derived tags (`opencap-streams::derived::expr`, a JavaScript subset). The crate
+  is already a dependency of the logger (the `Catalog` and `Selector`), so there is no dependency cycle.
+- **Chosen:** `{tag, op, value}` or `{and|or: [term, term]}` in `opencap-core::config::logger` (`Condition`, one `Raw` form for serde so
+  a bad condition gets "a condition is {tag, op, value}, or {and: [term, term]}, or {or: ...}" and not "data did not match any variant").
+- **Why:** the expression language binds *input names* to tags and is "optimistic" (`compile` returns `None` for what it does not
+  understand and the whole expression falls to QuickJS, where a syntax error is only found when the engine is built, `docs/spec/derived-tags.md`
+  section 2.1), so a log group could be loaded with a condition that never runs. A closed form is validated when the project loads (exact tag path,
+  no pattern, a text or a bool only with `==` and `!=`), is written back as it came (an integer stays an integer), can be renamed
+  through by the reference code, is shown and edited as plain fields by the page, and cannot contain a call, a loop or a string
+  that the logger would have to evaluate. A user who needs more can make a derived tag and compare it.
+- **Cost:** two terms at most and no arithmetic; that is the KEPServerEX DataLogger's own trigger (a comparison on a tag), plus
+  `and`/`or`.
+
+### D-554 What the data logger change was tested against, and what it was not
+Status: recorded by the lead's task.
+
+- **Run and passed (this change, Linux sandbox):** `cargo test -p opencap-datalogger` (the unit tests of the groups, conditions and
+  windows; `tests/retention.rs` with an injected clock for SQLite, CSV, the running logger; `tests/engine.rs` with a real tag store and
+  a SQLite destination; `tests/sinks.rs`); with `--features odbc` against **SQLite through the SQLite3 ODBC driver** and **PostgreSQL 16
+  through psqlodbc 16** (`tests/odbc.rs`, `tests/odbc_pg.rs`, the latter with `-- --ignored`, including a 25 000-row retention in three
+  chunks and a pass refused on a stepped clock); `tests/postgres.rs -- --ignored` against a PostgreSQL 16 server run as the `postgres`
+  user (the TLS test is the known skip: `initdb` cannot run as root); `opencap-core` config, schema drift and conformance;
+  `opencap-api` logger tests; `opencap-engine` `clock_audit` and `logger_api_e2e` (a real engine, a simulator counter, a condition and a
+  window through the API); `tests/ui/datalogger.js` in Chrome.
+- **Not run:** the ODBC destination against SQL Server, MySQL, Oracle or a `generic` driver (the retention `DELETE`s for them are text
+  produced and compared in `odbc_dialect.rs`); the `logger-postgres` and browser CI jobs on GitHub; the clock guard against a real
+  stepped clock (no libfaketime): the clocks are injected.
+- **Note for whoever shares a cargo target directory between worktrees:** cargo's metadata hash of a workspace member is relative to
+  the workspace root, so two worktrees at different paths with the same features share artifact names, and a build that finds the other
+  worktree's newer artifact "fresh" links against *its* `opencap-core` (seen as a compile error about a `DerivedKind::Window` that was not in
+  this tree). Touching the sources (`find engine -name '*.rs' -exec touch {} +`) before building forces a rebuild from this tree's code.

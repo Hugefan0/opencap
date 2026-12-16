@@ -1,10 +1,11 @@
 # Data logger (the KEPServerEX DataLogger equivalent)
 
-Status: draft v1 (D-284, API D-285, page D-286; ODBC D-442). Config types: `opencap-core::config::logger`. Engine and sinks:
+Status: draft v1 (D-284, API D-285, page D-286; ODBC D-442; CSV and ODBC retention and the clock guard D-550 and D-551; condition
+triggers and run windows D-552 and D-553). Config types: `opencap-core::config::logger`. Engine and sinks:
 `engine/north/datalogger` (`opencap-datalogger`).
 
 The logger writes selected tag values to **CSV files**, a **SQLite** database, **PostgreSQL**, or any database with an
-**ODBC** driver, on an interval or on change. Every row goes through a store-and-forward outbox first, so a database that is down loses nothing: the rows
+**ODBC** driver, on an interval, on change or on a condition. Every row goes through a store-and-forward outbox first, so a database that is down loses nothing: the rows
 wait and are written, in order, when it is back. The logger reads the tag store only; it depends on no driver crate and
 on no write path to a device (a test walks its dependency tree).
 
@@ -35,6 +36,7 @@ logger:
       max_bytes: 10485760              # rotate at this size (default 10 MiB)
       max_age_s: 86400                 # or at this age (default one day, 0: size only)
       keep_files: 0                    # rotated files kept per table, 0: all
+  prune_step_limit_s: 3600             # section 5a: 60 to 604800, default 3600
 ```
 
 **Credentials come only from environment variables.** There is no field for a user name or a password; `user_env` and
@@ -148,7 +150,9 @@ support": the rows wait. The container image takes `--build-arg ODBC=1 --build-a
 | `name`, `description` | free text, at most 120 and 500 characters. |
 | `enabled` | default `true`. |
 | `select` | which tags, with the patterns of the streams (`docs/rfc/0006`, section 3): `include`, `exclude`, `system`, `quality` (`any`, `good`, `not_bad`). Derived tags are tags. Events cannot be logged. |
-| `trigger` | `{"kind": "interval", "every_ms": N}` (100 to 86 400 000) or `{"kind": "on_change", "deadband": D, "heartbeat_ms": H}` (`D >= 0`, default 0; `H` optional, 1000 to 86 400 000). |
+| `trigger` | `{"kind": "interval", "every_ms": N}` (100 to 86 400 000), `{"kind": "on_change", "deadband": D, "heartbeat_ms": H}` (`D >= 0`, default 0; `H` optional, 1000 to 86 400 000) or `{"kind": "condition", "when": C, "mode": "rising" \| "while_true", "every_ms": N}` (section 4a; `every_ms` with `while_true` only, and then required). |
+| `run` | `{"start": C, "stop": C}` (`stop` optional): the group runs only inside this window (section 4b). Absent: always. |
+| `retain_days` | 1 to 36 500: rows (CSV: finished files) older than this are deleted (section 5a). Absent: never. |
 | `destination` | the name of a node destination; unknown: the configuration does not load. |
 | `table` | `table` or `schema.table` (PostgreSQL only), each part `[A-Za-z_][A-Za-z0-9_]{0,62}`. For CSV it names the files. |
 | `layout` | `narrow` (default) or `wide`. |
@@ -190,8 +194,42 @@ uint64 as text).
   good value moves by more than `deadband` (absolute) from the value last logged; text and bools on any difference; the
   first good value is logged. In `wide`, any such change logs one row with all the group's tags. `heartbeat_ms` logs the
   group again after that long without a row.
+- **condition** (4a): every tag of the group when a condition turns true, or at once and then every period while it holds.
 
 Rows are made from the tag store, so scaling is applied.
+
+### 4a. Conditions
+
+A condition is `C ::= T | {"and": [T, T]} | {"or": [T, T]}` with `T ::= {"tag": "Channel/Device/Tag", "op": O, "value": V}`,
+`O` one of `==`, `!=`, `<`, `<=`, `>`, `>=`, and `V` a number, a bool or a text (at most 200 characters). The form is closed on
+purpose: it is validated when the configuration loads (an exact tag path with no pattern; a bool or a text only with `==` and `!=`;
+`and` and `or` take exactly two terms), it is stored and written back as it was (an integer stays an integer), and the page edits
+it as fields. (The derived tags' expression language lives in `opencap-streams` and binds names to inputs; a condition that names
+its tags and cannot hold a statement is simpler to check and to show, D-553.) Whether the tags exist is known when the logger
+starts: a group whose condition names a tag that is not in the running configuration is reported (`error` in the status) and does
+not run.
+
+A term is **true** only when the tag's quality is `good` and its value compares: a number against `Int`, `UInt`, `Float` and a bool
+(as 1 and 0), a bool against a bool or a number (non-zero is true), a text against a text. A tag that is not good (`bad_comm`,
+`bad_config`, `bad_decode`, `stale`, never read), not there, not a number (`NaN`) or of another kind than the value is **false**, for
+every operator including `!=`. A condition that is false logs nothing and is never an error.
+
+`mode: rising` logs one firing (every tag of the group, as an interval firing does) each time the condition turns from false to
+true. `mode: while_true` logs a firing at once at that edge, then one every `every_ms` while it holds (a missed period is skipped);
+when it turns false nothing more is logged. The starting point is what the conditions say when the logger starts or restarts at a
+reload: a condition that is true then, with a good value, is not an edge (a `while_true` group's first row is one period later); a
+tag not yet read is false, so the first reading that makes it true is an edge. A tag that goes bad and comes back is false and then
+true: an edge. The condition is looked at when the tag store reports a change of one of its tags (and at each period of a
+`while_true` group), against the store's values at that moment.
+
+### 4b. Run window
+
+`run.start` alone: the group runs exactly while `start` holds. With `run.stop`: it starts when `start` turns true (a `start` that is
+true when the logger starts counts as that turn) and ends when `stop` holds; `stop` wins when both hold, and a `start` that is
+still true after a stop does not start it again. While it is not running a group logs nothing: no interval row, no change, no
+heartbeat, no edge (a condition keeps its state, so an edge that came while the window was closed is not logged when it opens). When
+it starts, an on_change group logs what it sees as at the start of the logger, an interval group's first row is one period later
+and a `while_true` group logs at once if its condition holds; when it ends its timers stop. The status shows `active`.
 
 ## 5. Store and forward
 
@@ -214,19 +252,48 @@ other error (connection, login, missing table, permission) keeps the rows and re
 A reload keeps the outboxes; rows already queued are written with the table and columns they were made for. Removing a
 destination leaves its outbox file in place.
 
+## 5a. Retention (`retain_days`) and the clock
+
+A group with `retain_days` has the rows (CSV: the finished files) of its table older than that many days, by the group's time column,
+deleted, at most once an hour by each destination, in every destination type. PostgreSQL and SQLite: `DELETE ... LIMIT`-style chunks
+of 10 000 rows (`ctid`/`rowid` subselect), at most 50 chunks (500 000 rows) per table and pass. ODBC: the `DELETE` of the dialect
+(`odbc_dialect::prune_sql`: a `ctid`/`rowid` subselect for PostgreSQL and SQLite, `LIMIT` for MySQL, `TOP (n)` for SQL Server,
+`ROWNUM <= n` for Oracle, one unbounded `DELETE` for `generic`), the cutoff sent as a text cast to a time as the column is written
+(`CAST(? AS timestamptz)`, `datetime2(6)`, `DATETIME(6)`, `TO_TIMESTAMP`, `timestamp`), each chunk its own transaction; a missing table
+or column (`42S02`, `42S22`, `42P01`, `42703`, or `HY000` saying so) is skipped. CSV: a finished file `<table>-<UTC start>[-n].csv`
+whose **last record** is older than the cutoff is deleted; the file is read once (a quote-aware pass over its first cells, so a text
+with a line break is not taken for a record) and only when the start in its name is already older than the cutoff. Never deleted: the
+current file `<table>.csv`, a link, a directory, a file that is not named like a finished file of a table with a rule, and a file
+whose last record cannot be read as a time (`logger.prune_unreadable`); a file with a header and no record is dated by its name. A
+file that cannot be deleted is logged (`logger.prune_failed`) and does not make the destination unavailable.
+
+**The cutoff is the node's wall clock minus `retain_days`, and the wall clock can step.** `sink::prune::PruneGuard` (one per process,
+so a reload does not forget) is asked before every pass. It keeps the wall and the monotonic time of the last allowed pass; the pass
+is **refused** when `(wall now - wall then) - (mono now - mono then)` is more than `logger.prune_step_limit_s` away from zero, in
+either direction. A refused pass deletes nothing, is counted, logged (`logger.prune_skipped`, with the drift) and shown in the
+destination's status under `retention`: `rules`, `passes`, `skipped`, `last_pass`, `last_skip {time, drift_s}`, `holding`,
+`step_limit_s`. The reference is not moved by a refused pass, so a step that stays is refused at every pass; the passes go on when
+the drift is back within the limit, and after **24 hours** of refusals (from the first) the new clock is taken as the truth
+(`logger.prune_clock_accepted`). The first pass of a process has nothing to compare with and is allowed. The clocks are injected
+(`Clock`), so the tests move the wall clock by days without waiting: `tests/retention.rs`, `clock_audit.rs`.
+
 ## 6. CSV files
 
 `<directory>/<table>.csv` is the current file, with a header row (RFC 4180 quoting, UTF-8, `\n`). At `max_bytes` or
 `max_age_s`, or when the columns change, it is renamed atomically to `<table>-<UTC start>.csv` (a number is appended
 when that name exists; a file is never overwritten) and a new current file starts. A rotated file is complete: nothing
-writes it again. `keep_files` removes the oldest rotated files of the table beyond that count.
+writes it again. `keep_files` removes the oldest rotated files of the table beyond that count; `retain_days` (5a) removes the ones whose last
+record is old.
 
 ## 7. Events and status
 
 Log lines: `logger.connected`, `logger.disconnected` (warning, once per outage), `logger.rows_rejected`,
-`logger.config_failed`, `logger.outbox_failed`, `logger.rotated`. A disconnection is a state change: the log's flood
+`logger.config_failed`, `logger.outbox_failed`, `logger.rotated`, `logger.pruned`, `logger.prune_skipped` (warning, the clock
+guard of 5a), `logger.prune_clock_accepted`, `logger.prune_unreadable`, `logger.prune_failed`. A disconnection is a state change: the log's flood
 control never drops it. Status (API, section 8): per destination connected, queued rows and bytes,
-age of the oldest, written, rejected, dropped, last error; per group rows made and the time of the last.
+age of the oldest, written, rejected, dropped, last error, `retention` (5a); per group rows made and the time of the last, `active`
+(inside its run window; `null` without one) and `condition` (whether the condition of its trigger held at the last look; `null`
+without one).
 
 ## 8. API
 
@@ -248,4 +315,5 @@ not delete what it queued: the firings stay in the outbox of their destination a
 ## 9. Not in v1
 
 Dialects beyond section 1a, and drivers that report refused rows as `HY000` (only SQLite's is told apart); a connection pool;
-triggers on a condition or a time of day; start and stop triggers; custom SQL; pruning old database rows. (The import of KEPServerEX DataLogger log groups exists since D-572: `docs/import/index.md`; a disabled group may name a destination the node does not have yet, an enabled one may not.)
+triggers at a time of day; conditions of more than two terms, nested, or between two tags; custom SQL. The retention `DELETE`s of SQL Server, MySQL, Oracle and `generic` ODBC destinations are generated and
+tested as text only (D-550). (The import of KEPServerEX DataLogger log groups exists since D-572: `docs/import/index.md`; a disabled group may name a destination the node does not have yet, an enabled one may not.)

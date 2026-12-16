@@ -8,6 +8,8 @@ use opencap_core::config::logger::DestinationCfg;
 use opencap_datalogger::sink::{self, Entry, Env, SinkError};
 use opencap_datalogger::{Cell, ColType, Column, Record};
 
+mod clock;
+use clock::{control, t0, ManualClock, HOUR};
 mod pg;
 use pg::Pg;
 
@@ -272,4 +274,42 @@ async fn old_rows_are_pruned_in_chunks_and_a_table_without_a_rule_is_left_alone(
     sink.idle().await.unwrap();
     assert_eq!(pg.query("SELECT name FROM prune_t ORDER BY time"), ["edge", "new"]);
     assert_eq!(pg.query("SELECT name FROM prune_other"), ["ancient"]);
+}
+
+/// A pass on a wall clock that has stepped deletes nothing (docs/spec/data-logger.md section 5a), on a real server.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
+async fn a_pass_on_a_stepped_wall_clock_deletes_nothing() {
+    use chrono::Duration as Span;
+    use opencap_datalogger::sink::Retention;
+    let pg = Pg::from_env_or_local("prune_guard");
+    pg.query("DROP TABLE IF EXISTS prune_guard_t");
+    let (cfg, env) = destination(&pg, false, None);
+    let writer = format!("prune-guard-{}", std::process::id());
+    let clock = ManualClock::new(t0());
+    let (ctl, stats) = control(&clock);
+    let mut sink = opencap_datalogger::sink::open(&cfg, env);
+    sink.set_prune_control(ctl);
+    sink.set_retention(vec![Retention { table: "prune_guard_t".into(), time_column: "time".into(), days: 1 }]);
+    let aged = |id: i64, name: &str, ago: Span| {
+        let mut e = entry(id, "prune_guard_t", name);
+        e.record.rows[0][0] = Some((t0() - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        e
+    };
+    sink.write(&writer, &[aged(1, "old", Span::days(5)), aged(2, "young", Span::hours(10))]).await.unwrap();
+    // the first look, with the right clock: the old row goes
+    sink.idle().await.unwrap();
+    assert_eq!(pg.query("SELECT name FROM prune_guard_t"), ["young"]);
+    // two days ahead in a moment: by that clock the young row is old, and it stays
+    clock.step_wall(Span::days(2));
+    clock.pass(HOUR);
+    sink.idle().await.unwrap();
+    assert_eq!(pg.query("SELECT name FROM prune_guard_t"), ["young"]);
+    assert_eq!((stats.passes(), stats.skipped()), (1, 1));
+    // put right, a day passes: now it is old by the true time too
+    clock.step_wall(-Span::days(2));
+    clock.pass(HOUR * 24);
+    sink.idle().await.unwrap();
+    assert!(pg.query("SELECT name FROM prune_guard_t").is_empty());
+    assert_eq!((stats.passes(), stats.skipped()), (2, 1));
 }

@@ -18,7 +18,7 @@ use opencap_north::plugin::Outbox;
 use opencap_north::saf::{OutMsg, SafOptions, StoreAndForward};
 
 use crate::record::Record;
-use crate::sink::{Entry, Sink, SinkError};
+use crate::sink::{Entry, PruneStats, Sink, SinkError};
 
 /// Records taken from the outbox in one go, and the rows after which a transaction is closed.
 const BATCH: usize = 100;
@@ -61,6 +61,10 @@ pub struct Destination {
     written_records: AtomicU64,
     written_rows: AtomicU64,
     rejected: AtomicU64,
+    /// What the retention passes of this destination did, and what the clock guard refused (written by the sink).
+    prune: Arc<PruneStats>,
+    /// How long the writer waits with nothing to write before it does its housekeeping (`IDLE`; tests shorten it).
+    idle_ms: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,7 +111,23 @@ impl Destination {
             written_records: AtomicU64::new(0),
             written_rows: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
+            prune: Arc::new(PruneStats::default()),
+            idle_ms: AtomicU64::new(IDLE.as_millis() as u64),
         })
+    }
+
+    /// Housekeeping (pruning, the age of a CSV file) runs this often while nothing is written (default 30 s).
+    pub fn set_idle_every(&self, every: Duration) {
+        self.idle_ms.store(u64::try_from(every.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
+    }
+
+    fn idle_every(&self) -> Duration {
+        Duration::from_millis(self.idle_ms.load(Ordering::Relaxed))
+    }
+
+    /// The retention numbers the sink of this destination writes and the status shows.
+    pub fn prune_stats(&self) -> Arc<PruneStats> {
+        self.prune.clone()
     }
 
     /// The outbox, for the node's controls and status.
@@ -178,6 +198,7 @@ impl Destination {
             "outbox": ob.to_json(),
             "last_write": h.last_write,
             "last_error": h.last_error.map(|(time, message)| json!({"time": time, "message": message})),
+            "retention": self.prune.to_json(),
         })
     }
 
@@ -353,10 +374,11 @@ impl Destination {
             let batch = self.next_batch();
             if batch.is_empty() {
                 // a paused or unavailable outbox has nothing to wake this loop: look again every second
-                let (nap, quiet) = if lock(&self.outbox).needs_attention() { (RECHECK, true) } else { (IDLE, false) };
+                let idle = self.idle_every();
+                let (nap, quiet) = if lock(&self.outbox).needs_attention() { (RECHECK, true) } else { (idle, false) };
                 // a destination that gets a row every second never sleeps the whole nap: housekeeping (pruning, the
                 // age of a file) is also due by the clock
-                if !quiet && last_idle.elapsed() >= IDLE {
+                if !quiet && last_idle.elapsed() >= idle {
                     last_idle = std::time::Instant::now();
                     if let Err(e) = sink.idle().await {
                         self.failed(&e.to_string());

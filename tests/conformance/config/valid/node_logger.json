@@ -19,7 +19,8 @@
           "type": "sqlite",
           "path": "data/log.sqlite"
         }
-      }
+      },
+      "prune_step_limit_s": 1800
     }
   }
 }

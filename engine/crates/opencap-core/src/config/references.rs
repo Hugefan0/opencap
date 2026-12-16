@@ -3,7 +3,8 @@
 //!
 //! The things that name a tag by its path `Channel/Device/Tag.Name` are an alarm's `tag`, the inputs of a derived tag,
 //! the columns of a wide log group, the `select` lists of streams and log groups (a literal path, a `group:` entry, or
-//! a pattern), and, inside the devices themselves, the interlocks of a write grant. The rule for all of them is the one
+//! a pattern), the tags of the conditions of a log group (its `condition` trigger and its `run` window), and, inside the
+//! devices themselves, the interlocks of a write grant. The rule for all of them is the one
 //! the group routes always had: **a reference either follows the change or the change is refused with the list, and is
 //! never left dangling silently.**
 //!
@@ -170,6 +171,40 @@ pub(super) fn entry_renamed(entry: &str, id: &str, subject: &Subject, new: &str)
     Some(format!("{head}{new}{}", &rest[old.len()..]))
 }
 
+/// Where a log group names tags in its conditions: the `condition` trigger's `when` and the `run` window's `start` and
+/// `stop`, each `{tag, ...}` or `{and|or: [{tag, ...}, {tag, ...}]}`.
+const CONDITIONS: [(&str, &str); 3] =
+    [("trigger.when", "/trigger/when"), ("run.start", "/run/start"), ("run.stop", "/run/stop")];
+
+/// Every term of the conditions of a log group (JSON): the field of its tag (`trigger.when.and[1].tag`) and the term.
+fn visit_condition_terms(spec: &mut Json, mut f: impl FnMut(&str, &mut Json)) {
+    for (field, pointer) in CONDITIONS {
+        let Some(cond) = spec.pointer_mut(pointer) else { continue };
+        if cond.get("tag").is_some() {
+            f(&format!("{field}.tag"), cond);
+        }
+        for word in ["and", "or"] {
+            if let Some(list) = cond.get_mut(word).and_then(Json::as_array_mut) {
+                for (i, term) in list.iter_mut().enumerate() {
+                    f(&format!("{field}.{word}[{i}].tag"), term);
+                }
+            }
+        }
+    }
+}
+
+/// The tags of the conditions of a log group (JSON), with their fields.
+fn condition_tags(spec: &Json) -> Vec<(String, String)> {
+    let mut copy = spec.clone();
+    let mut out = Vec::new();
+    visit_condition_terms(&mut copy, |field, term| {
+        if let Some(t) = term["tag"].as_str() {
+            out.push((field.to_string(), t.to_string()));
+        }
+    });
+    out
+}
+
 fn strings(v: &Json) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
 }
@@ -294,6 +329,14 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
                         *v = json!(to);
                     }
                 }
+            }
+            if key == "log_groups" {
+                visit_condition_terms(spec, |field, term| {
+                    if let Some((from, to)) = term["tag"].as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
+                        note(label, &sid, field.to_string(), &from, &to);
+                        term["tag"] = json!(to);
+                    }
+                });
             }
             if let Some(columns) = spec.get_mut("columns").and_then(Json::as_object_mut) {
                 let keys: Vec<String> = columns.keys().cloned().collect();
@@ -425,6 +468,13 @@ pub(super) fn named_by(doc: &Json, id: &str, subject: &Subject) -> Vec<Json> {
             for (name, v) in spec.get("inputs").and_then(Json::as_object).into_iter().flatten() {
                 if let Some(t) = v.as_str().filter(|t| exact(t)) {
                     hit(format!("inputs.{name}"), t);
+                }
+            }
+            if key == "log_groups" {
+                for (field, t) in condition_tags(spec) {
+                    if exact(&t) {
+                        hit(field, &t);
+                    }
                 }
             }
             for k in spec.get("columns").and_then(Json::as_object).into_iter().flat_map(|c| c.keys()) {

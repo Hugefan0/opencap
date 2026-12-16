@@ -816,6 +816,13 @@
           "minimum": 1048576,
           "default": 536870912
         },
+        "prune_step_limit_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "default": 3600,
+          "description": "A retention pass (retain_days) is refused when the wall clock has moved against the monotonic clock by more than this many seconds since the last pass."
+        },
         "destinations": {
           "type": "object",
           "additionalProperties": {

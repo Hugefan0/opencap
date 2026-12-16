@@ -243,6 +243,66 @@ pub fn session_setup(d: OdbcDialect) -> &'static [&'static str] {
 /// SQLSTATE of a table that is not there (ODBC 3).
 pub const NO_TABLE: &str = "42S02";
 
+/// What deletes the rows of a table older than a cutoff (`retain_days`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PruneSql {
+    /// One statement with one `?`: the cutoff, as [`cutoff`] writes it.
+    pub sql: String,
+    /// At most the chunk of rows is deleted per run, so the statement is run again until it deletes none; `false`: the
+    /// dialect has no way to say so and one run deletes all of them.
+    pub bounded: bool,
+}
+
+/// The placeholder of the cutoff in a DELETE: the same conversion as the column gets when it is written, spelled out so
+/// that no driver has to guess how a text compares with a time.
+fn cutoff_placeholder(d: OdbcDialect) -> &'static str {
+    use OdbcDialect as D;
+    match d {
+        D::Postgres => "CAST(? AS timestamptz)",
+        D::Sqlserver => "CAST(? AS datetime2(6))",
+        D::Mysql => "CAST(? AS DATETIME(6))",
+        D::Oracle => "TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI:SS.FF6')",
+        D::Generic | D::Auto => "CAST(? AS timestamp)",
+        // the time is ISO-8601 text there, and so is the cutoff
+        D::Sqlite => "?",
+    }
+}
+
+/// `DELETE` of the rows of `table` whose `time_column` is older than the cutoff, at most `chunk` rows at a time where the
+/// dialect can say so (`LIMIT`, `TOP`, `ROWNUM`; PostgreSQL and SQLite through a subselect of the row's own address).
+pub fn prune_sql(d: OdbcDialect, table: &str, time_column: &str, chunk: i64) -> PruneSql {
+    use OdbcDialect as D;
+    let (t, c, cut) = (quote_table(d, table), quote(d, time_column), cutoff_placeholder(d));
+    let (sql, bounded) = match d {
+        D::Postgres => {
+            (format!("DELETE FROM {t} WHERE ctid IN (SELECT ctid FROM {t} WHERE {c} < {cut} LIMIT {chunk})"), true)
+        }
+        D::Sqlite => {
+            (format!("DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {c} < {cut} LIMIT {chunk})"), true)
+        }
+        D::Mysql => (format!("DELETE FROM {t} WHERE {c} < {cut} LIMIT {chunk}"), true),
+        D::Sqlserver => (format!("DELETE TOP ({chunk}) FROM {t} WHERE {c} < {cut}"), true),
+        D::Oracle => (format!("DELETE FROM {t} WHERE {c} < {cut} AND ROWNUM <= {chunk}"), true),
+        D::Generic | D::Auto => (format!("DELETE FROM {t} WHERE {c} < {cut}"), false),
+    };
+    PruneSql { sql, bounded }
+}
+
+/// The text the cutoff is sent as: a time in the form the column takes (see [`value`]).
+pub fn cutoff(d: OdbcDialect, at: chrono::DateTime<chrono::Utc>) -> String {
+    value(d, ColType::Time, &crate::group::time_cell(at)).into_owned()
+}
+
+/// A statement that failed because there is no such table or column (yet): nothing to prune. The SQLSTATE is the one of
+/// ODBC 3 or of the server (`42P01`, `42703`), and a driver that reports everything as `HY000` is told by its words.
+pub fn nothing_to_prune(sqlstate: Option<&str>, message: &str) -> bool {
+    if matches!(sqlstate, Some("42S02" | "42S22" | "42P01" | "42703")) {
+        return true;
+    }
+    let m = message.to_ascii_lowercase();
+    sqlstate == Some("HY000") && (m.contains("no such table") || m.contains("no such column"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +427,63 @@ mod tests {
     fn an_oracle_session_is_set_to_a_dot_for_the_decimal_point() {
         assert_eq!(session_setup(D::Oracle), ["ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'"]);
         assert!(session_setup(D::Postgres).is_empty() && session_setup(D::Sqlserver).is_empty());
+    }
+
+    #[test]
+    fn old_rows_are_deleted_in_chunks_where_the_dialect_can_say_so() {
+        let at = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 9, 4, 10, 0, 0).unwrap();
+        for (d, want, bounded) in [
+            (
+                D::Postgres,
+                r#"DELETE FROM "plant"."tanks" WHERE ctid IN (SELECT ctid FROM "plant"."tanks" WHERE "ts" < CAST(? AS timestamptz) LIMIT 10000)"#,
+                true,
+            ),
+            (
+                D::Sqlite,
+                r#"DELETE FROM "plant"."tanks" WHERE rowid IN (SELECT rowid FROM "plant"."tanks" WHERE "ts" < ? LIMIT 10000)"#,
+                true,
+            ),
+            (D::Mysql, "DELETE FROM `plant`.`tanks` WHERE `ts` < CAST(? AS DATETIME(6)) LIMIT 10000", true),
+            (D::Sqlserver, r#"DELETE TOP (10000) FROM "plant"."tanks" WHERE "ts" < CAST(? AS datetime2(6))"#, true),
+            (
+                D::Oracle,
+                r#"DELETE FROM "plant"."tanks" WHERE "ts" < TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI:SS.FF6') AND ROWNUM <= 10000"#,
+                true,
+            ),
+            (D::Generic, r#"DELETE FROM "plant"."tanks" WHERE "ts" < CAST(? AS timestamp)"#, false),
+        ] {
+            let p = prune_sql(d, "plant.tanks", "ts", 10_000);
+            assert_eq!((p.sql.as_str(), p.bounded), (want, bounded), "{d:?}");
+            // one placeholder, the cutoff, and nothing a name could add to the statement
+            assert_eq!(p.sql.matches('?').count(), 1, "{d:?}");
+        }
+        assert_eq!(prune_sql(D::Postgres, "t", "a\"b", 5).sql.matches("\"a\"\"b\"").count(), 1, "names are quoted");
+        // the cutoff is written the way a time is written into the column
+        assert_eq!(cutoff(D::Postgres, at), "2026-09-04 10:00:00.000000+00");
+        assert_eq!(cutoff(D::Sqlserver, at), "2026-09-04 10:00:00.000000");
+        assert_eq!(cutoff(D::Sqlite, at), "2026-09-04T10:00:00.000000Z");
+    }
+
+    #[test]
+    fn a_missing_table_or_column_is_nothing_to_prune_and_any_other_error_is_not() {
+        for (state, message) in [
+            (Some("42S02"), "Base table or view not found"),
+            (Some("42S22"), "Column not found"),
+            (Some("42P01"), "relation does not exist"),
+            (Some("HY000"), "no such table: tanks"),
+            (Some("HY000"), "No such column: ts"),
+        ] {
+            assert!(nothing_to_prune(state, message), "{state:?} {message}");
+        }
+        for (state, message) in [
+            (Some("08S01"), "communication link failure"),
+            (Some("28000"), "login failed"),
+            (Some("HY000"), "database is locked"),
+            (Some("42000"), "syntax error"),
+            (None, "no such table: x"),
+        ] {
+            assert!(!nothing_to_prune(state, message), "{state:?} {message}");
+        }
     }
 
     #[test]

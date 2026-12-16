@@ -141,28 +141,25 @@ pub struct PostgresSink {
     cfg: DestinationCfg,
     env: Env,
     session: Option<Session>,
-    rules: Vec<super::Retention>,
-    pruned_at: Option<std::time::Instant>,
+    pruner: super::Pruner,
 }
 
 impl PostgresSink {
     pub fn new(cfg: DestinationCfg, env: Env) -> Self {
-        Self { cfg, env, session: None, rules: Vec::new(), pruned_at: None }
+        Self { cfg, env, session: None, pruner: super::Pruner::default() }
     }
 
-    /// Delete what the retention rules say, at most once an hour, in chunks so no pass holds a lock for long.
+    /// Delete what the retention rules say, at most once an hour and only while the wall clock can be trusted (the
+    /// pruner says), in chunks so no pass holds a lock for long.
     async fn prune(&mut self) -> Result<(), SinkError> {
-        if self.rules.is_empty() || self.pruned_at.is_some_and(|t| t.elapsed() < super::PRUNE_EVERY) {
-            return Ok(());
-        }
-        self.pruned_at = Some(std::time::Instant::now());
+        let Some(now) = self.pruner.begin() else { return Ok(()) };
         let session = match self.session.take() {
             Some(s) if !s.client.is_closed() => s,
             _ => self.connect().await?,
         };
         let mut result = Ok(());
-        'rules: for r in &self.rules {
-            let cutoff = opencap_core::value::iso_utc(chrono::Utc::now() - chrono::Duration::days(i64::from(r.days)));
+        'rules: for r in self.pruner.rules() {
+            let cutoff = opencap_core::value::iso_utc(now - chrono::Duration::days(i64::from(r.days)));
             let (t, c) = (quoted_table(&r.table), quoted(&r.time_column));
             let sql = format!(
                 "DELETE FROM {t} WHERE ctid IN (SELECT ctid FROM {t} WHERE {c} < $1::text::timestamptz LIMIT {})",
@@ -284,7 +281,11 @@ impl PostgresSink {
 #[async_trait]
 impl Sink for PostgresSink {
     fn set_retention(&mut self, rules: Vec<super::Retention>) {
-        self.rules = rules;
+        self.pruner.set_rules(rules);
+    }
+
+    fn set_prune_control(&mut self, control: super::PruneControl) {
+        self.pruner.set_control(control);
     }
 
     async fn idle(&mut self) -> Result<(), SinkError> {

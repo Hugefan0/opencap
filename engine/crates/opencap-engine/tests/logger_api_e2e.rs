@@ -172,3 +172,61 @@ fn groups_are_made_through_the_api_and_the_status_and_backlog_show_them_run() {
     let queued = destination(&node, "broken")["queued"].as_u64().unwrap();
     assert!(queued >= 3, "the rows already queued are kept");
 }
+
+/// A condition trigger and a run window through the API and a reload, over a simulator counter that rises by one a read:
+/// the edge of `N >= 3` is logged once, and a group whose window opens at `N >= 6` starts logging then and keeps on.
+#[test]
+fn a_condition_trigger_and_a_run_window_work_in_a_real_engine() {
+    let mut node = Node::prepare("logger-conditions", project(), false);
+    let dir = node.dir.clone();
+    let yaml = dir.join("cfg/node.yaml");
+    let mut text = std::fs::read_to_string(&yaml).unwrap();
+    text.push_str(&format!(
+        "logger:\n  outbox_dir: '{}'\n  destinations:\n    db: {{type: sqlite, path: '{}'}}\n",
+        dir.join("outbox").display(),
+        dir.join("log.sqlite").display()
+    ));
+    std::fs::write(&yaml, text).unwrap();
+    node.start();
+
+    let mut revision = get(&node, "/api/v1/logger/groups")["revision"].as_str().unwrap().to_string();
+    let groups = [
+        json!({"id": "edge", "select": {"include": ["Sim/S1/LEVEL"]}, "destination": "db", "table": "edge",
+               "trigger": {"kind": "condition", "when": {"tag": "Sim/S1/N", "op": ">=", "value": 3}}}),
+        json!({"id": "late", "select": {"include": ["Sim/S1/N"]}, "destination": "db", "table": "late",
+               "trigger": {"kind": "interval", "every_ms": 250},
+               "run": {"start": {"tag": "Sim/S1/N", "op": ">=", "value": 6}}}),
+        // a condition on a tag that is not there: reported, and the others run
+        json!({"id": "nowhere", "select": {"include": ["Sim/S1/N"]}, "destination": "db", "table": "nowhere",
+               "trigger": {"kind": "condition", "when": {"tag": "Sim/S1/GONE", "op": "==", "value": 1}}}),
+    ];
+    for g in &groups {
+        let (code, body) = change(&node, "POST", "/api/v1/logger/groups", &revision, Some(g));
+        assert_eq!(code, 201, "{body}");
+        revision = body["revision"].as_str().unwrap().to_string();
+    }
+    assert_eq!(node.http("POST", "/api/v1/reload", "ada", None).0, 200);
+
+    until("the edge to be logged", || group(&node, "edge")["firings"].as_u64() == Some(1));
+    until("the window to open", || group(&node, "late")["active"] == json!(true));
+    until("rows inside the window", || group(&node, "late")["firings"].as_u64().unwrap_or(0) >= 2);
+    let edge = group(&node, "edge");
+    assert_eq!((&edge["condition"], &edge["active"]), (&json!(true), &json!(null)), "{edge}");
+    assert!(
+        group(&node, "nowhere")["error"].as_str().is_some_and(|e| e.contains("Sim/S1/GONE")),
+        "{}",
+        group(&node, "nowhere")
+    );
+    // the counter keeps rising and stays above 3: no second edge
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(group(&node, "edge")["firings"], 1);
+    until("the database to have the rows", || destination(&node, "db")["queued"].as_u64() == Some(0));
+    let db = rusqlite::Connection::open(dir.join("log.sqlite")).unwrap();
+    let count = |t: &str| db.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("edge"), 1);
+    let late = count("late");
+    assert!(late >= 2, "{late}");
+    // nothing from the window before N reached 6: the first row of `late` is a 6 or more
+    let first: f64 = db.query_row("SELECT value FROM late ORDER BY rowid LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert!(first >= 6.0, "{first}");
+}

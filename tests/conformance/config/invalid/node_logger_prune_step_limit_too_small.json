@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "prune_step_limit_s",
+  "semantic": true,
+  "data": {
+    "instance": "n1",
+    "logger": {
+      "prune_step_limit_s": 5,
+      "destinations": {
+        "files": {
+          "type": "csv",
+          "directory": "data/logs"
+        }
+      }
+    }
+  }
+}
