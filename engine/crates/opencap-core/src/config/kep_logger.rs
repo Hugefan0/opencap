@@ -99,8 +99,8 @@ fn flag(o: &Obj, key: &str) -> Option<bool> {
     }
 }
 
-/// The milliseconds of one unit of KEPServerEX's time-unit code. Code 0 is read as milliseconds because every group of
-/// the one real export has 100, 500 or 1000 with code 0 (its defaults); 1 to 4 follow the order of the units in the
+/// The milliseconds of one unit of KEPServerEX's time-unit code. Code 0 is read as milliseconds because the one group of
+/// the one real export has 100, 500 and 1000 with code 0 (they look like defaults: an inference); 1 to 4 follow the order of the units in the
 /// KEPServerEX dialog and are **unverified**.
 fn unit_ms(code: i64) -> Option<(i64, bool)> {
     match code {

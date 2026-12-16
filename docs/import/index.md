@@ -158,7 +158,7 @@ import.
 `TABLE_ALIAS_*`) were read from **one** real KEPServerEX 6.x export: the sanitised copy `tests/fixtures/kep_real_shape.json`
 holds one disabled log group with seven items, one trigger and eight column mappings. The **meaning of the code numbers**
 (time units, table selection, table format, trigger type) is **UNVERIFIED** beyond the values that one group has: the importer
-reads unit code 0 as milliseconds (the group's 100, 500 and 1000 with code 0 are KEPServerEX's defaults) and says so, loudly,
+reads unit code 0 as milliseconds (the group's 100, 500 and 1000 with code 0 look like KEPServerEX's defaults: an inference) and says so, loudly,
 for every other code it relies on (1 to 4 as seconds, minutes, hours, days, in the order of the dialog). It does not use the
 trigger-type code at all; it reads the two flags `LOG_ON_STATIC_INTERVAL` and `LOG_ON_DATA_CHANGE`. The test fixture with
 several groups (`tests/fixtures/kep_log_groups.json`) is **synthetic**: built from those keys, with the variations a project
