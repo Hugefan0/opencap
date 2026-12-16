@@ -1,0 +1,16 @@
+{
+  "document": "node",
+  "expected_error": "unknown field",
+  "data": {
+    "connections": {
+      "n": {
+        "type": "nats",
+        "servers": [
+          "tls://nats.example"
+        ],
+        "auth": "token_env",
+        "token": "abc"
+      }
+    }
+  }
+}

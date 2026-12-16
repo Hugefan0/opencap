@@ -286,6 +286,57 @@ jobs:
           sudo apt-get install -y --no-install-recommends mariadb-client
           cargo test --locked -p opencap-engine --test streams_mysql_e2e -- --ignored --nocapture
 
+  streams-brokers:
+    name: streams Kafka and NATS sinks against real brokers
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # The brokers are programs the tests start and stop themselves, as on the machine where they were written: nats-server
+    # (the release binary) and Apache Kafka (KRaft, one node; the runner's JVM). The tests kill and restart them to prove that a stream
+    # loses no message across a broker outage, a killed engine, a topic or a JetStream stream that is made late, a refused login
+    # and a message the broker refuses (docs/configuration/streams.md, D-562, D-564). OPENCAP_TEST_REQUIRE_BROKERS makes a missing
+    # broker a failure here, never a skip. NOT RUN where it was written (there is no GitHub runner there): the tests themselves ran
+    # against the nats-server 2.15.4 release binary and Apache Kafka 3.9.2, fetched from these URLs; the YAML and the runner's
+    # environment are the untested part.
+    env:
+      OPENCAP_TEST_REQUIRE_BROKERS: "1"
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false        # the build-test job writes the shared cache
+      - name: nats-server 2.15.4 with JetStream (the release binary, checked against the release's SHA256SUMS)
+        run: |
+          base=https://github.com/nats-io/nats-server/releases/download/v2.15.4
+          file=nats-server-v2.15.4-linux-amd64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$file" "$base/$file"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep " $file\$" SHA256SUMS | sha256sum -c -)
+          mkdir "$RUNNER_TEMP/nats" && tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/nats"
+          echo "OPENCAP_TEST_NATS_SERVER=$RUNNER_TEMP/nats/nats-server-v2.15.4-linux-amd64/nats-server" >> "$GITHUB_ENV"
+      - name: Apache Kafka 3.9.2 (needs a JVM, which the runner has)
+        run: |
+          java -version
+          base=https://archive.apache.org/dist/kafka/3.9.2
+          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz" "$base/kafka_2.13-3.9.2.tgz"
+          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz.sha512" "$base/kafka_2.13-3.9.2.tgz.sha512"
+          want="$(tr -d ' \n' < "$RUNNER_TEMP/kafka.tgz.sha512" | sed 's/.*://' | tr 'A-F' 'a-f')"
+          have="$(sha512sum "$RUNNER_TEMP/kafka.tgz" | cut -d' ' -f1)"
+          [ "$want" = "$have" ] || { echo "the Kafka download does not match its published SHA-512"; exit 1; }
+          mkdir "$RUNNER_TEMP/kafka" && tar -xzf "$RUNNER_TEMP/kafka.tgz" -C "$RUNNER_TEMP/kafka"
+          echo "OPENCAP_TEST_KAFKA_HOME=$RUNNER_TEMP/kafka/kafka_2.13-3.9.2" >> "$GITHUB_ENV"
+      - name: The NATS sink (outage, killed engine, missing stream, refused message, the test message; TLS and a token)
+        run: cargo test --locked -p opencap-engine --test streams_nats_e2e -- --nocapture --test-threads=1
+      - name: The Kafka sink (outage, killed engine, topic made late, refused record, the test message and Kafka's own partitioner; SASL and TLS)
+        run: cargo test --locked -p opencap-engine --test streams_kafka_e2e -- --nocapture --test-threads=1
+
   logger-postgres:
     name: data logger against PostgreSQL
     runs-on: ubuntu-latest

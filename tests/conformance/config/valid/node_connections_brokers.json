@@ -1,0 +1,63 @@
+{
+  "document": "node",
+  "data": {
+    "connections": {
+      "events-kafka": {
+        "type": "kafka",
+        "brokers": [
+          "192.0.2.40:9092",
+          "192.0.2.41"
+        ],
+        "timeout_ms": 10000
+      },
+      "secure-kafka": {
+        "type": "kafka",
+        "brokers": [
+          "kafka.example:9093"
+        ],
+        "tls": true,
+        "ca_file": "/etc/opencap/kafka-ca.pem",
+        "sasl": "scram_sha_256",
+        "user_env": "KAFKA_USER",
+        "password_env": "KAFKA_PASSWORD"
+      },
+      "plain-kafka": {
+        "type": "kafka",
+        "brokers": [
+          "kafka.example:9093"
+        ],
+        "tls": true,
+        "sasl": "plain",
+        "user_env": "KAFKA_USER",
+        "password_env": "KAFKA_PASSWORD"
+      },
+      "bus": {
+        "type": "nats",
+        "servers": [
+          "nats://192.0.2.50:4222",
+          "nats://192.0.2.51"
+        ]
+      },
+      "secure-bus": {
+        "type": "nats",
+        "servers": [
+          "tls://nats.example:4222"
+        ],
+        "ca_file": "/etc/opencap/nats-ca.pem",
+        "auth": "token_env",
+        "token_env": "NATS_TOKEN",
+        "timeout_ms": 3000
+      },
+      "user-bus": {
+        "type": "nats",
+        "servers": [
+          "nats://nats.example"
+        ],
+        "tls": true,
+        "auth": "user_env",
+        "user_env": "NATS_USER",
+        "password_env": "NATS_PASSWORD"
+      }
+    }
+  }
+}

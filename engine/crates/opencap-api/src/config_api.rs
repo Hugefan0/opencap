@@ -1095,6 +1095,7 @@ async fn test_publish_stream(
             .into_response();
     };
     let topic = m["topic"].as_str().unwrap_or_default().to_string();
+    let key = m["key"].as_str().map(str::to_string);
     if m["payload_encoding"] != json!("utf8") {
         return detail(StatusCode::UNPROCESSABLE_ENTITY, "the message is not text the preview can show; not sent");
     }
@@ -1102,7 +1103,7 @@ async fn test_publish_stream(
     if m["truncated"] == json!(true) {
         return detail(StatusCode::UNPROCESSABLE_ENTITY, "the message is larger than the preview shows; not sent");
     }
-    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::TestPublish { topic, payload })
+    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::TestPublish { topic, key, payload })
         .await
 }
 

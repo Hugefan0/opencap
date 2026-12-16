@@ -187,7 +187,7 @@ says so (Tools, Writes…: "this build of the engine has no write support") and 
 **Streams** in the top bar lists the output streams of the project (RFC 0006) and opens one form per stream: general (id,
 name, enabled), select (tag patterns, exceptions, quality, system tags), trigger (on change, interval, quality change,
 device event, batch), shape (**Template** or **jq**; the **JavaScript** tab is shown but disabled, "coming after the first release", because the engine does not run it yet; a stream that already has one keeps its tab so you can see and change it),
-sink (the sink type, **MQTT**, **HTTP** or **File**, a connection of `node.yaml` of that type, and that sink's fields: topic, QoS and retain; or method, path and headers; or path, rotation and header line) and delivery (outbox, retry, rate limit). Admins (when the node reports `streams_writable`) create, edit,
+sink (the sink type, **MQTT**, **HTTP**, **File**, **Database**, **Apache Kafka** or **NATS JetStream**, a connection of `node.yaml` of that type, and that sink's fields: topic, QoS and retain; or method, path and headers; or path, rotation and header line; or topic and record key (Kafka); or subject (NATS)) and delivery (outbox, retry, rate limit). Admins (when the node reports `streams_writable`) create, edit,
 enable, disable and delete; everyone else sees the list and the forms read-only. The page uses the stream routes of the
 engine with `If-Match`, so a change made by someone else since the page loaded is refused and the page says so. A trigger
 of kind `any_of`, a preset shape or a script kept in a file is shown but not editable here: it is saved unchanged.

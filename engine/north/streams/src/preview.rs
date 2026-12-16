@@ -232,7 +232,7 @@ pub fn preview(inp: &PreviewInput) -> Json {
             },
         };
         if let Some(shaper) = built {
-            let level = if matches!(shaper, Shaper::Jq(_)) { "jq" } else { "template" };
+            let level = if shaper.is_jq() { "jq" } else { "template" };
             match shaper.shape(frame) {
                 Err(e) => errors.push(located("shape", &e)),
                 Ok(out) => {
@@ -245,7 +245,7 @@ pub fn preview(inp: &PreviewInput) -> Json {
                             Ok(t) => (t.to_string(), "utf8"),
                             Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
                         };
-                        messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
+                        messages.push(json!({"topic": m.topic, "key": m.record_key, "content_type": m.content_type, "bytes": bytes,
                                              "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
                     }
                     if json_template {
@@ -322,6 +322,31 @@ mod tests {
             now,
             limits: ShapeLimits::default(),
         })
+    }
+
+    #[test]
+    fn a_kafka_stream_shows_its_topic_and_the_key_it_would_produce_with() {
+        let mut v = good();
+        v["sink"] = json!({"type": "kafka", "connection": "historian", "topic": "plant.{{device | slug}}"});
+        let out = run(v, None, true);
+        assert_eq!(out["ok"], json!(true), "{out}");
+        let m = &out["messages"][0];
+        assert_eq!((m["topic"].clone(), m["key"].clone()), (json!("plant.plc1"), json!("Plant A/PLC1")));
+        let mut v = good();
+        v["sink"] = json!({"type": "nats", "connection": "historian", "subject": "plant.{{device | slug}}.data"});
+        let out = run(v, None, true);
+        assert_eq!(out["ok"], json!(true), "{out}");
+        assert_eq!(out["messages"][0]["topic"], json!("plant.plc1.data"));
+        assert_eq!(out["messages"][0]["key"], json!(null));
+        // a subject that a tag could make a wildcard is an error of the shape stage, with the field named
+        let mut v = good();
+        v["sink"] = json!({"type": "nats", "connection": "historian", "subject": "plant.{{tag}}"});
+        let frame = json!({"trigger": "on_change", "at": "2026-12-01T10:00:00.000Z", "resync": false, "stream": "s1",
+            "samples": [{"channel": "Plant A", "device": "PLC1", "tag": "*", "path": "Plant A/PLC1/*", "dtype": "float32",
+                         "value": 1.0, "quality": "good", "ts": "2026-12-01T10:00:00.000Z"}], "changed": []});
+        let out = run(v, Some(frame), false);
+        assert_eq!(out["ok"], json!(false));
+        assert!(out["errors"][0]["message"].as_str().unwrap().contains("sink.subject"), "{out}");
     }
 
     #[test]

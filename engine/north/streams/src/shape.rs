@@ -15,6 +15,9 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub topic: Option<String>,
     pub key: Option<String>,
+    /// A Kafka sink's record key (and so its partition): the shape's own `key`, else the sink's `key` template, else
+    /// the device path of the frame. `None` for every other sink, and for a frame that has no device.
+    pub record_key: Option<String>,
     pub headers: Vec<(String, String)>,
     pub content_type: Option<String>,
     pub file: Option<String>,
@@ -66,6 +69,12 @@ pub enum TargetKind {
     HttpPath,
     /// A relative file path below the connection's directory.
     FilePath,
+    /// A Kafka topic name.
+    KafkaTopic,
+    /// A NATS subject to publish to.
+    NatsSubject,
+    /// A Kafka record key: any text of at most 1024 bytes; an empty one means "no key".
+    KafkaKey,
 }
 
 impl TargetKind {
@@ -75,13 +84,17 @@ impl TargetKind {
             S::Mqtt { .. } | S::Sql { .. } => TargetKind::Topic,
             S::Http { .. } => TargetKind::HttpPath,
             S::File { .. } => TargetKind::FilePath,
+            S::Kafka { .. } => TargetKind::KafkaTopic,
+            S::Nats { .. } => TargetKind::NatsSubject,
         }
     }
 
     fn what(self) -> &'static str {
         match self {
-            TargetKind::Topic => "sink.topic",
+            TargetKind::Topic | TargetKind::KafkaTopic => "sink.topic",
             TargetKind::HttpPath | TargetKind::FilePath => "sink.path",
+            TargetKind::NatsSubject => "sink.subject",
+            TargetKind::KafkaKey => "sink.key",
         }
     }
 }
@@ -134,9 +147,20 @@ impl ShapeLimits {
     }
 }
 
+/// A Kafka sink's record key when the stream names none: the device of the frame (its first sample), so that the
+/// messages of one device share a partition and stay in order. A frame without a device (an event frame) has no key.
+pub const DEFAULT_KAFKA_KEY: &str = "{{#if device}}{{channel}}/{{device}}{{/if}}";
+
 /// The shaper of one stream, whatever its level: a frame in, messages out.
 #[derive(Debug)]
-pub enum Shaper {
+pub struct Shaper {
+    level: Level,
+    /// A Kafka sink: how the record key is made when the shape does not name one.
+    key: Option<Target>,
+}
+
+#[derive(Debug)]
+enum Level {
     Template(TemplateShaper),
     Jq(crate::jq::JqShaper),
     Script(crate::script::ScriptShaper),
@@ -149,35 +173,65 @@ impl Shaper {
         sink: &opencap_core::config::streams::SinkSpec,
         limits: ShapeLimits,
     ) -> Result<Shaper, ShapeError> {
-        use opencap_core::config::streams::ShapeSpec;
+        use opencap_core::config::streams::{ShapeSpec, SinkSpec};
         let kind = TargetKind::of(sink);
-        match shape {
+        let level = match shape {
             ShapeSpec::Template { content_type, template } => {
                 TemplateShaper::for_target(kind, *content_type, template, Some(sink.target()))
-                    .map(|t| Shaper::Template(t.with_output_max(limits.output_max_bytes)))
+                    .map(|t| Level::Template(t.with_output_max(limits.output_max_bytes)))?
             }
             ShapeSpec::Jq { program } => {
-                crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Shaper::Jq)
+                crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Level::Jq)?
             }
             ShapeSpec::Script { source: Some(src), .. } => {
-                crate::script::ScriptShaper::new(src, kind, Some(sink.target()), limits).map(Shaper::Script)
+                crate::script::ScriptShaper::new(src, kind, Some(sink.target()), limits).map(Level::Script)?
             }
-            ShapeSpec::Script { file: Some(_), .. } => Err(ShapeError::Compile(
-                "a script file is not supported yet: put the script in `source` (the editor does)".into(),
-            )),
-            ShapeSpec::Script { .. } => Err(ShapeError::Compile("a script has either file or source".into())),
+            ShapeSpec::Script { file: Some(_), .. } => {
+                return Err(ShapeError::Compile(
+                    "a script file is not supported yet: put the script in `source` (the editor does)".into(),
+                ))
+            }
+            ShapeSpec::Script { .. } => return Err(ShapeError::Compile("a script has either file or source".into())),
             ShapeSpec::Preset { name } => {
-                Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
+                return Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
             }
-        }
+        };
+        let key = match sink {
+            SinkSpec::Kafka { key, .. } => {
+                Some(Target::new(TargetKind::KafkaKey, key.as_deref().unwrap_or(DEFAULT_KAFKA_KEY))?)
+            }
+            _ => None,
+        };
+        Ok(Shaper { level, key })
+    }
+
+    /// Is this the level 2 (jq) shaper?
+    pub fn is_jq(&self) -> bool {
+        matches!(self.level, Level::Jq(_))
     }
 
     pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
-        match self {
-            Shaper::Template(t) => t.shape(frame),
-            Shaper::Jq(j) => j.shape(frame),
-            Shaper::Script(sc) => sc.shape(frame),
+        let mut out = match &self.level {
+            Level::Template(t) => t.shape(frame)?,
+            Level::Jq(j) => j.shape(frame)?,
+            Level::Script(sc) => sc.shape(frame)?,
+        };
+        if let Some(rule) = &self.key {
+            // rendered once for the frame, and only when a message needs it: a shape's own `key` wins
+            let rendered = if out.messages.iter().any(|m| m.key.is_none()) {
+                let (text, warnings) = rule.render(frame)?;
+                out.warnings.extend(warnings);
+                out.warnings.sort();
+                out.warnings.dedup();
+                Some(text).filter(|t| !t.is_empty())
+            } else {
+                None
+            };
+            for m in &mut out.messages {
+                m.record_key = m.key.clone().or_else(|| rendered.clone());
+            }
         }
+        Ok(out)
     }
 }
 
@@ -280,6 +334,27 @@ pub fn check_target(kind: TargetKind, t: &str) -> Result<(), &'static str> {
                 Ok(())
             }
         }
+        TargetKind::KafkaTopic => {
+            if opencap_core::config::streams::kafka_topic_ok(t) {
+                Ok(())
+            } else {
+                Err("the topic is not a Kafka topic name (1 to 249 characters of a-z A-Z 0-9 . _ -, not . or ..)")
+            }
+        }
+        TargetKind::NatsSubject => {
+            if opencap_core::config::streams::nats_subject_ok(t) {
+                Ok(())
+            } else {
+                Err("the subject is empty, has an empty token, a wildcard, a space or a control character, starts with '$' or is longer than 255 bytes")
+            }
+        }
+        TargetKind::KafkaKey => {
+            if t.len() > 1024 || t.contains('\0') {
+                Err("the key is longer than 1024 bytes or has a NUL")
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -323,6 +398,110 @@ mod tests {
             (Some("plant-a/plc-1/flow_1"), Some("application/json"))
         );
         assert_eq!(String::from_utf8(m.payload.clone()).unwrap(), "{\"v\":12.5}");
+    }
+
+    fn shaper(shape: serde_json::Value, sink: serde_json::Value) -> Shaper {
+        let shape: opencap_core::config::streams::ShapeSpec = serde_json::from_value(shape).unwrap();
+        let sink: opencap_core::config::streams::SinkSpec = serde_json::from_value(sink).unwrap();
+        Shaper::build(&shape, &sink, ShapeLimits::default()).unwrap()
+    }
+
+    fn template(t: &str) -> serde_json::Value {
+        json!({"kind": "template", "content_type": "json", "template": t})
+    }
+
+    fn kafka(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = json!({"type": "kafka", "connection": "bus", "topic": "plant-{{device | slug}}"});
+        for (k, x) in extra.as_object().into_iter().flatten() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    #[test]
+    fn a_kafka_message_has_its_topic_and_by_default_the_device_path_as_its_key() {
+        let out = shaper(template("{\"v\":{{value}}}"), kafka(json!({}))).shape(&frame("FLOW_1")).unwrap();
+        let m = &out.messages[0];
+        assert_eq!((m.topic.as_deref(), m.record_key.as_deref()), (Some("plant-plc-1"), Some("Plant A/PLC 1")));
+        assert!(m.key.is_none(), "the key of a message is a different thing: it is the shape's own");
+        // the key of the stream: any template, here the tag path and a literal part
+        let k = shaper(template("{}"), kafka(json!({"key": "{{path}}|{{tag | upper}}"})));
+        assert_eq!(k.shape(&frame("flow")).unwrap().messages[0].record_key.as_deref(), Some("p|FLOW"));
+        // a frame with no device (an event frame) has no key, and the message still goes out
+        let mut ev = frame("x");
+        ev["samples"][0]["channel"] = json!("");
+        ev["samples"][0]["device"] = json!("");
+        let out = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "events"}))
+            .shape(&ev)
+            .unwrap();
+        assert_eq!((out.messages.len(), out.messages[0].record_key.clone()), (1, None));
+        // another sink has no record key
+        let out = shaper(template("{}"), json!({"type": "mqtt", "connection": "c", "topic": "a/b"}))
+            .shape(&frame("t"))
+            .unwrap();
+        assert_eq!(out.messages[0].record_key, None);
+    }
+
+    #[test]
+    fn a_topic_or_key_a_tag_name_could_poison_is_a_shape_error_not_a_produce() {
+        let s = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "t-{{tag}}"}));
+        for bad in ["a/b", "a b", "a+b", "ü"] {
+            let e = s.shape(&frame(bad)).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains("sink.topic")), "{bad:?}: {e}");
+        }
+        assert!(s.shape(&frame("ok.1_x-y")).is_ok());
+        let bare = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "{{tag}}"}));
+        for bad in ["", ".", ".."] {
+            assert!(bare.shape(&frame(bad)).is_err(), "{bad:?}: not a topic name");
+        }
+        let long =
+            shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "t", "key": "{{tag}}"}));
+        assert!(long.shape(&frame(&"k".repeat(1100))).is_err(), "a key over 1024 bytes");
+        let e = TemplateShaper::for_target(TargetKind::KafkaTopic, ContentType::Text, "x", Some("a{{")).unwrap_err();
+        assert!(matches!(&e, ShapeError::Compile(m) if m.starts_with("sink.topic: line 1")), "{e}");
+        let bad_key = Shaper::build(
+            &serde_json::from_value(template("{}")).unwrap(),
+            &serde_json::from_value(json!({"type": "kafka", "connection": "bus", "topic": "t", "key": "{{#each"}))
+                .unwrap(),
+            ShapeLimits::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(&bad_key, ShapeError::Compile(m) if m.starts_with("sink.key:")), "{bad_key}");
+    }
+
+    #[test]
+    fn a_nats_subject_is_checked_when_it_is_rendered() {
+        let s = shaper(template("{}"), json!({"type": "nats", "connection": "bus", "subject": "plant.{{tag}}.data"}));
+        let ok = s.shape(&frame("flow_1")).unwrap();
+        assert_eq!(ok.messages[0].topic.as_deref(), Some("plant.flow_1.data"));
+        // a tag called `*` or `>`, one with a dot-dot or a space, cannot publish to a subject nobody chose
+        for bad in ["*", ">", "a b", "", "a..b", "x.>"] {
+            let e = s.shape(&frame(bad)).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains("sink.subject")), "{bad:?}: {e}");
+        }
+        let s = shaper(template("{}"), json!({"type": "nats", "connection": "bus", "subject": "{{tag}}"}));
+        assert!(s.shape(&frame("$JS.API.STREAM.DELETE.X")).is_err(), "no `$` first: the server's own subjects");
+        assert!(s.shape(&frame("$SYS.REQ.SERVER.PING")).is_err());
+    }
+
+    #[test]
+    fn a_scripts_own_key_is_the_record_key_and_a_jq_message_gets_the_sinks() {
+        let jq = shaper(
+            json!({"kind": "jq", "program": ".samples | map({tag, v: .value})"}),
+            kafka(json!({"key": "{{channel}}"})),
+        );
+        let out = jq.shape(&frame("FLOW_1")).unwrap();
+        assert_eq!(out.messages[0].record_key.as_deref(), Some("Plant A"));
+        let script = shaper(
+            json!({"kind": "script", "source": "export default (f) => [{payload: 'a', key: 'mine'}, {payload: 'b'}]"}),
+            kafka(json!({"key": "{{channel}}"})),
+        );
+        let out = script.shape(&frame("t")).unwrap();
+        assert_eq!(
+            out.messages.iter().map(|m| m.record_key.clone()).collect::<Vec<_>>(),
+            [Some("mine".to_string()), Some("Plant A".to_string())],
+            "the message that names a key keeps it, the other gets the stream's"
+        );
     }
 
     #[test]
