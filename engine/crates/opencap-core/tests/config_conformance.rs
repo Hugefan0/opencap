@@ -41,6 +41,7 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.payload.validate()?;
             p.opcua_server.validate()?;
             p.modbus_server.validate()?;
+            p.iec104_server.validate()?;
             p.sparkplug.validate()?;
             p.writes.validate()?;
             p.streams.validate()?;

@@ -1661,6 +1661,172 @@
         "type"
       ],
       "type": "object"
+    },
+    "Iec104ServerCfg": {
+      "additionalProperties": false,
+      "description": "The tag store as an IEC 60870-5-104 controlled station (north, read-only). Every command a master sends is answered with a negative confirmation. Served by the Rust engine (`engine/north/iec104`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bind": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 2404,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "allow_remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 8,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "common_address": {
+          "default": 1,
+          "maximum": 65534,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "k": {
+          "default": 12,
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "w": {
+          "default": 8,
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "t1_s": {
+          "default": 15.0,
+          "maximum": 255,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "t2_s": {
+          "default": 10.0,
+          "maximum": 255,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "t3_s": {
+          "default": 20.0,
+          "maximum": 172800,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "time_zone": {
+          "default": "UTC",
+          "type": "string"
+        },
+        "time_tags": {
+          "default": true,
+          "type": "boolean"
+        },
+        "event_queue": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "periodic_s": {
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "background_s": {
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "map": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Iec104MapEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Iec104MapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "<channel>.<device>.<tag>",
+          "type": "string"
+        },
+        "ca": {
+          "description": "common address; default: the server's common_address",
+          "maximum": 65534,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ioa": {
+          "maximum": 16777215,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "type": {
+          "description": "ASDU type; the time-tagged name of a measurand is the same entry (spontaneous changes carry CP56Time2a, interrogation answers none)",
+          "enum": [
+            "M_SP_NA_1",
+            "M_SP_TB_1",
+            "M_DP_NA_1",
+            "M_DP_TB_1",
+            "M_ST_NA_1",
+            "M_ST_TB_1",
+            "M_BO_NA_1",
+            "M_BO_TB_1",
+            "M_ME_NA_1",
+            "M_ME_TD_1",
+            "M_ME_NB_1",
+            "M_ME_TE_1",
+            "M_ME_NC_1",
+            "M_ME_TF_1",
+            "M_IT_NA_1",
+            "M_IT_TB_1"
+          ],
+          "type": "string"
+        },
+        "group": {
+          "description": "interrogation group 1-16 (counter group 1-4 for M_IT)",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "deadband": {
+          "default": 0,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "ioa",
+        "type"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/poller.schema.json",
@@ -1730,6 +1896,9 @@
     },
     "modbus_server": {
       "$ref": "#/$defs/ModbusServerCfg"
+    },
+    "iec104_server": {
+      "$ref": "#/$defs/Iec104ServerCfg"
     }
   },
   "title": "PollerConfig",

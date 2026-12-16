@@ -1,0 +1,52 @@
+{
+  "document": "poller",
+  "data": {
+    "iec104_server": {
+      "enabled": true,
+      "bind": "0.0.0.0",
+      "port": 2405,
+      "allow_remote": true,
+      "allowed_clients": [
+        "10.0.0.5"
+      ],
+      "max_connections": 4,
+      "common_address": 47,
+      "k": 12,
+      "w": 8,
+      "t1_s": 15.0,
+      "t2_s": 10.0,
+      "t3_s": 20.0,
+      "time_zone": "Europe/Berlin",
+      "time_tags": false,
+      "event_queue": 5000,
+      "periodic_s": 60,
+      "background_s": 3600,
+      "map": [
+        {
+          "tag": "SITE.PLC.Level",
+          "ioa": 1001,
+          "type": "M_ME_NC_1",
+          "group": 1,
+          "deadband": 0.5
+        },
+        {
+          "tag": "SITE.PLC.Run",
+          "ca": 48,
+          "ioa": 2001,
+          "type": "M_SP_NA_1"
+        },
+        {
+          "tag": "SITE.PLC.Valve",
+          "ioa": 2002,
+          "type": "M_DP_TB_1"
+        },
+        {
+          "tag": "SITE.PLC.Count",
+          "ioa": 3001,
+          "type": "M_IT_NA_1",
+          "group": 2
+        }
+      ]
+    }
+  }
+}
