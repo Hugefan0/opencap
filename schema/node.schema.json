@@ -1660,6 +1660,146 @@
         "type"
       ],
       "type": "object"
+    },
+    "Dnp3ServerCfg": {
+      "additionalProperties": false,
+      "description": "The tag store as a DNP3 outstation (north, read-only). Every control and write is refused (IIN2.0 or control status NOT_SUPPORTED) and never reaches the tag store or a driver. Served by the Rust engine (`engine/north/dnp3`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bind": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 20000,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outstation_address": {
+          "default": 10,
+          "maximum": 65519,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "master_addresses": {
+          "default": [
+            1
+          ],
+          "items": {
+            "maximum": 65519,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "idle_timeout_s": {
+          "default": 600,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "confirm_timeout_s": {
+          "default": 10,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_fragment_size": {
+          "default": 2048,
+          "maximum": 4096,
+          "minimum": 249,
+          "type": "integer"
+        },
+        "event_buffer_size": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "allow_remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "map": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Dnp3MapEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Dnp3MapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "<channel>.<device>.<tag>",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "binary_input",
+            "analog_input",
+            "counter",
+            "frozen_counter"
+          ],
+          "type": "string"
+        },
+        "index": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "class": {
+          "description": "0: no events (read in an integrity poll only); 1 to 3: the event class. Default by type: 1, 2, 3, 0.",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "variation": {
+          "description": "The static variation: g1v1/v2, g30v1 to v6, g20v1/v2/v5/v6, g21v1/v2/v5/v6/v9/v10. Default by type and tag type.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "event_variation": {
+          "description": "The event variation: g2v1/v2, g32v1 to v8, g22v1/v2/v5/v6. Default: with a time.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "deadband": {
+          "default": 0,
+          "minimum": 0,
+          "type": "number"
+        },
+        "scale": {
+          "default": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "type",
+        "index"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/node.schema.json",
@@ -1730,6 +1870,9 @@
     },
     "modbus_server": {
       "$ref": "#/$defs/ModbusServerCfg"
+    },
+    "dnp3_server": {
+      "$ref": "#/$defs/Dnp3ServerCfg"
     }
   },
   "title": "NodeConfig",

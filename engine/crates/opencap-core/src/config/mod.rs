@@ -7,6 +7,7 @@ pub mod audit;
 pub mod derived;
 pub mod derived_edit;
 pub mod device_limits;
+pub mod dnp3_server;
 pub mod dtype_support;
 pub mod generate;
 pub mod grants;
