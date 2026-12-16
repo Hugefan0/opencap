@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "set tls: true",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "n": {
+        "type": "nats",
+        "servers": [
+          "nats://nats.example"
+        ],
+        "auth": "token_env",
+        "token_env": "NATS_TOKEN"
+      }
+    }
+  }
+}

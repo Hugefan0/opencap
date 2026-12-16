@@ -1781,6 +1781,251 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn sink_of(v: serde_json::Value) -> SinkSpec {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn connection(v: serde_json::Value) -> Result<(), String> {
+        let c: ConnectionCfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        validate_connections(&BTreeMap::from([("bus".to_string(), c)]))
+    }
+
+    #[test]
+    fn a_kafka_sink_names_a_topic_and_a_key_and_a_nats_sink_a_subject() {
+        let kafka = |topic: &str, key: Option<&str>| {
+            let mut v = json!({"type": "kafka", "connection": "bus", "topic": topic});
+            if let Some(k) = key {
+                v["key"] = k.into();
+            }
+            check_sink("s", &sink_of(v))
+        };
+        assert!(kafka("plant-a.data_1", None).is_ok());
+        assert!(kafka("plant-{{device | slug}}", Some("{{channel}}/{{device}}")).is_ok());
+        assert!(kafka("{{path}}", Some("{{path}}")).is_ok(), "a hole is checked when it is rendered");
+        for bad in ["", ".", "..", "a/b", "a b", "a+b", "a#b", "ü", &"x".repeat(250)] {
+            let e = kafka(bad, None).unwrap_err();
+            assert!(e.contains("sink.topic") || e.contains(".topic"), "{bad:?}: {e}");
+        }
+        assert!(kafka("a{{", None).unwrap_err().contains("closing"));
+        assert!(kafka("t", Some("  ")).unwrap_err().contains(".key"));
+        assert!(kafka("t", Some("{{x")).unwrap_err().contains(".key"));
+        assert!(kafka("t", Some(&"k".repeat(1025))).unwrap_err().contains(".key"));
+        let s = sink_of(json!({"type": "kafka", "connection": "bus", "topic": "t", "key": "k"}));
+        assert_eq!((s.kind(), s.target(), s.connection()), ("kafka", "t", "bus"));
+        assert!(s.accepts("kafka") && !s.accepts("nats") && !s.accepts("mqtt"));
+        // a sink field it does not know is refused, as for every sink
+        assert!(serde_json::from_value::<SinkSpec>(
+            json!({"type": "kafka", "connection": "bus", "topic": "t", "acks": 0})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<SinkSpec>(
+            json!({"type": "nats", "connection": "bus", "subject": "s", "durable": false})
+        )
+        .is_err());
+
+        let nats =
+            |subject: &str| check_sink("s", &sink_of(json!({"type": "nats", "connection": "bus", "subject": subject})));
+        assert!(nats("plant.a.data").is_ok());
+        assert!(nats("plant.{{device | slug}}.data").is_ok());
+        for bad in
+            ["", "a..b", ".a", "a.", "a.*", "a.>", ">", "a b", "$JS.API.INFO", "$SYS.REQ.SERVER.PING", &"x".repeat(256)]
+        {
+            assert!(nats(bad).unwrap_err().contains(".subject"), "{bad:?}");
+        }
+        let s = sink_of(json!({"type": "nats", "connection": "bus", "subject": "a.b"}));
+        assert_eq!((s.kind(), s.target(), s.connection()), ("nats", "a.b", "bus"));
+        assert!(s.accepts("nats") && !s.accepts("kafka"));
+    }
+
+    #[test]
+    fn neither_sink_can_run_from_memory_only() {
+        for sink in [
+            json!({"type": "kafka", "connection": "bus", "topic": "t"}),
+            json!({"type": "nats", "connection": "bus", "subject": "s"}),
+        ] {
+            let mut stream = good();
+            stream["sink"] = sink;
+            stream["delivery"] = json!({"durable": false});
+            let e = problem(stream);
+            assert!(e.contains("memory queue") && e.contains("only for an mqtt sink"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_kafka_connection_is_checked_and_holds_no_secret() {
+        let ok = json!({"type": "kafka", "brokers": ["kafka-1.example:9092", "kafka-2.example", "[::1]:9093"]});
+        assert!(connection(ok.clone()).is_ok());
+        let with = |k: &str, v: serde_json::Value| {
+            let mut c = ok.clone();
+            c[k] = v;
+            c
+        };
+        for bad in [
+            json!([]),
+            json!(["kafka://host:9092"]),
+            json!(["host:99999"]),
+            json!(["host:0"]),
+            json!(["host/path"]),
+            json!(["user@host:9092"]),
+            json!([""]),
+            json!(["a b:9092"]),
+            json!(["a:b:9092"]),
+        ] {
+            assert!(connection(with("brokers", bad.clone())).unwrap_err().contains("brokers"), "{bad}");
+        }
+        // SASL: the login is in environment variables, and a password in the clear needs TLS
+        let sasl = |mechanism: &str, tls: bool| {
+            let mut c = ok.clone();
+            c["sasl"] = mechanism.into();
+            c["tls"] = tls.into();
+            c["user_env"] = "KAFKA_USER".into();
+            c["password_env"] = "KAFKA_PASSWORD".into();
+            c
+        };
+        assert!(connection(sasl("scram_sha_256", false)).is_ok(), "a hashed password may cross a closed network");
+        assert!(connection(sasl("scram_sha_512", true)).is_ok());
+        assert!(connection(sasl("plain", true)).is_ok());
+        assert!(connection(sasl("plain", false)).unwrap_err().contains("plain sends the password as it is"));
+        let mut c = sasl("scram_sha_256", true);
+        c.as_object_mut().unwrap().remove("password_env");
+        assert!(connection(c).unwrap_err().contains("needs user_env and password_env"));
+        let mut c = ok.clone();
+        c["user_env"] = "KAFKA_USER".into();
+        assert!(connection(c).unwrap_err().contains("need a sasl mechanism"));
+        let mut c = sasl("plain", true);
+        c["password_env"] = "my secret!".into();
+        assert!(connection(c).unwrap_err().contains("NAME of an environment variable"));
+        let mut c = sasl("plain", true);
+        c["password"] = "hunter2".into();
+        assert!(serde_json::from_value::<ConnectionCfg>(c).is_err(), "no field for a password");
+        assert!(connection(with("ca_file", "/etc/ca.pem".into())).unwrap_err().contains("ca_file: needs tls"));
+        let mut c = with("ca_file", "/etc/ca.pem".into());
+        c["tls"] = true.into();
+        assert!(connection(c).is_ok());
+        assert!(connection(with("timeout_ms", 50.into())).unwrap_err().contains("timeout_ms"));
+        assert!(connection(with("sasl", "gssapi".into())).is_err(), "only the mechanisms the client has");
+        // the defaults are what the docs say
+        let c: ConnectionCfg = serde_json::from_value(ok).unwrap();
+        let ConnectionCfg::Kafka { tls, sasl, timeout_ms, .. } = &c else { panic!("a kafka connection") };
+        assert_eq!((*tls, *sasl, *timeout_ms), (false, KafkaSasl::None, 10_000));
+        assert_eq!(c.kind(), "kafka");
+        // and it round-trips: what is written is what is read
+        let back: ConnectionCfg = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_nats_connection_is_checked_and_holds_no_secret() {
+        let ok = json!({"type": "nats", "servers": ["nats://nats-1.example:4222", "nats://nats-2.example", "tls://[::1]:4223"]});
+        assert!(connection(ok.clone()).is_ok());
+        let with = |k: &str, v: serde_json::Value| {
+            let mut c = ok.clone();
+            c[k] = v;
+            c
+        };
+        for bad in [
+            json!([]),
+            json!(["host:4222"]),
+            json!(["http://host:4222"]),
+            json!(["nats://user:pass@host:4222"]),
+            json!(["nats://token@host"]),
+            json!(["nats://host:4222/path"]),
+            json!(["nats://"]),
+            json!(["ws://host"]),
+        ] {
+            assert!(connection(with("servers", bad.clone())).unwrap_err().contains("servers"), "{bad}");
+        }
+        // a token or a password is read from the environment and needs TLS (the field, or every address tls://)
+        let token = |tls: bool, servers: serde_json::Value| {
+            let mut c = ok.clone();
+            c["servers"] = servers;
+            c["tls"] = tls.into();
+            c["auth"] = "token_env".into();
+            c["token_env"] = "NATS_TOKEN".into();
+            c
+        };
+        assert!(connection(token(true, json!(["nats://a"]))).is_ok());
+        assert!(connection(token(false, json!(["tls://a", "tls://b:4223"]))).is_ok());
+        assert!(connection(token(false, json!(["nats://a"]))).unwrap_err().contains("set tls: true"));
+        assert!(connection(token(false, json!(["tls://a", "nats://b"]))).unwrap_err().contains("set tls: true"));
+        let mut c = token(true, json!(["nats://a"]));
+        c["token_env"] = "the-token-itself!".into();
+        assert!(connection(c).unwrap_err().contains("NAME of an environment variable"));
+        let mut c = token(true, json!(["nats://a"]));
+        c.as_object_mut().unwrap().remove("token_env");
+        assert!(connection(c).unwrap_err().contains("needs token_env"));
+        let user = |extra: serde_json::Value| {
+            let mut c = ok.clone();
+            c["tls"] = true.into();
+            c["auth"] = "user_env".into();
+            for (k, v) in extra.as_object().unwrap() {
+                c[k] = v.clone();
+            }
+            c
+        };
+        assert!(connection(user(json!({"user_env": "U", "password_env": "P"}))).is_ok());
+        assert!(connection(user(json!({"user_env": "U"}))).unwrap_err().contains("needs user_env and password_env"));
+        assert!(connection(user(json!({"user_env": "U", "password_env": "P", "token_env": "T"}))).is_err());
+        let mut c = ok.clone();
+        c["token_env"] = "T".into();
+        assert!(connection(c).unwrap_err().contains("need auth"));
+        assert!(
+            serde_json::from_value::<ConnectionCfg>(with("token", "s3cret".into())).is_err(),
+            "no field for a token"
+        );
+        assert!(serde_json::from_value::<ConnectionCfg>(with("password", "s3cret".into())).is_err());
+        assert!(connection(with("ca_file", "/etc/ca.pem".into())).unwrap_err().contains("ca_file: needs tls"));
+        let mut c = with("servers", json!(["tls://a"]));
+        c["ca_file"] = "/etc/ca.pem".into();
+        assert!(connection(c).is_ok());
+        assert!(connection(with("timeout_ms", 50.into())).unwrap_err().contains("timeout_ms"));
+        let c: ConnectionCfg = serde_json::from_value(ok).unwrap();
+        let ConnectionCfg::Nats { tls, auth, timeout_ms, .. } = &c else { panic!("a nats connection") };
+        assert_eq!((*tls, *auth, *timeout_ms), (false, NatsAuth::None, 5_000));
+        assert_eq!(c.kind(), "nats");
+        let back: ConnectionCfg = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_stream_of_each_new_sink_loads_with_its_connection_and_only_with_its_own_kind() {
+        let mut node = PollerConfig::default();
+        node.connections.insert(
+            "k".into(),
+            serde_json::from_value(json!({"type": "kafka", "brokers": ["kafka.example:9092"]})).unwrap(),
+        );
+        node.connections.insert(
+            "n".into(),
+            serde_json::from_value(json!({"type": "nats", "servers": ["nats://nats.example"]})).unwrap(),
+        );
+        node.connections
+            .insert("m".into(), serde_json::from_value(json!({"type": "mqtt", "host": "mqtt.example"})).unwrap());
+        let stream = |sink: serde_json::Value| {
+            let mut s = good();
+            s["sink"] = sink;
+            stream_of(s)
+        };
+        let k = stream(json!({"type": "kafka", "connection": "k", "topic": "t"}));
+        let n = stream(json!({"type": "nats", "connection": "n", "subject": "a.b"}));
+        validate_streams(&[k.clone()]).unwrap();
+        validate_streams(&[n.clone()]).unwrap();
+        check_streams(&[k.clone(), n.clone()], &node).unwrap();
+        // a kafka sink on a nats connection, a nats sink on a kafka connection, and either on an mqtt one
+        for (sink, wrong) in [
+            (json!({"type": "kafka", "connection": "n", "topic": "t"}), "n"),
+            (json!({"type": "nats", "connection": "k", "subject": "a.b"}), "k"),
+            (json!({"type": "kafka", "connection": "m", "topic": "t"}), "m"),
+            (json!({"type": "mqtt", "connection": "k", "topic": "t"}), "k"),
+        ] {
+            let e = check_streams(&[stream(sink)], &node).unwrap_err();
+            assert!(e.contains(&format!("{wrong:?} is a")), "{e}");
+        }
+    }
+
+    fn stream_of(v: serde_json::Value) -> StreamSpec {
+        serde_json::from_value(v).unwrap()
+    }
+
     #[test]
     fn path_patterns_follow_the_rfc() {
         let m = path_pattern_matches;

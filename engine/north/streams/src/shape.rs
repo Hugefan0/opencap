@@ -400,6 +400,110 @@ mod tests {
         assert_eq!(String::from_utf8(m.payload.clone()).unwrap(), "{\"v\":12.5}");
     }
 
+    fn shaper(shape: serde_json::Value, sink: serde_json::Value) -> Shaper {
+        let shape: opencap_core::config::streams::ShapeSpec = serde_json::from_value(shape).unwrap();
+        let sink: opencap_core::config::streams::SinkSpec = serde_json::from_value(sink).unwrap();
+        Shaper::build(&shape, &sink, ShapeLimits::default()).unwrap()
+    }
+
+    fn template(t: &str) -> serde_json::Value {
+        json!({"kind": "template", "content_type": "json", "template": t})
+    }
+
+    fn kafka(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = json!({"type": "kafka", "connection": "bus", "topic": "plant-{{device | slug}}"});
+        for (k, x) in extra.as_object().into_iter().flatten() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    #[test]
+    fn a_kafka_message_has_its_topic_and_by_default_the_device_path_as_its_key() {
+        let out = shaper(template("{\"v\":{{value}}}"), kafka(json!({}))).shape(&frame("FLOW_1")).unwrap();
+        let m = &out.messages[0];
+        assert_eq!((m.topic.as_deref(), m.record_key.as_deref()), (Some("plant-plc-1"), Some("Plant A/PLC 1")));
+        assert!(m.key.is_none(), "the key of a message is a different thing: it is the shape's own");
+        // the key of the stream: any template, here the tag path and a literal part
+        let k = shaper(template("{}"), kafka(json!({"key": "{{path}}|{{tag | upper}}"})));
+        assert_eq!(k.shape(&frame("flow")).unwrap().messages[0].record_key.as_deref(), Some("p|FLOW"));
+        // a frame with no device (an event frame) has no key, and the message still goes out
+        let mut ev = frame("x");
+        ev["samples"][0]["channel"] = json!("");
+        ev["samples"][0]["device"] = json!("");
+        let out = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "events"}))
+            .shape(&ev)
+            .unwrap();
+        assert_eq!((out.messages.len(), out.messages[0].record_key.clone()), (1, None));
+        // another sink has no record key
+        let out = shaper(template("{}"), json!({"type": "mqtt", "connection": "c", "topic": "a/b"}))
+            .shape(&frame("t"))
+            .unwrap();
+        assert_eq!(out.messages[0].record_key, None);
+    }
+
+    #[test]
+    fn a_topic_or_key_a_tag_name_could_poison_is_a_shape_error_not_a_produce() {
+        let s = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "t-{{tag}}"}));
+        for bad in ["a/b", "a b", "a+b", "ü"] {
+            let e = s.shape(&frame(bad)).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains("sink.topic")), "{bad:?}: {e}");
+        }
+        assert!(s.shape(&frame("ok.1_x-y")).is_ok());
+        let bare = shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "{{tag}}"}));
+        for bad in ["", ".", ".."] {
+            assert!(bare.shape(&frame(bad)).is_err(), "{bad:?}: not a topic name");
+        }
+        let long =
+            shaper(template("{}"), json!({"type": "kafka", "connection": "bus", "topic": "t", "key": "{{tag}}"}));
+        assert!(long.shape(&frame(&"k".repeat(1100))).is_err(), "a key over 1024 bytes");
+        let e = TemplateShaper::for_target(TargetKind::KafkaTopic, ContentType::Text, "x", Some("a{{")).unwrap_err();
+        assert!(matches!(&e, ShapeError::Compile(m) if m.starts_with("sink.topic: line 1")), "{e}");
+        let bad_key = Shaper::build(
+            &serde_json::from_value(template("{}")).unwrap(),
+            &serde_json::from_value(json!({"type": "kafka", "connection": "bus", "topic": "t", "key": "{{#each"}))
+                .unwrap(),
+            ShapeLimits::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(&bad_key, ShapeError::Compile(m) if m.starts_with("sink.key:")), "{bad_key}");
+    }
+
+    #[test]
+    fn a_nats_subject_is_checked_when_it_is_rendered() {
+        let s = shaper(template("{}"), json!({"type": "nats", "connection": "bus", "subject": "plant.{{tag}}.data"}));
+        let ok = s.shape(&frame("flow_1")).unwrap();
+        assert_eq!(ok.messages[0].topic.as_deref(), Some("plant.flow_1.data"));
+        // a tag called `*` or `>`, one with a dot-dot or a space, cannot publish to a subject nobody chose
+        for bad in ["*", ">", "a b", "", "a..b", "x.>"] {
+            let e = s.shape(&frame(bad)).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains("sink.subject")), "{bad:?}: {e}");
+        }
+        let s = shaper(template("{}"), json!({"type": "nats", "connection": "bus", "subject": "{{tag}}"}));
+        assert!(s.shape(&frame("$JS.API.STREAM.DELETE.X")).is_err(), "no `$` first: the server's own subjects");
+        assert!(s.shape(&frame("$SYS.REQ.SERVER.PING")).is_err());
+    }
+
+    #[test]
+    fn a_scripts_own_key_is_the_record_key_and_a_jq_message_gets_the_sinks() {
+        let jq = shaper(
+            json!({"kind": "jq", "program": ".samples | map({tag, v: .value})"}),
+            kafka(json!({"key": "{{channel}}"})),
+        );
+        let out = jq.shape(&frame("FLOW_1")).unwrap();
+        assert_eq!(out.messages[0].record_key.as_deref(), Some("Plant A"));
+        let script = shaper(
+            json!({"kind": "script", "source": "export default (f) => [{payload: 'a', key: 'mine'}, {payload: 'b'}]"}),
+            kafka(json!({"key": "{{channel}}"})),
+        );
+        let out = script.shape(&frame("t")).unwrap();
+        assert_eq!(
+            out.messages.iter().map(|m| m.record_key.clone()).collect::<Vec<_>>(),
+            [Some("mine".to_string()), Some("Plant A".to_string())],
+            "the message that names a key keeps it, the other gets the stream's"
+        );
+    }
+
     #[test]
     fn nothing_to_send_is_zero_messages() {
         let s = TemplateShaper::new(ContentType::Text, "{{#if quality == \"bad\"}}x{{/if}}  \n", None).unwrap();

@@ -1,0 +1,18 @@
+{
+  "document": "node",
+  "expected_error": "plain sends the password as it is",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "k": {
+        "type": "kafka",
+        "brokers": [
+          "kafka.example:9092"
+        ],
+        "sasl": "plain",
+        "user_env": "KAFKA_USER",
+        "password_env": "KAFKA_PASSWORD"
+      }
+    }
+  }
+}

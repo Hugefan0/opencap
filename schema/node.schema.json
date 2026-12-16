@@ -502,6 +502,184 @@
           ],
           "title": "SqlserverConnection",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "brokers": {
+              "items": {
+                "maxLength": 260,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sasl": {
+              "default": "none",
+              "enum": [
+                "none",
+                "plain",
+                "scram_sha_256",
+                "scram_sha_512"
+              ],
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 10000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "kafka",
+              "type": "string"
+            },
+            "user_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "brokers"
+          ],
+          "title": "KafkaConnection",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "auth": {
+              "default": "none",
+              "enum": [
+                "none",
+                "token_env",
+                "user_env"
+              ],
+              "type": "string"
+            },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "servers": {
+              "items": {
+                "maxLength": 300,
+                "pattern": "^(nats|tls)://[^/@?#\\s]+$",
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 5000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": false,
+              "type": "boolean"
+            },
+            "token_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "nats",
+              "type": "string"
+            },
+            "user_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "servers"
+          ],
+          "title": "NatsConnection",
+          "type": "object"
         }
       ],
       "title": "ConnectionCfg"
