@@ -18,13 +18,14 @@ designed as an open alternative to KEPServerEX.
   them. Retained status topics and a last-will message. Sparkplug B and an IoT Gateway JSON format as options. Each
   outbox has a disk reserve, degraded mode, a size estimate in `opencap check`, and pause, resume and purge for an admin.
 - **OPC UA server** for SCADA and HMI clients, with KEPServerEX-style NodeIds (off by default, read-only), session, subscription and item limits, a trusted-clients list and an OPC UA Server settings page.
+- **Modbus TCP server, IEC 60870-5-104 server and DNP3 outstation** for SCADA masters (off by default, read-only: every command or control is refused), with [connection recipes per SCADA product](docs/scada/index.md) (written from vendor documentation, not yet run against the products).
 - **Checked before it runs:** `opencap-engine check` validates the configuration and prints each device's read plan and
   estimated cycle time before anything goes on the wire.
 - **Web UI and API:** a Configuration window (project tree, properties, live values, Quick Client, diagnostics, event log), with
   add, edit and delete of channels, devices and tags, an audit log, health endpoints and Prometheus metrics.
-- **Output streams:** several streams to MQTT brokers, web services (HTTP) and rotating files, each selecting tags, choosing its trigger, shaping the message with a template or a jq program and delivering through a store-and-forward outbox, with pause, test message, dead letters, system tags and metrics and a PostgreSQL / MySQL / MariaDB / SQL Server SQL sink (a statement per message); shapes can be templates, jq or sandboxed JavaScript (Kafka and NATS sinks are not built yet).
+- **Output streams:** several streams to MQTT brokers, web services (HTTP), Kafka, NATS JetStream and rotating files, each selecting tags, choosing its trigger, shaping the message with a template or a jq program and delivering through a store-and-forward outbox, with pause, test message, dead letters, system tags and metrics and a PostgreSQL / MySQL / MariaDB / SQL Server SQL sink (a statement per message); shapes can be templates, jq or sandboxed JavaScript.
 - **Alarms, derived tags and a data logger:** limit, digital and rate-of-change alarms; tags computed from other tags; logging to CSV, SQLite or PostgreSQL.
-- **PLC writes, off by default:** Modbus TCP and Logix tags can be written through REST and the web UI, only where the node, the device and the tag are all switched on; every write is range-checked, optionally confirmed by a second person, and audited ([PLC writes](docs/configuration/writes.md)).
+- **PLC writes, off by default:** Modbus TCP, Modbus RTU, MELSEC MC and Logix tags can be written through REST and the web UI, only where the node, the device and the tag are all switched on; every write is range-checked, optionally confirmed by a second person, and audited ([PLC writes](docs/configuration/writes.md)).
 
 ## Drivers
 
@@ -245,8 +246,8 @@ Planned, in no fixed order (the full page, with every driver and feature, is the
 
 - **Drivers:** field checks of the built drivers first (with `opencap-engine field-check`, [how](docs/commissioning/field-check.md)); generic EtherNet/IP; an OPC DA client on Windows.
 - **Configuration:** edit the device map and overrides in the web UI.
-- **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
-- **Data features:** time-window aggregates for derived tags; more import coverage.
+- **Servers for SCADA:** an OPC DA bridge on Windows (designed in [RFC 0004](docs/rfc/0004-opc-da-bridge.md), not built); a run of the connection recipes against each real SCADA product.
+- **Data features:** more KEPServerEX import coverage (Advanced Tags, alarms); a reset action for totalizers.
 - **Operations:** redundancy (active and warm standby); deb and rpm packages.
 - **Writes:** a live check on a real PLC, writes for more drivers and a fence between two nodes. Writes are built and off by default.
 

@@ -1,8 +1,8 @@
 # Connecting a SCADA to opencap
 
 These pages say how to point an existing SCADA, historian or HMI at opencap instead of KEPServerEX. Strategy and the full
-matrix: [ADR-0009](../adr/0009-scada-connectivity-strategy.md) and the
-[compatibility matrix](../architecture/scada-compatibility.md).
+matrix: [ADR-0009](https://github.com/openscada-projects/opencap/blob/main/docs/adr/0009-scada-connectivity-strategy.md) and the
+[compatibility matrix](https://github.com/openscada-projects/opencap/blob/main/docs/architecture/scada-compatibility.md).
 
 !!! warning "What has and has not been checked"
     **Nobody has run these recipes against the commercial products.** They were written from the product's published
@@ -19,7 +19,7 @@ matrix: [ADR-0009](../adr/0009-scada-connectivity-strategy.md) and the
 | IEC 60870-5-104 master | opencap [IEC 104 server](../northbound/iec104-server.md) | [Geo SCADA and other DNP3 masters](dnp3-iec104.md) |
 | Modbus TCP master | opencap [Modbus TCP server](../northbound/modbus-server.md) | any |
 | MQTT or Sparkplug B | [MQTT outputs](../northbound/index.md) | [Ignition](ignition.md) |
-| OPC DA only (FactoryTalk View, older iFIX and WinCC) | **not built**: [RFC 0004](../rfc/0004-opc-da-bridge.md) is the design | [FactoryTalk](factorytalk.md) |
+| OPC DA only (FactoryTalk View, older iFIX and WinCC) | **not built**: [RFC 0004](https://github.com/openscada-projects/opencap/blob/main/docs/rfc/0004-opc-da-bridge.md) is the design | [FactoryTalk](factorytalk.md) |
 | SuiteLink, FastDDE, iFIX native | **not offered**, closed protocols (ADR-0009 §5) | [AVEVA](aveva.md) |
 
 ## What stays the same when you leave KEPServerEX

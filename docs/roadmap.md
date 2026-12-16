@@ -51,9 +51,9 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 
 | Area | Built | Planned |
 |---|---|---|
-| **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | derived-tag time-window aggregates and a persisted totalizer |
+| **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | a reset action for totalizers |
 | **Publishing** | MQTT QoS 1 with a store-and-forward outbox; retained status topics and last will; Sparkplug B and IoT Gateway JSON payloads | Sparkplug B compatibility checks against Eclipse Tahu |
-| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; OPC UA Alarms & Conditions |
+| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page; Modbus TCP server, IEC 60870-5-104 server and DNP3 outstation (read-only); [connection recipes](scada/index.md) per SCADA product (not yet run against the products) | an OPC DA bridge on Windows ([RFC 0004](rfc/0004-opc-da-bridge.md), design only); OPC UA Alarms & Conditions |
 | **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | edit the device map and overrides in the UI |
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |
@@ -68,7 +68,7 @@ promised.
 | Stage | Contents |
 |---|---|
 | **Next** | field checks of the built drivers; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
-| **After that** | Modbus TCP, DNP3 and IEC 104 servers for SCADA; an OPC DA bridge and an OPC DA client on Windows; derived-tag aggregates; code signing for the Windows installer |
+| **After that** | an OPC DA bridge and an OPC DA client on Windows; code signing for the Windows installer |
 | **Writes** | a live check on a real PLC; more drivers; the redundancy fence; always off by default |
 
 Open an [issue](https://github.com/openscada-projects/opencap/issues) to ask for a driver or a feature.

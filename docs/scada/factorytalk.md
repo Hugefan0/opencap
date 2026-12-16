@@ -12,7 +12,7 @@ Optix) depends on the release: check Rockwell's documentation for yours.
 ## What does not work yet
 
 FactoryTalk View SE/ME reaches KEPServerEX mostly as an **OPC DA** data server (an *OPC server* in the application's tag
-setup, or through FactoryTalk Linx). **opencap has no OPC DA server.** The design is [RFC 0004](../rfc/0004-opc-da-bridge.md);
+setup, or through FactoryTalk Linx). **opencap has no OPC DA server.** The design is [RFC 0004](https://github.com/openscada-projects/opencap/blob/main/docs/rfc/0004-opc-da-bridge.md);
 it needs decisions from the owner (licence of the DA proxy/stub files, a Windows build and test machine). Until it is built,
 a View application that reads from KEPServerEX over OPC DA cannot be repointed to opencap.
 
