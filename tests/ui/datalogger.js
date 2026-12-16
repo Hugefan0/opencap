@@ -167,6 +167,68 @@ async function main() {
         await waitFor(async () => (await page.locator("#dl-table tr[data-id=counter] .dl-state").innerText()).includes("Logging"), "the new group to log", 25000);
         await waitFor(async () => ((await group("counter")) || {}).rows >= 1, "its first row", 20000);
 
+        // ---- a group on a condition, inside a run window (docs/spec/data-logger.md sections 4a and 4b)
+        await page.click("#dl-new");
+        await page.waitForSelector("#dl-dlg", { state: "visible" });
+        check((await page.locator("#dl-dlg [data-cond=when]").isVisible()) === false, "the condition fields are hidden for an interval trigger");
+        check((await page.locator("#dl-dlg input[name=dl-use-run]").isChecked()) === false, "and a new group has no run window");
+        await page.fill("#dl-dlg input[name=dl-id]", "hot");
+        await page.fill("#dl-dlg textarea[name=dl-include]", "Plant A/PLC1/TEMP");
+        await page.selectOption("#dl-dlg select[name=dl-kind]", "condition");
+        await page.waitForSelector("#dl-dlg [data-cond=when]", { state: "visible" });
+        check(true, "a condition trigger shows its condition");
+        await page.selectOption("#dl-dlg select[name=dl-mode]", "while_true");
+        await page.fill("#dl-dlg input[name=dl-every]", "1000");
+        await page.fill("#dl-dlg input[name=dl-when-tag]", "Plant A/PLC1/*");
+        await page.fill("#dl-dlg input[name=dl-when-value]", "40");
+        await page.selectOption("#dl-dlg select[name=dl-destination]", "db");
+        await page.fill("#dl-dlg input[name=dl-table]", "hot_rows");
+        await page.click("#dl-save");
+        await waitFor(async () => (await page.locator("#dl-dlg").innerText()).includes("without a pattern"), "the refusal of a pattern in a condition", 10000);
+        check(true, "a pattern for the tag of a condition is refused by the page");
+        await page.fill("#dl-dlg input[name=dl-when-tag]", "Plant A/PLC1/LEVEL");
+        await page.selectOption("#dl-dlg select[name=dl-when-op]", ">");
+        await page.selectOption("#dl-dlg select[name=dl-when-join]", "and");
+        await page.waitForSelector("#dl-dlg input[name=dl-when-tag2]", { state: "visible" });
+        check(true, "a joined condition shows its second comparison");
+        await page.fill("#dl-dlg input[name=dl-when-tag2]", "Plant A/PLC1/RUN");
+        await page.selectOption("#dl-dlg select[name=dl-when-op2]", ">=");
+        await page.fill("#dl-dlg input[name=dl-when-value2]", "true");
+        await page.click("#dl-save");
+        await waitFor(async () => (await page.locator("#dl-dlg").innerText()).includes("compared with == or !="), "the refusal of an ordering on a bool", 10000);
+        check(true, "a bool compared with >= is refused by the page");
+        await page.selectOption("#dl-dlg select[name=dl-when-op2]", "==");
+        await page.check("#dl-dlg input[name=dl-use-run]");
+        await page.waitForSelector("#dl-dlg [data-cond=start]", { state: "visible" });
+        check((await page.locator("#dl-dlg [data-cond=stop]").count()) === 0, "a run window shows its start condition and no stop yet");
+        await page.fill("#dl-dlg input[name=dl-start-tag]", "Plant A/PLC1/TEMP");
+        await page.selectOption("#dl-dlg select[name=dl-start-op]", ">");
+        await page.fill("#dl-dlg input[name=dl-start-value]", "100");
+        await page.check("#dl-dlg input[name=dl-use-stop]");
+        await page.fill("#dl-dlg input[name=dl-stop-tag]", "Plant A/PLC1/LEVEL");
+        await page.selectOption("#dl-dlg select[name=dl-stop-op]", "<");
+        await page.fill("#dl-dlg input[name=dl-stop-value]", "10");
+        await shot(page, "logger-condition");
+        await page.click("#dl-save");
+        await page.waitForSelector("#dl-dlg", { state: "hidden" });
+        await page.waitForSelector("#dl-table tr[data-id=hot]");
+        const hot = await api("GET", "/api/v1/logger/groups/hot");
+        check(JSON.stringify(hot.trigger) === JSON.stringify({ kind: "condition", when: { and: [{ tag: "Plant A/PLC1/LEVEL", op: ">", value: 40 }, { tag: "Plant A/PLC1/RUN", op: "==", value: true }] }, mode: "while_true", every_ms: 1000 }), "the condition is in the project as written: " + JSON.stringify(hot.trigger));
+        check(JSON.stringify(hot.run) === JSON.stringify({ start: { tag: "Plant A/PLC1/TEMP", op: ">", value: 100 }, stop: { tag: "Plant A/PLC1/LEVEL", op: "<", value: 10 } }), "and so is the run window: " + JSON.stringify(hot.run));
+        const hotText = await page.locator("#dl-table tr[data-id=hot]").innerText();
+        check(hotText.includes("every 1 s while Plant A/PLC1/LEVEL > 40 and Plant A/PLC1/RUN == true") && hotText.includes("from Plant A/PLC1/TEMP > 100 until Plant A/PLC1/LEVEL < 10"), "the list says when the group logs and when it runs: " + hotText);
+        // started by a reload: the window never opens (TEMP is 61.5), and the list says so
+        check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload with the condition group");
+        await waitFor(async () => (await page.locator("#dl-table tr[data-id=hot] .dl-state").innerText()).includes("Waiting for its start condition"), "the group to wait for its start condition", 25000);
+        check(((await group("hot")) || {}).active === false, "and the status says it is outside its window");
+        await page.locator("#dl-table tr[data-id=hot] button.dl-edit").click();
+        await page.waitForSelector("#dl-dlg", { state: "visible" });
+        check((await page.inputValue("#dl-dlg input[name=dl-when-tag2]")) === "Plant A/PLC1/RUN" && (await page.inputValue("#dl-dlg select[name=dl-start-op]")) === ">" && (await page.inputValue("#dl-dlg input[name=dl-stop-value]")) === "10", "the editor shows the condition and the window it was saved with");
+        await page.click("#dl-delete");
+        await page.click("#dl-delete-yes");
+        await page.waitForSelector("#dl-table tr[data-id=hot]", { state: "detached" });
+        check((await http(port, "GET", "/api/v1/logger/groups/hot", ADMIN)).status === 404, "deleted too");
+
         // ---- delete it again
         await page.locator("#dl-table tr[data-id=counter] button.dl-edit").click();
         await page.click("#dl-delete");

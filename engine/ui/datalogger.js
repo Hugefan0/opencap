@@ -11,7 +11,14 @@
   var TABLE = /^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$/;
   var IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
   var QUALITIES = ["any", "good", "not_bad"];
-  var KINDS = ["interval", "on_change"];
+  var KINDS = ["interval", "on_change", "condition"];
+  var MODES = ["rising", "while_true"];
+  var OPS = ["==", "!=", "<", "<=", ">", ">="];
+  var JOINS = ["", "and", "or"];
+  // a condition is a comparison of a tag, or two of them joined (spec section 4a); the form has three: the trigger's, and the
+  // start and the stop of the run window (section 4b)
+  var CONDS = ["when", "start", "stop"];
+  var TAG_PATH = /^[^/*?\[]+\/[^/*?\[]+\/[^*?\[]+$/;
   var LAYOUTS = ["narrow", "wide"];
   var NARROW = ["tag", "value", "text", "quality"];
   var REFRESH_MS = 2000;
@@ -55,9 +62,34 @@
     return tr("logger.size_gib", { n: (n / 1073741824).toFixed(1) });
   }
 
+  function blankCond(key) { return { key: key, tag: "", op: "==", value: "", join: "", tag2: "", op2: "==", value2: "" }; }
+  // a value as the form shows it: a text that would read as a number or a bool is in quotes
+  function valueText(v) {
+    if (typeof v === "string") return /^(true|false|[-+]?[0-9.]+([eE][-+]?[0-9]+)?|".*")$/.test(v) ? JSON.stringify(v) : v;
+    return String(v);
+  }
+  // the other way: true and false are bools, a number is a number, "..." is a text, anything else is a text
+  function parseValue(text) {
+    var t = String(text).trim();
+    if (t === "true") return true;
+    if (t === "false") return false;
+    if (t !== "" && isFinite(Number(t))) return Number(t);
+    if (t.length >= 2 && t.charAt(0) === '"' && t.charAt(t.length - 1) === '"') return t.slice(1, -1);
+    return t === "" ? undefined : t;
+  }
+  function condToForm(key, c) {
+    var f = blankCond(key);
+    if (!c) return f;
+    var terms = c.and || c.or || [c];
+    f.join = c.and ? "and" : c.or ? "or" : "";
+    f.tag = terms[0].tag; f.op = terms[0].op; f.value = valueText(terms[0].value);
+    if (terms[1]) { f.tag2 = terms[1].tag; f.op2 = terms[1].op; f.value2 = valueText(terms[1].value); }
+    return f;
+  }
   function blank() {
     return { id: "", name: "", description: "", enabled: true, include: "", exclude: "", quality: "any", system: false,
-             kind: "interval", every: "1000", deadband: "", heartbeat: "",
+             kind: "interval", every: "1000", deadband: "", heartbeat: "", mode: "rising", useRun: false, useStop: false,
+             conds: CONDS.map(blankCond),
              destination: "", table: "", create: true, layout: "narrow", timeColumn: "", retain: "",
              narrow: { tag: "", value: "", text: "", quality: "" }, wide: [] };
   }
@@ -67,7 +99,9 @@
     var sel = g.select || {}, trg = g.trigger || {}, cols = g.columns || {};
     f.id = g.id; f.name = g.name || ""; f.description = g.description || ""; f.enabled = g.enabled !== false;
     f.include = (sel.include || []).join("\n"); f.exclude = (sel.exclude || []).join("\n"); f.quality = sel.quality || "any"; f.system = !!sel.system;
-    f.kind = trg.kind || "interval"; f.every = text(trg.every_ms || 1000); f.deadband = trg.deadband ? String(trg.deadband) : ""; f.heartbeat = text(trg.heartbeat_ms);
+    f.kind = trg.kind || "interval"; f.every = text(trg.every_ms || 1000); f.mode = trg.mode || "rising";
+    f.conds = [condToForm("when", trg.when), condToForm("start", (g.run || {}).start), condToForm("stop", (g.run || {}).stop)];
+    f.useRun = !!g.run; f.useStop = !!(g.run && g.run.stop); f.deadband = trg.deadband ? String(trg.deadband) : ""; f.heartbeat = text(trg.heartbeat_ms);
     f.destination = g.destination || ""; f.table = g.table || ""; f.create = g.create_table !== false; f.layout = g.layout || "narrow"; f.timeColumn = g.time_column || ""; f.retain = g.retain_days ? String(g.retain_days) : "";
     NARROW.forEach(function (k) { f.narrow[k] = f.layout === "narrow" && cols[k] ? cols[k] : ""; });
     f.wide = (sel.include || []).filter(function (p) { return !isPattern(p); }).map(function (p) { return { path: p, name: f.layout === "wide" && cols[p] ? cols[p] : "" }; });
@@ -79,6 +113,14 @@
   window.opencapMixins.logger = function (ui) {
     var tr = ui.tr, call = ui.call, enc = ui.enc, encId = ui.encId;
 
+    // a condition in words: `Plant A/PLC1/LEVEL > 80 and Plant A/PLC1/RUN == true`
+    function condText(c) {
+      if (!c) return "";
+      var term = function (t) { return t.tag + " " + t.op + " " + valueText(t.value); };
+      if (c.and || c.or) return term((c.and || c.or)[0]) + " " + (c.and ? tr("logger.cond_and") : tr("logger.cond_or")) + " " + term((c.and || c.or)[1]);
+      return term(c);
+    }
+
     // a number field: undefined when empty; an error under `key` when it is not what `ok` asks
     function number(text, key, errs, ok, message) {
       var s = String(text).trim();
@@ -88,6 +130,23 @@
       return n;
     }
     function whole(lo, hi) { return function (n) { return Math.floor(n) === n && n >= lo && n <= hi; }; }
+
+    // one term of a condition from its three fields; an error under `key` when it is not what the engine takes
+    function toTerm(tag, op, value, key, errs) {
+      var t = tag.trim(), v = parseValue(value);
+      if (!TAG_PATH.test(t)) { if (!errs[key]) errs[key] = tr("logger.bad_cond_tag"); return null; }
+      if (v === undefined) { if (!errs[key]) errs[key] = tr("logger.bad_cond_value"); return null; }
+      if (typeof v !== "number" && op !== "==" && op !== "!=") { if (!errs[key]) errs[key] = tr("logger.bad_cond_op"); return null; }
+      return { tag: t, op: op, value: v };
+    }
+    function toCondition(c, key, errs) {
+      var a = toTerm(c.tag, c.op, c.value, key, errs);
+      if (!c.join) return a;
+      var b = toTerm(c.tag2, c.op2, c.value2, key, errs);
+      var out = {};
+      out[c.join] = [a, b];
+      return out;
+    }
 
     // the form as a group, or null with the errors by field
     function toSpec(f, errs) {
@@ -106,12 +165,24 @@
         var every = number(f.every, "trigger", errs, whole(100, 86400000), tr("logger.bad_every"));
         if (every === undefined && !errs.trigger) errs.trigger = tr("logger.bad_every");
         s.trigger = { kind: "interval", every_ms: every };
+      } else if (f.kind === "condition") {
+        s.trigger = { kind: "condition", when: toCondition(f.conds[0], "trigger", errs) };
+        if (f.mode === "while_true") {
+          s.trigger.mode = "while_true";
+          var period = number(f.every, "trigger", errs, whole(100, 86400000), tr("logger.bad_every"));
+          if (period === undefined && !errs.trigger) errs.trigger = tr("logger.bad_every");
+          s.trigger.every_ms = period;
+        }
       } else {
         s.trigger = { kind: "on_change" };
         var band = number(f.deadband, "trigger", errs, function (n) { return n >= 0; }, tr("logger.bad_deadband"));
         if (band !== undefined) s.trigger.deadband = band;
         var beat = number(f.heartbeat, "trigger", errs, whole(1000, 86400000), tr("logger.bad_heartbeat"));
         if (beat !== undefined) s.trigger.heartbeat_ms = beat;
+      }
+      if (f.useRun) {
+        s.run = { start: toCondition(f.conds[1], "run", errs) };
+        if (f.useStop) s.run.stop = toCondition(f.conds[2], "run", errs);
       }
       if (!f.destination) errs.destination = tr("logger.need_destination"); else s.destination = f.destination;
       if (!TABLE.test(f.table.trim())) errs.table = tr("logger.bad_table"); else s.table = f.table.trim();
@@ -145,7 +216,7 @@
     }
 
     // {loc: ["log_groups", id, field...], msg} -> by field, the rest as general text
-    var FIELDS = { id: "id", select: "include", trigger: "trigger", destination: "destination", table: "table", columns: "columns", time_column: "timeColumn", layout: "include" };
+    var FIELDS = { id: "id", select: "include", trigger: "trigger", run: "run", destination: "destination", table: "table", columns: "columns", time_column: "timeColumn", layout: "include" };
     function serverErrors(e) {
       var fields = {}, general = [];
       if (e && e.data && Array.isArray(e.data.detail)) {
@@ -173,7 +244,7 @@
       bk: { open: false, name: "", busy: false, status: null, items: [], rejected: [], error: "" },
       ob: { loaded: false, items: [], error: "", ask: "", busy: false },
       ed: { open: false, mode: "new", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, device: "", name: "", devices: [], tags: [] },
-      dlQualities: QUALITIES, dlKinds: KINDS, dlLayouts: LAYOUTS, dlNarrow: NARROW,
+      dlQualities: QUALITIES, dlKinds: KINDS, dlLayouts: LAYOUTS, dlNarrow: NARROW, dlModes: MODES, dlOps: OPS, dlJoins: JOINS,
 
       init: function () {
         var self = this;
@@ -237,11 +308,17 @@
       dlDestination: function (name) { return this.dt.list.filter(function (d) { return d.name === name; })[0] || null; },
 
       // ---- the log groups
-      dlSummary: function (t) {
+      dlSummary: function (t, run) {
         if (!t) return "";
-        if (t.kind === "interval") return tr("logger.sum_interval", { every: period(t.every_ms) });
-        var s = tr("logger.sum_change", { band: t.deadband || 0 });
-        return t.heartbeat_ms ? s + " · " + tr("logger.sum_heartbeat", { every: period(t.heartbeat_ms) }) : s;
+        var s;
+        if (t.kind === "interval") s = tr("logger.sum_interval", { every: period(t.every_ms) });
+        else if (t.kind === "condition") s = t.mode === "while_true" ? tr("logger.sum_while", { every: period(t.every_ms), cond: condText(t.when) }) : tr("logger.sum_rising", { cond: condText(t.when) });
+        else {
+          s = tr("logger.sum_change", { band: t.deadband || 0 });
+          if (t.heartbeat_ms) s += " · " + tr("logger.sum_heartbeat", { every: period(t.heartbeat_ms) });
+        }
+        if (run && run.start) s += " · " + (run.stop ? tr("logger.sum_run_stop", { start: condText(run.start), stop: condText(run.stop) }) : tr("logger.sum_run", { cond: condText(run.start) }));
+        return s;
       },
       dlGroupState: function (g) {
         var live = this.dlLive(g.id);
@@ -251,6 +328,7 @@
         if (live.error) return { key: "error", text: tr("logger.state_error"), error: live.error };
         var d = this.st.destinations.filter(function (x) { return x.name === g.destination; })[0];
         if (d && d.connected === false) return { key: "waiting", text: tr("logger.state_waiting"), error: "" };
+        if (live.active === false) return { key: "idle", text: tr("logger.state_idle"), error: "" };
         return { key: "running", text: tr("logger.state_running"), error: "" };
       },
       dlRows: function () {
@@ -258,7 +336,7 @@
         return this.lg.list.filter(function (g) { return !f || g.id.indexOf(f) !== -1 || (g.name || "").toLowerCase().indexOf(f) !== -1 || (g.table || "").toLowerCase().indexOf(f) !== -1; })
           .map(function (g) {
             var live = self.dlLive(g.id), state = self.dlGroupState(g);
-            return { id: g.id, name: g.name || g.id, destination: g.destination, table: g.table, layout: tr("logger.layout_" + (g.layout || "narrow")), trigger: self.dlSummary(g.trigger),
+            return { id: g.id, name: g.name || g.id, destination: g.destination, table: g.table, layout: tr("logger.layout_" + (g.layout || "narrow")), trigger: self.dlSummary(g.trigger, g.run),
                      tags: live ? String(live.tags) : "—", rows: live ? String(live.rows) : "—", last: live ? localTime(live.last_row) : "—",
                      state: state.text, stateKey: state.key, error: state.error, mapping: "#/logger/mapping/" + encId(g.id) };
           });
@@ -446,6 +524,17 @@
       dlTitle: function () { return this.ed.mode === "edit" ? tr("logger.dlg_edit", { id: this.ed.orig }) : tr("logger.dlg_new"); },
       dlIsEdit: function () { return this.ed.mode === "edit"; },
       dlIsInterval: function () { return this.ed.f.kind === "interval"; },
+      dlIsOnChange: function () { return this.ed.f.kind === "on_change"; },
+      dlIsCondition: function () { return this.ed.f.kind === "condition"; },
+      // the period: an interval group's, and a condition group's while it holds
+      dlShowEvery: function () { var f = this.ed.f; return f.kind === "interval" || (f.kind === "condition" && f.mode === "while_true"); },
+      // the conditions of the form: the trigger's, then the start and the stop of the run window
+      dlWhenConds: function () { return [this.ed.f.conds[0]]; },
+      dlRunConds: function () { var f = this.ed.f; return f.useRun ? (f.useStop ? [f.conds[1], f.conds[2]] : [f.conds[1]]) : []; },
+      dlUsesRun: function () { return this.ed.f.useRun; },
+      dlCondJoined: function (c) { return !!c.join; },
+      dlCondName: function (c) { return "dl-" + c.key; },
+      dlCondTitle: function (c) { return tr("logger.cond_" + c.key); },
       dlIsWide: function () { return this.ed.f.layout === "wide"; },
       dlErr: function (k) { return this.ed.errors[k] || ""; },
       dlCanSave: function () { return !this.ed.busy && this.dlMayEdit(); },

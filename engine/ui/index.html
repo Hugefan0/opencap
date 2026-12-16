@@ -2163,10 +2163,51 @@
         <h3 x-text="t('logger.sec_trigger')"></h3>
         <fieldset>
           <label class="field"><span x-text="t('logger.col_trigger')"></span> <select name="dl-kind" x-model="ed.f.kind"><template x-for="k in dlKinds" :key="k"><option :value="k" :selected="k === ed.f.kind" x-text="t('logger.kind_' + k)"></option></template></select></label>
-          <label class="field" x-show="dlIsInterval()"><span x-text="t('logger.every')"></span> <input type="text" inputmode="numeric" name="dl-every" autocomplete="off" x-model="ed.f.every"></label>
-          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.deadband')"></span> <input type="text" inputmode="decimal" name="dl-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"></label>
-          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.heartbeat')"></span> <input type="text" inputmode="numeric" name="dl-heartbeat" autocomplete="off" x-model="ed.f.heartbeat" :placeholder="t('logger.heartbeat_none')"></label>
+          <label class="field" x-show="dlIsCondition()"><span x-text="t('logger.mode')"></span> <select name="dl-mode" x-model="ed.f.mode"><template x-for="m in dlModes" :key="m"><option :value="m" :selected="m === ed.f.mode" x-text="t('logger.mode_' + m)"></option></template></select></label>
+          <label class="field" x-show="dlShowEvery()"><span x-text="t('logger.every')"></span> <input type="text" inputmode="numeric" name="dl-every" autocomplete="off" x-model="ed.f.every"></label>
+          <label class="field" x-show="dlIsOnChange()"><span x-text="t('logger.deadband')"></span> <input type="text" inputmode="decimal" name="dl-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"></label>
+          <label class="field" x-show="dlIsOnChange()"><span x-text="t('logger.heartbeat')"></span> <input type="text" inputmode="numeric" name="dl-heartbeat" autocomplete="off" x-model="ed.f.heartbeat" :placeholder="t('logger.heartbeat_none')"></label>
+          <div class="wide" x-show="dlIsCondition()">
+            <template x-for="c in dlWhenConds()" :key="c.key">
+              <div class="field wide dl-cond" :data-cond="c.key">
+                <span x-text="dlCondTitle(c)"></span>
+                <div class="dl-cond-terms">
+                  <input type="text" :name="dlCondName(c) + '-tag'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag">
+                  <select :name="dlCondName(c) + '-op'" :aria-label="t('logger.cond_op')" x-model="c.op"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op" x-text="o"></option></template></select>
+                  <input type="text" :name="dlCondName(c) + '-value'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value">
+                  <select :name="dlCondName(c) + '-join'" :aria-label="t('logger.cond_join')" x-model="c.join"><template x-for="j in dlJoins" :key="j"><option :value="j" :selected="j === c.join" x-text="t('logger.cond_join_' + (j || 'none'))"></option></template></select>
+                  <span class="dl-cond-second" x-show="dlCondJoined(c)">
+                    <input type="text" :name="dlCondName(c) + '-tag2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag2">
+                    <select :name="dlCondName(c) + '-op2'" :aria-label="t('logger.cond_op')" x-model="c.op2"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op2" x-text="o"></option></template></select>
+                    <input type="text" :name="dlCondName(c) + '-value2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value2">
+                  </span>
+                </div>
+              </div>
+            </template>
+            <span class="muted small" x-text="t('logger.cond_hint')"></span>
+          </div>
           <span class="error small wide" x-show="dlErr('trigger')" x-text="dlErr('trigger')"></span>
+          <label class="field check"><span x-text="t('logger.run_only')"></span> <input type="checkbox" name="dl-use-run" x-model="ed.f.useRun"></label>
+          <label class="field check" x-show="dlUsesRun()"><span x-text="t('logger.run_stop')"></span> <input type="checkbox" name="dl-use-stop" x-model="ed.f.useStop"></label>
+          <div class="wide" x-show="dlUsesRun()">
+            <template x-for="c in dlRunConds()" :key="c.key">
+              <div class="field wide dl-cond" :data-cond="c.key">
+                <span x-text="dlCondTitle(c)"></span>
+                <div class="dl-cond-terms">
+                  <input type="text" :name="dlCondName(c) + '-tag'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag">
+                  <select :name="dlCondName(c) + '-op'" :aria-label="t('logger.cond_op')" x-model="c.op"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op" x-text="o"></option></template></select>
+                  <input type="text" :name="dlCondName(c) + '-value'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value">
+                  <select :name="dlCondName(c) + '-join'" :aria-label="t('logger.cond_join')" x-model="c.join"><template x-for="j in dlJoins" :key="j"><option :value="j" :selected="j === c.join" x-text="t('logger.cond_join_' + (j || 'none'))"></option></template></select>
+                  <span class="dl-cond-second" x-show="dlCondJoined(c)">
+                    <input type="text" :name="dlCondName(c) + '-tag2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag2">
+                    <select :name="dlCondName(c) + '-op2'" :aria-label="t('logger.cond_op')" x-model="c.op2"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op2" x-text="o"></option></template></select>
+                    <input type="text" :name="dlCondName(c) + '-value2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value2">
+                  </span>
+                </div>
+              </div>
+            </template>
+          </div>
+          <span class="error small wide" x-show="dlErr('run')" x-text="dlErr('run')"></span>
         </fieldset>
         <h3 x-text="t('logger.sec_table')"></h3>
         <fieldset>

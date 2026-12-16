@@ -629,7 +629,11 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 .dl-icon-waiting::before { color: var(--warn); }
 .dl-icon-error::before { content: "\2715"; color: var(--bad); }
 .dl-icon-pending::before { content: "\25CB"; color: var(--accent); }
-.dl-row.dl-disabled td, .dl-row.dl-stopped td { color: var(--muted); }
+.dl-row.dl-disabled td, .dl-row.dl-stopped td, .dl-row.dl-idle td { color: var(--muted); }
+.dl-icon-idle::before { content: "\25CB"; color: var(--muted); }
+.dl-cond-terms { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.dl-cond-terms input[type="text"] { min-width: 12rem; }
+.dl-cond-second { display: contents; }
 .dl-dot::before { content: "\25CF"; }
 .dl-dot-yes::before { color: var(--ok); } .dl-dot-no::before { color: var(--bad); } .dl-dot-unknown::before { color: var(--muted); }
 .dl-dot-warn::before { color: var(--warn); }
