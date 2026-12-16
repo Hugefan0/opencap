@@ -131,7 +131,10 @@ async fn wait_until_acknowledging(port: u16) {
         if matches!(tokio::time::timeout(Duration::from_secs(2), attempt).await, Ok(Some(()))) {
             return;
         }
-        assert!(std::time::Instant::now() < deadline, "the OPC UA server on port {port} did not answer a Hello in 60 s");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the OPC UA server on port {port} did not answer a Hello in 60 s"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
