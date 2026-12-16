@@ -1,6 +1,6 @@
 [package]
 name = "opencap-iec104"
-description = "IEC 60870-5-104 codec with no I/O: APCI frames, monitor-direction ASDUs and the interrogation requests of a read-only controlling station (ADR-0017)"
+description = "IEC 60870-5-104 codec with no I/O: APCI frames, monitor-direction ASDUs (decode and encode), the interrogation requests of a read-only controlling station and the replies of a read-only controlled station (ADR-0017)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
