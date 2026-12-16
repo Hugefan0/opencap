@@ -37,17 +37,28 @@ impl Broker {
 
     fn up(&mut self) {
         let exe = std::env::var("OPENCAP_TEST_MOSQUITTO").unwrap_or_else(|_| "mosquitto".into());
+        // the broker's own words go to a file so that a failed start says why (it was thrown away, and the CI run that
+        // failed on a runner said only "the broker did not start")
+        let log = self.conf.with_file_name("mosquitto.log");
+        let sink = std::fs::File::create(&log).expect("create the mosquitto log");
         let child = Command::new(exe)
+            .arg("-v")
             .arg("-c")
             .arg(&self.conf)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::from(sink.try_clone().expect("clone the log")))
+            .stderr(Stdio::from(sink))
             .spawn()
             .expect("start mosquitto");
         self.child = Some(child);
         let t = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "the broker did not start");
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "the broker did not start on port {} with {}; its output:\n{}",
+                self.port,
+                self.conf.display(),
+                std::fs::read_to_string(&log).unwrap_or_else(|e| format!("(no log: {e})"))
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }

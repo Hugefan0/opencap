@@ -99,7 +99,41 @@ pub async fn rig_full(
             panic!("plugin: {e}")
         }
     });
+    wait_until_acknowledging(port).await;
     Rig { port, writers: vec![writer], shutdown, task, status }
+}
+
+/// Returns when the server answers a Hello with an Acknowledge. The rig binds its listener before the server task runs, so a
+/// client that connects at once only queues in the backlog while the server (in a debug build, on a busy CI runner) builds
+/// its address space and certificates; a client with a Hello timeout, such as Milo's, gave up first (the first run of the
+/// Milo job on GitHub, D-581).
+async fn wait_until_acknowledging(port: u16) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = url(port);
+    let mut hello = Vec::new();
+    for v in [0u32, 65535, 65535, 0, 0] {
+        hello.extend_from_slice(&v.to_le_bytes());
+    }
+    hello.extend_from_slice(&(url.len() as u32).to_le_bytes());
+    hello.extend_from_slice(url.as_bytes());
+    let mut frame = b"HELF".to_vec();
+    frame.extend_from_slice(&((8 + hello.len()) as u32).to_le_bytes());
+    frame.extend_from_slice(&hello);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let attempt = async {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+            s.write_all(&frame).await.ok()?;
+            let mut head = [0u8; 8];
+            s.read_exact(&mut head).await.ok()?;
+            (&head[..3] == b"ACK").then_some(())
+        };
+        if matches!(tokio::time::timeout(Duration::from_secs(2), attempt).await, Ok(Some(()))) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the OPC UA server on port {port} did not answer a Hello in 60 s");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 pub fn url(port: u16) -> String {

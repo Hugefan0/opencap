@@ -830,6 +830,7 @@ async fn cmd_run(
     }
     #[cfg(unix)]
     sdnotify::notify("STOPPING=1");
+    #[cfg(unix)]
     if let Some(w) = &watchdog {
         w.abort();
     }

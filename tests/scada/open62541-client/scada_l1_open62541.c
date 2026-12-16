@@ -33,6 +33,14 @@ static const char *arg(const char *name, const char *dflt) {
     return dflt;
 }
 
+/* An argument that may be absent: NULL then (an anonymous login has no --user). */
+static const char *arg_opt(const char *name) {
+    for(int i = 0; i < arg_count; i++)
+        if(strcmp(arg_keys[i], name) == 0)
+            return arg_vals[i];
+    return NULL;
+}
+
 static double num(const char *name, double dflt) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%g", dflt);
@@ -222,7 +230,7 @@ static UA_Client *connect_default(void) {
     snprintf(uri, sizeof(uri), "http://opcfoundation.org/UA/SecurityPolicy#%s", arg("policy", "Basic256Sha256"));
     UA_MessageSecurityMode mode = mode_of(arg("mode", "SignAndEncrypt"));
     UA_Client *client = new_client(strcmp(arg("policy", "Basic256Sha256"), "None") == 0 ? NULL : uri, mode);
-    UA_StatusCode rc = connect_with(client, arg("user", NULL), arg("password", ""));
+    UA_StatusCode rc = connect_with(client, arg_opt("user"), arg("password", ""));
     if(rc != UA_STATUSCODE_GOOD) {
         fprintf(stderr, "connect failed: %s\n", UA_StatusCode_name(rc));
         printf("{\"result\":{\"error\":\"connect 0x%08X %s\"}}\n", rc, UA_StatusCode_name(rc));
