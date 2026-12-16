@@ -364,7 +364,7 @@ async fn a_totalizer_holds_while_the_rate_is_bad_and_does_not_count_the_gap() {
 
 #[tokio::test]
 async fn the_total_survives_a_rebuild_with_the_same_store() {
-    let totals: TotalStore = Default::default();
+    let totals: DerivedState = Default::default();
     let mk = || {
         DerivedSet::build(
             &[spec(json!({"id": "tot", "path": "D/C/tot", "dtype": "float64", "kind": "totalizer",
@@ -382,6 +382,490 @@ async fn the_total_survives_a_rebuild_with_the_same_store() {
     let o = b.evaluate(0, &one(2), secs(2)).await;
     let Some(Value::Float(f)) = o.value else { panic!() };
     assert!((f - 2.0).abs() < 1e-9, "{f}");
+}
+
+// -------------------------------------------------------------------------------------------------- windows
+
+/// A state whose monotonic clock the test moves.
+fn clocked() -> (DerivedState, Arc<std::sync::atomic::AtomicI64>) {
+    let t = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let c = t.clone();
+    (DerivedState { mono: Arc::new(move || c.load(Ordering::Relaxed)), ..Default::default() }, t)
+}
+
+fn window_spec(extra: Json) -> DerivedSpec {
+    let mut v = json!({"id": "win", "path": "D/C/win", "dtype": "float64", "kind": "window",
+                       "inputs": {"x": "P/D/x"}, "aggregate": "avg", "window_ms": 3000});
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    spec(v)
+}
+
+fn input_of(step: &Json) -> Reading {
+    let ts = Some(secs(1));
+    if let Some(q) = step.get("q").and_then(Json::as_str) {
+        return match q {
+            "never" => Reading::never(),
+            "stale" => Reading { value: None, quality: Quality::Stale, ts },
+            "bad_comm" => bad(Quality::BadComm),
+            "bad_config" => bad(Quality::BadConfig),
+            "bad_decode" => bad(Quality::BadDecode),
+            other => panic!("the vector has the input quality {other:?}"),
+        };
+    }
+    let value = match &step["v"] {
+        Json::Bool(b) => Value::Bool(*b),
+        n => Value::Float(n.as_f64().unwrap()),
+    };
+    Reading { value: Some(value), quality: Quality::Good, ts }
+}
+
+#[tokio::test]
+async fn every_window_vector_gives_the_hand_worked_answer_with_an_injected_clock() {
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/conformance/derived/window.json"))
+            .unwrap();
+    let doc: Json = serde_json::from_str(&text).unwrap();
+    let mut steps_run = 0;
+    for case in doc["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let mut extra = case["window"].clone();
+        if extra.get("dtype").is_none() {
+            extra["dtype"] = json!("float64");
+        }
+        let (state, mono) = clocked();
+        let set = DerivedSet::build(&[window_spec(extra)], &float, &ScriptLimits::default(), state);
+        assert!(set.problems().is_empty(), "{name}: {:?}", set.problems());
+        for step in case["steps"].as_array().unwrap() {
+            let t = step["t"].as_i64().unwrap();
+            mono.store(t, Ordering::Relaxed);
+            let out = set.evaluate(0, &[input_of(step)], secs(100 + t / 1000)).await;
+            let at = format!("{name} @ {t} ms");
+            assert!(out.error.is_none(), "{at}: {out:?}");
+            match (step.get("expect"), step.get("expect_quality")) {
+                (Some(want), None) => {
+                    assert_eq!(out.quality, Quality::Good, "{at}: {out:?}");
+                    let got = match out.value.as_ref().unwrap() {
+                        Value::Float(f) => *f,
+                        Value::Int(i) => *i as f64,
+                        other => panic!("{at}: {other:?}"),
+                    };
+                    assert!((got - want.as_f64().unwrap()).abs() < 1e-9, "{at}: got {got}, want {want}");
+                }
+                (None, Some(q)) => {
+                    assert_eq!((out.value.clone(), out.quality.as_str()), (None, q.as_str().unwrap()), "{at}");
+                }
+                _ => panic!("{at}: a step has expect or expect_quality"),
+            }
+            steps_run += 1;
+        }
+    }
+    assert!(steps_run >= 50, "{steps_run}");
+}
+
+#[tokio::test]
+async fn a_window_tag_is_evaluated_on_a_timer_takes_numbers_and_is_stamped_with_the_evaluation_time() {
+    let (state, mono) = clocked();
+    let set = DerivedSet::build(&[window_spec(json!({}))], &float, &ScriptLimits::default(), state);
+    assert_eq!(set.stats()[0].1.engine(), "window");
+    assert_eq!(set.spec(0).effective_trigger(), DerivedTrigger::Interval { every_ms: 1000 });
+    mono.store(0, Ordering::Relaxed);
+    // the timestamp is the evaluation time, not the input's (a window ages with the clock, not with the input)
+    let o = set.evaluate(0, &[good(4.0, secs(1))], secs(50)).await;
+    assert_eq!((o.value, o.ts), (Some(Value::Float(4.0)), Some(secs(50))));
+    let o = set.evaluate(0, &[bad(Quality::BadComm)], secs(51)).await;
+    assert_eq!((o.quality, o.ts), (Quality::Good, Some(secs(51))), "the sample before is still in the window");
+    // text is refused when the tag is built, a text value at run time is an error of the evaluation
+    let strs = |_: &str| Some(DType::String);
+    let text = DerivedSet::build(&[window_spec(json!({}))], &strs, &ScriptLimits::default(), Default::default());
+    assert!(text.problems()[0].message.contains("is text"), "{:?}", text.problems());
+    let s = Reading { value: Some(Value::Str("x".into())), quality: Quality::Good, ts: Some(secs(1)) };
+    let o = set.evaluate(0, &[s], secs(52)).await;
+    assert_eq!(o.quality, Quality::BadDecode);
+    assert!(o.error.unwrap().contains("no numeric value"));
+}
+
+#[tokio::test]
+async fn a_window_survives_a_reload_and_starts_again_when_its_definition_changes_or_it_is_deleted() {
+    let (state, mono) = clocked();
+    let build = |extra: Json| DerivedSet::build(&[window_spec(extra)], &float, &ScriptLimits::default(), state.clone());
+    let a = build(json!({}));
+    for t in 0..3 {
+        mono.store(t * 1000, Ordering::Relaxed);
+        a.evaluate(0, &[good(10.0 * (t + 1) as f64, secs(1))], secs(t)).await;
+    }
+    // a reload builds a new set over the same state: the samples are still there (10, 20, 30)
+    let b = build(json!({}));
+    mono.store(3000, Ordering::Relaxed);
+    let o = b.evaluate(0, &[good(40.0, secs(1))], secs(3)).await;
+    assert_eq!(o.value, Some(Value::Float(30.0)), "(20 + 30 + 40) / 3");
+    // another window length is another tag: it starts empty
+    let c = build(json!({"window_ms": 10_000}));
+    mono.store(4000, Ordering::Relaxed);
+    let o = c.evaluate(0, &[good(1.0, secs(1))], secs(4)).await;
+    assert_eq!(o.value, Some(Value::Float(1.0)));
+    // a project without the tag forgets its samples
+    DerivedSet::build(
+        &[expr_spec("other", "float64", &[("a", "P/D/a")], "a")],
+        &float,
+        &ScriptLimits::default(),
+        state.clone(),
+    );
+    assert!(state.windows.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_window_is_not_fooled_by_the_wall_clock() {
+    // the evaluation time handed in is the wall clock, which may jump; the window follows the monotonic one
+    let (state, mono) = clocked();
+    let set = DerivedSet::build(
+        &[window_spec(json!({"aggregate": "count", "window_ms": 60_000}))],
+        &float,
+        &ScriptLimits::default(),
+        state,
+    );
+    for (i, wall) in [secs(0), secs(-3600), secs(86_400), secs(5)].into_iter().enumerate() {
+        mono.store(i as i64 * 1000, Ordering::Relaxed);
+        let o = set.evaluate(0, &[good(1.0, secs(1))], wall).await;
+        assert_eq!(o.value, Some(Value::Float((i + 1) as f64)), "step {i}");
+    }
+}
+
+#[tokio::test]
+async fn the_task_runs_a_window_tag_on_its_interval_and_chains_it() {
+    let w = World::new();
+    w.set("a", 10.0);
+    let (state, mono) = clocked();
+    let mut win = window_spec(json!({"id": "avg3", "path": "D/C/avg3", "inputs": {"x": "P/D/a"}, "window_ms": 3000,
+                                      "trigger": {"kind": "interval", "every_ms": 50}}));
+    win.enabled = true;
+    // a plain tag on top of the window, evaluated in the same pass when the window changes
+    let twice = expr_spec("twice", "float64", &[("s", "D/C/avg3")], "s * 2");
+    let task =
+        DerivedTask::new(w.store.clone(), &[win, twice], &float, &ScriptLimits::default(), state, w.clock(), None);
+    let stop = CancellationToken::new();
+    let h = tokio::spawn(task.run(stop.clone()));
+    until("the first window value", || w.get("D/C", "avg3").quality == Quality::Good).await;
+    assert_eq!(w.get("D/C", "avg3").value, Some(Value::Float(10.0)));
+    until("the chain", || w.get("D/C", "twice").value == Some(Value::Float(20.0))).await;
+    // the input changes; the clocks move: the average moves with the next evaluation, the chain follows
+    w.set("a", 30.0);
+    for _ in 0..30 {
+        mono.fetch_add(100, Ordering::Relaxed);
+        w.now.fetch_add(100, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        if matches!(w.get("D/C", "twice").value, Some(Value::Float(f)) if f > 30.0) {
+            break;
+        }
+    }
+    let Some(Value::Float(avg)) = w.get("D/C", "avg3").value else { panic!() };
+    assert!(avg > 10.0 && avg <= 30.0, "{avg}");
+    let Some(Value::Float(twice)) = w.get("D/C", "twice").value else { panic!() };
+    assert!(twice > 20.0 && twice <= 60.0, "{twice}");
+    // the input goes bad for good: the window keeps its good samples, then runs empty and the tag is bad
+    w.fail("a");
+    for _ in 0..80 {
+        mono.fetch_add(100, Ordering::Relaxed);
+        w.now.fetch_add(100, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        if w.get("D/C", "avg3").quality == Quality::BadComm {
+            break;
+        }
+    }
+    assert_eq!(w.get("D/C", "avg3").quality, Quality::BadComm);
+    assert_eq!(w.get("D/C", "twice").quality, Quality::BadComm, "the chain propagates the window's quality");
+    stop.cancel();
+    h.await.unwrap();
+}
+
+// ------------------------------------------------------------------------------------- persisted totalizers
+
+use super::state::{load_into, write_atomic, PersistStatus, Persister};
+
+fn tmp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("opencap-derived-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn tot_spec(extra: Json) -> DerivedSpec {
+    let mut v = json!({"id": "tot", "path": "D/C/tot", "dtype": "float64", "kind": "totalizer",
+                       "inputs": {"flow": "P/D/flow", "rst": "P/D/rst"}, "rate": "flow", "per": "hour"});
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    spec(v)
+}
+
+async fn total_after(set: &DerivedSet, at: i64, flow: f64, rst: bool) -> f64 {
+    let o = tick(set, at, good(flow, secs(at)), rst).await;
+    match o.value {
+        Some(Value::Float(f)) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn persister(path: &std::path::Path, state: &DerivedState) -> (Persister, Arc<Mutex<PersistStatus>>) {
+    let status: Arc<Mutex<PersistStatus>> = Default::default();
+    (Persister::new(path.to_path_buf(), state.totals.clone(), status.clone()), status)
+}
+
+#[tokio::test]
+async fn a_persisted_total_continues_after_a_restart() {
+    let dir = tmp_dir("restart");
+    let file = dir.join("derived-state.json");
+    // first run: 3600 per hour is 1 per second; after 5 s the total is 5; a clean stop writes it
+    let s1 = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({"reset": "rst"}))], &float, &ScriptLimits::default(), s1.clone());
+    for t in 0..=5 {
+        total_after(&set, t, 3600.0, false).await;
+    }
+    let (p1, _) = persister(&file, &s1);
+    assert!(p1.save(secs(5)).unwrap(), "the first write");
+    assert!(!p1.save(secs(6)).unwrap(), "nothing changed: nothing written");
+    drop(set);
+
+    // a new process: a fresh state that reads the file
+    let s2 = DerivedState::default();
+    let loaded = load_into(&file, &s2.totals);
+    assert_eq!((loaded.restored, loaded.problem), (1, None));
+    let set2 = DerivedSet::build(&[tot_spec(json!({"reset": "rst"}))], &float, &ScriptLimits::default(), s2.clone());
+    // the first evaluation after the restart has no previous one: the total is what was saved, the downtime is not counted
+    assert!((total_after(&set2, 1000, 3600.0, false).await - 5.0).abs() < 1e-9);
+    assert!((total_after(&set2, 1001, 3600.0, false).await - 6.0).abs() < 1e-9, "and it counts on from there");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_crash_loses_what_accumulated_since_the_last_write_and_no_more() {
+    let dir = tmp_dir("crash");
+    let file = dir.join("derived-state.json");
+    let s1 = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), s1.clone());
+    for t in 0..=4 {
+        total_after(&set, t, 3600.0, false).await;
+    }
+    let (p, _) = persister(&file, &s1);
+    p.save(secs(4)).unwrap(); // the interval write: the total is 4
+    for t in 5..=9 {
+        total_after(&set, t, 3600.0, false).await; // 5 more seconds, never written: the process is killed here
+    }
+    let s2 = DerivedState::default();
+    load_into(&file, &s2.totals);
+    let set2 = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), s2);
+    assert!(
+        (total_after(&set2, 100, 0.0, false).await - 4.0).abs() < 1e-9,
+        "the total of the last write, not of the last second"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_clean_shutdown_writes_the_last_total_whatever_the_interval() {
+    let dir = tmp_dir("shutdown");
+    let file = dir.join("derived-state.json");
+    let st = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), st.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    let (p, status) = persister(&file, &st);
+    let p = Arc::new(p);
+    let stop = CancellationToken::new();
+    // an interval of an hour: only the shutdown can write
+    let h = tokio::spawn(p.clone().run(Duration::from_secs(3600), stop.clone()));
+    total_after(&set, 7, 3600.0, false).await;
+    assert!(!file.exists(), "nothing written before the interval or the stop");
+    stop.cancel();
+    h.await.unwrap();
+    let again = DerivedState::default();
+    assert_eq!(load_into(&file, &again.totals).restored, 1);
+    assert!((again.totals.lock().unwrap()["tot"].total - 7.0).abs() < 1e-9);
+    assert!(status.lock().unwrap().last_saved.is_some() && status.lock().unwrap().last_error.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_interval_write_happens_on_its_own() {
+    let dir = tmp_dir("interval");
+    let file = dir.join("derived-state.json");
+    let st = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), st.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    total_after(&set, 2, 3600.0, false).await;
+    let (p, _) = persister(&file, &st);
+    let stop = CancellationToken::new();
+    let h = tokio::spawn(Arc::new(p).run(Duration::from_millis(40), stop.clone()));
+    until("the file", || file.exists()).await;
+    stop.cancel();
+    h.await.unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"format\": 1") && text.contains("\"tot\""), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_state_file_vector_is_read_as_the_spec_says() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/conformance/derived/totalizer_state.json"
+    ))
+    .unwrap();
+    let doc: Json = serde_json::from_str(&text).unwrap();
+    for (i, case) in doc["cases"].as_array().unwrap().iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let dir = tmp_dir(&format!("vector{i}"));
+        let file = dir.join("derived-state.json");
+        if let Some(content) = case["file"].as_str() {
+            std::fs::write(&file, content).unwrap();
+        }
+        let totals: TotalStore = Default::default();
+        let loaded = load_into(&file, &totals);
+        let want = case["restored"].as_object().unwrap();
+        let got = totals.lock().unwrap();
+        assert_eq!(got.len(), want.len(), "{name}: {got:?}");
+        for (id, w) in want {
+            let s = &got[id];
+            assert_eq!(s.total, w["total"].as_f64().unwrap(), "{name}: {id}");
+            assert_eq!(s.last_reset, w["reset_high"].as_bool().unwrap(), "{name}: {id}");
+            assert!(s.persist && s.from_file, "{name}: {id} is a persisted total read from the file");
+        }
+        assert_eq!(loaded.problem.is_some(), case["problem"].as_bool().unwrap(), "{name}: {:?}", loaded.problem);
+        assert_eq!(loaded.restored, want.len(), "{name}");
+        let aside = dir.join("derived-state.json.corrupt");
+        assert_eq!(aside.exists(), case["moved_aside"].as_bool().unwrap(), "{name}");
+        assert_eq!(file.exists(), case["file"].as_str().is_some() && !case["moved_aside"].as_bool().unwrap(), "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn a_corrupt_file_is_moved_aside_the_totals_start_at_0_and_the_next_write_is_good() {
+    let dir = tmp_dir("corrupt");
+    let file = dir.join("derived-state.json");
+    std::fs::write(&file, b"{\"format\": 1, \"totals\": {\"tot\": {\"total\": 99, \"fp").unwrap();
+    let st = DerivedState::default();
+    let loaded = load_into(&file, &st.totals);
+    assert_eq!(loaded.restored, 0);
+    let why = loaded.problem.unwrap();
+    assert!(why.contains("cannot be used") && why.contains("derived-state.json.corrupt"), "{why}");
+    assert_eq!(std::fs::read(dir.join("derived-state.json.corrupt")).unwrap()[..9], *b"{\"format\"", "kept for a look");
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), st.clone());
+    assert_eq!(total_after(&set, 0, 3600.0, false).await, 0.0, "starts at 0");
+    total_after(&set, 2, 3600.0, false).await;
+    let (p, _) = persister(&file, &st);
+    p.save(secs(2)).unwrap();
+    let st2 = DerivedState::default();
+    let again = load_into(&file, &st2.totals);
+    assert_eq!((again.restored, again.problem), (1, None), "the file the engine writes next reads back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_unwritable_state_file_is_reported_and_does_not_stop_anything() {
+    let dir = tmp_dir("unwritable");
+    // the "file" is a directory: the rename onto it fails
+    let file = dir.join("derived-state.json");
+    std::fs::create_dir_all(file.join("inside")).unwrap();
+    let st = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), st.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    let (p, status) = persister(&file, &st);
+    assert!(p.save(secs(1)).is_err());
+    assert!(status.lock().unwrap().last_error.as_deref().unwrap().contains("derived-state.json"));
+    // and the total is still counted
+    assert!((total_after(&set, 1, 3600.0, false).await - 1.0).abs() < 1e-9);
+    assert!((total_after(&set, 2, 3600.0, false).await - 2.0).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_write_is_atomic_a_leftover_temporary_file_is_harmless_and_the_old_file_stays_whole_until_the_rename() {
+    let dir = tmp_dir("atomic");
+    let file = dir.join("sub/derived-state.json");
+    write_atomic(&file, "one\n").unwrap();
+    // a crash left a half-written temporary file next to it
+    std::fs::write(dir.join("sub/.derived-state.json.tmp"), "half a fi").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n", "the real file is never half written");
+    write_atomic(&file, "two\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+    assert!(!dir.join("sub/.derived-state.json.tmp").exists(), "the temporary file is renamed away");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_reset_input_held_high_across_a_restart_is_not_a_new_rising_edge() {
+    let dir = tmp_dir("held");
+    let file = dir.join("derived-state.json");
+    let s1 = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({"reset": "rst"}))], &float, &ScriptLimits::default(), s1.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    total_after(&set, 3, 3600.0, false).await; // total 3
+    total_after(&set, 4, 3600.0, true).await; // reset: 0, then the second counts: 1
+    assert!((total_after(&set, 5, 3600.0, true).await - 2.0).abs() < 1e-9);
+    let (p, _) = persister(&file, &s1);
+    p.save(secs(5)).unwrap();
+    let s2 = DerivedState::default();
+    load_into(&file, &s2.totals);
+    let set2 = DerivedSet::build(&[tot_spec(json!({"reset": "rst"}))], &float, &ScriptLimits::default(), s2);
+    // the reset input is still high after the restart: the total is kept
+    assert!((total_after(&set2, 500, 3600.0, true).await - 2.0).abs() < 1e-9);
+    // a fall and a new rise is a reset as before
+    total_after(&set2, 501, 3600.0, false).await;
+    assert!((total_after(&set2, 502, 3600.0, true).await - 1.0).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_total_is_dropped_when_what_it_counts_changes_and_when_the_tag_is_deleted_or_stops_persisting() {
+    let dir = tmp_dir("changes");
+    let file = dir.join("derived-state.json");
+    let s1 = DerivedState::default();
+    let set = DerivedSet::build(&[tot_spec(json!({}))], &float, &ScriptLimits::default(), s1.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    total_after(&set, 4, 3600.0, false).await;
+    let (p, _) = persister(&file, &s1);
+    p.save(secs(4)).unwrap();
+    let restart = |specs: Vec<DerivedSpec>| {
+        let st = DerivedState::default();
+        load_into(&file, &st.totals);
+        let set = DerivedSet::build(&specs, &float, &ScriptLimits::default(), st.clone());
+        (set, st)
+    };
+    // the same tag: kept
+    let (same, _) = restart(vec![tot_spec(json!({}))]);
+    assert!((total_after(&same, 10, 0.0, false).await - 4.0).abs() < 1e-9);
+    // the unit of the rate changed: m3/h and m3/s are not the same total
+    let (other_unit, _) = restart(vec![tot_spec(json!({"per": "second"}))]);
+    assert_eq!(total_after(&other_unit, 10, 0.0, false).await, 0.0);
+    // another input is another thing to count
+    let (other_input, _) = restart(vec![tot_spec(json!({"inputs": {"flow": "P/D/other", "rst": "P/D/rst"}}))]);
+    assert_eq!(total_after(&other_input, 10, 0.0, false).await, 0.0);
+    // the user switched persistence off: the old total is not carried into a tag that says it keeps nothing
+    let (off, st) = restart(vec![tot_spec(json!({"persist": false}))]);
+    assert_eq!(total_after(&off, 10, 0.0, false).await, 0.0);
+    // and what it counts from now on is not written
+    let (p2, _) = persister(&dir.join("second.json"), &st);
+    total_after(&off, 11, 3600.0, false).await;
+    total_after(&off, 12, 3600.0, false).await;
+    p2.save(secs(12)).unwrap();
+    assert!(!std::fs::read_to_string(dir.join("second.json")).unwrap().contains("\"tot\""));
+    // the tag is gone from the project: its total is forgotten, so the file does not keep it for ever
+    let (gone, st) = restart(vec![expr_spec("x", "float64", &[("a", "P/D/a")], "a")]);
+    assert_eq!(gone.len(), 1);
+    assert!(st.totals.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_reload_in_the_same_process_keeps_the_total_with_or_without_persistence() {
+    for persist in [true, false] {
+        let st = DerivedState::default();
+        let mk = || {
+            DerivedSet::build(&[tot_spec(json!({"persist": persist}))], &float, &ScriptLimits::default(), st.clone())
+        };
+        let a = mk();
+        total_after(&a, 0, 3600.0, false).await;
+        total_after(&a, 3, 3600.0, false).await;
+        let b = mk();
+        assert!((total_after(&b, 4, 3600.0, false).await - 4.0).abs() < 1e-9, "persist {persist}: a reload carries on");
+    }
 }
 
 // ------------------------------------------------------------------------------------------- the task, live

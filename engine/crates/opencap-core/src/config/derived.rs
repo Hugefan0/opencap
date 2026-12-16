@@ -26,8 +26,15 @@ pub const MAX_EXPRESSION_BYTES: usize = 4 * 1024;
 pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 const MIN_INTERVAL_MS: i64 = 50;
 const MAX_INTERVAL_MS: i64 = 86_400_000;
-/// The default period of an `interval` trigger, and of a totalizer without a trigger.
+/// The default period of an `interval` trigger, and of a totalizer or a window without a trigger.
 pub const DEFAULT_INTERVAL_MS: i64 = 1000;
+/// The shortest and the longest time window (D-570).
+pub const MIN_WINDOW_MS: i64 = 1000;
+pub const MAX_WINDOW_MS: i64 = 7 * 86_400_000;
+/// A sliding window keeps one sample per evaluation: at most this many per tag (`window_ms / every_ms`)...
+pub const MAX_WINDOW_SAMPLES: i64 = 10_000;
+/// ...and this many over all the sliding windows of a node (16 bytes a sample: 16 MB at most).
+pub const MAX_NODE_WINDOW_SAMPLES: i64 = 1_000_000;
 
 /// Words an input cannot be named, because the expression language uses them.
 const RESERVED: &[&str] = &[
@@ -81,6 +88,54 @@ fn d_true() -> bool {
     true
 }
 
+/// The `derived` section of the node settings: where totalizers keep their totals (D-571).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedNodeCfg {
+    /// The state file; unset: `derived-state.json` next to the outbox (`saf.path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_file: Option<String>,
+    /// How often the totals are written. A crash of the node loses at most this much accumulation.
+    #[serde(default = "d_persist_interval")]
+    pub persist_interval_s: u64,
+}
+
+pub const DEFAULT_PERSIST_INTERVAL_S: u64 = 10;
+
+fn d_persist_interval() -> u64 {
+    DEFAULT_PERSIST_INTERVAL_S
+}
+
+impl Default for DerivedNodeCfg {
+    fn default() -> Self {
+        Self { state_file: None, persist_interval_s: DEFAULT_PERSIST_INTERVAL_S }
+    }
+}
+
+impl DerivedNodeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.state_file.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err("derived.state_file: must not be empty".into());
+        }
+        if !(1..=3600).contains(&self.persist_interval_s) {
+            return Err(format!("derived.persist_interval_s: {} is not between 1 and 3600", self.persist_interval_s));
+        }
+        Ok(())
+    }
+
+    /// The file, relative paths resolving from the working directory as `saf.path` does.
+    pub fn file(&self, saf_path: &str) -> std::path::PathBuf {
+        match &self.state_file {
+            Some(p) => p.into(),
+            None => std::path::Path::new(saf_path).with_file_name("derived-state.json"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DerivedKind {
@@ -88,6 +143,50 @@ pub enum DerivedKind {
     Expression,
     Script,
     Totalizer,
+    /// An aggregate of one input over a time window (D-570).
+    Window,
+}
+
+/// What a window tag computes over the good samples of its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAgg {
+    Avg,
+    Min,
+    Max,
+    Sum,
+    /// How many good samples the window holds.
+    Count,
+    /// The change of the input from the oldest to the newest good sample of the window, per `per`.
+    Rate,
+}
+
+impl WindowAgg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WindowAgg::Avg => "avg",
+            WindowAgg::Min => "min",
+            WindowAgg::Max => "max",
+            WindowAgg::Sum => "sum",
+            WindowAgg::Count => "count",
+            WindowAgg::Rate => "rate",
+        }
+    }
+}
+
+/// How the window moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    /// The last `window_ms` before now, recomputed at every evaluation.
+    #[default]
+    Sliding,
+    /// Consecutive windows of `window_ms` from the start of the tag; the output is the last window that ended.
+    Tumbling,
+}
+
+fn is_sliding(m: &WindowMode) -> bool {
+    *m == WindowMode::Sliding
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -158,6 +257,16 @@ pub struct DerivedSpec {
     pub per: Option<Per>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<String>,
+    /// Totalizer: keep the total across restarts (default true; D-571).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist: Option<bool>,
+    /// Window: what is computed, over how long (`window_ms`), and how the window moves (D-570).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<WindowAgg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_sliding")]
+    pub window_mode: WindowMode,
     #[serde(default, skip_serializing_if = "is_propagate")]
     pub quality: QualityMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,12 +288,30 @@ impl DerivedSpec {
         self.split_path().map(|(c, d, _)| format!("{c}/{d}"))
     }
 
-    /// The trigger in force: the given one, else `interval` for a totalizer and `on_change` for the rest.
+    /// The trigger in force: the given one, else `interval` for a totalizer or a window and `on_change` for the rest.
     pub fn effective_trigger(&self) -> DerivedTrigger {
         self.trigger.unwrap_or(match self.kind {
-            DerivedKind::Totalizer => DerivedTrigger::Interval { every_ms: DEFAULT_INTERVAL_MS },
+            DerivedKind::Totalizer | DerivedKind::Window => DerivedTrigger::Interval { every_ms: DEFAULT_INTERVAL_MS },
             _ => DerivedTrigger::OnChange,
         })
+    }
+
+    /// Whether a totalizer keeps its total across restarts (the default).
+    pub fn persists(&self) -> bool {
+        self.kind == DerivedKind::Totalizer && self.persist.unwrap_or(true)
+    }
+
+    /// The samples a sliding window of this tag can hold (0 for any other tag): `window_ms / every_ms`, rounded up.
+    pub fn window_samples(&self) -> i64 {
+        if self.kind != DerivedKind::Window || self.window_mode != WindowMode::Sliding {
+            return 0;
+        }
+        let every = match self.effective_trigger() {
+            DerivedTrigger::Interval { every_ms } => every_ms.max(1),
+            DerivedTrigger::OnChange => DEFAULT_INTERVAL_MS,
+        };
+        let w = self.window_ms.unwrap_or(0);
+        (w + every - 1) / every + 1
     }
 
     /// Every rule that needs only this tag. `at` is the prefix of an error (`derived[2] (flow-total)`).
@@ -275,8 +402,84 @@ impl DerivedSpec {
                 ) {
                     return err("dtype", "a totalizer is a float or a 32 or 64 bit integer");
                 }
-                self.no_other(at, &["expression", "script"])?;
+                self.no_other(at, &["expression", "script", "aggregate", "window_ms", "window_mode"])?;
             }
+            DerivedKind::Window => {
+                let Some(agg) = self.aggregate else {
+                    return err("aggregate", "a window tag needs one: avg, min, max, sum, count or rate");
+                };
+                let Some(w) = self.window_ms else { return err("window_ms", "a window tag needs its window in ms") };
+                if !(MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&w) {
+                    return err("window_ms", &format!("{w} is outside {MIN_WINDOW_MS} to {MAX_WINDOW_MS} ms"));
+                }
+                if self.inputs.len() != 1 {
+                    return err("inputs", "a window tag has exactly one input: the tag it aggregates");
+                }
+                if agg == WindowAgg::Rate && self.per.is_none() {
+                    return err("per", "a rate needs the time unit of its result (second, minute, hour, day)");
+                }
+                if agg != WindowAgg::Rate && self.per.is_some() {
+                    return err("per", "only the rate aggregate has a time unit");
+                }
+                match self.trigger {
+                    Some(DerivedTrigger::OnChange) => {
+                        return err(
+                            "trigger",
+                            "a window is evaluated on a timer (an on_change window would not age while the input stays still): use an interval trigger",
+                        )
+                    }
+                    Some(DerivedTrigger::Interval { every_ms }) if every_ms > w => {
+                        return err("trigger.every_ms", &format!("{every_ms} ms is longer than the window ({w} ms)"));
+                    }
+                    _ => {}
+                }
+                if self.quality != QualityMode::Propagate {
+                    return err(
+                        "quality",
+                        "a window has its own quality rule (bad samples are left out; a window with no good sample is bad)",
+                    );
+                }
+                if !matches!(
+                    self.dtype,
+                    DType::Int8
+                        | DType::Uint8
+                        | DType::Int16
+                        | DType::Uint16
+                        | DType::Int32
+                        | DType::Uint32
+                        | DType::Int64
+                        | DType::Uint64
+                        | DType::Float32
+                        | DType::Float64
+                ) {
+                    return err("dtype", "a window tag is a number: an integer or a float dtype");
+                }
+                let samples = self.window_samples();
+                if samples > MAX_WINDOW_SAMPLES {
+                    return err(
+                        "window_ms",
+                        &format!(
+                            "a sliding window of {w} ms every {} ms holds {samples} samples; at most {MAX_WINDOW_SAMPLES} (use a longer interval, a shorter window or a tumbling window)",
+                            match self.effective_trigger() {
+                                DerivedTrigger::Interval { every_ms } => every_ms,
+                                DerivedTrigger::OnChange => DEFAULT_INTERVAL_MS,
+                            }
+                        ),
+                    );
+                }
+                self.no_other(at, &["expression", "script", "rate", "reset", "persist"])?;
+            }
+        }
+        if self.kind != DerivedKind::Totalizer && self.persist.is_some() {
+            return err("persist", "only a totalizer can keep its value across restarts");
+        }
+        if self.kind != DerivedKind::Window
+            && (self.aggregate.is_some() || self.window_ms.is_some() || self.window_mode != WindowMode::Sliding)
+        {
+            return err("window_ms", "aggregate, window_ms and window_mode belong to a window tag");
+        }
+        if self.kind != DerivedKind::Totalizer && self.kind != DerivedKind::Window && self.per.is_some() {
+            return err("per", "only a totalizer and a window rate have a time unit");
         }
         if self.kind != DerivedKind::Totalizer && self.inputs.is_empty() {
             return err("inputs", "a derived tag needs at least one input");
@@ -292,6 +495,7 @@ impl DerivedSpec {
                 "rate" => self.rate.is_some(),
                 "per" => self.per.is_some(),
                 "reset" => self.reset.is_some(),
+                "persist" => self.persist.is_some(),
                 _ => false,
             };
             if set {
@@ -336,6 +540,12 @@ pub fn validate_derived(list: &[DerivedSpec]) -> Result<(), String> {
         if !paths.insert(s.path.as_str()) {
             return Err(format!("{at}.path: {:?} is the path of another derived tag", s.path));
         }
+    }
+    let samples: i64 = list.iter().filter(|s| s.enabled).map(DerivedSpec::window_samples).sum();
+    if samples > MAX_NODE_WINDOW_SAMPLES {
+        return Err(format!(
+            "derived: the sliding windows of this node would hold {samples} samples; at most {MAX_NODE_WINDOW_SAMPLES} (16 MB): use longer intervals, shorter windows or tumbling windows"
+        ));
     }
     order(list).map(|_| ())
 }
@@ -619,6 +829,92 @@ mod tests {
         assert_eq!(s.effective_trigger(), DerivedTrigger::Interval { every_ms: 1000 });
         s.per = None;
         assert!(s.validate("x").unwrap_err().contains(".per"));
+    }
+
+    #[test]
+    fn a_window_tag_names_its_aggregate_window_and_one_input() {
+        let w = |v: serde_json::Value| {
+            let mut base = json!({"id": "w", "path": "D/C/W", "dtype": "float64", "kind": "window",
+                                  "inputs": {"t": "Plant A/PLC1/FLOW_1"}, "aggregate": "avg", "window_ms": 60000});
+            base.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            spec(base).validate("derived[0] (w)")
+        };
+        assert!(w(json!({})).is_ok());
+        assert!(w(json!({"window_mode": "tumbling"})).is_ok());
+        assert!(w(json!({"trigger": {"kind": "interval", "every_ms": 500}})).is_ok());
+        assert!(w(json!({"aggregate": null})).unwrap_err().contains(".aggregate"));
+        assert!(w(json!({"window_ms": null})).unwrap_err().contains(".window_ms"));
+        assert!(w(json!({"window_ms": 999})).unwrap_err().contains("outside 1000 to"));
+        assert!(w(json!({"window_ms": 700_000_000})).unwrap_err().contains("outside"));
+        assert!(w(json!({"inputs": {"a": "Plant A/PLC1/FLOW_1", "b": "Plant A/PLC1/FLOW_2"}}))
+            .unwrap_err()
+            .contains("exactly one input"));
+        assert!(w(json!({"trigger": {"kind": "on_change"}})).unwrap_err().contains("evaluated on a timer"));
+        assert!(w(json!({"trigger": {"kind": "interval", "every_ms": 70000}}))
+            .unwrap_err()
+            .contains("longer than the window"));
+        assert!(w(json!({"quality": "expression"})).unwrap_err().contains("own quality rule"));
+        for d in ["bool", "string", "bcd16", "date"] {
+            assert!(w(json!({"dtype": d})).unwrap_err().contains(".dtype"), "{d}");
+        }
+        assert!(w(json!({"expression": "1"})).unwrap_err().contains(".expression"));
+        assert!(w(json!({"persist": true})).unwrap_err().contains(".persist"));
+        // a rate has its unit, the others none
+        assert!(w(json!({"aggregate": "rate"})).unwrap_err().contains(".per: a rate needs"));
+        assert!(w(json!({"aggregate": "rate", "per": "minute"})).is_ok());
+        assert!(w(json!({"per": "minute"})).unwrap_err().contains("only the rate aggregate"));
+        // the sample cap of one sliding window: 1 day at 1 s is 86 401 samples
+        assert!(w(json!({"window_ms": 86_400_000})).unwrap_err().contains("holds 86401 samples; at most 10000"));
+        assert!(
+            w(json!({"window_ms": 86_400_000, "window_mode": "tumbling"})).is_ok(),
+            "a tumbling window holds no samples"
+        );
+        assert!(w(json!({"window_ms": 86_400_000, "trigger": {"kind": "interval", "every_ms": 10_000}})).is_ok());
+        // the other kinds refuse the window fields
+        let e =
+            spec(json!({"id": "x", "path": "D/C/X", "dtype": "float64", "expression": "a", "inputs": {"a": "S/D/T"},
+                            "window_ms": 1000}))
+            .validate("d")
+            .unwrap_err();
+        assert!(e.contains("belong to a window tag"), "{e}");
+        assert_eq!(
+            spec(json!({"id": "w", "path": "D/C/W", "dtype": "float64", "kind": "window", "inputs": {"t": "S/D/T"},
+                        "aggregate": "max", "window_ms": 5000}))
+            .effective_trigger(),
+            DerivedTrigger::Interval { every_ms: 1000 }
+        );
+    }
+
+    #[test]
+    fn the_sliding_windows_of_a_node_have_a_sample_budget() {
+        let w = |i: usize| {
+            spec(json!({"id": format!("w{i}"), "path": format!("D/C/W{i}"), "dtype": "float64", "kind": "window",
+                        "inputs": {"t": "Plant A/PLC1/FLOW_1"}, "aggregate": "avg", "window_ms": 9_000_000,
+                        "trigger": {"kind": "interval", "every_ms": 1000}}))
+        };
+        // 9 000 s at 1 s is 9 001 samples a tag: 111 of them fit in a million, 112 do not
+        let ok: Vec<_> = (0..111).map(w).collect();
+        validate_derived(&ok).unwrap();
+        let too_many: Vec<_> = (0..112).map(w).collect();
+        let e = validate_derived(&too_many).unwrap_err();
+        assert!(e.contains("sliding windows of this node would hold 1008112 samples"), "{e}");
+    }
+
+    #[test]
+    fn a_totalizer_may_opt_out_of_persistence_and_nothing_else_may_ask_for_it() {
+        let mut t = spec(json!({"id": "tot", "path": "D/C/T", "dtype": "float64", "kind": "totalizer",
+                                "inputs": {"flow": "Plant A/PLC1/FLOW_1"}, "rate": "flow", "per": "hour"}));
+        assert!(t.persists(), "persisted unless said otherwise");
+        t.persist = Some(false);
+        t.validate("d").unwrap();
+        assert!(!t.persists());
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(text.contains("\"persist\":false"), "{text}");
+        let e = expr("a", "D/C/A", &[("x", "Plant A/PLC1/FLOW_1")], "x");
+        assert!(!e.persists());
+        let mut e2 = e.clone();
+        e2.persist = Some(true);
+        assert!(e2.validate("d").unwrap_err().contains("persist"));
     }
 
     #[test]

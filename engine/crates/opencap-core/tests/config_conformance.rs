@@ -45,6 +45,7 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.writes.validate()?;
             p.streams.validate()?;
             p.alarms.validate()?;
+            p.derived.validate()?;
             p.logger.validate()?;
             opencap_core::config::streams::validate_connections(&p.connections)
         }

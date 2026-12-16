@@ -1546,6 +1546,9 @@ pub struct PollerConfig {
     /// docs/spec/alarms.md: where alarm state is kept and whether alarms go to MQTT.
     #[serde(default, skip_serializing_if = "super::alarms::AlarmsNodeCfg::is_default")]
     pub alarms: super::alarms::AlarmsNodeCfg,
+    /// docs/spec/derived-tags.md section 2.4: where totalizers keep their totals.
+    #[serde(default, skip_serializing_if = "super::derived::DerivedNodeCfg::is_default")]
+    pub derived: super::derived::DerivedNodeCfg,
     /// docs/spec/data-logger.md: the destinations log groups may write to (per node, never in the project).
     #[serde(default, skip_serializing_if = "super::logger::LoggerNodeCfg::is_default")]
     pub logger: super::logger::LoggerNodeCfg,
