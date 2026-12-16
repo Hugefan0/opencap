@@ -15,6 +15,9 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub topic: Option<String>,
     pub key: Option<String>,
+    /// A Kafka sink's record key (and so its partition): the shape's own `key`, else the sink's `key` template, else
+    /// the device path of the frame. `None` for every other sink, and for a frame that has no device.
+    pub record_key: Option<String>,
     pub headers: Vec<(String, String)>,
     pub content_type: Option<String>,
     pub file: Option<String>,
@@ -66,6 +69,12 @@ pub enum TargetKind {
     HttpPath,
     /// A relative file path below the connection's directory.
     FilePath,
+    /// A Kafka topic name.
+    KafkaTopic,
+    /// A NATS subject to publish to.
+    NatsSubject,
+    /// A Kafka record key: any text of at most 1024 bytes; an empty one means "no key".
+    KafkaKey,
 }
 
 impl TargetKind {
@@ -75,13 +84,17 @@ impl TargetKind {
             S::Mqtt { .. } | S::Sql { .. } => TargetKind::Topic,
             S::Http { .. } => TargetKind::HttpPath,
             S::File { .. } => TargetKind::FilePath,
+            S::Kafka { .. } => TargetKind::KafkaTopic,
+            S::Nats { .. } => TargetKind::NatsSubject,
         }
     }
 
     fn what(self) -> &'static str {
         match self {
-            TargetKind::Topic => "sink.topic",
+            TargetKind::Topic | TargetKind::KafkaTopic => "sink.topic",
             TargetKind::HttpPath | TargetKind::FilePath => "sink.path",
+            TargetKind::NatsSubject => "sink.subject",
+            TargetKind::KafkaKey => "sink.key",
         }
     }
 }
@@ -134,9 +147,20 @@ impl ShapeLimits {
     }
 }
 
+/// A Kafka sink's record key when the stream names none: the device of the frame (its first sample), so that the
+/// messages of one device share a partition and stay in order. A frame without a device (an event frame) has no key.
+pub const DEFAULT_KAFKA_KEY: &str = "{{#if device}}{{channel}}/{{device}}{{/if}}";
+
 /// The shaper of one stream, whatever its level: a frame in, messages out.
 #[derive(Debug)]
-pub enum Shaper {
+pub struct Shaper {
+    level: Level,
+    /// A Kafka sink: how the record key is made when the shape does not name one.
+    key: Option<Target>,
+}
+
+#[derive(Debug)]
+enum Level {
     Template(TemplateShaper),
     Jq(crate::jq::JqShaper),
     Script(crate::script::ScriptShaper),
@@ -149,35 +173,65 @@ impl Shaper {
         sink: &opencap_core::config::streams::SinkSpec,
         limits: ShapeLimits,
     ) -> Result<Shaper, ShapeError> {
-        use opencap_core::config::streams::ShapeSpec;
+        use opencap_core::config::streams::{ShapeSpec, SinkSpec};
         let kind = TargetKind::of(sink);
-        match shape {
+        let level = match shape {
             ShapeSpec::Template { content_type, template } => {
                 TemplateShaper::for_target(kind, *content_type, template, Some(sink.target()))
-                    .map(|t| Shaper::Template(t.with_output_max(limits.output_max_bytes)))
+                    .map(|t| Level::Template(t.with_output_max(limits.output_max_bytes)))?
             }
             ShapeSpec::Jq { program } => {
-                crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Shaper::Jq)
+                crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Level::Jq)?
             }
             ShapeSpec::Script { source: Some(src), .. } => {
-                crate::script::ScriptShaper::new(src, kind, Some(sink.target()), limits).map(Shaper::Script)
+                crate::script::ScriptShaper::new(src, kind, Some(sink.target()), limits).map(Level::Script)?
             }
-            ShapeSpec::Script { file: Some(_), .. } => Err(ShapeError::Compile(
-                "a script file is not supported yet: put the script in `source` (the editor does)".into(),
-            )),
-            ShapeSpec::Script { .. } => Err(ShapeError::Compile("a script has either file or source".into())),
+            ShapeSpec::Script { file: Some(_), .. } => {
+                return Err(ShapeError::Compile(
+                    "a script file is not supported yet: put the script in `source` (the editor does)".into(),
+                ))
+            }
+            ShapeSpec::Script { .. } => return Err(ShapeError::Compile("a script has either file or source".into())),
             ShapeSpec::Preset { name } => {
-                Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
+                return Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
             }
-        }
+        };
+        let key = match sink {
+            SinkSpec::Kafka { key, .. } => {
+                Some(Target::new(TargetKind::KafkaKey, key.as_deref().unwrap_or(DEFAULT_KAFKA_KEY))?)
+            }
+            _ => None,
+        };
+        Ok(Shaper { level, key })
+    }
+
+    /// Is this the level 2 (jq) shaper?
+    pub fn is_jq(&self) -> bool {
+        matches!(self.level, Level::Jq(_))
     }
 
     pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
-        match self {
-            Shaper::Template(t) => t.shape(frame),
-            Shaper::Jq(j) => j.shape(frame),
-            Shaper::Script(sc) => sc.shape(frame),
+        let mut out = match &self.level {
+            Level::Template(t) => t.shape(frame)?,
+            Level::Jq(j) => j.shape(frame)?,
+            Level::Script(sc) => sc.shape(frame)?,
+        };
+        if let Some(rule) = &self.key {
+            // rendered once for the frame, and only when a message needs it: a shape's own `key` wins
+            let rendered = if out.messages.iter().any(|m| m.key.is_none()) {
+                let (text, warnings) = rule.render(frame)?;
+                out.warnings.extend(warnings);
+                out.warnings.sort();
+                out.warnings.dedup();
+                Some(text).filter(|t| !t.is_empty())
+            } else {
+                None
+            };
+            for m in &mut out.messages {
+                m.record_key = m.key.clone().or_else(|| rendered.clone());
+            }
         }
+        Ok(out)
     }
 }
 
@@ -276,6 +330,27 @@ pub fn check_target(kind: TargetKind, t: &str) -> Result<(), &'static str> {
                 Err("the file path is empty, too long, or has a control character, '\\' or ':'")
             } else if t.starts_with('/') || t.split('/').any(|seg| seg.is_empty() || seg == ".." || seg == ".") {
                 Err("the file path is absolute, has an empty part or a '.' or '..' part")
+            } else {
+                Ok(())
+            }
+        }
+        TargetKind::KafkaTopic => {
+            if opencap_core::config::streams::kafka_topic_ok(t) {
+                Ok(())
+            } else {
+                Err("the topic is not a Kafka topic name (1 to 249 characters of a-z A-Z 0-9 . _ -, not . or ..)")
+            }
+        }
+        TargetKind::NatsSubject => {
+            if opencap_core::config::streams::nats_subject_ok(t) {
+                Ok(())
+            } else {
+                Err("the subject is empty, has an empty token, a wildcard, a space or a control character, starts with '$' or is longer than 255 bytes")
+            }
+        }
+        TargetKind::KafkaKey => {
+            if t.len() > 1024 || t.contains('\0') {
+                Err("the key is longer than 1024 bytes or has a NUL")
             } else {
                 Ok(())
             }

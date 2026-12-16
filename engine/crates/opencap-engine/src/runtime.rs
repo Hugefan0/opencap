@@ -1930,10 +1930,10 @@ impl EngineView for Poller {
                 Ok(json!({"stream": id, "paused": pause}))
             }
             Op::ClearDead => unreachable!("handled above"),
-            Op::TestPublish { topic, payload } => {
+            Op::TestPublish { topic, key, payload } => {
                 audit(&json!({"stream": id, "action": op.name(), "topic": topic, "bytes": payload.len()}))
                     .map_err(Fail::Audit)?;
-                sink.test_publish(id, topic, payload).map_err(Fail::Invalid)?;
+                sink.test_publish(id, topic, key.as_deref(), payload).map_err(Fail::Invalid)?;
                 Ok(json!({"stream": id, "topic": topic, "bytes": payload.len(), "queued": true}))
             }
         }

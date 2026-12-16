@@ -232,7 +232,7 @@ pub fn preview(inp: &PreviewInput) -> Json {
             },
         };
         if let Some(shaper) = built {
-            let level = if matches!(shaper, Shaper::Jq(_)) { "jq" } else { "template" };
+            let level = if shaper.is_jq() { "jq" } else { "template" };
             match shaper.shape(frame) {
                 Err(e) => errors.push(located("shape", &e)),
                 Ok(out) => {
@@ -245,7 +245,7 @@ pub fn preview(inp: &PreviewInput) -> Json {
                             Ok(t) => (t.to_string(), "utf8"),
                             Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
                         };
-                        messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
+                        messages.push(json!({"topic": m.topic, "key": m.record_key, "content_type": m.content_type, "bytes": bytes,
                                              "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
                     }
                     if json_template {

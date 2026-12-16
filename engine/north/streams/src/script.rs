@@ -138,6 +138,7 @@ impl ScriptShaper {
                 payload: m.payload,
                 topic: target,
                 key: m.key,
+                record_key: None,
                 headers: m.headers,
                 content_type,
                 file: m.file,

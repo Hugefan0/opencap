@@ -102,6 +102,8 @@ pub enum StreamOp {
     /// One message, rendered by a dry run, through the stream's own connection.
     TestPublish {
         topic: String,
+        /// A Kafka sink's record key.
+        key: Option<String>,
         payload: Vec<u8>,
     },
     /// Delete the stream's dead letters (messages its sink could never send).

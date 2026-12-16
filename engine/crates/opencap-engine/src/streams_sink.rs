@@ -102,7 +102,7 @@ pub struct RoutingSink {
     routes: HashMap<String, Route>,
 }
 
-/// The route of a stream that sends through the outbox and drain of an HTTP, file or SQL connection.
+/// The route of a stream that sends through the outbox and drain of an HTTP, file, SQL, Kafka or NATS connection.
 fn out_route(out: &Arc<StreamOut>, target: &str, s: &StreamSpec) -> (Via, String, i64, bool) {
     use opencap_core::config::streams::{ContentType, ShapeSpec};
     let content_type = match &s.shape {
@@ -142,6 +142,14 @@ impl RoutingSink {
                     let Some(out) = outs.get(connection) else { continue };
                     out_route(out, "sql", s)
                 }
+                SinkSpec::Kafka { connection, topic, .. } => {
+                    let Some(out) = outs.get(connection) else { continue };
+                    out_route(out, topic, s)
+                }
+                SinkSpec::Nats { connection, subject } => {
+                    let Some(out) = outs.get(connection) else { continue };
+                    out_route(out, subject, s)
+                }
             };
             let st = Arc::new(DeliveryStats::default());
             stats.insert(s.id.clone(), st.clone());
@@ -175,7 +183,7 @@ impl RoutingSink {
 impl RoutingSink {
     /// One message through the stream's own route (its link, QoS and retain flag), bypassing a pause and the rate
     /// limit: what an operator asked for by hand. `Err` when the stream has no route (it is not running).
-    pub fn test_publish(&self, stream: &str, topic: &str, payload: &[u8]) -> Result<(), String> {
+    pub fn test_publish(&self, stream: &str, topic: &str, key: Option<&str>, payload: &[u8]) -> Result<(), String> {
         let r = self.routes.get(stream).ok_or_else(|| format!("the stream {stream:?} is not running"))?;
         match &r.via {
             Via::Mqtt(link) => link.publish_qos(topic, payload, r.qos, r.retain),
@@ -183,6 +191,7 @@ impl RoutingSink {
                 let env = Envelope {
                     stream: stream.into(),
                     at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    record_key: key.map(str::to_string),
                     content_type: content_type.map(str::to_string),
                     dead_max: r.dead_max,
                     ..Default::default()
@@ -219,6 +228,7 @@ impl MessageSink for RoutingSink {
                     stream: stream.into(),
                     at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     key: message.key.clone(),
+                    record_key: message.record_key.clone(),
                     headers: message.headers.clone(),
                     content_type: message.content_type.clone().or_else(|| content_type.map(str::to_string)),
                     dead_max: r.dead_max,

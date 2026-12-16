@@ -247,6 +247,31 @@ pub enum SinkSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         header: Option<String>,
     },
+    /// One Kafka record per message (RFC 0006 §6): produced with `acks=all`, deleted from the outbox only after the
+    /// brokers acknowledged it. A record that no broker can ever take (too large, an invalid topic name) is a dead
+    /// letter; an unknown topic, a refused login and a broker that is away wait (D-560).
+    Kafka {
+        /// A name in the node's `connections` (type `kafka`).
+        connection: String,
+        /// May hold `{{ }}` holes; Kafka topic characters only (`a-z A-Z 0-9 . _ -`), at most 249 bytes. The sink
+        /// never creates the topic.
+        topic: String,
+        /// The record key, and with it the partition (the key's hash, as Kafka's own producer does it). May hold
+        /// `{{ }}` holes. Without it the key is the device path of the frame, `Channel/Device`, so a device's
+        /// messages stay in order; `{{path}}` keys by tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// One JetStream message per message (RFC 0006 §6): published and **acknowledged** by the stream that stores it before
+    /// the message leaves the outbox. There is no plain, unacknowledged publish: it would break the outbox's promise
+    /// (D-561).
+    Nats {
+        /// A name in the node's `connections` (type `nats`).
+        connection: String,
+        /// May hold `{{ }}` holes; a subject that a JetStream stream of the server stores: tokens joined by `.`, no
+        /// wildcard, no `$` first.
+        subject: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -290,17 +315,22 @@ impl SinkSpec {
             SinkSpec::Mqtt { connection, .. }
             | SinkSpec::Http { connection, .. }
             | SinkSpec::Sql { connection, .. }
-            | SinkSpec::File { connection, .. } => connection,
+            | SinkSpec::File { connection, .. }
+            | SinkSpec::Kafka { connection, .. }
+            | SinkSpec::Nats { connection, .. } => connection,
         }
     }
 
-    /// `mqtt`, `http`, `sql` or `file`: what the sink is (a `sql` sink takes a `postgres` or a `mysql` connection).
+    /// `mqtt`, `http`, `sql`, `file`, `kafka` or `nats`: what the sink is (a `sql` sink takes a `postgres`, `mysql` or
+    /// `sqlserver` connection).
     pub fn kind(&self) -> &'static str {
         match self {
             SinkSpec::Mqtt { .. } => "mqtt",
             SinkSpec::Http { .. } => "http",
             SinkSpec::Sql { .. } => "sql",
             SinkSpec::File { .. } => "file",
+            SinkSpec::Kafka { .. } => "kafka",
+            SinkSpec::Nats { .. } => "nats",
         }
     }
 
@@ -312,10 +342,11 @@ impl SinkSpec {
         }
     }
 
-    /// The template of the topic, path or file name.
+    /// The template of the topic, subject, path or file name.
     pub fn target(&self) -> &str {
         match self {
-            SinkSpec::Mqtt { topic, .. } => topic,
+            SinkSpec::Mqtt { topic, .. } | SinkSpec::Kafka { topic, .. } => topic,
+            SinkSpec::Nats { subject, .. } => subject,
             SinkSpec::Http { path, .. } | SinkSpec::File { path, .. } => path,
             // a SQL message has no target; the outbox row carries this word
             SinkSpec::Sql { .. } => "sql",
@@ -530,8 +561,89 @@ pub enum ConnectionCfg {
         #[serde(default = "d_pg_timeout")]
         statement_timeout_ms: i64,
     },
+    /// A Kafka cluster a stream's `kafka` sink produces to. The login comes from environment variables, never from the file.
+    Kafka {
+        /// Bootstrap servers, `host` or `host:port` (port 9092 without one). The client learns the others from them.
+        brokers: Vec<String>,
+        /// Encrypt the connections to the brokers and verify their certificates (against `ca_file`, else the system's
+        /// authorities). Off by default, as a Kafka listener usually is on a plant network; `sasl: plain` needs it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tls: bool,
+        /// A PEM file of certificate authorities for `tls: true`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        #[serde(default)]
+        sasl: KafkaSasl,
+        /// `sasl` other than `none`: the environment variable that holds the user name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_env: Option<String>,
+        /// `sasl` other than `none`: the environment variable that holds the password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// Connecting to a broker and one produce request each wait at most this long, then are tried again.
+        #[serde(default = "d_kafka_timeout")]
+        timeout_ms: i64,
+    },
+    /// A NATS server (or cluster) with JetStream a stream's `nats` sink publishes to.
+    Nats {
+        /// `nats://host[:port]` or `tls://host[:port]` (port 4222 without one); more than one for a cluster. No user name
+        /// or password in the address.
+        servers: Vec<String>,
+        /// Require TLS and verify the server's certificate (against `ca_file`, else the system's authorities). Also on
+        /// when every address is `tls://`. A token or a password needs it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tls: bool,
+        /// A PEM file of certificate authorities for TLS.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        #[serde(default)]
+        auth: NatsAuth,
+        /// `auth: token_env`: the environment variable that holds the token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_env: Option<String>,
+        /// `auth: user_env`: the environment variables that hold the user name and the password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_env: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// Connecting and one publish with its acknowledgement each wait at most this long, then are tried again.
+        #[serde(default = "d_nats_timeout")]
+        timeout_ms: i64,
+    },
     /// A directory a stream's `file` sink writes under.
     File { directory: String },
+}
+
+/// How a `kafka` connection logs in. `plain` sends the password as it is and so needs `tls: true`; the SCRAM
+/// mechanisms prove knowledge of it and send a hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KafkaSasl {
+    #[default]
+    None,
+    Plain,
+    #[serde(rename = "scram_sha_256")]
+    ScramSha256,
+    #[serde(rename = "scram_sha_512")]
+    ScramSha512,
+}
+
+/// How a `nats` connection logs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NatsAuth {
+    #[default]
+    None,
+    TokenEnv,
+    UserEnv,
+}
+
+fn d_kafka_timeout() -> i64 {
+    10_000
+}
+
+fn d_nats_timeout() -> i64 {
+    5_000
 }
 
 fn d_mssql_port() -> u16 {
@@ -575,6 +687,8 @@ impl ConnectionCfg {
             ConnectionCfg::Postgres { .. } => "postgres",
             ConnectionCfg::Mysql { .. } => "mysql",
             ConnectionCfg::Sqlserver { .. } => "sqlserver",
+            ConnectionCfg::Kafka { .. } => "kafka",
+            ConnectionCfg::Nats { .. } => "nats",
             ConnectionCfg::File { .. } => "file",
         }
     }
@@ -845,6 +959,96 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                 }
                 range(&format!("connections.{name}.statement_timeout_ms"), *statement_timeout_ms, 100, 600_000)?;
             }
+            ConnectionCfg::Kafka { brokers, tls, ca_file, sasl, user_env, password_env, timeout_ms } => {
+                if brokers.is_empty() || brokers.len() > 32 {
+                    return Err(format!(
+                        "connections.{name}.brokers: needs 1 to 32 bootstrap servers, host or host:port"
+                    ));
+                }
+                for (i, b) in brokers.iter().enumerate() {
+                    if !broker_address_ok(b) {
+                        return Err(format!(
+                            "connections.{name}.brokers[{i}]: must be host or host:port, without scheme or path (got {b:?})"
+                        ));
+                    }
+                }
+                if ca_file.as_deref().is_some_and(|f| f.is_empty() || f.contains('\0')) {
+                    return Err(format!("connections.{name}.ca_file: must be a file path"));
+                }
+                if ca_file.is_some() && !*tls {
+                    return Err(format!("connections.{name}.ca_file: needs tls: true"));
+                }
+                env_name(name, "user_env", user_env.as_deref())?;
+                env_name(name, "password_env", password_env.as_deref())?;
+                if *sasl == KafkaSasl::None {
+                    if user_env.is_some() || password_env.is_some() {
+                        return Err(format!("connections.{name}: user_env and password_env need a sasl mechanism (plain, scram_sha_256 or scram_sha_512)"));
+                    }
+                } else {
+                    if user_env.is_none() || password_env.is_none() {
+                        return Err(format!("connections.{name}: sasl needs user_env and password_env (the names of the environment variables)"));
+                    }
+                    if *sasl == KafkaSasl::Plain && !*tls {
+                        return Err(format!(
+                            "connections.{name}.sasl: plain sends the password as it is: set tls: true, or use scram_sha_256 or scram_sha_512"
+                        ));
+                    }
+                }
+                range(&format!("connections.{name}.timeout_ms"), *timeout_ms, 100, 600_000)?;
+            }
+            ConnectionCfg::Nats { servers, tls, ca_file, auth, token_env, user_env, password_env, timeout_ms } => {
+                if servers.is_empty() || servers.len() > 32 {
+                    return Err(format!(
+                        "connections.{name}.servers: needs 1 to 32 addresses, nats://host[:port] or tls://host[:port]"
+                    ));
+                }
+                for (i, a) in servers.iter().enumerate() {
+                    if !nats_address_ok(a) {
+                        return Err(format!(
+                            "connections.{name}.servers[{i}]: must be nats://host[:port] or tls://host[:port], with no user name, password or path (got {a:?})"
+                        ));
+                    }
+                }
+                if ca_file.as_deref().is_some_and(|f| f.is_empty() || f.contains('\0')) {
+                    return Err(format!("connections.{name}.ca_file: must be a file path"));
+                }
+                let encrypted = *tls || servers.iter().all(|a| a.starts_with("tls://"));
+                if ca_file.is_some() && !encrypted {
+                    return Err(format!("connections.{name}.ca_file: needs tls: true"));
+                }
+                env_name(name, "token_env", token_env.as_deref())?;
+                env_name(name, "user_env", user_env.as_deref())?;
+                env_name(name, "password_env", password_env.as_deref())?;
+                match auth {
+                    NatsAuth::None => {
+                        if token_env.is_some() || user_env.is_some() || password_env.is_some() {
+                            return Err(format!(
+                                "connections.{name}: token_env, user_env and password_env need auth: token_env or user_env"
+                            ));
+                        }
+                    }
+                    NatsAuth::TokenEnv => {
+                        if token_env.is_none() || user_env.is_some() || password_env.is_some() {
+                            return Err(format!(
+                                "connections.{name}: auth token_env needs token_env (and no user_env or password_env)"
+                            ));
+                        }
+                    }
+                    NatsAuth::UserEnv => {
+                        if user_env.is_none() || password_env.is_none() || token_env.is_some() {
+                            return Err(format!(
+                                "connections.{name}: auth user_env needs user_env and password_env (and no token_env)"
+                            ));
+                        }
+                    }
+                }
+                if *auth != NatsAuth::None && !encrypted {
+                    return Err(format!(
+                        "connections.{name}.auth: the server would get the token or password as it is: set tls: true (or use tls:// addresses)"
+                    ));
+                }
+                range(&format!("connections.{name}.timeout_ms"), *timeout_ms, 100, 600_000)?;
+            }
             ConnectionCfg::File { directory } => {
                 if directory.trim().is_empty() || directory.contains('\0') {
                     return Err(format!("connections.{name}.directory: must be a directory path"));
@@ -853,6 +1057,30 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
         }
     }
     Ok(())
+}
+
+/// `host` or `host:port` (a bracketed IPv6 address allowed): what Kafka calls a bootstrap server.
+fn broker_address_ok(a: &str) -> bool {
+    let (host, port) = match a.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((h, tail)) => (h, tail.strip_prefix(':')),
+            None => return false,
+        },
+        None => match a.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (a, None),
+        },
+    };
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#' | '\\'))
+        && (a.starts_with('[') || !host.contains(':'))
+        && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
+}
+
+/// `nats://host[:port]` or `tls://host[:port]`.
+fn nats_address_ok(a: &str) -> bool {
+    a.strip_prefix("nats://").or_else(|| a.strip_prefix("tls://")).is_some_and(broker_address_ok)
 }
 
 // ------------------------------------------------------------------------------------------- validation
@@ -1272,6 +1500,30 @@ fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
                 ));
             }
         }
+        SinkSpec::Kafka { topic, key, .. } => {
+            let lit = topic_literal(topic).map_err(|e| format!("{path}.topic: {e}"))?;
+            if !kafka_topic_ok(&lit) {
+                return Err(format!(
+                    "{path}.topic: must be a Kafka topic name: 1 to 249 characters of a-z A-Z 0-9 . _ - and not . or .. (got {topic:?})"
+                ));
+            }
+            if let Some(k) = key {
+                let lit = topic_literal(k).map_err(|e| format!("{path}.key: {e}"))?;
+                if k.trim().is_empty() || lit.len() > 1024 || lit.contains('\0') {
+                    return Err(format!(
+                        "{path}.key: must be a template of at most 1024 bytes, or left out (got {k:?})"
+                    ));
+                }
+            }
+        }
+        SinkSpec::Nats { subject, .. } => {
+            let lit = topic_literal(subject).map_err(|e| format!("{path}.subject: {e}"))?;
+            if !nats_subject_ok(&lit) {
+                return Err(format!(
+                    "{path}.subject: must be a subject to publish to: tokens joined by '.', none empty, no '*' or '>', no space, not starting with '$', at most 255 bytes (got {subject:?})"
+                ));
+            }
+        }
         SinkSpec::File { path: p, rotate, max_files, header, .. } => {
             let lit = topic_literal(p).map_err(|e| format!("{path}.path: {e}"))?;
             if lit.is_empty()
@@ -1295,6 +1547,25 @@ fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A Kafka topic name (`a-z A-Z 0-9 . _ -`, 1 to 249 bytes, not `.` or `..`), as the brokers accept one.
+pub fn kafka_topic_ok(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 249
+        && t != "."
+        && t != ".."
+        && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A subject a message can be published to: tokens joined by `.`, none empty, no wildcard, no white space or control
+/// character, not under `$` (`$JS.API` and `$SYS` are the server's own), at most 255 bytes.
+pub fn nats_subject_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('$')
+        && s.split('.').all(|tok| !tok.is_empty())
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '*' | '>'))
 }
 
 fn check_delivery(path: &str, d: &DeliverySpec) -> Result<(), String> {

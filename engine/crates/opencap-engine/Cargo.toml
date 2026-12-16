@@ -68,6 +68,12 @@ tiberius = { version = "0.12", default-features = false, features = ["tds73", "r
 # connection is therefore without TLS for now (docs/configuration/streams.md)
 mysql_async = { version = "0.36", default-features = false, features = ["minimal"] }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+# Kafka sink (D-560): a pure-Rust client (MIT OR Apache-2.0), no librdkafka. No compression features: they pull lz4, zstd and snappy
+# (C code and more licences) for a feature the sink does not use. `transport-tls` is rustls 0.23 with ring, as the rest of the node.
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
+# NATS sink (D-561): JetStream publish and acknowledgement. 0.46 is the newest release whose rust-version (1.79) fits the
+# workspace's 1.85; 0.53 needs 1.89. No nkeys, kv, object store or websockets.
+async-nats = { version = "0.46", default-features = false, features = ["jetstream", "ring", "server_2_10"] }
 serde.workspace = true
 base64.workspace = true
 opencap-north-sparkplug = { path = "../../north/sparkplug" }

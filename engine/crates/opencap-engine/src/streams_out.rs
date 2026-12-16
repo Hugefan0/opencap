@@ -1,4 +1,4 @@
-//! Delivery for the sinks that are not MQTT (RFC 0006 §6, §7): HTTP and file.
+//! Delivery for the sinks that are not MQTT (RFC 0006 §6, §7): HTTP, file, SQL, Kafka and NATS.
 //!
 //! One [`StreamOut`] per connection, like the MQTT link of a connection: its own SQLite outbox (agent
 //! `streams-<connection>`), written by the stream sink and drained by one task, strictly in order. A [`Sender`] takes
@@ -43,6 +43,9 @@ pub struct Envelope {
     pub at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// A Kafka sink's record key (what the shape or the sink's `key` template made); the sender hashes it to a partition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_key: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -636,6 +639,12 @@ pub fn sender_for(cfg: &ConnectionCfg, sinks: Arc<RwLock<HashMap<String, SinkSpe
         }
         ConnectionCfg::Sqlserver { .. } => {
             crate::streams_mssql::MssqlSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
+        }
+        ConnectionCfg::Kafka { .. } => {
+            crate::streams_kafka::KafkaSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
+        }
+        ConnectionCfg::Nats { .. } => {
+            crate::streams_nats::NatsSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
         }
         ConnectionCfg::Mqtt { .. } => None,
     }
