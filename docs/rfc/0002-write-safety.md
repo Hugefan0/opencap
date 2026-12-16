@@ -4,7 +4,8 @@
   PLCs, and every write is stored for audit. The owner confirmed §17 option B (phase 1 only),
   1-year audit retention, an 8-hour maximum maintenance window, and select-before-operate only for
   DNP3 / IEC 104. Nothing is built before the config write routes (G7) and the audit log exist. [ADR-0008](../adr/0008-read-only-by-default.md)
-  is amended accordingly; everything in §14 stays forbidden.
+  is amended accordingly; everything in §14 stays forbidden. **Phase 3** (§15) was approved on 2026-12-16 by the owner's chat
+  request to the lead, recorded in D-590 (not a board record; the lead confirms it there); drivers are added one per change.
 - Date: 2026-11-26
 - Author: `conformance` session (#19)
 - Builds on: [ADR-0006](../adr/0006-quality-and-timestamps.md) (qualities),

@@ -4,9 +4,11 @@
 //! pymcprotocol (D-080).
 //!
 //! The pure part (address parser, block planner, word decoder, frame builders and reply checks)
-//! needs no socket. The engine is READ-ONLY: `frame.rs` can build exactly two requests, batch
+//! needs no socket. The read path is READ-ONLY: `frame.rs` can build exactly two requests, batch
 //! read in word units (0401/0000, 0401/0002 for iQ-R) and read CPU model (0101/0000), and the
-//! connection refuses to send anything else.
+//! connection refuses to send anything else. The write path (RFC 0002 phase 3) is one module,
+//! `write.rs`, compiled only with the `writes` feature: batch write of one or two words (1401/0000,
+//! 1401/0002) or of one bit (1401/0001, 1401/0003), through its own door on the connection.
 //!
 //! I/O contract (docs/phase1_contracts.md section 1): every request is one attempt bounded by
 //! `device.timeout_ms`. Connect failure, refused, reset or peer close -> `ConnectionLost`; no
@@ -19,6 +21,8 @@ pub mod conn;
 pub mod frame;
 pub mod params;
 pub mod plan;
+#[cfg(feature = "writes")]
+pub mod write;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -164,6 +168,11 @@ impl Driver for MelsecMcDriver {
         // an `array` field means the same as the address suffix (D-471)
         let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("melsec_mc", t)).collect();
         self.plan_tags(shaped.iter().map(|t| t.as_ref()))
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
+        Some(self)
     }
 
     /// True while the socket is believed usable. A TCP peer close is noticed on the next

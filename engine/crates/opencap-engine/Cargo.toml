@@ -38,8 +38,9 @@ driver-opcua-client = ["opencap-drivers/driver-opcua-client"]
 driver-ab-df1 = ["opencap-drivers/driver-ab-df1"]
 driver-ab-pccc = ["opencap-drivers/driver-ab-pccc"]
 driver-dnp3 = ["opencap-drivers/driver-dnp3"]
-# RFC 0002 phase 1: the write path (REST, Modbus TCP, Logix). Compiled into every build (owner decision, D-420: PLC writes
-# ship in the first release), and OFF at run time until the node, the device and the tag all say so.
+# RFC 0002 phase 1 and 3: the write path (REST; Modbus TCP, Modbus RTU, Logix, MELSEC MC; one driver per change, D-590). Compiled into every
+# build (owner decision, D-420: PLC writes ship in the first release), and OFF at run time until the node, the device and the
+# tag all say so.
 writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 
 [dev-dependencies]

@@ -50,7 +50,7 @@ What is planned is on the [roadmap](roadmap.md).
 
 | Feature | What it does | Page |
 |---|---|---|
-| **PLC writes** | Modbus TCP and Logix tags can be written through REST and the web UI. A write needs the node switch, the device switch with its pinned identity, a `write` grant on the tag and a role the grant lists. Range and step checks, interlocks, a rate limit, optional two-person confirmation, a kill switch and an append-only audit log | [PLC writes](configuration/writes.md) |
+| **PLC writes** | Modbus TCP, Modbus RTU, MELSEC MC and Logix tags can be written through REST and the web UI. A write needs the node switch, the device switch with its pinned identity, a `write` grant on the tag and a role the grant lists. Range and step checks, interlocks, a rate limit, optional two-person confirmation, a kill switch and an append-only audit log | [PLC writes](configuration/writes.md) |
 
 Writes are compiled into every build and do nothing until you switch every layer on. They have only been tested against
 simulators; run the live check before you use them on a real PLC.

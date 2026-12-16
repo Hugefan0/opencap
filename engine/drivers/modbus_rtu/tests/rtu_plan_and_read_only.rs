@@ -1,5 +1,6 @@
 //! RTU plans exactly like Modbus TCP (same planner, so the Modbus conformance vectors cover
-//! both transports), and stays read-only (ADR-0004 section 5, ADR-0008).
+//! both transports), and its read path stays read-only (ADR-0004 section 5, ADR-0008). The write path (RFC 0002 phase 3)
+//! is one module behind the `writes` feature, and the checks below keep it to that module.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -75,15 +76,54 @@ fn driver_sources_never_name_a_write_api() {
     let mut files = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
+        // `write.rs` is the RFC 0002 write path, compiled only with the `writes` feature (checked below)
+        if path.file_name().is_some_and(|n| n == "write.rs") {
+            continue;
+        }
         if path.extension().is_some_and(|e| e == "rs") {
             files += 1;
-            let text = std::fs::read_to_string(&path).unwrap();
+            // (a Windows checkout has CRLF line ends)
+            let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            // the one accessor the feature adds to the driver (`Driver::as_writer`), behind its cfg
+            let text = text.replace("    #[cfg(feature = \"writes\")]\n    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {\n        Some(self)\n    }\n\n", "");
             for needle in ["Writer", "write_", "masked_write", "Client::call", "Request::Write", "ReadWrite"] {
                 assert!(!text.contains(needle), "{} mentions {needle:?}", path.display());
             }
         }
     }
     assert!(files >= 1, "scanned the driver sources");
+}
+
+/// The write path (RFC 0002 phase 3): one module, behind the feature, that builds only FC05, 06, 15, 16 and 22, takes
+/// its value from the planned request, and never calls a function that reads and writes in one request.
+#[test]
+fn the_write_module_is_feature_gated_and_uses_only_the_listed_requests() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap().replace("\r\n", "\n");
+    let at = lib.find("mod write;").expect("lib.rs declares the write module");
+    assert!(
+        lib[..at].trim_end().ends_with("#[cfg(feature = \"writes\")]"),
+        "the write module must sit behind the writes feature"
+    );
+    let text = std::fs::read_to_string(src.join("write.rs")).unwrap().replace("\r\n", "\n");
+    let code: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    for allowed in [
+        "write_single_coil",
+        "write_multiple_coils",
+        "write_single_register",
+        "write_multiple_registers",
+        "masked_write_register",
+    ] {
+        assert!(code.contains(allowed), "write.rs no longer uses {allowed}");
+    }
+    for forbidden in
+        ["Client::call", "Request::", "read_write_multiple_registers", "ReadWrite", "WriteFileRecord", "std::net"]
+    {
+        assert!(!code.contains(forbidden), "write.rs uses {forbidden}");
+    }
+    // every call that writes takes its value from the planned request, and the unit id is checked first
+    assert!(code.contains("plan_write(frame.address()"), "a frame is built only from the approved frame's address");
+    assert!(code.contains("unit_refusal"), "the broadcast address is refused");
 }
 
 #[tokio::test]

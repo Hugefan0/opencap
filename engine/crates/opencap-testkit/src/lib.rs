@@ -8,8 +8,10 @@ pub mod dnp3;
 pub mod enip;
 pub mod iec104;
 pub mod logix;
+pub mod mc;
 pub mod modbus;
 pub mod proxy;
+pub mod rtu;
 pub mod snmp;
 
 pub use ads::{AdsOptions, AdsSim, SimField, SimSymbol, SimType};
@@ -18,6 +20,7 @@ pub use dnp3::Dnp3Outstation;
 pub use enip::{EnipOptions, EnipSim};
 pub use iec104::Iec104Sim;
 pub use logix::{Atomic, LogixBehaviour, LogixSim};
+pub use mc::{McBehaviour, McSim};
 pub use modbus::{ModbusSlave, SlaveBehaviour};
 pub use proxy::CountingProxy;
 pub use snmp::{SimValue, SnmpOptions, SnmpSim};

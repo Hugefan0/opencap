@@ -1,5 +1,7 @@
-//! A small Modbus TCP slave: coils, discrete inputs, holding and input registers; FC01-06, 15, 16, 22. FC43 answers
-//! "illegal function" (so a device identity is empty). Behaviours let a test make it refuse or swallow writes.
+//! A small Modbus slave: coils, discrete inputs, holding and input registers; FC01-06, 15, 16, 22. FC43 answers
+//! "illegal function" (so a device identity is empty) until a test gives it one with [`ModbusSlave::set_identity`]. Behaviours let a test make it refuse or swallow writes.
+//! [`ModbusSlave::start`] speaks Modbus TCP; [`ModbusSlave::start_rtu`] speaks RTU frames (unit, PDU, CRC) on a TCP
+//! socket, as a serial-to-Ethernet gateway in transparent mode does, with the same registers and behaviours.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -21,6 +23,8 @@ pub enum SlaveBehaviour {
     DropOnWrite,
     /// Writes are neither stored nor answered (the device never took the value).
     DiscardWrites,
+    /// Writes are answered as if they were done, and not stored (a device that clamps or ignores them silently).
+    AcknowledgeWithoutStoring,
 }
 
 #[derive(Default)]
@@ -30,6 +34,8 @@ struct State {
     holding: HashMap<u16, u16>,
     input: HashMap<u16, u16>,
     behaviour: SlaveBehaviour,
+    /// The basic device identification objects (id, text) FC43/14 answers with; none = "illegal function".
+    identity: Vec<(u8, String)>,
     /// Every request: when it arrived and the unit id it asked for (a test gives each client its own unit id).
     log: Vec<(std::time::Instant, u8)>,
 }
@@ -45,6 +51,7 @@ fn is_write(fc: u8) -> bool {
 }
 
 impl ModbusSlave {
+    /// A Modbus TCP slave on a free loopback port.
     pub async fn start() -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -91,6 +98,24 @@ impl ModbusSlave {
         Ok(Self { addr, state, task })
     }
 
+    /// A Modbus RTU slave on a free loopback port: RTU frames on a TCP socket. It answers the unit ids in `units` and
+    /// stays silent for any other (as a serial bus does); a request for unit 0 (broadcast) is carried out and never
+    /// answered; a frame whose CRC is wrong is dropped without a word.
+    pub async fn start_rtu(units: &[u8]) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(Mutex::new(State::default()));
+        let units: Arc<Vec<u8>> = Arc::new(units.to_vec());
+        let st = state.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else { break };
+                tokio::spawn(serve_rtu(sock, st.clone(), units.clone()));
+            }
+        });
+        Ok(Self { addr, state, task })
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -106,6 +131,12 @@ impl ModbusSlave {
 
     pub fn set_behaviour(&self, b: SlaveBehaviour) {
         self.with(|s| s.behaviour = b);
+    }
+
+    /// What FC43/14 (read device identification) answers: objects `(id, text)`, such as `(0, "vendor")`,
+    /// `(1, "product code")`, `(2, "revision")`. Without it the slave answers "illegal function".
+    pub fn set_identity(&self, objects: &[(u8, &str)]) {
+        self.with(|s| s.identity = objects.iter().map(|(id, v)| (*id, (*v).to_string())).collect());
     }
     pub fn set_holding(&self, addr: u16, v: u16) {
         self.with(|s| s.holding.insert(addr, v));
@@ -133,6 +164,69 @@ impl Drop for ModbusSlave {
     }
 }
 
+/// One RTU-over-TCP connection: whole frames are taken off the stream by their function code, checked by CRC and
+/// answered with the registers shared by every connection.
+async fn serve_rtu(mut sock: tokio::net::TcpStream, st: Arc<Mutex<State>>, units: Arc<Vec<u8>>) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        let n = match sock.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        while buf.len() >= 2 {
+            let need = crate::rtu::request_len(&buf);
+            if buf.len() < need {
+                break;
+            }
+            let frame: Vec<u8> = buf.drain(..need).collect();
+            let (body, crc) = frame.split_at(need - 2);
+            if u16::from_le_bytes([crc[0], crc[1]]) != crate::rtu::crc16(body) || body.len() < 2 {
+                continue; // line noise: silence
+            }
+            let unit = body[0];
+            let (reply, close) = {
+                let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
+                s.log.push((std::time::Instant::now(), unit));
+                if unit != 0 && !units.contains(&unit) {
+                    (None, false) // nobody there: silence, like a serial bus
+                } else {
+                    let (reply, close) = handle(&mut s, &body[1..]);
+                    // a broadcast is carried out and never answered
+                    (if unit == 0 { None } else { reply }, close)
+                }
+            };
+            match reply {
+                None if close => return,
+                None => {}
+                Some(pdu) => {
+                    let mut out = vec![unit];
+                    out.extend_from_slice(&pdu);
+                    if sock.write_all(&crate::rtu::with_crc(out)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl State {
+    /// A copy of the registers with the default behaviour, to compute the answer of a write that is not stored.
+    fn scratch(&self) -> State {
+        State {
+            coils: self.coils.clone(),
+            discrete: self.discrete.clone(),
+            holding: self.holding.clone(),
+            input: self.input.clone(),
+            behaviour: SlaveBehaviour::Normal,
+            identity: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+}
+
 fn exception(fc: u8, code: u8) -> Option<Vec<u8>> {
     Some(vec![fc | 0x80, code])
 }
@@ -148,6 +242,7 @@ fn handle(s: &mut State, pdu: &[u8]) -> (Option<Vec<u8>>, bool) {
         match s.behaviour {
             SlaveBehaviour::RejectWrites(code) => return (exception(fc, code), false),
             SlaveBehaviour::DiscardWrites => return (None, false),
+            SlaveBehaviour::AcknowledgeWithoutStoring => return (handle(&mut s.scratch(), pdu).0, false),
             SlaveBehaviour::Normal | SlaveBehaviour::SwallowWriteReplies | SlaveBehaviour::DropOnWrite => {}
         }
     }
@@ -208,6 +303,15 @@ fn handle(s: &mut State, pdu: &[u8]) -> (Option<Vec<u8>>, bool) {
                 }
             }
             Some(pdu[..5].to_vec())
+        }
+        // read device identification, basic stream: conformity level 1, nothing more follows
+        43 if pdu.len() >= 4 && pdu[1] == 0x0E && !s.identity.is_empty() => {
+            let mut r = vec![fc, 0x0E, pdu[2], 0x01, 0x00, 0x00, s.identity.len() as u8];
+            for (id, text) in &s.identity {
+                r.extend([*id, text.len() as u8]);
+                r.extend(text.as_bytes());
+            }
+            Some(r)
         }
         22 if pdu.len() >= 7 => {
             let (a, and, or) = (be(pdu, 1), be(pdu, 3), be(pdu, 5));

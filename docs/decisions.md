@@ -5578,3 +5578,113 @@ Status: recorded with D-540.
 - **Not run:** a real SCADA master (Geo SCADA, VTScada, zenon), an opendnp3 master with unsolicited reporting on (the outstation does not have it), a second independent master other than opendnp3, a soak or a load test, the engine binary with the outstation enabled
   (the wiring is checked by compilation and clippy, not by a run).
 - **Docs:** the quality table, the refusal table and "Check on site" are in docs/northbound/dnp3-outstation.md; docs/drivers/dnp3 and ADR-0015 point to it.
+### D-590 RFC 0002 phase 3: other drivers may be written, one per change; the approval came from the owner's chat request, not a board record (2026-12-16)
+Status: built on the owner's request to the lead; **the lead should confirm it on the board issue** (RFC 0002 section 15 asks for each
+phase's approval to be recorded there).
+
+- **Where it came from.** RFC 0002 section 15 says phase 3 ("other drivers, one per PR, each with its simulator's write support, per-driver
+  section 12 tests") needs a fresh owner approval. The owner then asked the lead, in a chat request in this session, for the gaps to be closed,
+  and listed "Writes work only for Modbus TCP and Logix" among them. The lead read that as the phase 3 approval and told the worker to build
+  it. This is the owner's chat request to the lead. It is **not** a board record, and nobody quoted a board issue.
+- **What it covers.** Only the drivers that a later entry names and builds: **Modbus RTU** (D-591) and **Mitsubishi MELSEC MC** (D-592). It does
+  not cover the other drivers RFC 0002 names for phase 3 (PCCC, S7, FINS, OPC UA client), which stay read-only until they are built the same
+  way and written down in their own entry; it does not cover DNP3, IEC 104, BACnet, SNMP, ADS or the generic EtherNet/IP driver (`enip`),
+  which stay read-only and are untouched; and it is not phase 2 (OPC UA server writes) or phase 4.
+- **What does not change.** Every RFC 0002 section 14 prohibition. Every gate, in the same order: build, node switch, kill switch, device switch with
+  a pinned identity (or `"none"` where the protocol has none), a per-tag grant written by hand in `project.json`, the role, range, step, allowed set,
+  type, inverse scaling, no bit inside a word, the interlocks on good and fresh values, the maintenance window, the rate limits, replay,
+  confirmation and the two-person rule, the audit line before the wire (fail closed), one frame and no retry, the read-back. The `writes` feature
+  stays as D-420 left it: compiled into every build, off by default. ADR-0008 stays amended, not removed.
+- **The rule for each new driver (no shortcut).** (1) Its own `Writer` behind the `writes` feature, as one module, with its read-only guard
+  turned into an allow-list that the guard tests pin; (2) its name added to `WRITE_DRIVERS` in the same change (so a grant on it loads, and a
+  grant on any other driver is still refused); (3) its simulator learns to take writes, with fault switches, and a counting proxy that
+  parses its protocol; (4) the per-driver tests of RFC 0002 section 12 below the engine (what is on the wire per tag type, every refusal,
+  unanswered and rejected writes) and above it (a real `opencap-engine run`: every layer alone gives zero frames, all combinations of the layers give a
+  frame if and only if all are on, the kill switch across a restart, the audit chain, the read-back mismatch); (5) the driver page and
+  `docs/configuration/writes.md` say which addresses can be written. One driver per commit.
+- **Nothing was validated on a real device.** Every test is against a simulator on loopback (RFC 0002 section 14.1 still holds: no write from CI or
+  a cloud session to anything but a simulator). `docs/plan/writes-live-check.md` is still the only on-site procedure and it is for Modbus TCP.
+- **To take it back.** Remove the driver's name from `WRITE_DRIVERS`: a grant on it is then refused at load, and no code path can reach its
+  writer.
+
+### D-591 Modbus RTU can be written (RFC 0002 phase 3, first driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real device or on a real serial port.
+
+- **What is built.** `drivers/modbus_rtu/src/write.rs` (feature `writes` only; `modbus_rtu`'s own `writes` feature turns on
+  `opencap-driver-modbus-tcp/writes`) implements `Writer` for `ModbusRtuDriver`. The request for a value is planned by the Modbus TCP code
+  (`plan_write`, `address_refusal`, `WriteOptions`), so both transports encode and refuse the same way: FC05 (FC15 with
+  `write_use_fc15`) for a coil, FC06 (FC16 with `write_use_fc16`) for a 16-bit holding register, FC16 for `int32`, `uint32`, `float32`, FC22 for a bit in
+  a register only with `write_mask_register`; discrete inputs, input registers, 64-bit types, strings, arrays, BCD and a bit in a register without FC22
+  are refused. `WRITE_DRIVERS` has `modbus_rtu`. Nothing else about the RTU driver changed: its read path, parameters and plans are as before.
+- **What a serial line needed that Modbus TCP did not.**
+  1. *Broadcast.* Unit id 0 is the broadcast address: every device on the line would carry out the write and none would answer. The shared
+     Modbus parameters default `unit_id` to 0, so a device that nobody configured would broadcast. The RTU writer refuses `unit_id` 0 and 248 to 255
+     (`Writer::refusal`, so the pipeline answers 422 with the reason before any value check, and again in `write`). The code of that answer is
+     `write.bit_in_word`, the one code `WriteHost::address_refusal` has for "the driver cannot write this address"; the text says why.
+  2. *One line, many units.* A write takes the same line lock a read takes (`Lease::io`), waits the same inter-frame gap and sets the device's unit id on
+     the line's client right before it sends, so a write cannot carry another unit's id; a test interleaves two units on one line and reads the unit ids
+     the slave saw.
+  3. *No transaction id.* A write that gets no answer, or an unusable one (another unit, another function code), is `Unknown` **and closes the line
+     for every unit on it**, whatever `close_on_timeout` says (a late reply could be read as the next request's). An exception answer is `Rejected` and keeps the line.
+     Never retried: exactly one frame per request, counted on the wire.
+- **Test support.** `opencap-testkit`: `ModbusSlave::start_rtu(units)` (RTU frames on a TCP socket: its own CRC and length-by-function-code framing,
+  `rtu.rs`; it answers only the listed units, carries out a broadcast without answering, drops a frame with a bad CRC), `CountingProxy::start_rtu`
+  (counts RTU frames by function code), `ModbusSlave::set_identity` (FC43/14, off by default so the Modbus TCP tests are unchanged) and the new
+  behaviour `SlaveBehaviour::AcknowledgeWithoutStoring` (answers a write as done and keeps the old value).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/modbus_rtu/tests/rtu_write.rs` (12): each tag type with exactly one frame; FC15/16/22; every
+  refused tag with zero frames; broadcast and reserved units with zero frames; exception is `Rejected` and the line stays; no answer, no store and a lost
+  connection are `Unknown` with one frame; a unit that is not on the line; two units on one line carry their own ids and one unit's silent write closes the line for both; the gap is
+  kept before a write; an acknowledged-and-ignored write is `Written` at the driver (the read-back is what finds it); the refusals the pipeline asks for.
+  `crates/opencap-engine/tests/writes_rtu_e2e.rs` (7, a real `opencap-engine run`, writes through REST, polled through the RTU counting proxy): each layer alone (node, kill switch, device,
+  grant, role, **identity pin** against FC43/14, type, range, **step**, scaled range, bit in a word, discrete input) gives zero frames; unit 0 gives zero frames; an interlock; with every layer on
+  exactly FC06, FC16, FC06 (scaled) and FC05 appear, all with the device's unit id, and the audit carries the pinned and observed identity; reject / swallow / discard /
+  acknowledge-and-ignore give `failed`, `written` (unknown, confirmed by the read-back), `unknown` and `read_back_mismatch`, one frame each, never retried, and the audit lists them in order; **all 64
+  combinations of the six layers put a frame on the wire if and only if all six are on**; two-person approval, the kill switch across a restart, the audit chain.
+  The read-only guards of the RTU driver (`rtu_plan_and_read_only.rs`) now skip only `write.rs` and the one accessor, and pin that the module sits behind the feature and calls only the five listed requests.
+- **Found while doing it, not changed here.** (1) `tokio-modbus` 0.17 checks the echo of a write (address, value, quantity) only with `debug_assert!`: a
+  device that answers a write with a different echo is accepted in a release build, so the driver cannot see a short FC16 acknowledgement and the read-back
+  is the only check (and a debug build would panic in the client). This is the same for Modbus TCP, which this change does not touch. (2) Modbus TCP also
+  defaults `unit_id` to 0, and a TCP-to-RTU gateway may treat unit 0 as broadcast on its serial side; the TCP writer does not refuse it (changing the existing driver was
+  outside this task). Set `unit_id` on a gateway device that has writes on.
+- **Not done.** `transport: serial` was never written through (the code path is the same line abstraction, tested over TCP only); a Modbus RTU device behind a real
+  gateway; the live check is not extended (`docs/plan/writes-live-check.md` is Modbus TCP).
+
+### D-592 Mitsubishi MELSEC (MC protocol, 3E frame) can be written (RFC 0002 phase 3, second driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real PLC.
+
+- **Why this driver.** Of the three the lead named (PCCC, S7, MELSEC) it has the simplest well-specified write: the MC 3E batch write (command
+  1401) is the layout of the batch read the driver already builds, plus the write data; one request, one reply of an end code and no data; no session,
+  no negotiation, no job numbers (S7), no typed-write or file-number rules (PCCC). Its in-repo test PLC is a plain TCP server that could be
+  written from the frame layout.
+- **What is built.** `drivers/melsec_mc/src/write.rs` (feature `writes` only) implements `Writer` for `MelsecMcDriver`. A word is written
+  with 1401 in word units (subcommand 0000, iQ-R 0002): `D`, `W`, `R`, `ZR` with `int16`/`uint16` (one word) and `int32`/`uint32`/`float32` (two words
+  in the order of `first_word_low`, the exact inverse of the reader); a bit with 1401 in bit units (0001, iQ-R 0003), one point, one nibble: `M`, `L`,
+  `B` with `bool`, a native bit write with no read-modify-write. Refused before the socket (by `Writer::refusal`, so the pipeline answers with the
+  reason, and again in `write`): `X`, `Y`, `DX`, `DY`, `SB`, `SM`, `F`, `V`, the timer and counter contacts and coils, `SD`, `SW`, `TN`, `SN`, `CN`; a bit
+  inside a word (`D100.5`: the MC protocol has no masked write, RFC 0002 section 14.7); word access to a bit device; 64-bit types, strings, arrays, BCD.
+  `melsec_mc` is added to `WRITE_DRIVERS`.
+- **The read-only guard became an allow-list with its own door.** `Conn::exchange` (the read door) still passes only `check_read_only` frames, so
+  nothing in the read path can send a write. `Conn::exchange_write` (feature `writes`) passes only `write::check_write_frame`: command 1401 with one of four
+  subcommands, a length field that matches the frame, and one or two words (or one bit and one nibble) with the right data length. `read_only.rs` pins that the
+  module and the door sit behind the feature, that `write.rs` names no other write or control command code, that it uses the write door and never the read door, and that
+  the read door kept its guard; `frame.rs`'s `WRITE_COMMANDS` list and its refusals are untouched (its request builder became `pub(crate)` so the write module can use the same header), and the existing guard tests pass unchanged except that they skip `write.rs`.
+- **Outcomes.** End code 0 with no data is `Written`; an error end code is `Rejected` (`write.device_rejected`, the end code in the text) and the socket stays; no answer, a
+  lost connection, a bad frame or an end code 0 that carries data is `Unknown` and **the socket is closed** (3E replies carry no sequence number: a late reply must never be taken as the next
+  answer). Never retried; exactly one command per request, counted on the wire.
+- **Known limits, said in the docs.** The MC reference does not say whether a rejected write of two words leaves both words untouched, so a rejected 32-bit write is reported as
+  failed and the person is told to look at the value (the pipeline does not read back after a rejection). The identity map of this driver has the PLC's own `cpu_type` and
+  `cpu_code` (from read CPU model) and also `plc_type`, `protocol` and `frame`, which are the device's configuration: a pin on those proves nothing, and the docs say to pin `cpu_type`.
+  The PLC's own settings (remote password, write in RUN, Ethernet module permissions) can make it answer every write with an end code.
+- **Test support.** `opencap-testkit`: `McSim` (a MELSEC PLC for tests: it parses 3E frames itself, answers batch read in word units, batch write in word units and in bit units, read CPU model; checks the data length of every
+  request as a PLC does (end code 0xC061); packs bit devices 16 to a word; behaviours reject with an end code, swallow, drop the connection, discard, or acknowledge without storing) and `CountingProxy::start_mc` (parses
+  3E requests and records each as a class (read, CPU model, write, other) with its exact command and subcommand).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/melsec_mc/tests/mc_write.rs` (14): the request bytes for a word, a bit and iQ-R against the layout of the reference; value encodings in both word orders; every refused tag with zero
+  frames; the write door allows 1401 only (reads, every other write and control command, bad subcommands, three points, a wrong length are refused, and the read door refuses the write frames);
+  each tag type lands with exactly one command; what is written reads back as the same value (encoder against the reader's decoder, both word orders); iQ-R; a rejection keeps the socket;
+  no answer / no store / lost connection are `Unknown` with one frame and the socket closed; an acknowledged-and-ignored write is `Written` at the driver and found by the read-back; the identity is read.
+  `crates/opencap-engine/tests/writes_melsec_e2e.rs` (6, a real `opencap-engine run`): each layer alone (node, kill switch, device, grant, role, **identity pin** on `cpu_type`, type, range, **step**, scaled range, bit in a word, input device)
+  gives zero commands; an interlock; with every layer on a word, a float32, a uint32, a scaled uint16 and a bit are written with exactly one 1401 each (subcommands 0000 and 0001), a preview sends nothing, and the audit has the
+  pinned and observed identity; reject / swallow / discard / acknowledge-and-ignore give `failed`, `written` (confirmed by the read-back), `unknown` and `read_back_mismatch`; **all 64 combinations of the six layers put a 1401 on the wire if and only if all six are on**; two-person
+  approval, the kill switch across a restart, the audit chain.
+- **Not done.** UDP was not written through (the write door is the same for UDP, `Conn` is shared, and the test PLC is TCP only); the other MC commands (random write, remote control, memory) are not built and stay refused; strings and 64-bit values; nothing was run on a real PLC; the live check is not extended.
+

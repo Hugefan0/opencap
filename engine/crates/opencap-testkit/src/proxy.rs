@@ -1,6 +1,6 @@
-//! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP frames by
-//! function code, or EtherNet/IP CIP requests by service code. Bytes are forwarded as they came; counting never
-//! changes what the server sees.
+//! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP or Modbus RTU
+//! frames by function code, EtherNet/IP CIP requests by service code, or MELSEC MC 3E frames by command. Bytes are
+//! forwarded as they came; counting never changes what the server sees.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,13 @@ use tokio::task::JoinHandle;
 
 /// Function codes that only read (Modbus read coils, discrete inputs, holding, input registers, device identification).
 pub const READ_FCS: [u8; 5] = [1, 2, 3, 4, 43];
+/// What the proxy records for a MELSEC MC 3E request, one byte each: the batch read (0401), read CPU model (0101), the
+/// batch write (1401), or [`MC_OTHER`] for any other command. The exact (command, subcommand) is in
+/// [`CountingProxy::mc_commands`].
+pub const MC_READ: u8 = 0x04;
+pub const MC_CPU_MODEL: u8 = 0x01;
+pub const MC_WRITE: u8 = 0x14;
+pub const MC_OTHER: u8 = 0xFF;
 /// CIP services that only read: Get Attributes All, Get Attribute List, Multiple Service Packet (its members are
 /// counted on their own), Get Attribute Single, Read Tag, Read Tag Fragmented, Get Instance Attribute List.
 pub const READ_SERVICES: [u8; 7] = [0x01, 0x03, 0x0A, 0x0E, 0x4C, 0x52, 0x55];
@@ -18,12 +25,15 @@ pub const READ_SERVICES: [u8; 7] = [0x01, 0x03, 0x0A, 0x0E, 0x4C, 0x52, 0x55];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
     Modbus,
+    ModbusRtu,
     Eip,
+    Mc,
 }
 
 pub struct CountingProxy {
     addr: SocketAddr,
     frames: Arc<Mutex<Vec<u8>>>,
+    commands: Arc<Mutex<Vec<(u16, u16)>>>,
     protocol: Protocol,
     task: JoinHandle<()>,
 }
@@ -38,6 +48,46 @@ fn modbus_frames(pending: &mut Vec<u8>) -> Vec<u8> {
         }
         out.push(pending[7]);
         pending.drain(..6 + len);
+    }
+    out
+}
+
+/// Take every whole Modbus RTU request off `pending`; the function codes. The CRC is not checked: a frame that is
+/// corrupt on the wire is still a frame the engine sent.
+fn rtu_frames(pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while pending.len() >= 2 {
+        let need = crate::rtu::request_len(pending);
+        if pending.len() < need {
+            break;
+        }
+        out.push(pending[1]);
+        pending.drain(..need);
+    }
+    out
+}
+
+/// Take every whole MC 3E request off `pending`: the class of each (see [`MC_READ`]) and its (command, subcommand).
+fn mc_frames(pending: &mut Vec<u8>) -> Vec<(u8, (u16, u16))> {
+    let mut out = Vec::new();
+    while pending.len() >= 9 {
+        let len = usize::from(u16::from_le_bytes([pending[7], pending[8]]));
+        if pending.len() < 9 + len {
+            break;
+        }
+        let frame: Vec<u8> = pending.drain(..9 + len).collect();
+        let cmd = if frame.len() >= 15 {
+            (u16::from_le_bytes([frame[11], frame[12]]), u16::from_le_bytes([frame[13], frame[14]]))
+        } else {
+            (0, 0)
+        };
+        let class = match cmd.0 {
+            0x0401 => MC_READ,
+            0x0101 => MC_CPU_MODEL,
+            0x1401 => MC_WRITE,
+            _ => MC_OTHER,
+        };
+        out.push((class, cmd));
     }
     out
 }
@@ -152,15 +202,29 @@ impl CountingProxy {
         Self::launch(upstream, Protocol::Eip).await
     }
 
+    /// The same for a Modbus RTU server reached over TCP (RTU frames on a socket): counts function codes.
+    pub async fn start_rtu(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::ModbusRtu).await
+    }
+
+    /// The same for a MELSEC MC 3E server over TCP: counts requests by class ([`MC_READ`], [`MC_CPU_MODEL`],
+    /// [`MC_WRITE`], [`MC_OTHER`]); the exact command and subcommand are in [`CountingProxy::mc_commands`].
+    pub async fn start_mc(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::Mc).await
+    }
+
     async fn launch(upstream: SocketAddr, protocol: Protocol) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let frames = Arc::new(Mutex::new(Vec::new()));
+        let commands = Arc::new(Mutex::new(Vec::new()));
         let seen = frames.clone();
+        let seen_commands = commands.clone();
         let task = tokio::spawn(async move {
             loop {
                 let Ok((client, _)) = listener.accept().await else { break };
                 let seen = seen.clone();
+                let seen_commands = seen_commands.clone();
                 tokio::spawn(async move {
                     let Ok(server) = TcpStream::connect(upstream).await else { return };
                     let (mut cr, mut cw) = client.into_split();
@@ -176,7 +240,16 @@ impl CountingProxy {
                             // count only whole frames; the bytes are forwarded as they came
                             let codes = match protocol {
                                 Protocol::Modbus => modbus_frames(&mut pending),
+                                Protocol::ModbusRtu => rtu_frames(&mut pending),
                                 Protocol::Eip => eip_frames(&mut pending),
+                                Protocol::Mc => {
+                                    let found = mc_frames(&mut pending);
+                                    seen_commands
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .extend(found.iter().map(|(_, c)| *c));
+                                    found.into_iter().map(|(class, _)| class).collect()
+                                }
                             };
                             seen.lock().unwrap_or_else(|e| e.into_inner()).extend(codes);
                             if sw.write_all(&buf[..n]).await.is_err() {
@@ -196,7 +269,7 @@ impl CountingProxy {
                 });
             }
         });
-        Ok(Self { addr, frames, protocol, task })
+        Ok(Self { addr, frames, commands, protocol, task })
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -208,14 +281,20 @@ impl CountingProxy {
         self.frames.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// MC 3E only: the (command, subcommand) of every request seen, in order.
+    pub fn mc_commands(&self) -> Vec<(u16, u16)> {
+        self.commands.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn count(&self, code: u8) -> usize {
         self.frames().iter().filter(|f| **f == code).count()
     }
 
     fn is_read(&self, code: u8) -> bool {
         match self.protocol {
-            Protocol::Modbus => READ_FCS.contains(&code),
+            Protocol::Modbus | Protocol::ModbusRtu => READ_FCS.contains(&code),
             Protocol::Eip => READ_SERVICES.contains(&code),
+            Protocol::Mc => code == MC_READ || code == MC_CPU_MODEL,
         }
     }
 
@@ -288,6 +367,44 @@ mod tests {
         assert!(eip_frames(&mut half).is_empty());
         half.extend(&whole[30..]);
         assert_eq!(eip_frames(&mut half), [0x4D]);
+    }
+
+    #[test]
+    fn rtu_frames_are_counted_whole_whatever_the_segmentation() {
+        let read = crate::rtu::with_crc(vec![1, 3, 0, 0, 0, 1]);
+        let write = crate::rtu::with_crc(vec![1, 16, 0, 9, 0, 2, 4, 0, 0, 0x3F, 0xC0]);
+        let mut p = Vec::new();
+        p.extend(&read);
+        p.extend(&write[..8]); // the write is cut in the middle of its data
+        assert_eq!(rtu_frames(&mut p), [3]);
+        p.extend(&write[8..]);
+        p.extend(crate::rtu::with_crc(vec![2, 6, 0, 1, 0, 7]));
+        assert_eq!(rtu_frames(&mut p), [16, 6]);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn mc_frames_are_classified_by_command() {
+        let frame = |cmd: u16, sub: u16, data: &[u8]| {
+            let mut f = vec![0x50, 0, 0, 0xFF, 0xFF, 3, 0];
+            f.extend(((6 + data.len()) as u16).to_le_bytes());
+            f.extend([4, 0]);
+            f.extend(cmd.to_le_bytes());
+            f.extend(sub.to_le_bytes());
+            f.extend(data);
+            f
+        };
+        let mut p = Vec::new();
+        p.extend(frame(0x0401, 0, &[100, 0, 0, 0xA8, 1, 0]));
+        p.extend(frame(0x0101, 0, &[]));
+        let write = frame(0x1401, 0, &[100, 0, 0, 0xA8, 1, 0, 5, 0]);
+        p.extend(&write[..12]); // the write is cut in the middle
+        let got = mc_frames(&mut p);
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [MC_READ, MC_CPU_MODEL]);
+        p.extend(&write[12..]);
+        p.extend(frame(0x1002, 0, &[0, 0]));
+        let got = mc_frames(&mut p);
+        assert_eq!(got, [(MC_WRITE, (0x1401, 0)), (MC_OTHER, (0x1002, 0))]);
     }
 
     #[test]

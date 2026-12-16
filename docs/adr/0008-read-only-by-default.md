@@ -4,7 +4,9 @@
   with every write stored for audit, and only as RFC 0002 designs it. Until that feature ships,
   nothing writes. Everything in RFC 0002 §14 stays forbidden. **Amended again 2026-12-04** (D-420): the owner decided that the
   write path ships in the first release. It is compiled into every build and off by default (node switch, device switch, a grant
-  on each tag and a role the grant lists); Modbus TCP and Logix only; every §14 prohibition stays.
+  on each tag and a role the grant lists); Modbus TCP and Logix only; every §14 prohibition stays. **Amended again 2026-12-16** (D-590): RFC 0002
+  phase 3 is approved on the owner's chat request (not a board record): further drivers get the same write path one at a time, each with its
+  simulator and its own tests (Modbus RTU, D-591; MELSEC MC, D-592); every other driver stays read-only; every §14 prohibition stays.
 - Date: 2026-11-17
 - Deciders: owner (hard rule), technical lead
 
