@@ -47,6 +47,15 @@ done is in [gaps.md](gaps.md). Secure by default:
 - if the server cannot start, polling and MQTT carry on, and the status page, `/health` and
   `GET /api/v1/opcua-server/status` report `running: false` with the error.
 
+## How big it goes
+
+Measured with `engine/north/opcua/tests/scale.rs` (4 vCPU Xeon 2.3 GHz, release build, 2026-12-16): 100,000 tags (111,105 nodes) are
+built in about 0.4 s and served with all values 0.5 s after the start; a client browses the whole tree in 0.4 to 0.6 s (paged, with
+continuation points), reads 10,000 nodes in 15 ms and subscribes to all 100,000 tags with a change on every tag every 2 s at
+58,000 notifications a second (a 99th-percentile delay of 1.1 to 1.3 s on a 1 s interval); memory is 1.9 KB a node (278 MB with the 69 MB
+tag store). The full table, what it does not show, and the one slow case (TranslateBrowsePaths into a folder of 100,000 tags) are
+in [gaps.md](gaps.md).
+
 ## Writes
 
 Every variable is `AccessLevel = CurrentRead` for every user and every write is answered `BadNotWritable` (ADR-0008). A tag

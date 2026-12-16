@@ -13,6 +13,43 @@ async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered 
 | IF-06 | Writes are refused with `BadNotWritable`, unknown nodes with `BadNodeIdUnknown`, for every user. | `tests/limits.rs`, `tests/security.rs`, `tests/server.rs`. |
 | IF-09 (#28) | `EURange`, `EngineeringUnits` and `Description`; percent deadband on a ranged tag. | `tests/props.rs`. |
 
+## Scale: 100,000 tags (measured, D-580)
+
+`engine/north/opcua/tests/scale.rs` serves 100,000 tags and does to them what a SCADA client does, with the async-opcua client
+in the same process. The default test (`ten_thousand_tags`, 10,000 tags, a debug build, about 7 s) runs with `cargo test`; the
+heavy ones are `#[ignore]`d: `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>`
+(`hundred_thousand_tags`, `one_flat_device_of_a_hundred_thousand_tags`, `every_one_of_a_hundred_thousand_tags_monitored`; run them
+one at a time, the memory figures are of one process). Each prints one JSON line (`scale-report: {...}`) and asserts bounds that are
+about ten times what was measured (memory three to four times), so a noisy runner passes and a quadratic loop or a lock held for
+seconds does not.
+
+Measured on a 4-vCPU Intel Xeon @ 2.30 GHz VM, 15 GiB, Linux 6.18, rustc 1.97.0, release build (thin LTO), 2026-12-16; three runs, each
+test in its own process; the ranges are the lowest and highest of the three. Server, client and the writer share one process and
+the four cores.
+
+**The plant:** 5 channels x 20 devices x 1,000 tags in 10 groups of 100, one tag in twenty scaled (so it has `EURange` and
+`EngineeringUnits`): 100,000 tags, 111,105 nodes in the tag namespace.
+
+| Step | Measured |
+|---|---|
+| Address space built (plugin start until `running`) | 305 to 423 ms |
+| First session usable; the last node holds its first value | 451 to 606 ms (both within 1 ms of each other) |
+| Browse of the whole tree (111,106 nodes browsed, 50 references a page, 225 Browse and 2 BrowseNext calls) | 359 to 558 ms; the longest call 76 to 133 ms |
+| TranslateBrowsePaths, 5,000 paths in one call | 152 to 190 ms |
+| Read of 10,000 nodes in one request (every value checked) | 13 to 18 ms |
+| Read of all 100,000 nodes, 10,000 a request | 137 to 288 ms |
+| Subscription of 5,000 items (500 ms), every tag changing every 2 s | items created in 59 to 71 ms; 2,810 notifications/s; time from the store's update to the client's notification p50 452 to 517 ms, p99 591 to 676 ms; a one-node Read meanwhile p99 6 to 9 ms (largest 52 ms) |
+| Every one of the 100,000 tags monitored (40 subscriptions of 2,500, 1,000 ms), every tag changing every 2 s | items created in 1.78 to 1.83 s; 58,300 notifications/s (700,000 in 12 s); latency p50 640 to 874 ms, p99 1,133 to 1,252 ms; a one-node Read meanwhile p99 41 to 57 ms (largest 221 ms); 0.27 to 0.30 cores of the whole process |
+| Memory | the tag store alone 69 MB; with the server up and every value served 278 MB, which is +209 MB for 111,105 nodes, **1.92 KB per node**; at the end of the browse and read runs 377 to 383 MB; 580 to 597 MB with 100,000 monitored items (the client's share included) |
+
+**One device with 100,000 tags and no groups** (a single folder): the same, except Browse pages through it in 99 BrowseNext calls
+(1,000 references a page, 365 to 498 ms in all) and **TranslateBrowsePaths takes 12.9 to 13.6 s for 200 paths** (see bug 10).
+Memory 2.08 KB per node.
+
+What these do not show: a client over a network (the loopback hides round trips; each Browse of a folder is one), a secure channel
+(encryption on every message), more than 100,000 tags (NFR-1 names 250,000; `tests/bench.rs` builds 250,000 variables without a
+client, D-490: +527 to +563 MB), a slow or many clients at once, or a node with other work on its cores.
+
 ## Not done, and why
 
 | Gap | Why | Where it goes |
@@ -39,3 +76,5 @@ async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered 
 6. The stack's defaults decode at most 1000 array elements and 5 chunks of 64 KiB, so a CreateMonitoredItems or Read of about 600 nodes was refused with "Array length exceeds decoding limit". Raised (D-397).
 7. Refused logins were invisible: now counted (`opcua_auth_failures_total`) and logged without the password.
 8. A monitored item with a sampling interval above 0 did not report a change that came inside the interval of the last reported one until the node changed again (D-462); the node manager now gives such an item the value a second time when the interval has run out (D-490).
+9. Stopping the plugin could report `opcua: the server stopped on its own` as an error (found by the 100k run, D-580): the shutdown token also ends the server, and when the plugin's loop was busy both were ready at once and the loop took the wrong branch. The runtime logged an error at a clean shutdown. A stop is now a stop (`tests/shutdown.rs`, which failed in round 12 of 40 before the change).
+10. TranslateBrowsePathsToNodeIds costs time in proportion to the children of every folder on the path, for every path (the stack walks all references of a node and looks each child up to compare browse names). In a folder with 100,000 tags it is 60 to 68 ms a path, so a request of 5,000 paths to one such device would take about five minutes and the client's request times out; with the tags in groups of 100 (the usual shape) 5,000 paths take 150 to 190 ms. **Not fixed:** the stack gives its in-memory node manager no hook for the service, so a fix means a wrapper node manager that delegates the other 28 methods and resolves a path element by the NodeId rule `<parent>.<name>` (this server builds NodeIds that way); that is a real piece of code against a service SCADA clients use rarely in bulk (they read and subscribe by NodeId and browse folder by folder). The heavy test names it and bounds it (`one_flat_device_of_a_hundred_thousand_tags`).

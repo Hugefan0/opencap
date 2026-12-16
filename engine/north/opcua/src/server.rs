@@ -448,6 +448,12 @@ impl OpcUaNorth {
                 // was only visible as a log line, and the plugin went on as if it served)
                 ended = &mut server_task => {
                     token.cancel();
+                    // the shutdown token ends the server too, and both can be ready when this loop looks: the server
+                    // ending because it was told to is a clean stop, not a failure (it was reported as one, and
+                    // logged by the runtime, whenever the loop was busy at that moment)
+                    if ctx.shutdown.is_cancelled() {
+                        return Ok(());
+                    }
                     return Err(NorthError::Other(match ended {
                         Ok(Ok(())) => "opcua: the server stopped on its own".to_string(),
                         Ok(Err(e)) => format!("opcua: the server stopped: {e}"),

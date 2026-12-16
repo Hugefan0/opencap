@@ -5414,3 +5414,30 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-580 OPC UA server at 100,000 tags: a measured gate, a shutdown race fixed, one slow service recorded
+Status: built from the lead's task (ROADMAP "OPC UA server hardening", 100k-node scale); owner to confirm at merge.
+
+- **What:** `north/opcua/tests/scale.rs` serves 100,000 tags (5 channels, 100 devices, tag groups, one tag in twenty scaled with
+  `EURange` and `EngineeringUnits`) and runs the async-opcua client against it: start-up and address-space build time, a Browse of the
+  whole tree paged with continuation points (225 Browse and 2 BrowseNext calls), TranslateBrowsePaths on 5,000 paths, one Read of
+  10,000 nodes and a Read of every node, a subscription of 5,000 items and one of 100,000 items (40 subscriptions) while the store changes
+  every tag every two seconds (notifications a second, the time from the store's update to the client's notification, how long a
+  one-node Read waits meanwhile, process CPU), and memory from `/proc/self/status`. One JSON line is printed; bounds are asserted at
+  about ten times the measurement (memory three to four times). `ten_thousand_tags` runs with `cargo test` (a debug build, about 7 s);
+  the 100k tests are `#[ignore]`d and run one per process, in release (`gaps.md` has the command and the numbers, with the machine
+  and the date). No server code was changed to meet them: at 100,000 nodes the server was already inside the bounds the task asked
+  for (built in 0.3 to 0.4 s, 1.92 KB a node).
+- **Found and fixed:** stopping the plugin could return `opcua: the server stopped on its own` as an error, because the shutdown token also
+  ends the server and the loop's `select!` took the "server ended" branch when both were ready (the runtime logged an error at a clean
+  stop). The branch now returns `Ok` when the shutdown token is cancelled. `tests/shutdown.rs` stops the plugin 40 times while values
+  arrive; it failed in round 12 before the change.
+- **Found, not fixed:** TranslateBrowsePathsToNodeIds is linear in the number of children of each folder on the path, per path: in a
+  folder of 100,000 tags 200 paths take 12.9 to 13.6 s. The stack has no hook for the service in `InMemoryNodeManagerImpl`; a fix is a
+  wrapper `NodeManager` that delegates the other methods and finds a child by the NodeId rule this server uses, which was not worth
+  its surface for a service SCADA clients rarely use in bulk. The heavy flat-device test records the number.
+- **Not shown:** a client over a network, a secure channel at this size, 250,000 tags, many clients at once. The numbers are of one
+  4-vCPU VM, with the client in the same process as the server.
+- **Check:** `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>` for each of the three
+  heavy tests (three runs each, 2026-12-16, all inside their bounds), `cargo test -p opencap-north-opcua --test scale` (debug),
+  `--test shutdown`.
