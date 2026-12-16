@@ -42,7 +42,7 @@ iec104_server:
 | `allowed_clients` | `[]` | Master IP addresses that may connect (exact addresses); empty: any. Use it, and a firewall, on a network. |
 | `max_connections` | `8` | More connections are closed at once. Every connection can have data transfer started: this is not a redundancy group. |
 | `common_address` | `1` | The common address (the station, 1 to 65534) of an entry that names none. |
-| `k`, `w` | `12`, `8` | At most `k` I frames sent and not yet acknowledged; the master is asked to acknowledge after `w` received (`w` is not above `k`). |
+| `k`, `w` | `12`, `8` | At most `k` I frames are sent and not yet acknowledged (the server waits when the window is full); an S frame acknowledges after `w` received I frames (`w` is not above `k`). |
 | `t1_s`, `t2_s`, `t3_s` | `15`, `10`, `20` | The standard's timers: a frame not acknowledged within `t1_s` closes the connection; received frames are acknowledged after `t2_s` (shorter than `t1_s`); a test frame goes out after `t3_s` of silence. |
 | `time_zone` | `UTC` | The zone of the CP56Time2a time tags. The standard does not say which zone a station uses: ask the master's vendor, and set the master to the same. The summer-time bit follows the zone. |
 | `time_tags` | `true` | Send a spontaneous change with a CP56Time2a time tag. |
