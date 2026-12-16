@@ -193,7 +193,9 @@ jobs:
       - name: Build
         run: cargo build --locked --all-targets
       - name: Test
-        run: cargo test --locked
+        # --no-fail-fast: one run lists every failing test binary on Windows, not only the first (the job went unnoticed
+        # while it did not compile, so more than one test may need a look)
+        run: cargo test --locked --no-fail-fast
       # The kill-during-apply crash-safety test (D-412, D-416) is not `cfg`'d out on Windows, but a plain `cargo test` would not
       # notice if it were filtered or ignored: run it by name and require that it ran and that the kills landed on both sides
       # of the commit (TerminateProcess in the middle of a rename over an existing file is what Windows adds to the test).
