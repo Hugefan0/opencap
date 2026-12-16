@@ -86,6 +86,68 @@
         },
         "script": "return a * 2;",
         "quality": "expression"
+      },
+      {
+        "id": "flow-avg-1m",
+        "path": "Derived/Calc/FLOW_AVG_1M",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "aggregate": "avg",
+        "window_ms": 60000
+      },
+      {
+        "id": "flow-max-5m",
+        "path": "Derived/Calc/FLOW_MAX_5M",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "aggregate": "max",
+        "window_ms": 300000,
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 5000
+        }
+      },
+      {
+        "id": "flow-hour",
+        "path": "Derived/Calc/FLOW_HOUR",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "aggregate": "avg",
+        "window_ms": 3600000,
+        "window_mode": "tumbling"
+      },
+      {
+        "id": "pulses-per-min",
+        "path": "Derived/Calc/PULSES_PER_MIN",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "c": "Plant A/PLC1/FLOW_2"
+        },
+        "aggregate": "rate",
+        "per": "minute",
+        "window_ms": 60000
+      },
+      {
+        "id": "flow-sum-volatile",
+        "path": "Derived/Calc/SUM_VOLATILE",
+        "dtype": "float64",
+        "kind": "totalizer",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "rate": "f",
+        "per": "hour",
+        "persist": false
       }
     ]
   }

@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "expected_error": "derived.persist_interval_s: 0 is not between 1 and 3600",
+  "data": {
+    "instance": "n1",
+    "derived": {
+      "persist_interval_s": 0
+    }
+  }
+}

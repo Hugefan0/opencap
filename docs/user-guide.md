@@ -299,6 +299,21 @@ result on the real input values and which engine runs it. A derived tag lives on
 reaches a PLC. If an input is bad the derived tag is bad. The full rules are in the [spec](spec/derived-tags.md); saving
 changes the project file and the change applies at the next reload.
 
+Two kinds of derived tag keep state over time:
+
+- **Time window** (kind *Time window*): the average, minimum, maximum, sum, count or rate of change of **one** tag over the
+  last N seconds (a *sliding* window) or over consecutive N-second windows (a *tumbling* one, which gives the last window
+  that ended, for example an hourly average). Samples that are not good are left out, and a window with no good sample is
+  bad. A restart begins with an empty window, so a 60-second average is only the average of what there is for the first
+  minute. A sliding window holds at most 10 000 samples (the window divided by the interval); for a day use a tumbling
+  window or a longer interval.
+- **Totalizer**: the integral of a rate tag (a flow in m3/h becomes a volume in m3). The total **survives a restart**: it
+  is written to `derived-state.json` (next to the outbox) every 10 seconds and when the engine stops cleanly. After a
+  crash it continues from the last write, so **at most 10 seconds of counting are lost** (`derived.persist_interval_s` in
+  `node.yaml`); the time the engine was not running is never counted. Untick *Keep the total across restarts* for a
+  total that starts at 0 each time. To reset a total, drive its reset input. If the state file cannot be read it is moved
+  aside to `derived-state.json.corrupt` and the totals start at 0; the Derived state page of the API says so.
+
 ## 5. Test store-and-forward (broker outage)
 
 This test shows that data survives a broker outage. Run it with a device that is publishing.

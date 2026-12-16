@@ -21,6 +21,7 @@ pub mod init;
 pub mod kep_arrays;
 pub mod kep_csv;
 pub mod kep_import;
+pub mod kep_logger;
 pub mod loader;
 pub mod logger;
 pub mod logger_edit;

@@ -175,11 +175,20 @@ fn counts_exclusions_and_problems_are_stable() {
     assert_eq!(ni["advanced_tags"]["opaque_blobs"], 2);
     assert_eq!(ni["custom_alarms"]["opaque_blobs"], 2);
     assert_eq!(ni["data_logger"]["log_items"], 7);
+    // the one log group of the real export is read (its keys are the real ones); its items name channels that the
+    // sanitiser reduced away, so it is skipped, with the reason (D-572)
+    assert_eq!(
+        (summary["log_groups"]["found"].clone(), summary["log_groups"]["imported"].clone()),
+        (json!(1), json!(0))
+    );
     // the serial DF1 devices wait for a transport, host and port
     assert!(problems.iter().any(|p| p.contains("DF1 on COM") && p.contains("transport, host and port")));
-    // every excluded device and every problem is attributed to a device or channel
+    // every excluded device and every problem is attributed to a device, a channel or a log group
     assert!(
-        problems.iter().all(|p| p.contains('/') || p.starts_with("channel ") || p.starts_with("stub ")),
+        problems.iter().all(|p| p.contains('/')
+            || p.starts_with("channel ")
+            || p.starts_with("stub ")
+            || p.starts_with("log group ")),
         "{problems:#?}"
     );
     let _ = std::fs::remove_dir_all(&d);

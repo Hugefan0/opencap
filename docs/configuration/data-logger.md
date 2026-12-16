@@ -134,4 +134,12 @@ they are safe to copy or move away.
 
 ## Not available yet
 
-Start and stop triggers and triggers on a condition; pruning of ODBC destinations; importing KEPServerEX DataLogger log groups.
+Start and stop triggers and triggers on a condition; pruning of ODBC destinations.
+
+## Coming from KEPServerEX
+
+`opencap-engine import-kep` turns the log groups of a KEPServerEX project into log groups here: their tags, an interval or
+on-change trigger, the table name and a destination. They are imported **disabled**, and the data source name, user name and
+password of a KEPServerEX log group are **never copied**; define the destinations in `node.yaml` (the import report gives
+the text to start from) and enable the groups. What is and is not carried over, and what is unverified, is in
+[Import from KEPServerEX](../import/index.md#data-logger-log-groups).

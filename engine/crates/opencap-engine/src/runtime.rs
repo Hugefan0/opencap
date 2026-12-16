@@ -47,10 +47,22 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct DerivedRun {
     task: tokio::sync::Mutex<Option<(tokio_util::sync::CancellationToken, JoinHandle<()>)>>,
     shared: opencap_streams::derived::DerivedShared,
-    /// Totalizers keep their totals across a reload.
-    totals: opencap_streams::derived::TotalStore,
+    /// What outlives a reload: the totals of totalizers (and the state file that keeps them across a restart) and the
+    /// samples of time windows.
+    state: opencap_streams::derived::DerivedState,
     /// The virtual devices registered in the tag store by the last task.
     devices: StdMutex<HashSet<String>>,
+    /// The writer of the state file of the persisted totalizers (D-571), while a project has any.
+    persist: tokio::sync::Mutex<Option<PersistRun>>,
+    /// The state file was read (once, when the first totalizer that persists is built).
+    state_read: std::sync::atomic::AtomicBool,
+}
+
+struct PersistRun {
+    path: PathBuf,
+    interval: Duration,
+    stop: tokio_util::sync::CancellationToken,
+    task: JoinHandle<()>,
 }
 
 struct RtState {
@@ -542,6 +554,8 @@ impl Poller {
             t.abort();
         }
         self.stop_derived().await;
+        // the last totals of a clean stop are written before anything else goes (D-571)
+        self.stop_derived_persistence().await;
         self.stop_alarms().await;
         self.stop_logger().await;
         self.stop_streams().await;
@@ -902,14 +916,76 @@ impl Poller {
         }
     }
 
+    /// Keep the state file of the persisted totalizers (D-571): read it once, when the first totalizer that persists
+    /// is built, then write it every `persist_interval_s` and at a clean stop. Without such a totalizer nothing runs
+    /// and no file is written.
+    async fn ensure_derived_persistence(&self, specs: &[opencap_core::config::derived::DerivedSpec]) {
+        use opencap_streams::derived::state::{load_into, Persister};
+        let (node, saf_path) = {
+            let l = rlock(&self.loaded);
+            (l.poller.derived.clone(), l.poller.saf.path.clone())
+        };
+        let wanted = specs.iter().any(opencap_core::config::derived::DerivedSpec::persists);
+        let path = node.file(&saf_path);
+        let interval = Duration::from_secs(node.persist_interval_s);
+        let mut cur = self.derived.persist.lock().await;
+        if let Some(run) = cur.as_ref() {
+            if wanted && run.path == path && run.interval == interval {
+                return;
+            }
+            // not wanted any more, or another file or interval: write what there is and stop
+            if let Some(run) = cur.take() {
+                run.stop.cancel();
+                let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
+            }
+        }
+        let status = self.derived.shared.persistence.clone();
+        if !wanted {
+            lock(&status).running = false;
+            return;
+        }
+        let totals = self.derived.state.totals.clone();
+        let persister = Persister::new(path.clone(), totals.clone(), status.clone());
+        if !self.derived.state_read.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let path2 = path.clone();
+            let totals2 = totals.clone();
+            let loaded = tokio::task::spawn_blocking(move || load_into(&path2, &totals2)).await;
+            if let Ok(loaded) = loaded {
+                let mut st = lock(&status);
+                st.restored = loaded.restored;
+                st.problem = loaded.problem;
+            }
+        }
+        persister.assume_written();
+        {
+            let mut st = lock(&status);
+            st.file = Some(path.clone());
+            st.interval_s = node.persist_interval_s;
+            st.running = true;
+        }
+        let stop = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(Arc::new(persister).run(interval, stop.clone()));
+        *cur = Some(PersistRun { path, interval, stop, task });
+    }
+
+    /// Write the totals one last time and stop the writer.
+    async fn stop_derived_persistence(&self) {
+        if let Some(run) = self.derived.persist.lock().await.take() {
+            run.stop.cancel();
+            let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
+            lock(&self.derived.shared.persistence).running = false;
+        }
+    }
+
     /// (Re)start the derived-tag task from the loaded config: stop the old one, register the virtual devices, drop the
-    /// ones the project no longer has, and run. Totals are kept; `ctx.state` of a script is not.
+    /// ones the project no longer has, and run. Totals and window samples are kept; `ctx.state` of a script is not.
     async fn restart_derived(&self) {
         self.stop_derived().await;
         let (specs, limits, channels) = {
             let l = rlock(&self.loaded);
             (l.derived.clone(), l.poller.streams.script, l.channels.clone())
         };
+        self.ensure_derived_persistence(&specs).await;
         let dtypes: HashMap<String, opencap_core::config::DType> = channels
             .iter()
             .flat_map(|c| c.devices.iter().map(move |d| (c, d)))
@@ -921,7 +997,7 @@ impl Poller {
             &specs,
             &dtype_of,
             &limits,
-            self.derived.totals.clone(),
+            self.derived.state.clone(),
             Arc::new(opencap_core::value::now_utc),
             Some(&self.derived.shared),
         );
@@ -2183,7 +2259,8 @@ impl EngineView for Poller {
             })
             .collect();
         tags.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        json!({"running": running, "problems": problems, "tags": tags})
+        json!({"running": running, "problems": problems, "tags": tags,
+               "persistence": lock(&self.derived.shared.persistence).to_json()})
     }
 
     fn device_detail(&self, device_id: &str) -> Option<Value> {

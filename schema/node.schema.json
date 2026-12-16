@@ -29,6 +29,31 @@
         }
       }
     },
+    "DerivedNodeCfg": {
+      "additionalProperties": false,
+      "title": "DerivedNodeCfg",
+      "type": "object",
+      "properties": {
+        "state_file": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "persist_interval_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 10
+        }
+      }
+    },
     "ApiCfg": {
       "additionalProperties": false,
       "properties": {
@@ -1991,6 +2016,9 @@
     },
     "defaults": {
       "$ref": "#/$defs/DeviceDefaults"
+    },
+    "derived": {
+      "$ref": "#/$defs/DerivedNodeCfg"
     },
     "instance": {
       "default": "opencap-1",

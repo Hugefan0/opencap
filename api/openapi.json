@@ -5420,6 +5420,7 @@
                     "plain",
                     "script",
                     "totalizer",
+                    "window",
                     ""
                   ]
                 },
@@ -5443,6 +5444,45 @@
                     }
                   }
                 }
+              }
+            }
+          },
+          "persistence": {
+            "type": "object",
+            "description": "the state file of the totalizers that persist (D-571): `running` while the project has one, the `file`, the write interval, how many totals were `restored` at start, the time of the `last_saved` write, the `last_error` of a write that failed, and the `problem` that made the file at start unusable (it was moved aside and the totals started at 0)",
+            "properties": {
+              "running": {
+                "type": "boolean"
+              },
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "interval_s": {
+                "type": "integer"
+              },
+              "restored": {
+                "type": "integer"
+              },
+              "last_saved": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "problem": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }

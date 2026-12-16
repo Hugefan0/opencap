@@ -605,6 +605,11 @@ pub fn validate_log_groups(groups: &[LogGroup]) -> Result<(), String> {
 pub fn check_log_groups(groups: &[LogGroup], node: &LoggerNodeCfg) -> Result<(), String> {
     for (i, g) in groups.iter().enumerate() {
         let at = format!("log_groups[{i}] ({})", g.id);
+        // a disabled group writes nothing: it may name a destination the node does not have yet (an imported group
+        // does, D-572); enabling it is checked again by the API
+        if !g.enabled && !node.destinations.contains_key(&g.destination) {
+            continue;
+        }
         let Some(d) = node.destinations.get(&g.destination) else {
             let known: Vec<&str> = node.destinations.keys().map(String::as_str).collect();
             let known =

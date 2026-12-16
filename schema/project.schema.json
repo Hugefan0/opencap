@@ -377,6 +377,26 @@
       "additionalProperties": false,
       "description": "A derived (computed) tag of a project v2 (docs/spec/derived-tags.md).",
       "properties": {
+        "aggregate": {
+          "anyOf": [
+            {
+              "enum": [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count",
+                "rate"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "window: what is computed over the good samples of the window"
+        },
         "description": {
           "anyOf": [
             {
@@ -448,7 +468,8 @@
           "enum": [
             "expression",
             "script",
-            "totalizer"
+            "totalizer",
+            "window"
           ],
           "type": "string"
         },
@@ -471,7 +492,20 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "totalizer: the time unit of the rate input; window rate: the time unit of the result"
+        },
+        "persist": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "totalizer: keep the total across restarts (default true)"
         },
         "quality": {
           "default": "propagate",
@@ -538,6 +572,29 @@
             }
           ],
           "default": null
+        },
+        "window_mode": {
+          "default": "sliding",
+          "enum": [
+            "sliding",
+            "tumbling"
+          ],
+          "type": "string",
+          "description": "window: sliding = the last window_ms; tumbling = consecutive windows, the output is the last one that ended"
+        },
+        "window_ms": {
+          "anyOf": [
+            {
+              "maximum": 604800000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "window: the length of the window in ms"
         }
       },
       "required": [

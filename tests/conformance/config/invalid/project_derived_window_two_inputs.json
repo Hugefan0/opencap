@@ -1,0 +1,50 @@
+{
+  "document": "project",
+  "expected_error": "exactly one input",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "FLOW_2",
+                "address": "400003",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "derived": [
+      {
+        "id": "w",
+        "path": "D/C/W",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1",
+          "g": "Plant A/PLC1/FLOW_2"
+        },
+        "aggregate": "avg",
+        "window_ms": 60000
+      }
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "description": "The state file of persisted totalizers (docs/spec/derived-tags.md section 2.4, D-571). `file` is the exact text of derived-state.json at start; `restored` the totals the engine must read from it; `problem` whether the engine must report that the file or an entry of it could not be used (never fail to start); `moved_aside` whether the whole file must have been moved to derived-state.json.corrupt.",
+  "cases": [
+    {
+      "name": "an empty node: no file at all is a first start",
+      "file": null,
+      "restored": {},
+      "problem": false,
+      "moved_aside": false
+    },
+    {
+      "name": "a good file",
+      "file": "{\"format\": 1, \"saved_at\": \"2026-12-01T10:00:00Z\", \"totals\": {\"flow-total\": {\"total\": 12.5, \"reset_high\": true, \"fp\": \"rate=P/D/f;per=hour\"}, \"empty\": {\"total\": 0, \"reset_high\": false, \"fp\": \"rate=P/D/g;per=second\"}}}",
+      "restored": {"flow-total": {"total": 12.5, "reset_high": true}, "empty": {"total": 0.0, "reset_high": false}},
+      "problem": false,
+      "moved_aside": false
+    },
+    {
+      "name": "a file with a byte order mark (an editor on Windows)",
+      "file": "﻿{\"format\": 1, \"totals\": {\"a\": {\"total\": 3, \"fp\": \"x\"}}}",
+      "restored": {"a": {"total": 3.0, "reset_high": false}},
+      "problem": false,
+      "moved_aside": false
+    },
+    {
+      "name": "not JSON (a file cut short by a full disk or edited by hand)",
+      "file": "{\"format\": 1, \"totals\": {\"a\": {\"total\": 3, \"fp",
+      "restored": {},
+      "problem": true,
+      "moved_aside": true
+    },
+    {
+      "name": "an empty file",
+      "file": "",
+      "restored": {},
+      "problem": true,
+      "moved_aside": true
+    },
+    {
+      "name": "a format this version does not know",
+      "file": "{\"format\": 2, \"totals\": {\"a\": {\"total\": 3, \"fp\": \"x\"}}}",
+      "restored": {},
+      "problem": true,
+      "moved_aside": true
+    },
+    {
+      "name": "JSON that is not the file",
+      "file": "[1, 2, 3]",
+      "restored": {},
+      "problem": true,
+      "moved_aside": true
+    },
+    {
+      "name": "no totals object",
+      "file": "{\"format\": 1}",
+      "restored": {},
+      "problem": true,
+      "moved_aside": true
+    },
+    {
+      "name": "one entry is not a number: the others are kept",
+      "file": "{\"format\": 1, \"totals\": {\"good\": {\"total\": 7, \"fp\": \"x\"}, \"text\": {\"total\": \"seven\", \"fp\": \"x\"}, \"nofp\": {\"total\": 1}, \"nan\": {\"total\": null, \"fp\": \"x\"}}}",
+      "restored": {"good": {"total": 7.0, "reset_high": false}},
+      "problem": true,
+      "moved_aside": false
+    }
+  ]
+}

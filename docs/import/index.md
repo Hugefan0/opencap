@@ -44,7 +44,9 @@ value is taken. Changed on both and different: a **conflict**, and by default **
 `?prefer=import` on the API, lets the export win and says so in the report). A first import into a project without a base
 keeps the devices already in the project as they are and only adds the new ones.
 
-**Never touched:** streams, derived tags, alarms, log groups, `node.yaml`, and write grants (an import never creates, changes
+**Log groups** of the export are added (disabled) and never removed or overwritten over your edits ([below](#data-logger-log-groups)).
+
+**Never touched:** streams, derived tags, alarms, `node.yaml`, and write grants (an import never creates, changes
 or drops a `write` or a `writes`, RFC 0002 section 14.2; the merge refuses to report success if one would change).
 A device or tag that the export dropped but that a derived tag, alarm, stream or log group still names is **kept**, with a
 conflict "removed by import" and the reason. Devices you added yourself are kept (they were never in the base).
@@ -100,7 +102,7 @@ POST   /api/v1/project/import/{import_id}/apply[?apply=true]   write it (If-Matc
 DELETE /api/v1/project/import/{import_id}                      discard it
 ```
 
-The review is the same report as the command's (counts, drivers, excluded devices, same-address groups) plus what would change in the project (devices and tags added, changed, removed or kept, the conflicts and the probable renames). A staged import lives in `config/.import-staging/` (private to the service user) for an hour; the uploaded file is deleted as soon as it was read, and no credential is kept. Applying is one atomic write of `project.json` (with a `.bak`) and an audit line (`config.import_kep`); a changed configuration since the upload is a 412. An opencap export (`GET /api/v1/project`) is not accepted (422). The size limit of these routes is `api.max_import_bytes` (64 MiB by default).
+The review is the same report as the command's (counts, drivers, excluded devices, same-address groups, the log groups) plus what would change in the project (devices and tags added, changed, removed or kept, log groups added or updated, the conflicts and the probable renames). A staged import lives in `config/.import-staging/` (private to the service user) for an hour; the uploaded file is deleted as soon as it was read, and no credential is kept. Applying is one atomic write of `project.json` (with a `.bak`) and an audit line (`config.import_kep`); a changed configuration since the upload is a 412. An opencap export (`GET /api/v1/project`) is not accepted (422). The size limit of these routes is `api.max_import_bytes` (64 MiB by default).
 
 ## How KEPServerEX settings map
 
@@ -124,7 +126,7 @@ The review is the same report as the command's (counts, drivers, excluded device
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
 Not carried over (this is the list of what is **not imported**): array tags of BACnet/IP, SNMP, DNP3 and IEC 104 and any
-array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, the Data Logger, IoT Gateway REST agents and the user manager. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; opencap serves the tag under its own `<channel>.<device>.<tag>` id).
+array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, IoT Gateway REST agents and the user manager. The Data Logger's log groups are imported ([below](#data-logger-log-groups)); what of them is not carried over is in their own report. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; opencap serves the tag under its own `<channel>.<device>.<tag>` id).
 
 ### Array tags
 
@@ -149,6 +151,51 @@ codes 20 to 34 are the scalar code plus 20 as KEPServerEX's documentation lists 
 real export** (the project has none with an array tag): check the element types of the first import. What the planner of
 a driver refuses for a given element type (a string array on a Modbus register, say) is reported by `check`, not by the
 import.
+
+### Data Logger log groups
+
+**Shape: partly verified, mostly not.** The keys of a log group (`datalogger.LOG_GROUP_*`, `LOG_ITEM_*`, `TRIGGER_*`,
+`TABLE_ALIAS_*`) were read from **one** real KEPServerEX 6.x export: the sanitised copy `tests/fixtures/kep_real_shape.json`
+holds one disabled log group with seven items, one trigger and eight column mappings. The **meaning of the code numbers**
+(time units, table selection, table format, trigger type) is **UNVERIFIED** beyond the values that one group has: the importer
+reads unit code 0 as milliseconds (the group's 100, 500 and 1000 with code 0 look like KEPServerEX's defaults: an inference) and says so, loudly,
+for every other code it relies on (1 to 4 as seconds, minutes, hours, days, in the order of the dialog). It does not use the
+trigger-type code at all; it reads the two flags `LOG_ON_STATIC_INTERVAL` and `LOG_ON_DATA_CHANGE`. The test fixture with
+several groups (`tests/fixtures/kep_log_groups.json`) is **synthetic**: built from those keys, with the variations a project
+can have, so it proves the importer does what it says, not that KEPServerEX writes it like that. One real export with more
+log groups would settle the code numbers; pass it through `scripts/sanitize_kep_export.py` and add it as a fixture.
+
+What an import makes, per log group (`opencap_core::config::kep_logger`):
+
+| KEPServerEX | opencap |
+|---|---|
+| the group (its name) | a log group `id` (the name as a slug, numbered when two collide), `name`, description |
+| `LOG_GROUP_ENABLED` | **`enabled: false` always** (the export's flag is in the report): an import never starts writing to a database |
+| log items `Channel.Device.Group.Tag` | `select.include` with the exact tag paths `Channel/Device/Group.Tag`; an alias is followed to the tag it points to |
+| an item that is a system tag, an Advanced Tag, a tag of a device that was not imported or a tag that is not there | listed with the reason; a group with no item left is **not made** (it is in `log_groups.skipped`) |
+| trigger: interval only | `{"kind": "interval", "every_ms"}` (100 ms to a day) |
+| trigger: data change only | `{"kind": "on_change"}` |
+| trigger: interval and data change | `on_change` with that `heartbeat_ms` (1 s or more); under 1 s an `interval` of that length, and the report says that a change between two rows is logged at the next one |
+| a second trigger, a monitor item, start and stop conditions, a time-of-day trigger | **not carried over**, listed; a group with no usable trigger gets an `interval` of its update rate as a **placeholder**, and the report says so |
+| `LOG_GROUP_TABLE_NAME` | `table` (a name opencap does not accept, such as one with a space, is replaced by one made from the group's name, with a note) |
+| the data source name (`LOG_GROUP_DSN`) | a destination `kep-dsn-1`, `kep-dsn-2`, ... one per distinct data source name (groups that shared one share the destination). **The name itself is not copied** (it can name a server), nor are the DSN user name, its password or the store-and-forward directory: not into the project, the base file or any report. |
+| table format and the column mapping (`TABLE_ALIAS_*`) | **not carried over**: opencap writes its own layout (`narrow`: time, tag, value, text, quality). The value column of each tag is listed in the report (`column_map`) for a `layout: wide` and `columns` made by hand |
+| deadband of an item, batch id item, numeric ids as text, local-time timestamps, row buffer, store and forward, alias-table regeneration flags | **not carried over**, listed (store and forward is always on here: [outbox](../configuration/data-logger.md#3-when-something-is-wrong)); the properties that are not read are named in `other_properties_not_read`, never their values |
+
+**Before a group can run:** the node needs a destination of that name. The report's `destinations_needed` has the `node.yaml`
+text to start from (type `odbc`, `dsn` for you to fill in, the login in environment variables named `OPENCAP_KEP_DSN_<n>_USER`
+and `_PASSWORD`). A group that is enabled without its destination is refused when the project loads; a **disabled** group may
+name a destination the node does not have yet, which is how an import can load at all.
+
+**Importing again.** Log groups are **added, never removed** by an import (a re-import has no way to know that a dropped log
+group is not wanted). The three-way rule is the one of the devices, by group `id`: the project's group and the last import's
+are compared with the new export's: a group you do not have is added (disabled), unless the last import already made it and you
+removed it (then it stays removed, with a note); a group you never changed is updated to the export's; one that both you and the
+export changed is a **conflict** (`log_groups/<id>`) and **yours stays** (`--prefer import` takes the export's); one that is not in
+the export any more stays. The last import's groups are kept in `.import-base.json` (without them, a first import into an
+existing project keeps every group you have and adds the others). If the merged groups would not load together (two groups that
+share a table with other columns), none of the export's groups are merged and the note says why. The console and the API report
+`log groups (added disabled, never removed): +n ~n, n kept as they are`.
 
 ### Advanced Tags and Custom Alarms in a real export
 
