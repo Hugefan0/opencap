@@ -6,8 +6,9 @@ Each stream is an entry of `streams` in `project.json`; where the messages go is
 are separate and unchanged.
 
 A stream shapes with a **template** or a **jq program** and sends to an **MQTT broker**, a **web service (HTTP)**, a
-**file** or a **PostgreSQL, MySQL/MariaDB or SQL Server database** (one SQL statement per message). Shapes can also be **JavaScript**. The other sinks (Kafka,
-NATS, InfluxDB) and the built-in presets come later; a stream
+**file**, a **PostgreSQL, MySQL/MariaDB or SQL Server database** (one SQL statement per message), an **Apache Kafka** topic
+or a **NATS JetStream** subject. Shapes can also be **JavaScript**. InfluxDB as a sink of its own and the built-in presets come
+later (InfluxDB can be fed through the HTTP sink with a template that writes line protocol); a stream
 that asks for what this build cannot do is listed with its reason and the others run.
 
 ## How a stream works
@@ -15,7 +16,7 @@ that asks for what this build cannot do is listed with its reason and the others
 1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for system tags.
 2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms.
 3. **Shape**: a template or a jq program writes the message (and the sink's target, a topic, path or file name, is a template of its own). A message the shape cannot render is dropped and counted as a shape error.
-4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client or the file writer. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP and file always) or at most once (MQTT QoS 0).
+4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client, the file writer, the database client, the Kafka producer or the NATS publisher. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP, file, Kafka and NATS always; NATS drops the repeats the server can see) or at most once (MQTT QoS 0). A message leaves the outbox only after the broker or the service has **acknowledged** it.
 
 ## Configuration
 
@@ -33,7 +34,7 @@ that asks for what this build cannot do is listed with its reason and the others
 }]
 ```
 
-`node.yaml` holds the **connections** (MQTT, HTTP, PostgreSQL, MySQL, SQL Server and file) and the limits. A stream names a connection, never a host: a project that is copied or
+`node.yaml` holds the **connections** (MQTT, HTTP, PostgreSQL, MySQL, SQL Server, Kafka, NATS and file) and the limits. A stream names a connection, never a host: a project that is copied or
 imported cannot make the node send data to an address of its own choosing.
 
 ```yaml
@@ -42,6 +43,8 @@ connections:
   erp:       {type: http, base_url: "https://erp.example/api/", auth: bearer_env, token_env: ERP_TOKEN, timeout_ms: 5000}
   exports:   {type: file, directory: /var/lib/opencap/exports}
   reports:   {type: postgres, host: 192.0.2.20, database: plant, user_env: PG_USER, password_env: PG_PASSWORD}
+  events:    {type: kafka, brokers: ["192.0.2.40:9093", "192.0.2.41:9093"], tls: true, ca_file: /etc/opencap/kafka-ca.pem, sasl: scram_sha_256, user_env: KAFKA_USER, password_env: KAFKA_PASSWORD}
+  bus:       {type: nats, servers: ["tls://192.0.2.50:4222"], ca_file: /etc/opencap/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -60,6 +63,8 @@ streams:
 | `mqtt` | `topic` (template), `qos` 0-2, `retain` | `host`, `port`, `tls`, `username`, `password_env`, `client_id` | publishes through the connection's MQTT 3.1.1 link |
 | `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file |
+| `kafka` | `topic` (template), `key` (template, optional) | `brokers` (`host` or `host:port`), `tls`, `ca_file`, `sasl` `none`, `plain`, `scram_sha_256` or `scram_sha_512` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 10 000) | produces one record per message with `acks=all`, to the partition of the key's hash (see below) |
+| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
 | `sql` | `statement` (one SQL statement), `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too; `tls: false` only, see below) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
@@ -125,8 +130,75 @@ certificate checks is on unless `tls: false`, and a statement is one statement (
 - The acceptance test (`streams_pg_e2e`) stops the database, crashes the server and kills the node while a stream writes a
   counter, and finds every value once, in order, with the refused value as a dead letter.
 
-The outbox of an HTTP, file or SQL connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
-pause, resume, purge). A non-durable stream (`delivery.durable: false`) is for MQTT only; the load refuses it for the others.
+**Apache Kafka.** One record per message, produced to the brokers with `acks=all` (every in-sync replica has it) through a pure-Rust
+client (`rskafka`). A message leaves the outbox only when the brokers have answered, and each message is produced and acknowledged before the
+next is taken, so a partition receives its records in the order of the outbox.
+
+```json
+{"id": "levels-to-kafka",
+ "select": {"include": ["Plant A/**/LEVEL"]}, "trigger": {"kind": "on_change"},
+ "shape": {"kind": "template", "content_type": "json", "template": "{\"tag\": \"{{path}}\", \"v\": {{value | json}}, \"at\": \"{{at | iso}}\"}"},
+ "sink": {"type": "kafka", "connection": "events", "topic": "plant-a.levels", "key": "{{path}}"}}
+```
+
+- **Topic.** A template whose result has letters, digits, `.`, `_` and `-` only (at most 249 characters, not `.` or `..`); anything else is a
+  shape error (the message is dropped and counted), so a tag name cannot send a record to a topic nobody chose. **The sink creates no
+  topic**: create it with the partition count and replication you want (`min.insync.replicas` of 2 with a replication factor of 3 is what
+  `acks=all` is for; on a single broker `acks=all` waits for that one).
+- **Key and partition.** The record key is the stream's `key` template; without one it is the **device path** of the frame, `Channel/Device`
+  (`{{path}}` keys by tag). The partition is the hash of the key (Java's `murmur2`, the one Kafka's own producer uses) modulo the topic's
+  partitions, so one key stays in one partition, in order, and agrees with other producers. A frame without a device (an event frame) has no
+  key and goes to the first partition. A script's own `key` replaces the template.
+- **Headers.** `content-type`, `idempotency-key` (`<stream>:<instance>:<outbox row id>`, the same at every retry, or the shape's own key) and the
+  headers a script sets. The record's time is the frame's time.
+- **Waits** (the message stays at the head of the outbox and is tried again with `delivery.retry`, the cause shows in the connection's status and
+  as `stream.faulted`): a broker that is away, a timeout, a refused login (a wrong user or password), a refused certificate, **a topic that does not
+  exist**, a user without the right to write to it, no leader for the partition, too few in-sync replicas. These are for the operator to fix, and the
+  message is not at fault: turning a backlog into dead letters would lose it (the HTTP sink waits on 401 and 403 and the SQL sinks on a missing
+  table for the same reason). **Dead letters:** a record the broker says is too large (`message.max.bytes`, the topic's `max.message.bytes`),
+  corrupt or invalid, a topic name that is not one, a timestamp the topic refuses.
+- **At least once.** A request whose answer was lost is sent again, and the producer is not idempotent: a consumer that cannot take a repeat uses
+  `idempotency-key`. The sink does not batch (a request per record); a stream above a few hundred messages a second uses a `batch` trigger.
+- **Login.** `sasl: plain`, `scram_sha_256` and `scram_sha_512` take the user and the password from the environment variables `user_env` and
+  `password_env`, read at each connect and never stored. `plain` sends the password as it is, so the load refuses it without `tls: true`; SCRAM sends a
+  proof, not the password. TLS (`tls: true`) verifies the brokers' certificates against `ca_file` or the system's authorities. A plaintext connection
+  (the default) is for a closed network.
+- Tested against Apache Kafka 3.9.2 (KRaft) with the broker stopped and restarted, the engine killed, a topic made late and a record the topic
+  refuses. Redpanda and Kafka 4 were not tried.
+
+**NATS JetStream.** One JetStream message per message. The sink publishes it and waits for the **acknowledgement of the JetStream stream that
+stores it**; only then does the message leave the outbox. There is no plain, unacknowledged publish: it has no answer, so a message that was lost
+could not be told from one that was delivered.
+
+```json
+{"id": "levels-to-nats",
+ "select": {"include": ["Plant A/**/LEVEL"]}, "trigger": {"kind": "on_change"},
+ "shape": {"kind": "template", "content_type": "json", "template": "{\"v\": {{value | json}}}"},
+ "sink": {"type": "nats", "connection": "bus", "subject": "plant-a.{{device | slug}}.level"}}
+```
+
+- **Subject.** A template whose result has tokens joined by `.`, none empty, no `*` or `>`, no space, not starting with `$` (so a tag cannot
+  publish to `$JS.API...` or `$SYS...`), at most 255 bytes. A JetStream stream of the server must store the subject; the sink creates none. Until
+  one does, the server answers "no responders" and the messages **wait** (they are not dead letters); they are delivered in order once it exists.
+- **Duplicates.** A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>`, the same at every retry, so the server drops a repeat that
+  comes inside its duplicate window (two minutes by default; `duplicate_window` of the JetStream stream): a message whose acknowledgement was lost is not
+  stored twice. A key a shape chose is sent as `Opencap-Key` and is not the message id (a script's key is rarely unique, and the server would discard the
+  second message with it). Headers of a message that start with `Nats-` are not passed on. The content type is the `Content-Type` header.
+- **Order.** Each message is published and acknowledged before the next, so the stream stores them in the outbox's order.
+- **Waits:** a server that is away, a timeout, a refused login, a subject no stream stores, a full or failing stream, no acknowledgement in time.
+  **Dead letters:** a message the server's `max_payload` or the stream's `max_msg_size` cannot take.
+- **Login.** `auth: token_env` (the token) or `auth: user_env` (a user and a password), from environment variables read at each connect. The server
+  gets them as they are, so the load refuses them without TLS (`tls: true`, or `tls://` addresses). TLS verifies the server against `ca_file` or the
+  system's authorities. NKeys, credentials files and client certificates are not supported yet.
+- **Durability.** The acknowledgement says the stream has written the message, not that the server's disk has it: JetStream syncs its files every two
+  minutes by default (`sync_interval`). Set `sync_interval: always` on the server, and replicate the stream, when a power cut must not lose
+  acknowledged messages.
+- Tested against `nats-server` 2.15.4 with JetStream with the server killed and restarted, the engine killed, a subject without a stream, a message
+  the stream refuses, TLS with an authority of the test's own and a token (right and wrong).
+
+The outbox of an HTTP, file, SQL, Kafka or NATS connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
+pause, resume, purge). A non-durable stream (`delivery.durable: false`) is for MQTT only; the load refuses it for the others. The **test message**
+of a Kafka or NATS stream goes through the same connection, topic or subject and key as its own messages.
 
 ### Shapes
 
@@ -224,7 +296,7 @@ read-only **Built in** table.
 ## Limits of this release
 
 - Shapes: templates, jq and JavaScript (see the limits above).
-- Sinks: MQTT (3.1.1), HTTP, file and SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now). Kafka, NATS and InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
+- Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only, no NKeys, credentials files or client certificates. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
 - HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
 - The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).

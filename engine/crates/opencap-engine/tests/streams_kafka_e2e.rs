@@ -111,8 +111,7 @@ fn runs(values: &[i64]) -> Vec<Vec<i64>> {
 }
 
 fn project(topic: &str, extra_sink: serde_json::Value) -> serde_json::Value {
-    // the value 5 makes a record of 1000 bytes, which the topic (max.message.bytes 600) refuses for good
-    let pad = "x".repeat(1000);
+    // the value 5 makes a record of 1.5 MB, which the broker (message.max.bytes is 1 MiB by default) refuses for good
     let mut sink = json!({"type": "kafka", "connection": "bus", "topic": topic});
     for (k, v) in extra_sink.as_object().into_iter().flatten() {
         sink[k] = v.clone();
@@ -122,8 +121,7 @@ fn project(topic: &str, extra_sink: serde_json::Value) -> serde_json::Value {
         "host": "sim", "port": 0, "scan_ms": 200, "min_scan_ms": 200,
         "tags": [{"name": "N", "address": "COUNTER", "dtype": "int32"}]}]}],
     "streams": [{"id": "to-kafka", "select": {"include": ["Sim/S1/N"]}, "trigger": {"kind": "on_change"},
-        "shape": {"kind": "template", "content_type": "text",
-                  "template": format!("{{{{#if value == 5}}}}{pad}{{{{else}}}}{{\"n\":{{{{value}}}}}}{{{{/if}}}}")},
+        "shape": {"kind": "jq", "program": "if .samples[0].value == 5 then (\"x\" * 1500000) else {n: .samples[0].value} end"},
         "sink": sink,
         "delivery": {"retry": {"initial_ms": 100, "max_ms": 500}}}]})
 }
@@ -131,7 +129,10 @@ fn project(topic: &str, extra_sink: serde_json::Value) -> serde_json::Value {
 fn with_connection(node: &Node, line: &str) {
     let yaml = node.dir.join("cfg/node.yaml");
     let mut text = std::fs::read_to_string(&yaml).unwrap();
-    text.push_str(&format!("connections:\n  bus: {line}\n"));
+    // the 1.5 MB message of the value 5 is more than the default limit of what one frame may make
+    text.push_str(&format!(
+        "streams:\n  script: {{output_max_bytes: 4194304, wall_ms: 1000}}\nconnections:\n  bus: {line}\n"
+    ));
     std::fs::write(&yaml, text).unwrap();
 }
 
@@ -140,18 +141,6 @@ fn a_stream_produces_every_message_in_order_through_an_outage_a_kill_and_a_refus
     let Some(mut kafka) = Kafka::find("outage") else { return };
     let rt = rt();
     create_topic(&rt, &kafka.broker, "opencap-e2e", 1);
-    kafka.tool(
-        "kafka-configs.sh",
-        &[
-            "--alter",
-            "--entity-type",
-            "topics",
-            "--entity-name",
-            "opencap-e2e",
-            "--add-config",
-            "max.message.bytes=600",
-        ],
-    );
     let mut node = Node::prepare("streams-kafka", project("opencap-e2e", json!({})), false);
     with_connection(&node, &format!("{{type: kafka, brokers: ['{}'], timeout_ms: 5000}}", kafka.broker));
     node.start();
@@ -189,22 +178,12 @@ fn a_stream_produces_every_message_in_order_through_an_outage_a_kill_and_a_refus
     let recs = records(&rt, &kafka.broker, "opencap-e2e");
     let values: Vec<i64> = recs.iter().filter_map(Rec::n).collect();
     assert_eq!(values.len(), recs.len(), "every record is a counter value: {recs:?}");
-    // at least once: a produce whose answer was lost with the broker may be sent again. Nothing may be missing, and what
-    // is there is in order once the repeats are taken out.
-    let mut distinct: Vec<i64> = Vec::new();
-    let mut repeats = 0;
-    let mut seen = std::collections::HashSet::new();
-    let mut life = 0;
-    for run in runs(&values) {
-        for v in run {
-            if seen.insert((life, v)) {
-                distinct.push(v);
-            } else {
-                repeats += 1;
-            }
-        }
-        life += 1;
-    }
+    // at least once: a produce whose answer was lost with the broker may be sent again, and each message is sent before the
+    // next one is taken, so a repeat is a record right after its twin. Nothing may be missing, and what is there is in order
+    // once the repeats are taken out.
+    let mut distinct = values.clone();
+    distinct.dedup();
+    let repeats = values.len() - distinct.len();
     eprintln!("kafka outage test: {} records, {repeats} repeats", values.len());
     let r = runs(&distinct);
     assert_eq!(r.len(), 2, "one run per life of the engine: {values:?}");
@@ -219,7 +198,7 @@ fn a_stream_produces_every_message_in_order_through_an_outage_a_kill_and_a_refus
     // the sink's own: the device path is the key, the content type and a stable key travel as headers
     for r in &recs {
         assert_eq!(r.key.as_deref(), Some("Sim/S1"), "{r:?}");
-        assert_eq!(r.header("content-type"), Some("text/plain"));
+        assert_eq!(r.header("content-type"), Some("application/json"));
         assert!(r.header("idempotency-key").is_some_and(|k| k.starts_with("to-kafka:")), "{r:?}");
     }
 }
@@ -241,18 +220,6 @@ fn messages_for_a_topic_that_does_not_exist_wait_and_are_delivered_in_order_when
         node.http("GET", "/api/v1/north/streams-bus/outbox", "vera", None).1["messages"].as_u64().unwrap_or(0) >= 4
     });
     create_topic(&rt, &kafka.broker, "opencap-late", 1);
-    kafka.tool(
-        "kafka-configs.sh",
-        &[
-            "--alter",
-            "--entity-type",
-            "topics",
-            "--entity-name",
-            "opencap-late",
-            "--add-config",
-            "max.message.bytes=600",
-        ],
-    );
     until("the backlog to be delivered", 90, || {
         records(&rt, &kafka.broker, "opencap-late").iter().filter_map(Rec::n).count() >= 12
     });

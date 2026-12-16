@@ -87,13 +87,8 @@ impl Nats {
 
     /// As [`Nats::find`], with more arguments for a local server (an external one cannot be given any).
     pub fn find_with(name: &str, args: &[&str]) -> Option<Nats> {
-        if let Some(url) = var("OPENCAP_TEST_NATS_URL") {
-            if !args.is_empty() {
-                return skipped(
-                    "local nats-server",
-                    "this test needs a server it can configure; OPENCAP_TEST_NATS_URL is an external one",
-                );
-            }
+        // an external server cannot be given arguments: a test that needs some uses a local nats-server of its own
+        if let (Some(url), true) = (var("OPENCAP_TEST_NATS_URL"), args.is_empty()) {
             let port =
                 url.rsplit(':').next().and_then(|p| p.parse().ok()).expect("OPENCAP_TEST_NATS_URL: nats://host:port");
             let (Some(stop), Some(start)) = (var("OPENCAP_TEST_NATS_STOP"), var("OPENCAP_TEST_NATS_START")) else {
@@ -263,10 +258,6 @@ impl Kafka {
         Some(k)
     }
 
-    pub fn home(&self) -> &Path {
-        &self.home
-    }
-
     pub fn dir(&self) -> Option<&Path> {
         match &self.control {
             Control::Local { dir, .. } => Some(dir),
@@ -315,23 +306,6 @@ impl Kafka {
         }
         let port = self.port;
         until("the Kafka broker to stop", 120, || !listening(port));
-    }
-
-    /// Run one of the distribution's command-line tools against the broker, e.g. `kafka-configs.sh`.
-    pub fn tool(&self, script: &str, args: &[&str]) -> String {
-        let out = Command::new(self.home.join("bin").join(script))
-            .args(args)
-            .args(["--bootstrap-server", &self.broker])
-            .env("KAFKA_HEAP_OPTS", "-Xms64m -Xmx128m")
-            .output()
-            .unwrap_or_else(|e| panic!("{script}: {e}"));
-        assert!(
-            out.status.success(),
-            "{script} {args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 }
 

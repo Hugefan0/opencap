@@ -2007,8 +2007,8 @@ mod tests {
         };
         let k = stream(json!({"type": "kafka", "connection": "k", "topic": "t"}));
         let n = stream(json!({"type": "nats", "connection": "n", "subject": "a.b"}));
-        validate_streams(&[k.clone()]).unwrap();
-        validate_streams(&[n.clone()]).unwrap();
+        validate_streams(std::slice::from_ref(&k)).unwrap();
+        validate_streams(std::slice::from_ref(&n)).unwrap();
         check_streams(&[k.clone(), n.clone()], &node).unwrap();
         // a kafka sink on a nats connection, a nats sink on a kafka connection, and either on an mqtt one
         for (sink, wrong) in [

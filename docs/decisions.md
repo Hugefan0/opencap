@@ -5414,3 +5414,95 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-560 Kafka sink: `rskafka`, `acks=all`, a request per record, the partition chosen here
+Status: built by the lead's instruction; owner to confirm at merge. Resolves RFC 0006 Q8.
+
+- **Client chosen: `rskafka` 0.6** (MIT OR Apache-2.0), `default-features = false, features = ["transport-tls"]`. Pure Rust, async, rustls 0.23 with ring
+  (the node's own TLS stack), SASL PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512 (through `rsasl`), and it sends every produce request with `acks=-1`. ADR-0018 asks
+  for an open-source Rust crate first and for a real test; it passed the tests of D-564 against Apache Kafka 3.9.2. `cargo deny check licenses bans sources`
+  passes with the unchanged `engine/deny.toml` (the new tree: rskafka, rsasl, crc32c, integer-encoding, pbkdf2, time, deranged and a few more, all MIT or
+  Apache-2.0; `webpki-roots` is in `Cargo.lock` but is not part of the build, as an inactive optional dependency of `async-nats`).
+- **Alternatives, and why not:** `rdkafka` 0.40 (librdkafka through FFI: BSD-2-Clause C code, needs cmake and a C toolchain on every build machine and
+  OpenSSL and a SASL library for the login; ADR-0018 b allows it only when no usable Rust crate exists, and `rskafka` was usable. It was **not built here**,
+  so nothing is claimed about whether it would build cleanly); `kafka` 0.10 (kafka-rust: only its crates.io metadata was read; it has no SASL). The
+  compression features of rskafka (lz4, zstd, snappy: C code and more crates) are off: the sink does not compress.
+- **A request per record.** `Sender::send` produces one record and waits for the acknowledgement, so the outbox's order is the partition's order and a failure
+  at message *n* leaves everything before it acknowledged and *n* at the head. The SQL sinks batch in a transaction because they can roll a message back;
+  Kafka cannot take part of a request back, and the drain cannot dead-letter one record of a failed batch, so batching (`batch_max`, as for HTTP) is not done.
+  A stream above some hundreds of messages a second uses a `batch` trigger. **At least once**: a request whose answer was lost is sent again (rskafka has no
+  idempotent producer, no producer id or sequence); every record has the header `idempotency-key` (the outbox's stable key) for a consumer that wants to
+  drop a repeat.
+- **The partition is chosen by the sink**, because rskafka has no partitioner: `toPositive(murmur2(key)) % partitions`, Java's `Utils.murmur2` (checked
+  against the six vectors of Kafka's `UtilsTest`), which is what the Java producer's default partitioner does (librdkafka's default is CRC32, and it offers this one as `murmur2_random`). A keyless record goes to the
+  first partition so a stream stays in order (Kafka's own null-key spreading would not keep it). The partition list of a topic is read once and again after
+  an error; the sink never creates a topic.
+- **The record key** is the stream's `key` template, else the **device path** `Channel/Device` of the frame (the lead's "device or tag path": the device, so that a
+  device's tags stay in order with one another, and `{{path}}` for the tag), else a script's own `key`. It is made by the shaper (`Shaper` now wraps the three
+  levels and renders the key once per frame, `Message.record_key`), travels in the outbox envelope (`Envelope.record_key`) and is shown in the preview. The test
+  message of the API (`POST /streams/{id}/test-publish`) carries it too (`StreamOp::TestPublish` has a `key`).
+- **Topic** is a template checked after it is rendered (`a-z A-Z 0-9 . _ -`, at most 249, not `.` or `..`): a tag name cannot name another topic or put a
+  `/` into one. The rendered topic is checked again before the send.
+- **Check:** `streams_kafka` unit tests (murmur2 vectors, partition choice, record contents, classification of the broker's errors, dead letters for a stream
+  that is gone and a bad topic, a missing login variable waits), the shape and preview tests, and `streams_kafka_e2e` (D-564).
+
+### D-561 NATS sink: JetStream publish and acknowledgement only; `Nats-Msg-Id` makes a resend harmless
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **Client: `async-nats` 0.46** (Apache-2.0), `default-features = false, features = ["jetstream", "ring", "server_2_10"]` (no nkeys, kv, object store, service or
+  websockets). 0.46 is the newest release whose `rust-version` (1.79) fits the workspace's 1.85; 0.53 needs 1.89. `cargo deny check licenses bans sources` passes
+  unchanged.
+- **There is no plain (core) publish, not even as an option.** It has no answer: the outbox would delete a message the server may never have seen, which is the
+  one thing the outbox exists to prevent. Every message is published to JetStream and waits for the `PublishAck` of the stream that stores it. A subject that no
+  stream captures gets "no responders" and **waits** (it is a missing stream, not a bad message), with the reason in the connection's status.
+- **Each message is acknowledged before the next is published**, so the stream stores them in the outbox's order (publishing a batch and awaiting the acks
+  afterwards would let message *n+1* be stored before a retried *n*). A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>` (the outbox ids
+  never go back: `AUTOINCREMENT`), the same at every retry, so the server drops a repeat inside its duplicate window and a message whose acknowledgement was
+  lost is not stored twice (`duplicate: true` in the answer counts as delivered). A key a shape chose is sent as `Opencap-Key` and is **not** the message id:
+  a script's key is a tag path more often than not, and the server would silently discard every message after the first with it. A message's own `Nats-*`
+  headers are not passed on (`Nats-Rollup: all` would purge a subject).
+- **Subject** is a template checked after it is rendered (tokens, no wildcard, no space, not under `$`: a tag called `>` or `$JS.API.STREAM.DELETE.X` is a
+  shape error) and again before the send. A message larger than the server's `max_payload` is a dead letter (the server would close the connection over it, and
+  the message would block the head of the outbox for ever).
+- **The connection** reconnects by itself; while it is down the message waits at once instead of holding the drain for a whole timeout. The last thing the server
+  complained about (an authorization violation, a permissions violation) is added to the reason of a publish that gets no answer.
+- **Durability, said in the docs:** the acknowledgement is the stream's write, not an `fsync` (JetStream syncs every two minutes by default); `sync_interval:
+  always` and a replicated stream are the server's side of "a power cut loses nothing".
+- **Check:** `streams_nats` unit tests (message id and header rules, classification, bad subjects, missing token variable), shape and preview tests, and
+  `streams_nats_e2e` (D-564).
+
+### D-562 What waits and what is a dead letter: unknown topic and refused login WAIT (a correction of the brief)
+Status: built by the lead's instruction, with one deliberate difference; owner to confirm at merge.
+
+- **The brief** said to treat unknown-topic and auth errors "as permanent per the existing classification". **The existing classification does not do that**: the
+  HTTP sink waits on 401 and 403 ("so a rotated or mistyped token costs time, not data", D-439) and the SQL sinks wait on a missing table and a wrong
+  statement; only what the target says about *the message* (a 4xx other than those, SQLSTATE class 22 and 23) is a dead letter. The new sinks follow what the
+  code does. A message that is dead-lettered is gone when `dead_max` is passed (the rest are only counted), so a missing topic or a mistyped password that
+  turned a backlog into dead letters would lose the data for something the operator can fix in a minute.
+- **Waits** (Kafka and NATS): the brokers or the server are away, a timeout, a refused login or certificate, a topic that does not exist
+  (`UnknownTopicOrPartition`, or not in the metadata), a missing right (`TopicAuthorizationFailed`, a permissions violation), no leader, too few in-sync replicas,
+  a subject no JetStream stream stores, a full or failing stream, any error the sink does not know. **Dead letters:** Kafka `MessageTooLarge`,
+  `RecordListTooLarge`, `InvalidRecord`, `CorruptMessage`, `InvalidTopicException`, `UnsupportedForMessageFormat`, `InvalidTimestamp`; NATS a message over the
+  server's `max_payload` or JetStream's `STREAM_MESSAGE_EXCEEDS_MAXIMUM` (10054) and `STREAM_HEADER_EXCEEDS_MAXIMUM` (10097); both: a stream that is no longer in
+  the project, a topic or subject that fails the check again at send time. The two lists are `refuses_record` and `refuses_message`, one line each, with tests
+  that name every error on both sides: moving an error from one to the other is a one-word change.
+- **The status says why:** the connection's `last_error` reads `kafka: ...` or `nats: ...` with the broker's own words ("the topic "x" does not exist on ...
+  (create it; the sink creates none)", "no JetStream stream stores this subject", "Server error TopicAuthorizationFailed ...", "authorization violation").
+
+### D-563 Kafka and NATS in the configuration: connections hold the addresses and the names of secrets, never a secret
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **Sinks** `{"type": "kafka", "connection", "topic", "key"?}` and `{"type": "nats", "connection", "subject"}`; **connections** `{type: kafka, brokers, tls,
+  ca_file, sasl, user_env, password_env, timeout_ms}` and `{type: nats, servers, tls, ca_file, auth, token_env, user_env, password_env, timeout_ms}`. Unknown
+  fields are refused, so there is no field a password or a token could be written to; the variable names are checked as names (a secret typed in their place is
+  refused). A stream names a connection, never a host. The frozen schemas (`schema/project`, `node`, `poller`), the OpenAPI contract and the conformance
+  fixtures follow (`node_connections_brokers`, `project_streams_brokers`, eleven invalid ones); the OpenAPI `SinkSpec` and the connection types of
+  `GET /connections` now also list the SQL family, which they had missed.
+- **Credentials never cross the network in the clear.** `sasl: plain` needs `tls: true` (SCRAM sends a proof, so it may run on a closed network without TLS);
+  NATS `token_env` and `user_env` need `tls: true` or `tls://` addresses. This is stricter than MQTT and HTTP (which send a password or token over `mqtt://` or
+  `http://` if asked) and the same kind of refusal as MySQL's: the load tells the operator what to set. TLS is off by default (a broker on a plant network is the
+  usual case; SQL's default of on would refuse the common set-up), and verifies against `ca_file` or the system's authorities when on.
+- `delivery.durable: false` is refused for both (the memory queue is the MQTT link's); the editor offers the two sink types with their own fields (topic and record
+  key; subject), the connections of their type only, and checks a topic or subject that has no `{{ }}` hole before it is sent.
+- **Not done:** NATS NKeys, credentials files and client certificates; Kafka client certificates (mTLS), Kerberos and OAUTHBEARER (rskafka has the last); batching;
+  a private CA file for HTTP is another story (D-439).

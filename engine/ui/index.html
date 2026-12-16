@@ -1565,7 +1565,7 @@
 
       <h3 x-text="t('streams.sec_sink')"></h3>
       <label><span x-text="t('streams.sink_type')"></span>
-        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option></select></label>
+        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option><option value="kafka" x-text="t('streams.sink_kafka')"></option><option value="nats" x-text="t('streams.sink_nats')"></option></select></label>
       <label><span x-text="t('streams.connection')"></span>
         <select name="connection" x-model="form.connection" x-show="hasConnections()"><option value="" x-text="t('streams.choose')"></option><template x-for="c in connectionList()" :key="c"><option :value="c" x-text="c"></option></template></select>
         <input name="connection-text" x-model="form.connection" x-show="!hasConnections()" autocomplete="off" spellcheck="false">
@@ -1584,6 +1584,13 @@
         <label class="wide"><span x-text="t('streams.statement')"></span><textarea name="statement" rows="4" spellcheck="false" x-model="form.statement" :placeholder="t('streams.statement_hint')"></textarea><span class="field-error" x-show="err('sink.statement')" x-text="err('sink.statement')"></span></label>
         <label class="wide"><span x-text="t('streams.params')"></span><textarea name="params" rows="3" spellcheck="false" x-model="form.params" :placeholder="t('streams.params_hint')"></textarea><span class="field-error" x-show="err('sink.params')" x-text="err('sink.params')"></span></label>
         <p class="muted small wide" x-text="t('streams.sql_note')"></p>
+      </div></template>
+      <template x-if="isSink('kafka')"><div class="grid-form wide">
+        <label class="wide"><span x-text="t('streams.kafka_key')"></span><input name="key" x-model="form.key" autocomplete="off" spellcheck="false" :placeholder="t('streams.kafka_key_hint')"><span class="field-error" x-show="err('sink.key')" x-text="err('sink.key')"></span></label>
+        <p class="muted small wide" x-text="t('streams.kafka_note')"></p>
+      </div></template>
+      <template x-if="isSink('nats')"><div class="grid-form wide">
+        <p class="muted small wide" x-text="t('streams.nats_note')"></p>
       </div></template>
       <template x-if="isSink('file')"><div class="grid-form wide">
         <label><span x-text="t('streams.rotate')"></span><select name="rotate" x-model="form.rotate"><option value="none" x-text="t('streams.rotate_none')"></option><option value="size" x-text="t('streams.rotate_size')"></option><option value="hourly" x-text="t('streams.rotate_hourly')"></option><option value="daily" x-text="t('streams.rotate_daily')"></option></select></label>
@@ -1616,7 +1623,7 @@
           <pre class="preview-box" id="stream-preview-frame" x-text="pvFrame()"></pre>
           <p class="small"><strong x-text="t('streams.preview_messages')"></strong> <span class="muted" x-text="pvSkipped()"></span></p>
           <template x-for="m in pvMessages()" :key="m.id"><div class="preview-msg">
-            <div class="small"><code x-text="m.topic"></code> · <span x-text="m.type"></span> · <span x-text="m.size"></span> <span class="muted" x-text="m.note"></span></div>
+            <div class="small"><code x-text="m.topic"></code> · <span x-text="m.type"></span> · <span x-text="m.size"></span> <span class="muted" x-show="m.key" x-text="m.key"></span> <span class="muted" x-text="m.note"></span></div>
             <pre class="preview-box" x-text="m.payload"></pre>
           </div></template>
           <ul class="small" id="stream-preview-warnings"><template x-for="(w, i) in pvWarnings()" :key="i"><li class="warn" x-text="w"></li></template></ul>
