@@ -228,6 +228,7 @@ fn load_50_simulator_devices() {
 
 // ------------------------------------------------------------------------------- persisted totalizers (D-571)
 
+#[cfg(unix)]
 fn restart_project() -> Value {
     let a = sim_device(
         "S1",
@@ -248,20 +249,24 @@ fn restart_project() -> Value {
     ]})
 }
 
+#[cfg(unix)]
 fn with_derived_node_settings(n: &Node, yaml: &str) {
     let path = n.dir.join("cfg/node.yaml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}{yaml}")).unwrap();
 }
 
+#[cfg(unix)]
 fn total_of(n: &Node, tag: &str) -> f64 {
     values(n, DERIVED)[tag]["value"].as_f64().unwrap_or(f64::NAN)
 }
 
+#[cfg(unix)]
 fn state_file(n: &Node) -> std::path::PathBuf {
     n.dir.join("derived-state.json") // next to the outbox (`saf.path`)
 }
 
+#[cfg(unix)]
 fn saved_total(n: &Node, id: &str) -> Option<f64> {
     let text = std::fs::read_to_string(state_file(n)).ok()?;
     let doc: Value = serde_json::from_str(&text).ok()?;

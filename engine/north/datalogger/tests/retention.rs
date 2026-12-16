@@ -4,6 +4,7 @@
 //! `odbc.rs` and `odbc_pg.rs`, PostgreSQL in `postgres.rs` (both need a driver or a server).
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,6 +191,7 @@ async fn a_backward_step_and_a_step_inside_the_limit() {
     assert!(stats.to_json()["last_skip"]["drift_s"].as_f64().unwrap() < 0.0);
 }
 
+#[cfg(unix)]
 fn write_file(dir: &Path, name: &str, text: &str) {
     fs::write(dir.join(name), text).unwrap();
 }
@@ -203,6 +205,8 @@ fn names(dir: &Path) -> Vec<String> {
 
 const HEADER: &str = "time,tag,value\n";
 
+// a link out of the directory needs a Unix file system (a Windows runner may not create symbolic links)
+#[cfg(unix)]
 #[tokio::test]
 async fn csv_deletes_finished_files_whose_last_record_is_too_old_and_nothing_else() {
     let d = Dir::new("csv-files");
