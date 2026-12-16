@@ -26,7 +26,7 @@ use opencap_north::saf::SafOptions;
 use crate::destination::{Backoff, Destination};
 use crate::group::{Group, Readings};
 use crate::record::Record;
-use crate::sink::{self, Env, Sink};
+use crate::sink::{self, Env, PruneControl, PruneGuard, Sink};
 
 /// The `kind` of the north plugin (agent name `datalogger`).
 pub const KIND: &str = "datalogger";
@@ -141,6 +141,9 @@ impl LoggerPlugin {
     ) -> (LoggerPlugin, Arc<LoggerStatus>) {
         let mut destinations = BTreeMap::new();
         let mut sinks = Vec::new();
+        // one guard for the process, so that a reload does not make it forget what the wall clock did
+        let guard = PruneGuard::process();
+        guard.set_step_limit(Duration::from_secs(u64::try_from(node.prune_step_limit_s).unwrap_or(3600)));
         for (name, cfg) in &node.destinations {
             let opts = SafOptions::from_cfg(&format!("logger-{name}"), saf);
             let d = Destination::open(name, cfg.kind(), cfg.target(), directory, node.outbox_max_bytes, opts);
@@ -158,6 +161,7 @@ impl LoggerPlugin {
                     })
                     .collect(),
             );
+            sink.set_prune_control(PruneControl::new(guard.clone(), d.prune_stats()));
             sinks.push((d.clone(), sink));
             destinations.insert(name.clone(), d);
         }
@@ -200,6 +204,14 @@ impl LoggerPlugin {
 
     pub fn with_backoff(mut self, backoff: Backoff) -> Self {
         self.backoff = backoff;
+        self
+    }
+
+    /// Prune with another guard (its clocks and step limit) than the process's: tests that step the wall clock.
+    pub fn with_prune_guard(mut self, guard: Arc<PruneGuard>) -> Self {
+        for (d, sink) in &mut self.sinks {
+            sink.set_prune_control(PruneControl::new(guard.clone(), d.prune_stats()));
+        }
         self
     }
 

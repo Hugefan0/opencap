@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
-use opencap_datalogger::sink::{self, Entry, Env, SinkError};
+use opencap_datalogger::sink::{self, Entry, Env, Retention, SinkError};
 use opencap_datalogger::{Cell, ColType, Column, Record};
+
+mod clock;
+use clock::{control, t0, ManualClock, HOUR};
 
 struct Dir(PathBuf);
 
@@ -243,4 +246,55 @@ async fn text_that_is_not_ascii_arrives_whole() {
         sink::open(&cfg, env).write("w", &[e.clone()]).await.unwrap();
         assert_eq!(rows(&db, "SELECT tag FROM t ORDER BY rowid"), names, "{encoding:?}");
     }
+}
+
+/// A one-row entry whose time is `ago` before the true time of the test (`t0`).
+fn aged(id: i64, table: &str, name: &str, ago: chrono::Duration) -> Entry {
+    let mut e = entry(id, table, name, "1");
+    e.record.rows[0][0] = Some((t0() - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    e
+}
+
+/// `retain_days` through the driver (SQLite3 ODBC): the DELETE of the dialect, in chunks of 10 000 rows, a table without
+/// a rule and a table that is not there left alone, and a pass refused while the wall clock has stepped.
+#[tokio::test(flavor = "multi_thread")]
+async fn odbc_prunes_old_rows_in_chunks_and_not_on_a_stepped_clock() {
+    use chrono::Duration as Span;
+    let d = Dir::new("prune");
+    let db = d.0.join("log.sqlite");
+    let clock = ManualClock::new(t0());
+    let (ctl, stats) = control(&clock);
+    let (cfg, env) = destination(&db, Some(500));
+    let mut s = sink::open(&cfg, env);
+    s.set_prune_control(ctl);
+    s.set_retention(vec![
+        Retention { table: "t".into(), time_column: "time".into(), days: 1 },
+        Retention { table: "not_yet".into(), time_column: "time".into(), days: 1 },
+    ]);
+    // the first pass finds no table at all: nothing to do, and no error
+    s.idle().await.unwrap();
+    assert_eq!(stats.passes(), 1);
+    clock.pass(HOUR);
+    // 25 000 old rows (three chunks of at most 10 000), one young row, and a table with no rule
+    let mut many = aged(1, "t", "old", Span::days(5));
+    many.record.rows = vec![many.record.rows[0].clone(); 25_000];
+    s.write("w", &[many, aged(2, "t", "young", Span::hours(10)), aged(3, "other", "ancient", Span::days(900))])
+        .await
+        .unwrap();
+    assert_eq!(rows(&db, "SELECT CAST(count(*) AS TEXT) FROM t"), ["25001"]);
+
+    // a month ahead in a moment: nothing is deleted and the refusal is counted
+    clock.step_wall(Span::days(30));
+    clock.pass(HOUR);
+    s.idle().await.unwrap();
+    assert_eq!(rows(&db, "SELECT CAST(count(*) AS TEXT) FROM t"), ["25001"], "a stepped clock deletes nothing");
+    assert_eq!((stats.passes(), stats.skipped()), (1, 1));
+
+    // the clock is right again: the old rows go, the young one and the other table stay, the missing table is no error
+    clock.step_wall(-Span::days(30));
+    clock.pass(HOUR);
+    s.idle().await.unwrap();
+    assert_eq!(rows(&db, "SELECT tag FROM t"), ["young"]);
+    assert_eq!(rows(&db, "SELECT tag FROM other"), ["ancient"]);
+    assert_eq!((stats.passes(), stats.skipped()), (2, 1));
 }

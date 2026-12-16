@@ -14,7 +14,10 @@ pub mod csv;
 pub mod odbc;
 pub mod odbc_dialect;
 pub mod postgres;
+pub mod prune;
 pub mod sqlite;
+
+pub use prune::{Clock, PruneControl, PruneGuard, PruneStats, Pruner, SystemClock, Verdict};
 
 /// One queued firing: its outbox row and the record.
 #[derive(Debug, Clone)]
@@ -44,8 +47,8 @@ pub struct Retention {
     pub days: u32,
 }
 
-/// How often a sink prunes (at most), and the most rows one pass deletes from one table before it comes back later.
-pub(crate) const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+/// The most rows one pass deletes from one table in a statement, and the most statements before it comes back later
+/// (how often a pass runs, and what lets it run, is in [`prune`]).
 pub(crate) const PRUNE_CHUNK: i64 = 10_000;
 pub(crate) const PRUNE_MAX_CHUNKS: usize = 50;
 
@@ -53,6 +56,9 @@ pub(crate) const PRUNE_MAX_CHUNKS: usize = 50;
 pub trait Sink: Send {
     /// What to delete when there is time (default: nothing is ever deleted).
     fn set_retention(&mut self, _rules: Vec<Retention>) {}
+
+    /// The clock guard and the numbers of the retention passes (default: the process's guard, numbers nobody reads).
+    fn set_prune_control(&mut self, _control: PruneControl) {}
 
     /// Write the entries in order, all or none. Entries at or before the last id this destination remembers for
     /// `writer` (the outbox) are already there and are skipped.

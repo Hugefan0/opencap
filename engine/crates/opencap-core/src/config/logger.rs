@@ -24,6 +24,9 @@ pub const DEFAULT_CSV_BYTES: i64 = 10 * 1024 * 1024;
 const DEFAULT_CSV_AGE_S: i64 = 86_400;
 pub const DEFAULT_ODBC_LOGIN_S: i64 = 10;
 pub const DEFAULT_ODBC_QUERY_S: i64 = 30;
+/// How far the wall clock may move against the monotonic clock between two retention passes before the pass is refused
+/// (`logger.prune_step_limit_s`, spec section 5a).
+pub const DEFAULT_PRUNE_STEP_LIMIT_S: i64 = 3600;
 /// The columns of a narrow table besides the time.
 pub const NARROW_COLUMNS: [&str; 4] = ["tag", "value", "text", "quality"];
 /// The table in which a database destination keeps the last outbox row it wrote.
@@ -52,6 +55,12 @@ fn d_odbc_login() -> i64 {
 }
 fn d_odbc_query() -> i64 {
     DEFAULT_ODBC_QUERY_S
+}
+fn d_prune_step() -> i64 {
+    DEFAULT_PRUNE_STEP_LIMIT_S
+}
+fn is_default_prune_step(v: &i64) -> bool {
+    *v == DEFAULT_PRUNE_STEP_LIMIT_S
 }
 fn is_default_dialect(d: &OdbcDialect) -> bool {
     *d == OdbcDialect::Auto
@@ -307,13 +316,23 @@ pub struct LoggerNodeCfg {
     pub outbox_dir: Option<String>,
     #[serde(default = "d_outbox_bytes")]
     pub outbox_max_bytes: i64,
+    /// A retention pass (`retain_days`) is refused when the wall clock has moved against the monotonic clock by more than
+    /// this many seconds since the last pass: a clock that jumped forward would make the cutoff delete rows that are
+    /// younger than `retain_days`.
+    #[serde(default = "d_prune_step", skip_serializing_if = "is_default_prune_step")]
+    pub prune_step_limit_s: i64,
     #[serde(default)]
     pub destinations: BTreeMap<String, DestinationCfg>,
 }
 
 impl Default for LoggerNodeCfg {
     fn default() -> Self {
-        Self { outbox_dir: None, outbox_max_bytes: DEFAULT_OUTBOX_BYTES, destinations: BTreeMap::new() }
+        Self {
+            outbox_dir: None,
+            outbox_max_bytes: DEFAULT_OUTBOX_BYTES,
+            prune_step_limit_s: DEFAULT_PRUNE_STEP_LIMIT_S,
+            destinations: BTreeMap::new(),
+        }
     }
 }
 
@@ -335,6 +354,13 @@ impl LoggerNodeCfg {
         }
         if !((1 << 20)..=(1 << 40)).contains(&self.outbox_max_bytes) {
             return Err(format!("logger.outbox_max_bytes: {} is not between 1 MiB and 1 TiB", self.outbox_max_bytes));
+        }
+        if !(60..=7 * 86_400).contains(&self.prune_step_limit_s) {
+            return Err(format!(
+                "logger.prune_step_limit_s: {} is not between 60 and {}",
+                self.prune_step_limit_s,
+                7 * 86_400
+            ));
         }
         for (name, d) in &self.destinations {
             if !is_slug(name) {
