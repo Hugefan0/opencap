@@ -113,6 +113,19 @@ nav:
       - IoT Gateway JSON payload: northbound/payload-iotgw-json.md
       - OPC UA server: northbound/opcua-server/index.md
       - Modbus TCP server: northbound/modbus-server.md
+      - IEC 60870-5-104 server: northbound/iec104-server.md
+      - DNP3 outstation: northbound/dnp3-outstation.md
+  - Connecting a SCADA:
+      - Overview: scada/index.md
+      - Ignition: scada/ignition.md
+      - Siemens WinCC: scada/wincc.md
+      - Rockwell FactoryTalk: scada/factorytalk.md
+      - AVEVA: scada/aveva.md
+      - GE iFIX and CIMPLICITY: scada/ge.md
+      - AVEVA PI: scada/pi.md
+      - VTScada and zenon: scada/vtscada-zenon.md
+      - DNP3 and IEC 104 masters: scada/dnp3-iec104.md
+      - L2 checklist: scada/l2-checklist.md
   - Web UI guide: web-ui.md
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md
