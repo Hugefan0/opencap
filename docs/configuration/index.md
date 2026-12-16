@@ -61,6 +61,8 @@ The outbox settings are explained in [Northbound: store-and-forward](../northbou
 | `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |
 | `defaults.*` | see template | defaults for device fields a device does not set (`scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`, `demote_after`, `demote_for_ms`) |
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opencap-engine check` estimates |
+| `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
+| `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
 | `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed

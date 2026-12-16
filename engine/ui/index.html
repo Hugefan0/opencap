@@ -485,7 +485,7 @@
           <label class="field"><span x-text="t('derived.f_path')"></span> <input type="text" name="drv-path" autocomplete="off" spellcheck="false" x-model="dd.f.path"><span class="error small" x-show="drvErr('path')" x-text="drvErr('path')"></span></label>
           <label class="field"><span x-text="t('tree.dtype')"></span> <select name="drv-dtype" x-model="dd.f.dtype"><template x-for="n in drvDtypes" :key="n"><option :value="n" x-text="n"></option></template></select></label>
           <label class="field"><span x-text="t('derived.f_unit')"></span> <input type="text" name="drv-unit" autocomplete="off" x-model="dd.f.unit"></label>
-          <label class="field"><span x-text="t('derived.f_kind')"></span> <select name="drv-kind" x-model="dd.f.kind" @change="drvOpenEditor()"><option value="expression" x-text="t('derived.kind_expression')"></option><option value="script" x-text="t('derived.kind_script')"></option><option value="totalizer" x-text="t('derived.kind_totalizer')"></option></select></label>
+          <label class="field"><span x-text="t('derived.f_kind')"></span> <select name="drv-kind" x-model="dd.f.kind" @change="drvKindChanged()"><option value="expression" x-text="t('derived.kind_expression')"></option><option value="script" x-text="t('derived.kind_script')"></option><option value="totalizer" x-text="t('derived.kind_totalizer')"></option><option value="window" x-text="t('derived.kind_window')"></option></select></label>
           <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="drv-enabled" x-model="dd.f.enabled"></label>
           <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="drv-description" autocomplete="off" x-model="dd.f.description"></label>
         </fieldset>
@@ -522,14 +522,25 @@
             <label class="field"><span x-text="t('derived.f_rate')"></span> <select name="drv-rate" x-model="dd.f.rate"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('rate')" x-text="drvErr('rate')"></span></label>
             <label class="field"><span x-text="t('derived.f_per')"></span> <select name="drv-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
             <label class="field"><span x-text="t('derived.f_reset')"></span> <select name="drv-reset" x-model="dd.f.reset"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('reset')" x-text="drvErr('reset')"></span></label>
+            <label class="field check"><span x-text="t('derived.f_persist')"></span> <input type="checkbox" name="drv-persist" x-model="dd.f.persist"></label>
             <p class="muted small wide" x-text="t('derived.totalizer_help')"></p>
+          </fieldset>
+        </template>
+        <template x-if="drvIsWindow()">
+          <fieldset>
+            <label class="field"><span x-text="t('derived.f_aggregate')"></span> <select name="drv-aggregate" x-model="dd.f.aggregate"><template x-for="a in drvAggs" :key="a"><option :value="a" x-text="t('derived.agg_' + a)"></option></template></select></label>
+            <label class="field"><span x-text="t('derived.f_window_s')"></span> <input type="text" inputmode="decimal" name="drv-window-s" x-model="dd.f.window_s"><span class="error small" x-show="drvErr('window_s')" x-text="drvErr('window_s')"></span></label>
+            <label class="field"><span x-text="t('derived.f_window_mode')"></span> <select name="drv-window-mode" x-model="dd.f.window_mode"><option value="sliding" x-text="t('derived.mode_sliding')"></option><option value="tumbling" x-text="t('derived.mode_tumbling')"></option></select></label>
+            <label class="field" x-show="drvIsRate()"><span x-text="t('derived.f_per')"></span> <select name="drv-window-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
+            <p class="muted small wide" x-text="t('derived.window_help')"></p>
           </fieldset>
         </template>
         <h3 x-text="t('derived.sec_when')"></h3>
         <fieldset>
-          <label class="field"><span x-text="t('derived.f_trigger')"></span> <select name="drv-trigger" x-model="dd.f.trigger"><option value="on_change" x-text="t('derived.trig_on_change')"></option><option value="interval" x-text="t('derived.trig_interval')"></option></select></label>
+          <label class="field"><span x-text="t('derived.f_trigger')"></span> <select name="drv-trigger" x-model="dd.f.trigger"><option value="on_change" :disabled="drvIsWindow()" x-text="t('derived.trig_on_change')"></option><option value="interval" x-text="t('derived.trig_interval')"></option></select></label>
           <label class="field" x-show="drvIsInterval()"><span x-text="t('derived.f_every')"></span> <input type="text" inputmode="numeric" name="drv-every" x-model="dd.f.every"><span class="error small" x-show="drvErr('every')" x-text="drvErr('every')"></span></label>
-          <label class="field"><span x-text="t('derived.f_quality')"></span> <select name="drv-quality" x-model="dd.f.quality"><option value="propagate" x-text="t('derived.q_propagate')"></option><option value="expression" x-text="t('derived.q_expression')"></option></select></label>
+          <span class="error small" x-show="drvErr('trigger')" x-text="drvErr('trigger')"></span>
+          <label class="field" x-show="!drvIsWindow()"><span x-text="t('derived.f_quality')"></span> <select name="drv-quality" x-model="dd.f.quality"><option value="propagate" x-text="t('derived.q_propagate')"></option><option value="expression" x-text="t('derived.q_expression')"></option></select></label>
         </fieldset>
         <h3 x-text="t('derived.pv_title')"></h3>
         <div class="drv-preview" id="drv-preview">

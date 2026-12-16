@@ -37,6 +37,14 @@ const K_NAME: &str = "common.ALLTYPES_NAME";
 const K_DESC: &str = "common.ALLTYPES_DESCRIPTION";
 const P: &str = "datalogger.";
 
+/// A destination the node file will need: the groups that use it and the timeouts the export had (seconds).
+#[derive(Default)]
+struct DestinationNeed {
+    groups: Vec<String>,
+    login_timeout: Option<i64>,
+    query_timeout: Option<i64>,
+}
+
 /// What the importer needs of the project to turn log groups into opencap's.
 pub struct LogImport {
     /// The groups made, in the order of the export.
@@ -350,7 +358,7 @@ pub fn convert(project: &Obj, channels: &[Channel], excluded: &[ExcludedDevice])
     let resolver = Resolver::new(project, channels, excluded);
     let mut ids: HashSet<String> = HashSet::new();
     let mut dsn_numbers: HashMap<String, usize> = HashMap::new();
-    let mut destinations: BTreeMap<String, (Vec<String>, Option<i64>, Option<i64>)> = BTreeMap::new();
+    let mut destinations: BTreeMap<String, DestinationNeed> = BTreeMap::new();
     let mut groups: Vec<LogGroup> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let mut reports: Vec<Json> = Vec::new();
@@ -456,10 +464,10 @@ pub fn convert(project: &Obj, channels: &[Channel], excluded: &[ExcludedDevice])
         let next = dsn_numbers.len() + 1;
         let number = *dsn_numbers.entry(dsn.clone()).or_insert(next);
         let destination = if dsn.is_empty() { "kep-no-dsn".to_string() } else { format!("kep-dsn-{number}") };
-        let entry = destinations.entry(destination.clone()).or_insert_with(|| (Vec::new(), None, None));
-        entry.0.push(id.clone());
-        entry.1 = entry.1.or(int(raw, &format!("{P}LOG_GROUP_DSN_LOGIN_TIMEOUT")));
-        entry.2 = entry.2.or(int(raw, &format!("{P}LOG_GROUP_DSN_QUERY_TIMEOUT")));
+        let entry = destinations.entry(destination.clone()).or_default();
+        entry.groups.push(id.clone());
+        entry.login_timeout = entry.login_timeout.or(int(raw, &format!("{P}LOG_GROUP_DSN_LOGIN_TIMEOUT")));
+        entry.query_timeout = entry.query_timeout.or(int(raw, &format!("{P}LOG_GROUP_DSN_QUERY_TIMEOUT")));
 
         // what the export has that opencap does not carry
         if let Some(fmt) = int(raw, &format!("{P}LOG_GROUP_TABLE_FORMAT")) {
@@ -525,17 +533,17 @@ pub fn convert(project: &Obj, channels: &[Channel], excluded: &[ExcludedDevice])
 
     let dest_report: Vec<Json> = destinations
         .iter()
-        .map(|(name, (ids, login, query))| {
+        .map(|(name, need)| {
             let env = name.to_ascii_uppercase().replace('-', "_");
             let mut yaml = format!(
                 "logger:\n  destinations:\n    {name}:\n      type: odbc\n      dsn: <the data source name KEPServerEX used>\n      user_env: OPENCAP_{env}_USER\n      password_env: OPENCAP_{env}_PASSWORD\n"
             );
-            for (key, v) in [("login_timeout_s", login), ("query_timeout_s", query)] {
+            for (key, v) in [("login_timeout_s", need.login_timeout), ("query_timeout_s", need.query_timeout)] {
                 if let Some(v) = v.filter(|v| (1..=3600).contains(v)) {
                     yaml.push_str(&format!("      {key}: {v}\n"));
                 }
             }
-            json!({"name": name, "type": "odbc", "log_groups": ids, "node_yaml": yaml,
+            json!({"name": name, "type": "odbc", "log_groups": need.groups, "node_yaml": yaml,
                    "note": "the data source name, user name and password of the log group are not copied; put the data source name in `dsn`, and the login in the environment variables named here"})
         })
         .collect();

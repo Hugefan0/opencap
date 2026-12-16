@@ -8,10 +8,12 @@
   var ID = /^[a-z0-9-]+$/;
   var NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
   var PERS = ["second", "minute", "hour", "day"];
+  var AGGS = ["avg", "min", "max", "sum", "count", "rate"];
 
   function blank() {
     return { id: "", path: "Derived/Calc/", dtype: "float64", unit: "", description: "", enabled: true, kind: "expression", expression: "", script: "return a;\n",
-             rate: "", per: "hour", reset: "", quality: "propagate", trigger: "on_change", every: "1000" };
+             rate: "", per: "hour", reset: "", persist: true, aggregate: "avg", window_s: "60", window_mode: "sliding",
+             quality: "propagate", trigger: "on_change", every: "1000" };
   }
 
   window.opencapMixins = window.opencapMixins || {};
@@ -24,6 +26,8 @@
       f.id = s.id; f.path = s.path; f.dtype = s.dtype; f.unit = s.unit || ""; f.description = s.description || ""; f.enabled = s.enabled !== false;
       f.kind = s.kind || "expression"; f.expression = s.expression || ""; f.script = s.script || (f.kind === "script" ? "" : f.script);
       f.rate = s.rate || ""; f.per = s.per || "hour"; f.reset = s.reset || ""; f.quality = s.quality || "propagate";
+      f.persist = s.persist !== false; f.aggregate = s.aggregate || "avg"; f.window_mode = s.window_mode || "sliding";
+      f.window_s = s.window_ms ? String(s.window_ms / 1000) : "60";
       var t = s.trigger;
       f.trigger = t && t.kind === "interval" ? "interval" : "on_change"; f.every = t && t.every_ms ? String(t.every_ms) : "1000";
       return f;
@@ -48,10 +52,20 @@
       if (!Object.keys(s.inputs).length && !errs["inputs.0"]) errs.inputs = tr("derived.need_input");
       if (f.kind === "expression") { s.expression = f.expression; if (!f.expression.trim()) errs.expression = tr("derived.need_expression"); }
       else if (f.kind === "script") { s.script = f.script; if (!f.script.trim()) errs.script = tr("derived.need_script"); }
+      else if (f.kind === "window") {
+        if (Object.keys(s.inputs).length !== 1 && !errs.inputs && !errs["inputs.0"]) errs.inputs = tr("derived.window_one_input");
+        s.aggregate = f.aggregate;
+        var secs = Number(f.window_s);
+        if (!isFinite(secs) || secs < 1 || secs > 604800 || Math.round(secs * 1000) !== secs * 1000) errs.window_s = tr("derived.bad_window"); else s.window_ms = Math.round(secs * 1000);
+        if (f.window_mode !== "sliding") s.window_mode = f.window_mode;
+        if (f.aggregate === "rate") s.per = f.per;
+        if (f.trigger !== "interval") errs.trigger = tr("derived.window_needs_interval");
+      }
       else {
         if (!f.rate || !s.inputs[f.rate]) errs.rate = tr("derived.need_rate"); else s.rate = f.rate;
         s.per = f.per;
         if (f.reset) { if (!s.inputs[f.reset] || f.reset === f.rate) errs.reset = tr("derived.bad_reset"); else s.reset = f.reset; }
+        if (!f.persist) s.persist = false;
       }
       if (f.quality !== "propagate") s.quality = f.quality;
       if (f.trigger === "interval") {
@@ -87,6 +101,7 @@
             pv: { busy: false, data: null, note: "" }, pick: { device: "", tag: "", name: "", tags: [], loading: false } },
       drvDtypes: DTYPES,
       drvPers: PERS,
+      drvAggs: AGGS,
 
       drvInit: function () {
         var self = this;
@@ -141,7 +156,7 @@
         return this.drv.list.filter(function (s) { return !f || s.id.indexOf(f) !== -1 || s.path.toLowerCase().indexOf(f) !== -1; }).map(function (s) {
           var v = self.drv.values[s.path], err = self.drvProblem(s.id) || self.drvLastError(s.id);
           return { id: s.id, path: s.path, kind: tr("derived.kind_" + (s.kind || "expression")), engine: self.drvEngine(s.id), dtype: s.dtype,
-                   value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", text: s.kind === "script" ? tr("derived.script_label") : (s.expression || (s.kind === "totalizer" ? tr("derived.totalizer_of", { rate: s.inputs[s.rate] || "" }) : "")),
+                   value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", text: s.kind === "script" ? tr("derived.script_label") : (s.expression || (s.kind === "totalizer" ? tr("derived.totalizer_of", { rate: s.inputs[s.rate] || "" }) : (s.kind === "window" ? tr("derived.window_of", { agg: tr("derived.agg_" + s.aggregate), input: Object.keys(s.inputs).map(function (k) { return s.inputs[k]; })[0] || "", secs: String((s.window_ms || 0) / 1000) }) : ""))),
                    error: err, enabled: s.enabled !== false, href: "#/tree/advanced/" + enc(s.id) };
         });
       },
@@ -189,8 +204,12 @@
       drvClose: function () { this.dd.open = false; clearTimeout(pvTimer); },
       drvTitle: function () { return this.dd.mode === "edit" ? tr("derived.dlg_edit", { id: this.dd.orig }) : tr("derived.dlg_new"); },
       drvIsEdit: function () { return this.dd.mode === "edit"; },
-      drvIsExpr: function () { return this.dd.f.kind !== "totalizer"; },
+      drvIsExpr: function () { return this.dd.f.kind === "expression" || this.dd.f.kind === "script"; },
       drvIsTotal: function () { return this.dd.f.kind === "totalizer"; },
+      drvIsWindow: function () { return this.dd.f.kind === "window"; },
+      drvIsRate: function () { return this.dd.f.kind === "window" && this.dd.f.aggregate === "rate"; },
+      // a window is evaluated on a timer (an on_change window would not age while its input stays still)
+      drvKindChanged: function () { if (this.dd.f.kind === "window") this.dd.f.trigger = "interval"; this.drvOpenEditor(); },
       drvIsInterval: function () { return this.dd.f.trigger === "interval"; },
       drvErr: function (k) { return this.dd.errors[k] || ""; },
       drvInputErr: function (i) { return this.dd.errors["inputs." + i] || this.dd.errors["input:" + i] || ""; },

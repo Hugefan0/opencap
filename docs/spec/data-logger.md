@@ -239,7 +239,7 @@ the `If-Match` revision, as for alarm definitions and streams.
 | `GET /logger/destinations` | The node's destinations: `{name, type, target, used_by, running, status}`. Read only: `target` says where (`host:port/database`, a file, a directory), never a user, a password or the name of a variable. |
 | `GET /logger/destinations/{name}/backlog?limit=` | The firings still waiting in the outbox of the destination, oldest first (`id`, `group`, `table`, `rows`, `time`; `limit` 1 to 500, default 50), the destination's status, and the last firings the database refused (`rejected_recent`). 404 for a destination the running logger does not have. |
 | `GET /logger/groups`, `GET /logger/groups/{id}` | The groups of the project and the revision (also as `ETag`). `supported` is always true. |
-| `POST /logger/groups`, `PUT /logger/groups/{id}`, `DELETE /logger/groups/{id}` | Create (409 when the id exists), replace (404 when there is none) and delete one group. The new `project.json` is validated by loading the whole directory with it, so a group that names a destination the node does not have, a trigger out of range or a wide layout with a pattern is a 422 that names the field and writes nothing. Audited as `logger.group.create`, `.update` and `.delete`; the change takes effect at the next reload. |
+| `POST /logger/groups`, `PUT /logger/groups/{id}`, `DELETE /logger/groups/{id}` | Create (409 when the id exists), replace (404 when there is none) and delete one group. The new `project.json` is validated by loading the whole directory with it, so an enabled group that names a destination the node does not have (a disabled one may: an imported group does until its destination is defined, D-572), a trigger out of range or a wide layout with a pattern is a 422 that names the field and writes nothing. Audited as `logger.group.create`, `.update` and `.delete`; the change takes effect at the next reload. |
 
 There is no route to create, change or delete a destination: where data may go is a node setting (section 1), so no
 token and no project edit can make the node write to an address or a file of its own choosing. Deleting a group does
@@ -248,4 +248,4 @@ not delete what it queued: the firings stay in the outbox of their destination a
 ## 9. Not in v1
 
 Dialects beyond section 1a, and drivers that report refused rows as `HY000` (only SQLite's is told apart); a connection pool;
-triggers on a condition or a time of day; start and stop triggers; custom SQL; pruning old database rows; import of KEPServerEX DataLogger log groups.
+triggers on a condition or a time of day; start and stop triggers; custom SQL; pruning old database rows. (The import of KEPServerEX DataLogger log groups exists since D-572: `docs/import/index.md`; a disabled group may name a destination the node does not have yet, an enabled one may not.)

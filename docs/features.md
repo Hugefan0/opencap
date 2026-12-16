@@ -18,7 +18,7 @@ What is planned is on the [roadmap](roadmap.md).
 | **Data types** | Integers, floats, strings, BCD, dates and one- and two-dimensional arrays | [Configuration](configuration/index.md) |
 | **Tag groups** | Group tags under a device, with an `enabled` switch and their own scan rate | [Configuration](configuration/index.md) |
 | **Browse** | List the tags of a device (Logix, OPC UA, DNP3, BACnet, SNMP, ADS, IEC 104) and generate tags from them | [Web UI guide](web-ui.md) |
-| **Derived tags** | Tags computed from other tags: arithmetic, min, max, average, bit extraction, conditions, totalizers. Quality carries through | [Configuration](configuration/index.md) |
+| **Derived tags** | Tags computed from other tags: arithmetic, min, max, average, bit extraction, conditions, time-window aggregates, totalizers that survive a restart. Quality carries through | [Configuration](configuration/index.md) |
 | **System tags** | Health and statistics of the node, channels and devices as ordinary tags under `_System` | [System tags](system-tags.md) |
 
 ## Check before it runs
