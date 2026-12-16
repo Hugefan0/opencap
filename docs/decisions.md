@@ -5444,3 +5444,45 @@ phase's approval to be recorded there).
 - **To take it back.** Remove the driver's name from `WRITE_DRIVERS`: a grant on it is then refused at load, and no code path can reach its
   writer.
 
+### D-591 Modbus RTU can be written (RFC 0002 phase 3, first driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real device or on a real serial port.
+
+- **What is built.** `drivers/modbus_rtu/src/write.rs` (feature `writes` only; `modbus_rtu`'s own `writes` feature turns on
+  `opencap-driver-modbus-tcp/writes`) implements `Writer` for `ModbusRtuDriver`. The request for a value is planned by the Modbus TCP code
+  (`plan_write`, `address_refusal`, `WriteOptions`), so both transports encode and refuse the same way: FC05 (FC15 with
+  `write_use_fc15`) for a coil, FC06 (FC16 with `write_use_fc16`) for a 16-bit holding register, FC16 for `int32`, `uint32`, `float32`, FC22 for a bit in
+  a register only with `write_mask_register`; discrete inputs, input registers, 64-bit types, strings, arrays, BCD and a bit in a register without FC22
+  are refused. `WRITE_DRIVERS` has `modbus_rtu`. Nothing else about the RTU driver changed: its read path, parameters and plans are as before.
+- **What a serial line needed that Modbus TCP did not.**
+  1. *Broadcast.* Unit id 0 is the broadcast address: every device on the line would carry out the write and none would answer. The shared
+     Modbus parameters default `unit_id` to 0, so a device that nobody configured would broadcast. The RTU writer refuses `unit_id` 0 and 248 to 255
+     (`Writer::refusal`, so the pipeline answers 422 with the reason before any value check, and again in `write`). The code of that answer is
+     `write.bit_in_word`, the one code `WriteHost::address_refusal` has for "the driver cannot write this address"; the text says why.
+  2. *One line, many units.* A write takes the same line lock a read takes (`Lease::io`), waits the same inter-frame gap and sets the device's unit id on
+     the line's client right before it sends, so a write cannot carry another unit's id; a test interleaves two units on one line and reads the unit ids
+     the slave saw.
+  3. *No transaction id.* A write that gets no answer, or an unusable one (another unit, another function code), is `Unknown` **and closes the line
+     for every unit on it**, whatever `close_on_timeout` says (a late reply could be read as the next request's). An exception answer is `Rejected` and keeps the line.
+     Never retried: exactly one frame per request, counted on the wire.
+- **Test support.** `opencap-testkit`: `ModbusSlave::start_rtu(units)` (RTU frames on a TCP socket: its own CRC and length-by-function-code framing,
+  `rtu.rs`; it answers only the listed units, carries out a broadcast without answering, drops a frame with a bad CRC), `CountingProxy::start_rtu`
+  (counts RTU frames by function code), `ModbusSlave::set_identity` (FC43/14, off by default so the Modbus TCP tests are unchanged) and the new
+  behaviour `SlaveBehaviour::AcknowledgeWithoutStoring` (answers a write as done and keeps the old value).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/modbus_rtu/tests/rtu_write.rs` (12): each tag type with exactly one frame; FC15/16/22; every
+  refused tag with zero frames; broadcast and reserved units with zero frames; exception is `Rejected` and the line stays; no answer, no store and a lost
+  connection are `Unknown` with one frame; a unit that is not on the line; two units on one line carry their own ids and one unit's silent write closes the line for both; the gap is
+  kept before a write; an acknowledged-and-ignored write is `Written` at the driver (the read-back is what finds it); the refusals the pipeline asks for.
+  `crates/opencap-engine/tests/writes_rtu_e2e.rs` (7, a real `opencap-engine run`, writes through REST, polled through the RTU counting proxy): each layer alone (node, kill switch, device,
+  grant, role, **identity pin** against FC43/14, type, range, **step**, scaled range, bit in a word, discrete input) gives zero frames; unit 0 gives zero frames; an interlock; with every layer on
+  exactly FC06, FC16, FC06 (scaled) and FC05 appear, all with the device's unit id, and the audit carries the pinned and observed identity; reject / swallow / discard /
+  acknowledge-and-ignore give `failed`, `written` (unknown, confirmed by the read-back), `unknown` and `read_back_mismatch`, one frame each, never retried, and the audit lists them in order; **all 64
+  combinations of the six layers put a frame on the wire if and only if all six are on**; two-person approval, the kill switch across a restart, the audit chain.
+  The read-only guards of the RTU driver (`rtu_plan_and_read_only.rs`) now skip only `write.rs` and the one accessor, and pin that the module sits behind the feature and calls only the five listed requests.
+- **Found while doing it, not changed here.** (1) `tokio-modbus` 0.17 checks the echo of a write (address, value, quantity) only with `debug_assert!`: a
+  device that answers a write with a different echo is accepted in a release build, so the driver cannot see a short FC16 acknowledgement and the read-back
+  is the only check (and a debug build would panic in the client). This is the same for Modbus TCP, which this change does not touch. (2) Modbus TCP also
+  defaults `unit_id` to 0, and a TCP-to-RTU gateway may treat unit 0 as broadcast on its serial side; the TCP writer does not refuse it (changing the existing driver was
+  outside this task). Set `unit_id` on a gateway device that has writes on.
+- **Not done.** `transport: serial` was never written through (the code path is the same line abstraction, tested over TCP only); a Modbus RTU device behind a real
+  gateway; the live check is not extended (`docs/plan/writes-live-check.md` is Modbus TCP).
+

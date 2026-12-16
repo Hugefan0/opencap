@@ -237,3 +237,32 @@ device points at the proxy). The same checks run on every PR in `engine/crates/o
 | `opencap-engine audit-verify` | 11 lines, 11 chained |
 
 Not covered: a real controller (nothing is validated on one; on-site commissioning is the owner's), Micro800, the web UI.
+
+### Simulator run: Modbus RTU on the wire
+
+Run on 2026-12-16 (phase 3, D-590 and D-591) against a real `opencap-engine run` polling a Modbus RTU slave (RTU frames on a TCP socket,
+as a serial gateway in transparent mode carries them) **through a counting proxy that parses the RTU frames**; the slave and the proxy are
+in `opencap-testkit` (`ModbusSlave::start_rtu`, `CountingProxy::start_rtu`). The same checks run on every PR in
+`engine/crates/opencap-engine/tests/writes_rtu_e2e.rs` and `engine/drivers/modbus_rtu/tests/rtu_write.rs`. The device pins its identity
+to what the slave reports through FC43/14. **This is not a serial port and not a real device.** This page's procedure (section 0 to 4) is for
+Modbus TCP; for an RTU device the same steps apply with the RTU device in place of `Phoenix/ILC151`, `unit_id` set to the device's own
+number (1 to 247) and a serial capture instead of Wireshark on port 502, and nobody has run it.
+
+| Check | Seen |
+|---|---|
+| polling alone | only FC03 (and FC43 for the identity); `non-read []`; every request carries the device's unit id |
+| `single` write of an int16, a float32 (FC16, low word first), a scaled uint16 (inverse scaling), a coil after a preview | `FC06 ok`, `FC16 ok`, `FC06 ok`, `FC05 ok`; the proxy saw exactly `[6, 16, 6, 5]`; a preview sent nothing; each read-back `matches: true` |
+| a bit in a register, a discrete input | 422 `write.bit_in_word`, no frame |
+| `unit_id` 0 (broadcast), 248 to 255 (reserved) | refused with the reason, no frame |
+| with each of node switch, kill switch, device switch, tag grant, role, identity pin off alone (and in all 64 combinations) | no write frame at the proxy; only the all-on combination puts exactly one FC06 on the wire |
+| wrong identity pin, a value out of range, a step above `max_step`, a string for a number, a scaled value out of range | 403 `write.identity`, 422 `write.range`, 422 `write.step`, 422 `write.type`, 422 `write.range`; no frame |
+| a slave that answers a write with an exception | 502 `write.device_rejected`, the slave keeps its value, one frame, the line stays open |
+| a slave that stores a write and never answers | one frame, no retry, the line is closed; the read-back shows the value, so the outcome is `written` ("unknown, confirmed by the read-back") |
+| a slave that neither stores nor answers | one frame, no retry; outcome `unknown`, not `failed` |
+| a slave that answers "done" and keeps the old value | one frame; the read-back differs: state `read_back_mismatch` |
+| two units on one line, written in turn | each frame carries its own unit id; one unit's unanswered write closes the line for both |
+| two-person write, kill switch then a restart | the requester cannot approve; nothing goes out after the kill switch, also after a restart |
+| `opencap-engine audit-verify` | every line chained; the done lines list `failed`, `written`, `unknown`, `read_back_mismatch` in order |
+
+Not covered: a real device or serial port (nothing is validated on one; on-site commissioning is the owner's), `transport: serial`, a gateway.
+

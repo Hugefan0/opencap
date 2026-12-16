@@ -12,9 +12,10 @@ use serde_json::Value as Json;
 
 use super::models::{Channel, DType, Device, ScaleType, Tag};
 
-/// Drivers that will implement the `Writer` capability in phase 1 (the simulator is the test double).
-/// A grant on any other driver is refused. Keep in step with the `Writer` implementations.
-pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "ab_logix", "simulator"];
+/// Drivers that implement the `Writer` capability (the simulator is the test double): Modbus TCP and Logix from phase 1,
+/// Modbus RTU from phase 3 (D-590, D-591). A grant on any other driver is refused. Keep in step with the `Writer`
+/// implementations.
+pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "simulator"];
 /// Roles a tag may list (RFC 0005 does not exist yet: `admin` stands in for `engineer`, D-116).
 pub const WRITE_ROLES: &[&str] = &["operator", "admin"];
 /// Interfaces a write may arrive through (RFC 0002 §9). Phase 1 serves `rest` only.
@@ -306,7 +307,11 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
         return at("only an enabled tag can be written".into());
     }
     if !WRITE_DRIVERS.contains(&dev.driver.as_str()) {
-        return at(format!("driver {:?} has no write support (phase 1: {})", dev.driver, WRITE_DRIVERS.join(", ")));
+        return at(format!(
+            "driver {:?} has no write support (drivers that can be written: {})",
+            dev.driver,
+            WRITE_DRIVERS.join(", ")
+        ));
     }
     if let Some(why) = dtype_write_refusal(tag.dtype) {
         return at(why);
@@ -440,7 +445,7 @@ fn device_problem(dev: &Device, writes: &DeviceWrites) -> Result<(), String> {
         }
         if !WRITE_DRIVERS.contains(&dev.driver.as_str()) {
             return Err(format!(
-                "{}: driver {:?} has no write support (phase 1: {})",
+                "{}: driver {:?} has no write support (drivers that can be written: {})",
                 dev.id,
                 dev.driver,
                 WRITE_DRIVERS.join(", ")
@@ -633,6 +638,30 @@ mod tests {
         let mut ch = project(good(), "float32", "modbus_tcp");
         ch[0].devices[0].tags[0].scale = Some(crate::config::models::Scale { raw_hi: 0.0, ..Default::default() });
         assert!(validate_grants(&ch).unwrap_err().contains("empty range"));
+    }
+
+    /// RFC 0002 phase 3 (D-590): a driver is added to the list one at a time, with its own change. The list is pinned here
+    /// so that adding a name needs this test to change with it, and every other known driver, whatever its address
+    /// looks like, is refused both a tag grant and the device switch.
+    #[test]
+    fn only_the_listed_drivers_take_a_grant_or_a_device_switch() {
+        assert_eq!(WRITE_DRIVERS, ["modbus_tcp", "modbus_rtu", "ab_logix", "simulator"]);
+        let mut refused = 0;
+        for driver in crate::config::KNOWN_DRIVERS {
+            if WRITE_DRIVERS.contains(&driver) {
+                validate_grants(&project(good(), "float32", driver)).unwrap_or_else(|e| panic!("{driver}: {e}"));
+                continue;
+            }
+            refused += 1;
+            let e = validate_grants(&project(good(), "float32", driver)).unwrap_err();
+            assert!(e.contains("no write support") && e.contains(driver), "{driver}: {e}");
+            // a device that only switches writes on (no tag grant) is refused as well
+            let mut ch = project(good(), "float32", driver);
+            ch[0].devices[0].tags[0].write = None;
+            let e = validate_grants(&ch).unwrap_err();
+            assert!(e.contains("no write support") && e.contains(driver), "{driver}: {e}");
+        }
+        assert_eq!(refused, crate::config::KNOWN_DRIVERS.len() - WRITE_DRIVERS.len());
     }
 
     #[test]

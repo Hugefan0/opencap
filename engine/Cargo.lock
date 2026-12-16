@@ -2522,6 +2522,7 @@ dependencies = [
  "opencap-core",
  "opencap-driver-modbus-tcp",
  "opencap-serial",
+ "opencap-testkit",
  "rand 0.9.5",
  "serde_json",
  "tokio",

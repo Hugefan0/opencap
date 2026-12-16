@@ -1,5 +1,5 @@
-//! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP frames by
-//! function code, or EtherNet/IP CIP requests by service code. Bytes are forwarded as they came; counting never
+//! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP or Modbus RTU
+//! frames by function code, or EtherNet/IP CIP requests by service code. Bytes are forwarded as they came; counting never
 //! changes what the server sees.
 
 use std::net::SocketAddr;
@@ -18,6 +18,7 @@ pub const READ_SERVICES: [u8; 7] = [0x01, 0x03, 0x0A, 0x0E, 0x4C, 0x52, 0x55];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
     Modbus,
+    ModbusRtu,
     Eip,
 }
 
@@ -38,6 +39,21 @@ fn modbus_frames(pending: &mut Vec<u8>) -> Vec<u8> {
         }
         out.push(pending[7]);
         pending.drain(..6 + len);
+    }
+    out
+}
+
+/// Take every whole Modbus RTU request off `pending`; the function codes. The CRC is not checked: a frame that is
+/// corrupt on the wire is still a frame the engine sent.
+fn rtu_frames(pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while pending.len() >= 2 {
+        let need = crate::rtu::request_len(pending);
+        if pending.len() < need {
+            break;
+        }
+        out.push(pending[1]);
+        pending.drain(..need);
     }
     out
 }
@@ -152,6 +168,11 @@ impl CountingProxy {
         Self::launch(upstream, Protocol::Eip).await
     }
 
+    /// The same for a Modbus RTU server reached over TCP (RTU frames on a socket): counts function codes.
+    pub async fn start_rtu(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::ModbusRtu).await
+    }
+
     async fn launch(upstream: SocketAddr, protocol: Protocol) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -176,6 +197,7 @@ impl CountingProxy {
                             // count only whole frames; the bytes are forwarded as they came
                             let codes = match protocol {
                                 Protocol::Modbus => modbus_frames(&mut pending),
+                                Protocol::ModbusRtu => rtu_frames(&mut pending),
                                 Protocol::Eip => eip_frames(&mut pending),
                             };
                             seen.lock().unwrap_or_else(|e| e.into_inner()).extend(codes);
@@ -214,7 +236,7 @@ impl CountingProxy {
 
     fn is_read(&self, code: u8) -> bool {
         match self.protocol {
-            Protocol::Modbus => READ_FCS.contains(&code),
+            Protocol::Modbus | Protocol::ModbusRtu => READ_FCS.contains(&code),
             Protocol::Eip => READ_SERVICES.contains(&code),
         }
     }
@@ -288,6 +310,20 @@ mod tests {
         assert!(eip_frames(&mut half).is_empty());
         half.extend(&whole[30..]);
         assert_eq!(eip_frames(&mut half), [0x4D]);
+    }
+
+    #[test]
+    fn rtu_frames_are_counted_whole_whatever_the_segmentation() {
+        let read = crate::rtu::with_crc(vec![1, 3, 0, 0, 0, 1]);
+        let write = crate::rtu::with_crc(vec![1, 16, 0, 9, 0, 2, 4, 0, 0, 0x3F, 0xC0]);
+        let mut p = Vec::new();
+        p.extend(&read);
+        p.extend(&write[..8]); // the write is cut in the middle of its data
+        assert_eq!(rtu_frames(&mut p), [3]);
+        p.extend(&write[8..]);
+        p.extend(crate::rtu::with_crc(vec![2, 6, 0, 1, 0, 7]));
+        assert_eq!(rtu_frames(&mut p), [16, 6]);
+        assert!(p.is_empty());
     }
 
     #[test]

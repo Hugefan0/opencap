@@ -23,3 +23,13 @@ port with mark/space parity or 1.5 stop bits (the connect error says so), and th
 
 The data types are those of [Modbus TCP](../modbus-tcp/index.md), `bcd16` and `bcd32` included; `int8`, `uint8` and `date`
 are refused when the tags are planned.
+
+## Writes
+
+Modbus RTU can be written, off by default and only where every layer of [PLC writes](../../configuration/writes.md) is on
+(the node, the device with its identity pin or `"none"`, a `write` grant on the tag, a role the grant lists). The writable
+addresses are those of [Modbus TCP](../modbus-tcp/index.md): coils `0xxxxx` (FC05), holding registers `4xxxxx` of 16 bits
+(FC06) or 32 bits (`int32`, `uint32`, `float32`, FC16), and a bit in a register `4xxxxx.b` only with `write_mask_register`
+(FC22). Discrete inputs, input registers, 64-bit types, strings, arrays and BCD are read-only. Two more things matter on a
+line: **`unit_id` must be 1 to 247** (unit 0 is the broadcast address and is never written), and a write that gets no answer
+closes the line. Nothing was validated on a real device. See [Modbus RTU in PLC writes](../../configuration/writes.md#modbus-rtu).

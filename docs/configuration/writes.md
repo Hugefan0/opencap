@@ -3,12 +3,15 @@
 **Everything is off by default.** opencap reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 Phase 1 is REST writes (the web UI comes later) with a confirmation step and a two-person rule, for the
-**Modbus TCP** and **Logix** drivers, both native (no libplctag). The **simulator** driver is the test double.
+**Modbus TCP** and **Logix** drivers, both native (no libplctag). Phase 3 adds drivers one at a time, each with its own
+simulator and its own tests and no shortcut past any layer (D-590): **Modbus RTU** so far ([D-591](../decisions.md)). Every
+other driver is read-only: a grant on it is refused when the project loads. The **simulator** driver is the test double.
 
 !!! warning "Two known gaps"
-    1. **Untested on a real PLC.** Every write path has been tested against simulators only (a Modbus TCP slave and a
-       ControlLogix simulator, with a counter on the wire). It has not run against a real controller until you run the
-       [live check](../plan/writes-live-check.md) (one spare register, kill switch tested first) and send back what you saw.
+    1. **Untested on a real PLC.** Every write path has been tested against simulators only (a Modbus TCP slave, a Modbus
+       RTU slave, and a ControlLogix simulator, with a counter on the wire). It has not run against a real controller until
+       you run the [live check](../plan/writes-live-check.md) (written for Modbus TCP: one spare register, kill switch
+       tested first; use the same steps for another driver) and send back what you saw.
     2. **No fence between two nodes.** If two nodes both have writes on and a grant for the same tag, both can write it, and
        nothing makes one stand down (the fence of ADR-0012 is not built). **Enable writes on one node per plant.**
 
@@ -167,6 +170,31 @@ device sets `params.write_mask_register: true` (otherwise refused: a read-modify
 in between). Devices that lack FC05 or FC06 can set `write_use_fc15` or `write_use_fc16`. Discrete inputs, input
 registers, 64-bit types, strings and arrays are never written. The write is sent once; no answer after sending is
 **unknown**, settled by the read-back, never retried. Modbus has no device identity to pin: use `identity: "none"`.
+
+### Modbus RTU
+
+Modbus RTU (a serial line, or RTU frames over a TCP socket to a serial gateway) is written the way Modbus TCP is: the same
+address forms (`0xxxxx` coils, `4xxxxx` holding registers), the same function codes (FC05, FC06, FC16, and FC22 with
+`params.write_mask_register`; `write_use_fc15` and `write_use_fc16` for devices that lack the single writes), the same value
+encodings (word and byte order as for reads), and the same refusals: discrete inputs, input registers, 64-bit types, strings,
+arrays, BCD and a bit inside a register without FC22 are never written. The write is sent once; no answer after sending is
+**unknown**, settled by the read-back, never retried. What a serial line changes:
+
+- **The unit id is checked first.** `unit_id` must be 1 to 247. Unit 0 is the broadcast address: every device on the line would
+  carry out the write and none would answer, so a device with `unit_id` 0 (the default) or above 247 is refused before anything is
+  sent, with the reason. Set the device's own unit id. Every write carries the device's unit id, even when several units share a
+  line.
+- **One request at a time on the line.** A write waits for the line like a read does, and keeps the inter-frame gap
+  (`inter_frame_ms`).
+- **A write that gets no answer closes the line**, whatever `close_on_timeout` says (RTU has no transaction id, so a late reply
+  could be taken for the next request's), and the other units on that line reconnect on their next request. A reply from another
+  unit or with another function code is handled the same way.
+- **Identity.** An RTU device answers FC43/14 (read device identification) only if it implements it; many serial devices do not.
+  Pin `{"vendor": "..."}` (any of the keys it reports: `vendor`, `product_code`, `revision`, ...) when yours answers, otherwise
+  use `"none"`.
+
+Tested against an RTU-over-TCP simulator only (the serial port itself, `transport: serial`, shares the code path but was never
+written to).
 
 ### Logix (ControlLogix, CompactLogix)
 

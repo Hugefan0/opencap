@@ -6,7 +6,8 @@
 //! planner, the register decoder and every `ModbusParams` key (`unit_id`, word order, block
 //! sizes, ...), so an RTU device plans and decodes exactly like a Modbus TCP device with the
 //! same tags. The wire is tokio-modbus' RTU client over an `opencap-serial` byte stream (TCP or
-//! a local port). Only FC01-04 and FC43/14 are ever sent; there is no write path.
+//! a local port). Only FC01-04 and FC43/14 are sent by the read path. The write path (RFC 0002 phase 3) is one module,
+//! `write.rs`, compiled only with the `writes` feature; without it there is no write path.
 //!
 //! Serial-line specifics
 //! - Every unit id on one line shares one connection ([`opencap_serial::LinkPool`]): a serial
@@ -23,6 +24,9 @@
 //!   1.75 ms, Modbus over serial line V1.02 2.5.1.1).
 //! - `local_echo: true` drops the echo of our own request that some 2-wire RS-485 adapters
 //!   return (serial transport only, as pymodbus).
+
+#[cfg(feature = "writes")]
+mod write;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -231,6 +235,11 @@ impl Driver for ModbusRtuDriver {
         // an `array` field means the same as the address suffix (D-471)
         let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("modbus_rtu", t)).collect();
         self.plan_tags(shaped.iter().map(|t| t.as_ref()))
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
+        Some(self)
     }
 
     /// True while the line this driver joined is open: false after close(), a lost line, or a

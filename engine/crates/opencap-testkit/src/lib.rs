@@ -10,6 +10,7 @@ pub mod iec104;
 pub mod logix;
 pub mod modbus;
 pub mod proxy;
+pub mod rtu;
 pub mod snmp;
 
 pub use ads::{AdsOptions, AdsSim, SimField, SimSymbol, SimType};
