@@ -1555,17 +1555,6 @@ impl Poller {
         let ctx = NorthContext::new(opencap_north_dnp3::KIND, self.store.reader(), self.status_reader());
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
-        if !force && guard.0.as_ref() == Some(&fingerprint) {
-            return;
-        }
-        if let Some(h) = guard.1.take() {
-            h.stop(NORTH_STOP_GRACE).await;
-        }
-        guard.0 = Some(fingerprint);
-        if !cfg.enabled {
-            return;
-        }
-        let bind = format!("{}:{}", cfg.bind, cfg.port);
 
     async fn stop_publisher(&self) {
         if let Some(old) = self.north.lock().await.take() {

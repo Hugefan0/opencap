@@ -514,6 +514,7 @@ pub fn convert(project: &Obj, channels: &[Channel], excluded: &[ExcludedDevice])
             columns: BTreeMap::new(),
             create_table: true,
             retain_days: None,
+            run: None,
         };
         let enabled_in_export = flag(raw, &format!("{P}LOG_GROUP_ENABLED")).unwrap_or(false);
         reports.push(json!({
