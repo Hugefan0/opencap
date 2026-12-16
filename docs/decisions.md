@@ -5414,3 +5414,85 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-530 IEC 60870-5-104 server (north): a read-only point map, off by default
+Status: built by the lead's instruction ("the IEC 104 server"); owner to confirm at merge. The server ADR-0017 announced; modelled on D-517.
+
+- **What:** `iec104_server:` in `node.yaml` serves tags as an IEC 104 controlled station (`engine/north/iec104`, `docs/northbound/iec104-server.md`).
+  STARTDT/STOPDT/TESTFR; general interrogation (station, groups 1 to 16, the global address); counter interrogation (RQT 1 to 5, FRZ 0 only);
+  the read command; spontaneous changes (cause 3) of every mapped point with quality bits and a CP56Time2a time tag; optional cyclic
+  (cause 1) and background (cause 2) data; k and w windows and t1 to t3 in a pure state machine (`link.rs`, tested with a fake clock).
+- **A map in `node.yaml`, as for Modbus:** each entry is tag (`<channel>.<device>.<tag>`) to common address, information object address and ASDU
+  type (the eight families; the time-tagged name of a type is the same entry, so `M_ME_NC_1` and `M_ME_TF_1` do not differ: an interrogation answer
+  has no time tag, a spontaneous change has CP56Time2a unless `time_tags: false`), with an optional group and, for a measurand, a deadband.
+  A tag that is gone is skipped and logged. `Iec104ServerCfg` is in the node and poller schemas with one valid and four invalid fixtures.
+- **Read-only (ADR-0008):** the crate depends on no driver crate, the serial or FFI crates or `writes`, and its sources name the tag store's
+  reader only. `tests/no_write_path.rs` fails on any of it (checked by hand that it fails when a driver dependency or `DeviceWriter` is added).
+  The client driver is a **dev-dependency** (`tests/client.rs` reads the server with it); the guard walks normal dependencies, as the Modbus
+  one does, and also requires that no driver is named in `[dependencies]` and that the one dev-dependency is `opencap-driver-iec104`.
+  `iec104` stays in `WRITE_INTERFACES` of the grants for the future; no setting enables a write.
+- **Safe by default:** off; loopback bind unless `allow_remote: true` (IEC 104 has no authentication); optional `allowed_clients`; `max_connections`;
+  a standby node does not serve (RFC 0003); a reload restarts the server only when its config or the devices changed.
+- **Choices:** quality from the tag as the spike's table (§5.3; `bad_comm` IV+NT, `stale` NT, never read IV+NT, `bad_config` and `bad_decode` IV);
+  a value the type cannot hold is never sent as good (IV, and OV for a measurand out of range); SB and BL are never set; counters are served on a
+  counter interrogation only (not in a general one, not spontaneous); the value of a point is read from the store when asked, so an interrogation
+  is as current as the poll; a spontaneous change is queued per connection (`event_queue`, oldest dropped and counted), and one still waiting when
+  an interrogation, a cyclic scan or a read that carries a newer value of the point is queued is dropped, so a master never sees an old value
+  after a new one; after a lag on the change bus every point is compared with the store.
+- **Not done:** a status API and system tags (the server logs and counts); TLS (IEC 62351-3) and redundancy groups of edition 2 (each connection is
+  independent); M_EI_NA_1 after a start; packed sequences (SQ = 1) in what the server sends; CP24 types; counter freeze and reset; a check with a
+  commercial SCADA master (Geo SCADA, VTScada, zenon).
+
+### D-531 IEC 104 server evidence: raw frames, the client driver, and lib60870-C as a master
+Status: built by the lead's instruction; owner to confirm at merge. Extends D-348 (the same owner decision, 2026-12-04, ADR-0017 §6).
+
+- **Unit tests** (36 in the north crate, 12 new in the codec, 7 in the config model): the encoder's bytes for the standard layouts and a round trip
+  through the codec's parser of every one of the 25 monitor types; the value and quality mapping; every answer of the request handler,
+  including that **no command reaches the tag source even to read** (a counting source) and that every one of the 31 control-direction type
+  ids is refused with every cause; the link state machine (windows, wrap at 32768, t1 to t3).
+- **Raw frames** (`tests/frames.rs`, 20 tests): every octet sent and expected is a literal written from the standard, not produced by the codec or
+  the server: data transfer control, a whole station interrogation frame by frame, groups, counters, read, 22 kinds of command and 10 variants
+  (deactivation, other cause, test bit, originator, unknown or global station, a monitor type from a master, cause 44), spontaneous data with CP56Time2a
+  and each quality, the deadband, packing by type, the k window, t1, t2, t3 and w with short timers, cyclic and background data, the connection limit and
+  the allow-list. The store's version and values did not move through the commands.
+- **The client driver** (`tests/client.rs`): opencap's own `iec104` driver, which has its own decoder, state machine and station model, reads the
+  server: values, qualities as its mapping gives them, a counter, an object and a station the server does not have, spontaneous changes with their source
+  time to the millisecond, a quality change and a reconnect.
+- **lib60870-C 2.4.1 as a master** (`tests/lib60870_client.rs`): `tests/lib60870_client/client.c` (ours, calls the public API only) is built in CI with the pinned
+  checkout (`build.sh`, same commit as D-348) into a throwaway executable and started as a separate process; it interrogates, reads, sends ten kinds of command
+  and waits for spontaneous data. The test asserts the master's own decoding: the data with causes 20, 37 and 5, ten negative confirmations (cause 7, P/N), CP56Time2a
+  and IV/NT bits, STOPDT confirmed; and the server's counters (ten commands refused). `iec104-peer.yml` builds both executables and fails, instead of
+  skipping, when one is missing. NOTICE, `docs/ci.md` and `oss-reuse.md` say so. Nothing of lib60870 is linked, copied or shipped.
+- **Engine end to end** (`tests/iec104_server_e2e.rs`): a real `opencap-engine run` with a simulator device: interrogation, three spontaneous changes of a counter with
+  rising values and a current time, a refused command, a reload that moves an object (the old connection is closed, the new map is served), a node file that
+  binds to the network without `allow_remote` (refused by `check` and by a reload, the old map keeps serving), and a disabled server that does not listen.
+- **Not checked:** any commercial master; a soak test; a map of tens of thousands of points; a master that sends interrogations while its window is full for a long time;
+  IEC 104 over TLS. A first run against lib60870 found nothing to fix, which says the layouts agree between two stacks, not that a given SCADA product will accept
+  every choice (D-532).
+
+### D-532 IEC 104 server: where the standard or the spike left a choice
+Status: decided in the build under the lead's instruction ("clock-sync command answered negatively"); owner to confirm at merge.
+
+- **Clock synchronisation (C_CS_NA_1) is answered negatively** (cause 7 with P/N) and never applied: the host clock is not set from a master (read-only, ADR-0008).
+  The spike's other proposal (§6 Q1: a positive confirmation carrying opencap's own time) is not taken. Some masters alarm on the negative answer: switch the
+  synchronisation off for this station in the master (documented).
+- **Every command gets a negative activation confirmation on the common address it was sent to** (mirror of the request, cause 7 and P/N), also to an unknown station, so
+  that the master matches it to its request; a deactivation gets cause 9, any other cause 45; a type id the server does not know gets 44. An interrogation or a read of a
+  station with no point gets 46, a read of an object that is not mapped 47, a qualifier that is no group 7 with P/N, a freeze or reset in a counter interrogation 7 with P/N.
+  The refusal table (31 type ids) is in the server crate (`refuse.rs`), not the codec: the codec's own guard forbids those names in its source.
+- **Data transfer:** an I frame before STARTDT, a send number out of step, an acknowledgement of a frame never sent, or a framing error closes the connection (as the 104
+  profile and lib60870 do). TESTFR is answered in both states. STOPDT discards what was queued; a new STARTDT does not replay it, the master interrogates.
+- **Originator address:** answers carry the request's originator, spontaneous, cyclic and background data 0.
+- **Time:** the tag's `source_ts` (a good value) or the time the store noticed the change (any other quality), in `time_zone` with the summer-time bit from that zone; no
+  time at all is `now` with IV. The standard does not say which zone a station uses, so the setting is the master's to agree.
+- **No M_EI_NA_1** after a start: a master that needs it interrogates anyway; sending it at every STARTDT would make opencap's own driver interrogate twice.
+
+### D-533 The IEC 104 codec crate gets an encode side
+Status: built with D-530; owner to confirm at merge.
+
+- `opencap_iec104::encode` (no I/O, no dependencies) writes monitor-direction ASDUs from the codec's own `Object`s (`encode_asdu`, checked against the type's family, time tag,
+  step range and the 249-octet limit), M_EI_NA_1, and `mirror`, which answers a master's request with its own octets and one of seven causes (7, 9, 10, 44 to 47). It cannot
+  frame a command of its own. `tests/server_encode.rs` checks every type id and cause; the existing `tests/read_only.rs`, which scans every codec source for the names of
+  commands, covers `encode.rs` too and stays green. The client still can send only `Request`'s three ASDUs.
+- The server's encoder is therefore not independent of the codec's parser (a mistake could cancel out), which is why the raw-frame tests use literal octets and why the master
+  of the lib60870 test is another stack.

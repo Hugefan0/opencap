@@ -1,0 +1,11 @@
+{
+  "document": "poller",
+  "expected_error": "w must be between 1 and k",
+  "semantic": true,
+  "data": {
+    "iec104_server": {
+      "k": 4,
+      "w": 5
+    }
+  }
+}
