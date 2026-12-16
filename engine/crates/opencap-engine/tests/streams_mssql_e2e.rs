@@ -146,6 +146,15 @@ fn a_stream_writes_every_message_once_through_an_outage_a_kill_and_a_refused_row
             .is_ok_and(|r| r[0].parse::<i64>().unwrap_or(0) >= 5)
     });
 
+    // the first life's backlog alone satisfies the wait above on a slow server: wait for the second life's own rows (its counter
+    // starts again at 1, so its values are lower than the last of the first life) before the engine is stopped and judged
+    until("the restarted engine to write its own rows", 90, || {
+        let seen: Vec<i64> = query_in(&var("DB"), &format!("SELECT value FROM {TABLE} ORDER BY seq"))
+            .map(|r| r.iter().filter_map(|v| v.parse().ok()).collect())
+            .unwrap_or_default();
+        seen.windows(2).any(|w| w[1] <= w[0])
+    });
+
     let dead = node.http("GET", "/api/v1/streams/to-db/dead", "vera", None).1;
     assert!(dead.to_string().contains("547"), "a CHECK violation (error 547) is the reason: {dead}");
     node.stop();
@@ -175,6 +184,8 @@ fn a_stream_writes_every_message_once_through_an_outage_a_kill_and_a_refused_row
 #[ignore = "needs a Microsoft SQL Server (OPENCAP_TEST_MSSQL_*)"]
 fn the_encrypted_connection_needs_a_certificate_it_can_verify_or_the_operators_word_for_it() {
     let _one = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    // the other test creates the database; this one may run first
+    query_in("master", &format!("IF DB_ID('{0}') IS NULL CREATE DATABASE [{0}]", var("DB"))).unwrap();
     assert!(answers(), "the server runs");
     query(&format!("IF OBJECT_ID('{TABLE}') IS NOT NULL DROP TABLE {TABLE}"));
     query(&format!(
