@@ -454,7 +454,8 @@ fn what_the_encoder_writes_the_master_side_decoder_reads_back() {
         &parts[0].objects,
     ))
     .unwrap();
-    let got: Vec<(PointKind, u32, PointValue, Option<u8>, bool, Option<u64>)> =
+    type Seen = (PointKind, u32, PointValue, Option<u8>, bool, Option<u64>);
+    let got: Vec<Seen> =
         r.measurements.iter().map(|m| (m.kind, m.index, m.value, m.flags, m.event, m.time.map(|t| t.ms))).collect();
     assert_eq!(
         got,

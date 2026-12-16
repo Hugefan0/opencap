@@ -143,5 +143,5 @@ impl Reported {
 }
 
 fn integer_event(point: &Point) -> bool {
-    matches!(point.event_variation, 1 | 2 | 3 | 4)
+    matches!(point.event_variation, 1..=4)
 }
