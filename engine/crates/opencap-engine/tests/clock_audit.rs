@@ -69,7 +69,7 @@ fn the_data_logger_stamps_records_with_the_wall_clock_and_the_retention_cutoff_g
         &[
             "c.last_row = Some(iso_utc(Utc::now()))",
             "running.group.changed(d, &values, now, Utc::now())",
-            "running.group.fire(&values, now, Utc::now())",
+            "running.group.tick(&values, now, Utc::now())",
         ],
     );
     audit("north/datalogger/src/destination.rs", &["iso_utc(Utc::now())"]);
