@@ -207,7 +207,9 @@ fn a_condition_trigger_and_a_run_window_work_in_a_real_engine() {
     }
     assert_eq!(node.http("POST", "/api/v1/reload", "ada", None).0, 200);
 
-    until("the edge to be logged", || group(&node, "edge")["firings"].as_u64() == Some(1));
+    // at least one: the exact count is asserted below, where a count of two says so (waiting for exactly one timed out for 45 s
+    // on a slow Windows runner, with nothing to say what the count was)
+    until("the edge to be logged", || group(&node, "edge")["firings"].as_u64().unwrap_or(0) >= 1);
     until("the window to open", || group(&node, "late")["active"] == json!(true));
     until("rows inside the window", || group(&node, "late")["firings"].as_u64().unwrap_or(0) >= 2);
     let edge = group(&node, "edge");
@@ -219,7 +221,7 @@ fn a_condition_trigger_and_a_run_window_work_in_a_real_engine() {
     );
     // the counter keeps rising and stays above 3: no second edge
     std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(group(&node, "edge")["firings"], 1);
+    assert_eq!(group(&node, "edge")["firings"], 1, "{}", group(&node, "edge"));
     until("the database to have the rows", || destination(&node, "db")["queued"].as_u64() == Some(0));
     let db = rusqlite::Connection::open(dir.join("log.sqlite")).unwrap();
     let count = |t: &str| db.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
