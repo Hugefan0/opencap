@@ -113,6 +113,7 @@ nav:
       - IoT Gateway JSON payload: northbound/payload-iotgw-json.md
       - OPC UA server: northbound/opcua-server/index.md
       - Modbus TCP server: northbound/modbus-server.md
+      - DNP3 outstation: northbound/dnp3-outstation.md
   - Web UI guide: web-ui.md
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md

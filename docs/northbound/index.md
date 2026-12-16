@@ -125,3 +125,12 @@ has never had a good read publishes only its status topic.
   device id is `<channel>.<device>`). It uses its own connection to the same broker and its own outbox
   (`sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite`; `sparkplug.outbox_max_bytes`, 64 MiB by default). Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
   `spBv1.0/<group_id>/...`.
+
+## Servers that read the tag store
+
+MQTT and Sparkplug publish; these answer a client that asks. Each is off by default, loopback-only unless allowed, and
+read-only (ADR-0008):
+
+- [OPC UA server](opcua-server/index.md)
+- [Modbus TCP server](modbus-server.md)
+- [DNP3 outstation](dnp3-outstation.md): utility SCADA (Geo SCADA, VTScada, zenon), with quality, time stamps and events.

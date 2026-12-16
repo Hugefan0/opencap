@@ -5414,3 +5414,86 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-540 DNP3 outstation (north): a read-only point map, off by default
+Status: built by the lead's task (ROADMAP row "DNP3 outstation and IEC 60870-5-104 server (north)", the DNP3 half); owner to confirm at merge. ADR-0015 as amended.
+
+- **What:** `dnp3_server:` in `node.yaml` serves tags to a DNP3 master over TCP (`engine/north/dnp3`, crate `opencap-north-dnp3`,
+  docs/northbound/dnp3-outstation.md). A map entry puts a tag (`<channel>.<device>.<tag>`) at a point index of `binary_input` (g1, events
+  g2), `analog_input` (g30, g32), `counter` (g20, g22) or `frozen_counter` (g21, static only), with a class (default 1, 2, 3, none), a static
+  and an event variation (default by type; a float tag is g30v5 and g32v7, an integer tag g30v1 and g32v3), a `deadband` and a `scale`. Static data is read
+  from the tag store when a request arrives, events come from the change bus. Class 0, 1, 2, 3, range and index-list reads, the variation the master asks for if the type has
+  it, multi-fragment responses with a CONFIRM for each, IIN1.1 to 1.3 and 2.3, IIN1.7 at the start of every connection.
+- **The codec grew, it was not copied:** `opencap-dnp3` gained `request` (any request a master sends: function codes, object blocks, qualifiers,
+  the sizes of the objects of controls and writes) and `encode` (response header and IIN, object table written out apart from the one the master side
+  decodes with, a fragment builder, the echo of a refused control, the time delay object) and the link replies with DIR clear. `app::Request`, what
+  the master can send, is untouched and still has three variants.
+- **Same shape as D-517:** config in the shared schema (`schema/node.schema.json`, `poller.schema.json`, validators run by the loader, conformance
+  fixtures `poller_dnp3_server*.json`), engine wiring through the north handle (`restart_dnp3`, stopped on a standby node, rebuilt when the config or the
+  device set changes). **Safe by default:** off; loopback bind unless `allow_remote: true`; `allowed_clients`; only the listed `master_addresses` are served
+  (default `[1]`); `max_connections` and `idle_timeout_s` bound the resources; a map entry whose tag is gone is skipped and logged. No status API or system tags (D-517
+  had none): the counters are in the stop log line and in `Dnp3Status` for the code.
+- **Choices:** one TCP connection is one master with **its own event buffer** (the spike's first PR said one master and a new connection replacing the old; this lets a primary and a
+  backup SCADA each see every event, and `max_connections` bounds the cost); the link address checks drop a frame for another outstation or from a master that is not listed;
+  broadcast frames (0xFFFC to 0xFFFF) are dropped without an answer; a tag may feed several points; indices are unique per type.
+- **Not done:** see D-544. A status page, a field check with Geo SCADA, VTScada or zenon, an IEC 60870-5-104 server.
+- **Check:** D-545.
+
+### D-541 DNP3 outstation: every request that is not a read is refused, function by function
+Status: built with D-540; owner to confirm at merge. ADR-0008, ADR-0015 section 2.
+
+- **The rule:** an unsupported function code is IIN2.0 NO_FUNC_CODE_SUPPORT; an object that is not served, or not for that function, IIN2.1 OBJECT_UNKNOWN; a bad qualifier or range IIN2.2 PARAMETER_ERROR. The control
+  functions are answered the way a control handler that says no answers: SELECT, OPERATE and DIRECT_OPERATE of g12v1 and g41v1 to v4 get the request's objects echoed back with **status NOT_SUPPORTED (4)** in
+  each. The standard says the "no response" functions (DIRECT_OPERATE_NR, IMMED_FREEZE_NR, FREEZE_CLEAR_NR, FREEZE_AT_TIME_NR, AUTHENTICATION_REQUEST_NO_ACK) get no response, so they are refused silently and counted.
+  WRITE of g50 (the clock) is IIN2.0 (the host clock is never set, IIN1.4 is never raised); WRITE of any other object IIN2.1; freeze, restart, initialize and application functions, ASSIGN_CLASS,
+  RECORD_CURRENT_TIME, ENABLE and DISABLE_UNSOLICITED, the file functions, authentication, and every unassigned code are IIN2.0. DELAY_MEASURE is answered (g52v2, 0 ms): it measures and sets nothing.
+- **The one write that works:** WRITE g80v1 index 7 to 0 clears **that connection's own** IIN1.7. A master (opendnp3 does it at once) otherwise sees the restart bit for ever and polls again. Writing it to 1 or any other
+  bit is IIN2.2. It touches no tag, no driver and no other connection. This is the spike's rule for the outstation (section 3.2), and the opposite of the master driver's, which never sends it (D-495, ADR-0015 amendment).
+- **Nothing reaches the store:** `session.rs` is given a `TagSource` with one method, `get`. The crate has no dependency on a driver, the serial crate, the FFI crate or the `writes` feature (a dev-dependency on the master driver, for the
+  integration test, is the only one and `cargo metadata` shows it is not a normal dependency), and `tests/no_write_path.rs` fails if that changes or if a source names `DeviceWriter`, `register`, the driver trait, the push path,
+  the grants or the demand reader. A request for every function code over a real socket checks the answer, the silence, the counters, and that the device's version and values in the store did not change (`tests/server.rs`).
+- **Logging:** a refusal is counted by function code and logged once per connection and function code (`dnp3_server_request_refused`), so a master that retries does not fill the log.
+
+### D-542 DNP3 outstation: events, class assignment, confirm and overflow
+Status: built with D-540; owner to confirm at merge.
+
+- **Events** are made per connection from the change bus (one subscription per connection, taken before the baseline so that no change is missed): a binary input on a change of state or flags; an analog input or counter on a change of
+  flags or a move of more than `deadband` since the **last event** (whole numbers compared for an integer event variation). Time is the tag's `source_ts`, else the time it was noticed. A class comes from the map only (ASSIGN_CLASS is refused); class 0 makes no events.
+- **Buffer:** at most `event_buffer_size` (default 1000) per class and connection; when a class is full the oldest event of that class is dropped and IIN2.3 is set. The bit stays until a confirm empties the buffer or a class 0 read is answered
+  (the response that carries the overflow still has the bit; the master then has the state of every point), and is also set when the change bus skipped changes for a slow connection (`Change::Lagged`; the baseline is taken again).
+- **Confirm:** a response with events (and every fragment but the last of a long one) has CON set. Events are *selected* when a response carries them and *removed* when its sequence number is confirmed; a new request, or `confirm_timeout_s`
+  (default 10) without the confirm, releases them to be sent again; a confirm of another sequence number is ignored. Class reads in one request are selected together, so events keep the order they happened in.
+- **Not done:** persistence of events over a restart (a connection starts with an empty buffer and IIN1.7, so the master does an integrity poll); relative-time events (g2v3) and common time of occurrence objects (events carry g2v2 and g32 and g22 absolute times).
+
+### D-543 DNP3 outstation: quality to flags (spike section 5.3), variations without flags, saturation
+Status: built with D-540; owner to confirm at merge. ADR-0006, ADR-0015 section 3.
+
+- **Flags** are the table of `docs/spikes/dnp3.md` section 5.3: `good` ONLINE; `bad_comm` COMM_LOST with ONLINE clear and the last value; `stale` with a value COMM_LOST; `stale` never read RESTART and 0; `bad_config` ONLINE clear and 0; `bad_decode` ONLINE and
+  REFERENCE_ERR for an analog input, ONLINE clear for the others. A value that cannot be reported (a string, NaN, a negative count) is 0 with ONLINE clear. The table is lossy in a round trip (an opencap master reads `stale` with a value as `bad_comm`); the spike says so.
+- **A variation without a flags octet** (g1v1, g20v5, g20v6, g21v9, g21v10, g30v3, g30v4) cannot say a point is not good, so a point that is not good goes out in the variation of the same type that has flags, even when the point or the master asked for the plain one.
+- **A value beyond the variation** (a count above 65535 in g20v2, an analog above the 16 or 32 bits, a float above `f32::MAX` in g30v5) is saturated and flagged with bit 5 (OVER_RANGE of an analog, ROLLOVER of a count: the nearest the standard has), never wrapped or sent as infinity.
+- **Variation of a request:** the master's variation is honoured when the type has it (g30v2 of a float tag, g1v1 of the binary inputs); a variation the type does not have is IIN2.1.
+
+### D-544 DNP3 outstation: what is not built (unsolicited responses, time, security)
+Status: recorded with D-540; owner to decide.
+
+- **Unsolicited responses are not built and there is no setting for them.** ENABLE_UNSOLICITED and DISABLE_UNSOLICITED are IIN2.0, so a master falls back to polling (opendnp3 logs the failed start-up task and goes on, shown by a test). They would need the
+  start-up null response, confirm timers with retries and the per-class enable state per connection; the spike's section 3.2 wants them behind a setting, off by default. Left for a later step; polled event reads cover Geo SCADA, VTScada and zenon in their default
+  exception-scan mode, which is unverified (D-545).
+- **Time:** no time synchronisation (WRITE g50, RECORD_CURRENT_TIME refused) and NEED_TIME is never set. The node's clock is the time base; event times follow it.
+- **Security and transport:** no Secure Authentication, TLS, serial or UDP. Restrict with `allowed_clients`, `master_addresses` and a firewall.
+- **Objects:** no binary or analog output status (g10, g40), double-bit inputs (g3, g4), octet strings, device attributes, data sets, files, time-and-interval. A frozen counter is a point whose tag holds the frozen value; FREEZE is refused.
+- **API and metrics:** none yet; counters are in the stop log line.
+
+### D-545 DNP3 outstation: evidence, and what was not run
+Status: recorded with D-540.
+
+- **Run here, and passed:** the codec tests (`opencap-dnp3`: 26 new ones, with hex worked out from the layouts and a bit-by-bit CRC); the outstation's session tests (37, every request and its answer), its socket tests (14: raw frames with a refusal
+  for **every** function code, link addressing and FCB, events from the change bus, two masters, limits), the tests with opencap's master driver as the master (6), `no_write_path` (4), the config tests and conformance fixtures; and **opendnp3 3.1.2 as a master**
+  (8 tests, `tests/opendnp3_master.rs`, `#[ignore]` for a plain `cargo test`): integrity, class and range polls, other variations, events with their time and confirm, quality flags, a response in 300 points of fragments, every control (SELECT and OPERATE, DIRECT_OPERATE of a CROB and of an analog output)
+  answered NOT_SUPPORTED, freeze, restart, enable and disable unsolicited refused and counted, and opendnp3's own start-up (DISABLE_UNSOLICITED refused, IIN1.7 cleared by its write, integrity poll, ENABLE_UNSOLICITED refused). The peer is `tests/opendnp3_master/master.cpp`,
+  built by `build.sh` from the same pinned sources as the driver's outstation peer; the CI job "dnp3 outstation against opendnp3" in `rust-engine.yml` runs it. On the machine that wrote it the build script's archive downloads were refused by the proxy, so the
+  pinned commits were cloned by hand into the same layout; the CI job itself has **not** run yet: read its first result.
+- **Not run:** a real SCADA master (Geo SCADA, VTScada, zenon), an opendnp3 master with unsolicited reporting on (the outstation does not have it), a second independent master other than opendnp3, a soak or a load test, the engine binary with the outstation enabled
+  (the wiring is checked by compilation and clippy, not by a run).
+- **Docs:** the quality table, the refusal table and "Check on site" are in docs/northbound/dnp3-outstation.md; docs/drivers/dnp3 and ADR-0015 point to it.

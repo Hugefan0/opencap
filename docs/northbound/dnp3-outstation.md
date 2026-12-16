@@ -1,0 +1,212 @@
+# DNP3 outstation
+
+opencap can serve its tags as a **DNP3 outstation** over TCP (IEEE 1815), so a utility SCADA master (Geo SCADA, VTScada,
+zenon, or any other DNP3 master) can poll them with **quality flags and time stamps**. It is **read-only**: a master reads
+points, and every control, write, freeze, restart or file request is refused with the answer the standard gives for it and
+never reaches the tag store, a driver or a PLC (ADR-0008).
+
+It is off by default. It runs on the active node of a redundant pair only; a standby refuses connections, so a master that
+retries finds the other node.
+
+> **Field-untested.** Proven against opencap's own DNP3 master and against opendnp3 3.1.2 (the reference C++ stack, as a
+> master), not yet against Geo SCADA, VTScada or zenon. See [Check on site](#check-on-site).
+
+## Configure
+
+In `node.yaml`:
+
+```yaml
+dnp3_server:
+  enabled: true
+  bind: 127.0.0.1            # default; anything else needs allow_remote: true
+  port: 20000                # the standard DNP3 port
+  outstation_address: 10     # the data link address of this outstation: what the master sets as its destination
+  master_addresses: [1]      # the masters' link addresses that are served; [] serves any
+  map:
+    - {tag: "Water Plant.Tank1.Level_pct",  type: analog_input,   index: 0}
+    - {tag: "Water Plant.Tank1.Temp_C",     type: analog_input,   index: 1, class: 2, deadband: 0.5, scale: 10, variation: 1}
+    - {tag: "Water Plant.Tank1.HighLevel",  type: binary_input,   index: 0}
+    - {tag: "Water Plant.Pump1.Starts",     type: counter,        index: 0}
+    - {tag: "Water Plant.Pump1.StartsLast", type: frozen_counter, index: 0}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Start the outstation. |
+| `bind`, `port` | `127.0.0.1`, `20000` | Where it listens. |
+| `allow_remote` | `false` | Required to bind to anything but loopback. DNP3 as served here has no authentication or encryption. |
+| `allowed_clients` | `[]` | Client IP addresses that may connect (exact addresses); empty: any. Use it, and a firewall, on a network. |
+| `outstation_address` | `10` | The data link address of this outstation (0 to 65519). A frame for another address is dropped. |
+| `master_addresses` | `[1]` | The link addresses of the masters that are served; a frame from any other source is dropped. `[]`: any. |
+| `max_connections` | `4` | More connections are closed at once. Each connection is a master of its own, see [Events](#events). |
+| `idle_timeout_s` | `600` | A connection that sends nothing for this long is closed; `0`: never. Counted from the last byte the master sent. |
+| `confirm_timeout_s` | `10` | How long a response waits for the master's CONFIRM. |
+| `max_fragment_size` | `2048` | The largest application fragment sent (249 to 4096). A longer response is sent in several fragments. |
+| `event_buffer_size` | `1000` | Events kept **per class and per connection** (1 to 10000). |
+| `map` | `[]` | The point map. |
+
+A map entry:
+
+| Key | Meaning |
+|---|---|
+| `tag` | `<channel>.<device>.<tag>`, as in the OPC UA address space and the Modbus server. |
+| `type` | `binary_input` (g1, events g2), `analog_input` (g30, events g32), `counter` (g20, events g22) or `frozen_counter` (g21, no events). Each type has its own index space. |
+| `index` | The point index, 0 to 65535. One entry per type and index. A tag may feed several points. |
+| `class` | The event class 1, 2 or 3, or `0` for none: the point then changes in an integrity poll only. Defaults: binary 1, analog 2, counter 3, frozen counter 0. |
+| `variation` | The static variation the point is read in unless the master asks for another (below). |
+| `event_variation` | The event variation. Default: the one with a time. |
+| `deadband` | Analog inputs and counters: an event only when the value moved by more than this since the last event (in reported units, after `scale`). `0`: every change. |
+| `scale` | Analog inputs: the tag value is multiplied by this before it is reported (`21.37` with `scale: 100` is `2137`). |
+
+Defaults by type: binary input g1v2 and g2v2; analog input g30v5 and g32v7 for a tag of type float32 or float64, g30v1 and
+g32v3 (32-bit integers) for any other; counter g20v1 and g22v5; frozen counter g21v1. A map entry whose tag is not in the
+project (a device was renamed or removed) is skipped with a log line (`dnp3_server_tag_not_in_project`) instead of
+stopping the outstation. Mistakes in the file (a duplicate index, a variation the type does not have, a bind to the
+network without `allow_remote`) are refused when it loads.
+
+## What a master can read
+
+| Request | Answer |
+|---|---|
+| Class 0 (g60v1), the **integrity poll** with classes 1, 2, 3 | Every static point, in the order g1, g20, g21, g30, by index. |
+| Class 1, 2, 3 (g60v2 to v4), also `g2`, `g22`, `g32` with variation 0, with all objects or a count | The events of the class (or of the type), in the order they happened. |
+| A range or a list of indices of g1, g20, g21 or g30 (qualifiers 0x00, 0x01, 0x17, 0x28, 0x06) | The points that exist in it; IIN2.2 if some do not. |
+| Another variation than the point's own, if the type has it | The point in that variation. A value too large for it is saturated and flagged. |
+| Any other object (binary outputs g10, analog outputs g40, double-bit g3, time g50, IIN g80, ...) | IIN2.1 OBJECT_UNKNOWN; the rest of the request is still answered. |
+
+Static objects and their variations:
+
+| Type | Variations | Notes |
+|---|---|---|
+| binary input | g1v1 (packed bits), g1v2 | g2v1, g2v2 (with time) for events |
+| analog input | g30v1 (32-bit), v2 (16-bit), v3, v4 (the same without flags), v5 (float), v6 (double) | events g32v1 to v8, with time in v3, v4, v7, v8 |
+| counter | g20v1 (32-bit), v2 (16-bit), v5, v6 (without flags) | events g22v1, v2, v5, v6 (with time in v5, v6) |
+| frozen counter | g21v1, v2, v5, v6 (with time), v9, v10 (without flags) | static only; opencap never freezes a counter, the tag holds the frozen value |
+
+A variation without a flags octet (g1v1, g20v5, g20v6, g21v9, g21v10, g30v3, g30v4) cannot say that a point is not good, so
+**a point that is not good is sent in the variation of the same type that has flags**; every response is self describing.
+Analog values are rounded to whole numbers for integer variations; a count is cut at the width of its variation.
+
+## Quality and time
+
+| opencap quality | Flags sent | Value sent |
+|---|---|---|
+| `good` | ONLINE | the value |
+| `bad_comm` | COMM_LOST (ONLINE clear) | the last value |
+| `stale` with a value | COMM_LOST (ONLINE clear) | the last value |
+| `stale`, never read | RESTART (ONLINE clear) | 0 |
+| `bad_config` | ONLINE clear | 0 |
+| `bad_decode`, analog input | ONLINE and REFERENCE_ERR | the last value, else 0 |
+| `bad_decode`, other points | ONLINE clear | the last value, else 0 |
+| a value that cannot be reported (a string, NaN, a negative count) | ONLINE clear | 0 |
+| a value too large for the variation | the flags above and bit 5 (OVER_RANGE of an analog, ROLLOVER of a counter) | the largest the variation holds |
+
+This is the table of the design (`docs/spikes/dnp3.md`, section 5.3). It is lossy in a round trip: an opencap master reads
+`stale` with a value back as `bad_comm`.
+
+Static data carries no time. An **event carries the tag's source time** (the time of the value as the driver stamped it, in
+milliseconds since 1970 UTC), or the time it was noticed if the tag has none. The outstation never asks for time
+synchronisation (IIN1.4 stays clear) and never sets any clock: opencap uses the clock of the node it runs on. Keep it
+synchronised (NTP): a master that compares event times with its own sees any offset.
+
+## Events
+
+Events are made from changes in the tag store, as they happen. For every mapped point whose tag changes:
+
+- a **binary input** has an event when its state or flags change;
+- an **analog input** or **counter** has an event when its flags change or its value moves by more than `deadband` since
+  the last event of the point (for an integer variation, whole numbers are compared);
+- a point with `class: 0` makes none.
+
+**Every connection is a master of its own** and has its own event buffers (`event_buffer_size` per class), so a primary
+and a backup SCADA each get every event, and one that confirms does not take the other's. A connection starts at the
+moment it is accepted: it gets no events from before, and it sees IIN1.7 DEVICE_RESTART, so a master does an integrity poll.
+The master clears the bit by writing g80v1 index 7 to 0 (the one write this outstation accepts, see below).
+
+- A response that carries events asks for a **CONFIRM** (CON set). The events are removed from the buffer when the
+  confirm comes. If it does not come within `confirm_timeout_s`, or the master sends a new request instead, they go back
+  into the buffer and are sent again. A master that never confirms sees the same events at every poll.
+- A response longer than `max_fragment_size` is sent in fragments, each asking for a confirm before the next one is sent.
+- IIN1.1, 1.2 and 1.3 say that events of class 1, 2 or 3 are waiting.
+- When a class is full the **oldest event of the class is dropped** and IIN2.3 EVENT_BUFFER_OVERFLOW is set. It stays set
+  until the buffer has been emptied by a confirm or the master has read class 0 (the response that reports the overflow
+  carries the bit, the next one does not): the master then has the current state of every point, which is what the lost
+  events would have told it. The same bit is set if the change bus skipped changes because a connection was too slow.
+  Dropped events are counted (`events_dropped` in the stop log line).
+
+Static data is read from the tag store when the request arrives, so it can be newer than the events in the buffer. That is
+how DNP3 works: the events are the history, the static value is the present.
+
+## Read-only: what every other request gets
+
+| Request | Answer |
+|---|---|
+| SELECT, OPERATE, DIRECT_OPERATE of a control relay output block (g12) or analog output (g41) | The control objects echoed back with **status NOT_SUPPORTED (4)** in every one. |
+| DIRECT_OPERATE_NR, the other "no response" functions (IMMED_FREEZE_NR, FREEZE_CLEAR_NR, FREEZE_AT_TIME_NR, AUTHENTICATION_REQUEST_NO_ACK) | Refused and, as the standard says for these, **no response at all**. Counted. |
+| WRITE of the internal indications g80v1, index 7, value 0 | Done: it clears this connection's IIN1.7. It changes nothing but that bit. |
+| WRITE of g80v1 of any other index or value 1 | IIN2.2 PARAMETER_ERROR. |
+| WRITE of the time and date (g50) | IIN2.0 NO_FUNC_CODE_SUPPORT. The host clock is **never** set. |
+| WRITE of anything else (binary outputs, analog outputs, octet strings, objects of unknown size) | IIN2.1 OBJECT_UNKNOWN. |
+| IMMED_FREEZE, FREEZE_CLEAR, FREEZE_AT_TIME | IIN2.0 NO_FUNC_CODE_SUPPORT. |
+| COLD_RESTART, WARM_RESTART, INITIALIZE_DATA, INITIALIZE_APPLICATION, START_APPLICATION, STOP_APPLICATION, SAVE_CONFIGURATION, ACTIVATE_CONFIG | IIN2.0. |
+| ASSIGN_CLASS, RECORD_CURRENT_TIME | IIN2.0. (Classes come from the map only.) |
+| ENABLE_UNSOLICITED, DISABLE_UNSOLICITED | IIN2.0: unsolicited responses are not supported, see below. |
+| OPEN_FILE, CLOSE_FILE, DELETE_FILE, GET_FILE_INFO, AUTHENTICATE_FILE, ABORT_FILE | IIN2.0. |
+| AUTHENTICATION_REQUEST (Secure Authentication) and any unassigned function code | IIN2.0. |
+| A control with objects that are not controls | IIN2.1; with a qualifier a control does not have, IIN2.2. |
+| DELAY_MEASURE | g52v2 with a delay of 0 ms. It measures; it sets nothing. |
+
+The answer to every refusal also carries the connection's own IIN (restart, class events, overflow). Each refusal is
+counted by function code, and logged once per connection and function code (`dnp3_server_request_refused`), so a master that
+retries does not fill the log. The crate (`engine/north/dnp3`) has no dependency on a driver, the serial crate or the `writes`
+feature, its sources name nothing that could write to the tag store, and a test fails otherwise (`tests/no_write_path.rs`).
+
+## Not supported
+
+- **Unsolicited responses.** They are off, and there is no setting that turns them on: a master that sends
+  ENABLE_UNSOLICITED (opendnp3 does at start-up) gets IIN2.0 and polls instead. It keeps working: opendnp3 logs the failed
+  task and goes on with its integrity and event polls.
+- **Time synchronisation** (WRITE g50, RECORD_CURRENT_TIME, NEED_TIME): refused, see above.
+- **Freezing counters, controls, restarts, file transfer, data sets, device attributes (g0)**, and the objects binary output
+  status (g10), analog output status (g40), double-bit binary (g3), octet strings and time-and-interval.
+- **Secure Authentication, TLS, serial lines and UDP.** TCP only. Restrict who can connect with `allowed_clients` and a
+  firewall, or run it on loopback behind a tunnel.
+- **Broadcast** requests (destination 0xFFFC to 0xFFFF) are dropped without an answer.
+- No status page or API yet; the outstation logs `dnp3_server_started` (with the number of mapped and skipped tags) and
+  `dnp3_server_stopped` (connections, requests, refusals, events dropped).
+
+## Check it
+
+```bash
+opencap-engine check --config /etc/opencap          # the map is validated with the rest of node.yaml
+```
+
+Read it with any DNP3 master. With opendnp3's example master, or with opencap's own DNP3 driver pointed at it (host and
+port, `master_address` as one of `master_addresses`, `outstation_address` as the outstation's):
+
+```json
+{"id": "Plant/Self", "channel": "Plant", "name": "Self", "driver": "dnp3", "host": "127.0.0.1", "port": 20000,
+ "params": {"master_address": 1, "outstation_address": 10}}
+```
+
+## Check on site
+
+Before relying on it: the link addresses and port the master uses; that every wanted point has the class and variation the
+master expects (many masters ask for the outstation's default variation and need analog values as 32-bit integers or
+floats, set with `variation`); that the master confirms events (a master that does not will see them again at every poll);
+what the master does with IIN2.0 for the unsolicited functions it sends at start-up; the clocks of the node and the master
+(event times are the node's); behaviour after a cable pull and after `opencap-engine` restarts (a master gets IIN1.7 and
+should do an integrity poll).
+
+## Tests
+
+- `engine/crates/opencap-dnp3`: the codec, with hex worked out from the layouts of IEEE 1815 and a bit-by-bit CRC
+  (`tests/outstation.rs`).
+- `engine/north/dnp3/tests/session.rs`: every request and its answer without a socket.
+- `engine/north/dnp3/tests/server.rs`: raw frames over a real socket, including a refusal for **every** function code, a
+  check that the tag store was not touched, link addressing, events from the change bus, two masters, limits.
+- `engine/north/dnp3/tests/master.rs`: read by opencap's own DNP3 master driver.
+- `engine/north/dnp3/tests/opendnp3_master.rs`: read by **opendnp3 3.1.2 as the master**, built from source (CI job
+  "dnp3 outstation against opendnp3"): integrity and event polls, ranges and variations, quality, a long response in
+  fragments, every control refused with NOT_SUPPORTED, opendnp3's own start-up with the unsolicited requests refused.
+- `engine/north/dnp3/tests/no_write_path.rs`: the read-only guard of ADR-0008.

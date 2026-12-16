@@ -32,6 +32,7 @@ tests, the whole Linux test step is 1.6 min and that binary is most of it; `open
 |---|---|---|---|
 | `rust-engine.yml` fmt, clippy, test, deny (Linux) | when `engine/**`, `proto/**`, `tests/conformance/**`, `tests/fixtures/**`, `config/**` or the workflow change | same paths | in the release run |
 | `rust-engine.yml` dnp3 against opendnp3 (builds opendnp3 3.1.2 from pinned sources, D-321) | as the Linux job | same paths | in the release run |
+| `rust-engine.yml` dnp3 outstation against opendnp3 (the same pinned sources, opendnp3 as the master, D-545) | as the Linux job | same paths | in the release run |
 | `rust-engine.yml` Windows build, test, service smoke test | only if the PR touches Windows-specific code (a `cfg(windows)` file, `winsvc`, `svcdiag`, `windows_*`), the serial, libplctag or ab-server crates, a build script, `engine/Cargo.toml` or `Cargo.lock`, `desktop/`, `deploy/windows/`, or has the label `windows` | always | in the release run |
 | `windows-installer.yml` (build the MSI and zip, install, upgrade, uninstall on windows-latest) | only if the PR touches `deploy/windows/`, `winsvc.rs`, `svcplan.rs`, `svcdiag.rs` or the workflow | on those paths | in the release run (the MSI is attached to the release) |
 | `desktop.yml` (deb, AppImage, MSI) | only when `desktop/**` or the workflow change | when `desktop/**` or `engine/**` change | in the release run |
