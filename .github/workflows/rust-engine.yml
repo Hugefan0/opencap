@@ -144,6 +144,33 @@ jobs:
           OPENCAP_DNP3_PEER="$RUNNER_TEMP/dnp3-peer/dnp3-peer" \
             cargo test --locked -p opencap-driver-dnp3 --test opendnp3_peer -- --ignored
 
+  dnp3-outstation-opendnp3:
+    name: dnp3 outstation against opendnp3
+    # The DNP3 outstation (north, engine/north/dnp3, D-545) read by opendnp3 3.1.2 as a MASTER: a second, independent
+    # implementation of the other end. The same pinned sources as the job above (the build script of the driver's peer
+    # fetches and checks them and builds libopendnp3, then the master peer is linked); test only, never shipped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false
+      - name: Build the opendnp3 test master
+        run: north/dnp3/tests/opendnp3_master/build.sh "$RUNNER_TEMP/dnp3-peer"
+      - name: Test the outstation against it
+        run: |
+          OPENCAP_DNP3_MASTER="$RUNNER_TEMP/dnp3-peer/dnp3-master" \
+            cargo test --locked -p opencap-north-dnp3 --test opendnp3_master -- --ignored
+
   windows:
     name: build and test on Windows
     needs: changes

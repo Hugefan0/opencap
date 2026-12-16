@@ -136,3 +136,4 @@ and run on the active node of a redundant pair.
 | OPC UA | HMI and SCADA clients that browse and subscribe | [OPC UA server](opcua-server/index.md) |
 | Modbus TCP | SCADA, HMI and PLCs that read registers | [Modbus TCP server](modbus-server.md) |
 | IEC 60870-5-104 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality and time tags | [IEC 60870-5-104 server](iec104-server.md) |
+| DNP3 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality, time stamps and events | [DNP3 outstation](dnp3-outstation.md) |

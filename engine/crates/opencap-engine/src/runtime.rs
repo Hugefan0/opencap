@@ -194,6 +194,8 @@ pub struct Poller {
     modbus: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// The IEC 60870-5-104 server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
     iec104: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// The DNP3 outstation (north, read-only): config fingerprint and the running agent. Runs on an active node only.
+    dnp3: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
     /// Always true without `redundancy`.
@@ -279,6 +281,7 @@ impl Poller {
             opcua_status: StdMutex::new(None),
             modbus: tokio::sync::Mutex::new((None, None)),
             iec104: tokio::sync::Mutex::new((None, None)),
+            dnp3: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
@@ -455,6 +458,7 @@ impl Poller {
         self.restart_opcua(restart_opcua).await;
         self.restart_modbus(false).await;
         self.restart_iec104(false).await;
+        self.restart_dnp3(false).await;
     }
 
     /// Stop polling and every north agent: what a standby node does. The API, the system tags and the MQTT link stay.
@@ -563,6 +567,11 @@ impl Poller {
                 h.stop(NORTH_STOP_GRACE).await;
             }
             iec104.0 = None; // the next activation starts it again
+            let mut dnp3 = self.dnp3.lock().await;
+            if let Some(h) = dnp3.1.take() {
+                h.stop(NORTH_STOP_GRACE).await;
+            }
+            dnp3.0 = None; // the next activation starts it again
         }
         let workers: Vec<Arc<ChannelWorker>> = wlock(&self.state).workers.drain(..).map(|(_, w)| w).collect();
         wlock(&self.state).channel_cfg.clear();
@@ -638,6 +647,9 @@ impl Poller {
         if done(&self.iec104.lock().await.1) {
             out.push("iec104");
         }
+        if done(&self.dnp3.lock().await.1) {
+            out.push("dnp3");
+        }
         out
     }
 
@@ -651,6 +663,7 @@ impl Poller {
             "opcua" => self.restart_opcua(true).await,
             "modbus" => self.restart_modbus(true).await,
             "iec104" => self.restart_iec104(true).await,
+            "dnp3" => self.restart_dnp3(true).await,
             _ => {}
         }
     }
@@ -1439,6 +1452,45 @@ impl Poller {
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
 
+    /// (Re)start the DNP3 outstation when its config or the device set changed (the map is resolved against the devices),
+    /// or always with `force`. Masters reconnect to the new server and get a restart indication.
+    async fn restart_dnp3(&self, force: bool) {
+        let (cfg, devices) = (rlock(&self.loaded).poller.dnp3_server.clone(), self.publish_devices());
+        let fingerprint = json!({"dnp3_server": cfg, "devices": devices});
+        let mut guard = self.dnp3.lock().await;
+        if !force && guard.0.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        if let Some(h) = guard.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        guard.0 = Some(fingerprint);
+        if !cfg.enabled {
+            return;
+        }
+        let bind = format!("{}:{}", cfg.bind, cfg.port);
+        let north = match opencap_north_dnp3::Dnp3North::new(cfg, &devices) {
+            Ok(n) => n,
+            Err(e) => {
+                error!(bind = %bind, error = %e, "dnp3_server_start_failed");
+                return;
+            }
+        };
+        let ctx = NorthContext::new(opencap_north_dnp3::KIND, self.store.reader(), self.status_reader());
+        guard.1 = Some(plugin::spawn(Box::new(north), ctx));
+    }
+        if !force && guard.0.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        if let Some(h) = guard.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        guard.0 = Some(fingerprint);
+        if !cfg.enabled {
+            return;
+        }
+        let bind = format!("{}:{}", cfg.bind, cfg.port);
+
     async fn stop_publisher(&self) {
         if let Some(old) = self.north.lock().await.take() {
             old.stop(NORTH_STOP_GRACE).await;
@@ -1498,6 +1550,7 @@ impl Poller {
         self.restart_opcua(false).await;
         self.restart_modbus(false).await;
         self.restart_iec104(false).await;
+        self.restart_dnp3(false).await;
         let n = |k: &str| changed[k].as_array().map(|a| a.len()).unwrap_or(0);
         let revision = config_revision(&self.config_dir);
         macro_rules! reloaded {

@@ -45,6 +45,46 @@ impl Iin {
         (0x2000, "CONFIG_CORRUPT"),
     ];
 
+    /// The bits as masks, for an outstation that builds a response (the master side only reads them).
+    pub const BROADCAST: Iin = Iin(0x0001);
+    pub const CLASS_1_EVENTS: Iin = Iin(0x0002);
+    pub const CLASS_2_EVENTS: Iin = Iin(0x0004);
+    pub const CLASS_3_EVENTS: Iin = Iin(0x0008);
+    pub const NEED_TIME: Iin = Iin(0x0010);
+    pub const LOCAL_CONTROL: Iin = Iin(0x0020);
+    pub const DEVICE_TROUBLE: Iin = Iin(0x0040);
+    pub const DEVICE_RESTART: Iin = Iin(0x0080);
+    pub const NO_FUNC_CODE_SUPPORT: Iin = Iin(0x0100);
+    pub const OBJECT_UNKNOWN: Iin = Iin(0x0200);
+    pub const PARAMETER_ERROR: Iin = Iin(0x0400);
+    pub const EVENT_BUFFER_OVERFLOW: Iin = Iin(0x0800);
+    pub const ALREADY_EXECUTING: Iin = Iin(0x1000);
+    pub const CONFIG_CORRUPT: Iin = Iin(0x2000);
+
+    /// The union of two sets of bits.
+    pub fn with(self, other: Iin) -> Iin {
+        Iin(self.0 | other.0)
+    }
+
+    /// Whether every bit of `other` is set.
+    pub fn has(self, other: Iin) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The class event bit of class 1, 2 or 3 (nothing for any other number).
+    pub fn class(class: u8) -> Iin {
+        if (1..=3).contains(&class) {
+            Iin(1 << class)
+        } else {
+            Iin(0)
+        }
+    }
+
+    /// IIN1 and IIN2 as they go on the wire.
+    pub fn octets(self) -> [u8; 2] {
+        self.0.to_le_bytes()
+    }
+
     fn bit(self, mask: u16) -> bool {
         self.0 & mask != 0
     }

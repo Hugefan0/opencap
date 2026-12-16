@@ -27,6 +27,15 @@
   for unsolicited reporting again and makes an integrity poll, because IIN1.7, which is never cleared, cannot show
   a second restart.
 
+## Amendment (2026-12-16, D-540 to D-545): the outstation is built
+- The outstation north plugin exists (`engine/north/dnp3`, [docs](../northbound/dnp3-outstation.md)), on the same codec crate
+  (`engine/crates/opencap-dnp3`, which gained the request parser and the response encoder). It is **read-only** as §2 says:
+  controls are echoed with `NOT_SUPPORTED`, writes and the other functions are IIN2.0 or IIN2.1, the one write it accepts is
+  the clearing of its own IIN1.7.
+- **Unsolicited responses are not built** (§2 of the spike asked for them behind a setting). ENABLE and DISABLE_UNSOLICITED
+  are answered IIN2.0 and nothing is sent without a request; see D-544.
+- The test peers are opencap's own master driver and opendnp3 3.1.2 as a master (D-545).
+
 ## Context
 opencap needs DNP3 twice:
 

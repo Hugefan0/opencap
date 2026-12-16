@@ -74,6 +74,7 @@ opencap-north-sparkplug = { path = "../../north/sparkplug" }
 opencap-north-opcua = { path = "../../north/opcua" }
 opencap-north-modbus = { path = "../../north/modbus" }
 opencap-north-iec104 = { path = "../../north/iec104" }
+opencap-north-dnp3 = { path = "../../north/dnp3" }
 opencap-api.workspace = true
 opencap-alarms.workspace = true
 opencap-datalogger.workspace = true

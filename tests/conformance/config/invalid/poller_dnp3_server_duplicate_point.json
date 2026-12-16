@@ -1,0 +1,21 @@
+{
+  "document": "poller",
+  "expected_error": "duplicates map.0",
+  "semantic": true,
+  "data": {
+    "dnp3_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "type": "analog_input",
+          "index": 3
+        },
+        {
+          "tag": "S.P.B",
+          "type": "analog_input",
+          "index": 3
+        }
+      ]
+    }
+  }
+}

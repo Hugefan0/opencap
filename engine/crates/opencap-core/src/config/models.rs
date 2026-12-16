@@ -1555,6 +1555,9 @@ pub struct PollerConfig {
     /// The tag store as an IEC 60870-5-104 controlled station (north, read-only): `engine/north/iec104`. Off by default.
     #[serde(default, skip_serializing_if = "super::iec104_server::Iec104ServerCfg::is_default")]
     pub iec104_server: super::iec104_server::Iec104ServerCfg,
+    /// The tag store as a DNP3 outstation (north, read-only): `engine/north/dnp3`. Off by default.
+    #[serde(default, skip_serializing_if = "super::dnp3_server::Dnp3ServerCfg::is_default")]
+    pub dnp3_server: super::dnp3_server::Dnp3ServerCfg,
     /// RFC 0003: this node's place in an active and standby pair. Off by default.
     #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
     pub redundancy: super::redundancy::RedundancyCfg,
