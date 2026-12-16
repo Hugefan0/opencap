@@ -2661,6 +2661,7 @@ dependencies = [
  "opencap-datalogger",
  "opencap-drivers",
  "opencap-north",
+ "opencap-north-iec104",
  "opencap-north-modbus",
  "opencap-north-opcua",
  "opencap-north-sparkplug",
@@ -2710,6 +2711,23 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "opencap-north-iec104"
+version = "1.0.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "opencap-core",
+ "opencap-driver-iec104",
+ "opencap-iec104",
+ "opencap-north",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
