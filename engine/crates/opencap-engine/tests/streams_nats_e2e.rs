@@ -284,3 +284,116 @@ fn tls_with_the_tests_own_authority_and_a_token_from_the_environment_a_wrong_tok
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_test_message_of_the_api_goes_through_the_streams_own_connection_and_subject() {
+    let Some(nats) = Nats::find("testmsg") else { return };
+    let rt = rt();
+    create_stream(&rt, &nats.url, "OPENCAP_TM", &["opencap.tm.>"], -1);
+    // an hourly stream: it makes nothing in the time of the test, so what arrives is the test message
+    let mut project = project("opencap.tm.{{tag | slug}}");
+    project["streams"][0]["trigger"] = json!({"kind": "interval", "every_ms": 3_600_000});
+    project["streams"][0]["shape"] = json!({"kind": "template", "content_type": "json", "template": "{\"n\":{{value | json}},\"from\":\"{{stream.id}}\"}"});
+    let mut node = Node::prepare("streams-nats-testmsg", project, false);
+    with_connection(&node, &format!("{{type: nats, servers: ['{}'], timeout_ms: 2000}}", nats.url));
+    node.start();
+    // only an admin may send one
+    assert_eq!(node.http("POST", "/api/v1/streams/to-nats/test-publish", "vera", None).0, 403);
+    until("the stream to run", 30, || {
+        node.http("GET", "/api/v1/streams/_status", "vera", None).1["streams"][0]["state"] == "running"
+    });
+    let (status, body) = node.http("POST", "/api/v1/streams/to-nats/test-publish", "ada", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["topic"], "opencap.tm.n", "{body}");
+    until("the test message in the JetStream stream", 30, || stored(&rt, &nats.url, "OPENCAP_TM").len() == 1);
+    node.stop();
+    let rows = stored(&rt, &nats.url, "OPENCAP_TM");
+    assert_eq!(rows[0].0, "opencap.tm.n", "the stream's own subject, made from the live values");
+    assert!(rows[0].1.as_deref().is_some_and(|i| i.starts_with("to-nats:")), "{:?}", rows[0]);
+    let payload: serde_json::Value = serde_json::from_str(&rows[0].2).unwrap();
+    assert_eq!(payload["from"], "to-nats", "{payload}");
+    // the audit log has who sent it
+    assert!(node.audit_lines().iter().any(|l| l.to_string().contains("test_publish")), "audited");
+}
+
+/// A short soak and a rate, for the numbers in the decision log (D-564): fifty counters change every 100 ms (about 500 messages a
+/// second offered), each its own message, for thirty seconds. Every tag's messages must be there in order, whatever the rate.
+/// `OPENCAP_SOAK_TAGS=300` for a rate above what the sink can take: the outbox grows and drains afterwards.
+/// `cargo test -p opencap-engine --test streams_nats_e2e soak -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement and a soak, not a check of the ordinary run"]
+fn soak_counters_for_thirty_seconds() {
+    let Some(nats) = Nats::find("soak") else { return };
+    let rt = rt();
+    create_stream(&rt, &nats.url, "OPENCAP_SOAK", &["opencap.soak.>"], -1);
+    let tags: Vec<_> = (0..std::env::var("OPENCAP_SOAK_TAGS").ok().and_then(|v| v.parse().ok()).unwrap_or(50))
+        .map(|i| json!({"name": format!("T{i:02}"), "address": "COUNTER", "dtype": "int32"}))
+        .collect();
+    let project = json!({"version": 2, "revision": 1, "name": "soak",
+        "channels": [{"name": "Sim", "devices": [{"id": "Sim/S1", "channel": "Sim", "name": "S1", "driver": "simulator",
+            "host": "sim", "port": 0, "scan_ms": 100, "min_scan_ms": 100, "tags": tags}]}],
+        "streams": [{"id": "soak", "select": {"include": ["Sim/S1/*"]}, "trigger": {"kind": "on_change"},
+            "shape": {"kind": "template", "content_type": "json", "template": "{\"t\":\"{{tag}}\",\"n\":{{value}}}"},
+            "sink": {"type": "nats", "connection": "bus", "subject": "opencap.soak.{{tag | lower}}"}}]});
+    let mut node = Node::prepare("streams-nats-soak", project, false);
+    with_connection(&node, &format!("{{type: nats, servers: ['{}'], timeout_ms: 2000}}", nats.url));
+    node.start();
+    let started = Instant::now();
+    let count = || -> u64 {
+        rt.block_on(async {
+            let js = jetstream::new(async_nats::connect(&nats.url).await.expect("connect"));
+            js.get_stream("OPENCAP_SOAK").await.expect("stream").info().await.expect("info").state.messages
+        })
+    };
+    let mut last = 0;
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_secs(5));
+        let (n, q) = (
+            count(),
+            node.http("GET", "/api/v1/north/streams-bus/outbox", "vera", None).1["messages"].as_u64().unwrap_or(0),
+        );
+        eprintln!(
+            "{:>3} s: {n} stored ({} a second), {q} waiting in the outbox",
+            started.elapsed().as_secs(),
+            (n - last) / 5
+        );
+        last = n;
+    }
+    // the stream is paused so that what it made is final, and the outbox is let to drain: then the account must balance exactly
+    assert_eq!(node.http("POST", "/api/v1/streams/soak/pause", "ada", None).0, 200);
+    until("the outbox to drain", 900, || {
+        node.http("GET", "/api/v1/north/streams-bus/outbox", "vera", None).1["messages"].as_u64() == Some(0)
+    });
+    let m = node.http("GET", "/api/v1/streams/soak/metrics", "vera", None).1;
+    node.stop();
+    let rows = stored(&rt, &nats.url, "OPENCAP_SOAK");
+    let mut per_tag: std::collections::BTreeMap<String, Vec<(i64, String)>> = Default::default();
+    for (_, id, p) in &rows {
+        let v: serde_json::Value = serde_json::from_str(p).unwrap();
+        per_tag
+            .entry(v["t"].as_str().unwrap().to_string())
+            .or_default()
+            .push((v["n"].as_i64().unwrap(), id.clone().unwrap_or_default()));
+    }
+    // a value that comes twice is the stream's own doing when the two messages have different keys (after a lag of the tag bus
+    // the stream starts again from the current values, RFC 0006 section 4); the same key twice would be the sink's
+    let (mut gaps, mut resent) = (0, 0);
+    for (tag, ns) in &per_tag {
+        for w in ns.windows(2) {
+            assert!(w[1].0 >= w[0].0, "{tag}: a message is out of order: {:?} then {:?}", w[0], w[1]);
+            assert!(w[1].0 > w[0].0 || w[1].1 != w[0].1, "{tag}: the server stored one message twice: {:?}", w[0]);
+            resent += usize::from(w[1].0 == w[0].0);
+            gaps += usize::from(w[1].0 > w[0].0 + 1);
+        }
+    }
+    eprintln!("{resent} values were made twice by the stream after a lag of the tag bus (different keys), {gaps} were never made");
+    // the sink's own account: what the stream made is in the JetStream stream, once each
+    let made = m["published"].as_u64().unwrap();
+    eprintln!(
+        "the stream put {made} messages into the outbox, {} are stored; {gaps} counter values were never made; metrics: {m}",
+        rows.len()
+    );
+    assert_eq!(made, rows.len() as u64, "every message the stream queued is stored once");
+    assert_eq!(m["dropped"], 0);
+    eprintln!("{} messages in 30 s over {} tags, every tag's in order", rows.len(), per_tag.len());
+}

@@ -158,13 +158,16 @@ next is taken, so a partition receives its records in the order of the outbox.
   table for the same reason). **Dead letters:** a record the broker says is too large (`message.max.bytes`, the topic's `max.message.bytes`),
   corrupt or invalid, a topic name that is not one, a timestamp the topic refuses.
 - **At least once.** A request whose answer was lost is sent again, and the producer is not idempotent: a consumer that cannot take a repeat uses
-  `idempotency-key`. The sink does not batch (a request per record); a stream above a few hundred messages a second uses a `batch` trigger.
+  `idempotency-key`. The sink does not batch (a request per record): on a development machine (a debug build, the broker on the same four cores)
+  it kept up with 500 messages a second and, offered 3000, sent about 1100 a second while the outbox grew and then drained, with nothing lost or
+  out of order. Over a network each record costs a round trip: a stream that makes thousands a second uses a `batch` trigger.
 - **Login.** `sasl: plain`, `scram_sha_256` and `scram_sha_512` take the user and the password from the environment variables `user_env` and
   `password_env`, read at each connect and never stored. `plain` sends the password as it is, so the load refuses it without `tls: true`; SCRAM sends a
   proof, not the password. TLS (`tls: true`) verifies the brokers' certificates against `ca_file` or the system's authorities. A plaintext connection
   (the default) is for a closed network.
-- Tested against Apache Kafka 3.9.2 (KRaft) with the broker stopped and restarted, the engine killed, a topic made late and a record the topic
-  refuses. Redpanda and Kafka 4 were not tried.
+- Tested against Apache Kafka 3.9.2 (KRaft) with the broker stopped and restarted, the engine killed, a topic made late, a record the broker
+  refuses, the partition of six keys checked against Kafka's own console producer, and SASL over TLS (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, a
+  certificate authority of the test's own, a wrong password that waits). Redpanda and Kafka 4 were not tried.
 
 **NATS JetStream.** One JetStream message per message. The sink publishes it and waits for the **acknowledgement of the JetStream stream that
 stores it**; only then does the message leave the outbox. There is no plain, unacknowledged publish: it has no answer, so a message that was lost
@@ -180,7 +183,7 @@ could not be told from one that was delivered.
 - **Subject.** A template whose result has tokens joined by `.`, none empty, no `*` or `>`, no space, not starting with `$` (so a tag cannot
   publish to `$JS.API...` or `$SYS...`), at most 255 bytes. A JetStream stream of the server must store the subject; the sink creates none. Until
   one does, the server answers "no responders" and the messages **wait** (they are not dead letters); they are delivered in order once it exists.
-- **Duplicates.** A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>`, the same at every retry, so the server drops a repeat that
+- **Duplicates.** A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>@<frame time>`, the same at every retry, so the server drops a repeat that
   comes inside its duplicate window (two minutes by default; `duplicate_window` of the JetStream stream): a message whose acknowledgement was lost is not
   stored twice. A key a shape chose is sent as `Opencap-Key` and is not the message id (a script's key is rarely unique, and the server would discard the
   second message with it). Headers of a message that start with `Nats-` are not passed on. The content type is the `Content-Type` header.
@@ -194,7 +197,9 @@ could not be told from one that was delivered.
   minutes by default (`sync_interval`). Set `sync_interval: always` on the server, and replicate the stream, when a power cut must not lose
   acknowledged messages.
 - Tested against `nats-server` 2.15.4 with JetStream with the server killed and restarted, the engine killed, a subject without a stream, a message
-  the stream refuses, TLS with an authority of the test's own and a token (right and wrong).
+  the stream refuses, TLS with an authority of the test's own and a token (right and wrong). With a request and its acknowledgement per message it
+  kept up with 500 messages a second and, offered 3000, stored about 900 a second while the outbox grew and then drained, with nothing lost, repeated
+  or out of order (a development machine, a debug build, the server on the same four cores).
 
 The outbox of an HTTP, file, SQL, Kafka or NATS connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
 pause, resume, purge). A non-durable stream (`delivery.durable: false`) is for MQTT only; the load refuses it for the others. The **test message**

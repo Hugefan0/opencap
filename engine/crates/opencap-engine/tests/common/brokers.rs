@@ -179,10 +179,18 @@ impl Drop for Nats {
 
 // --------------------------------------------------------------------------------------------------------- Kafka
 
+/// What every local broker of these tests has: one node's worth of replication, no topic auto-creation, a flush per message.
+const COMMON: &str = "log.dirs={data}\nnum.partitions=1\noffsets.topic.replication.factor=1\ntransaction.state.log.replication.factor=1\n\
+transaction.state.log.min.isr=1\ngroup.initial.rebalance.delay.ms=0\nauto.create.topics.enable=false\nlog.flush.interval.messages=1\n";
+
 pub struct Kafka {
-    /// `host:port`
+    /// `host:port` of the plaintext listener the test's own client uses
     pub broker: String,
+    /// `host:port` of the SASL over TLS listener of [`Kafka::secure`] (empty otherwise)
+    pub client: String,
     pub port: u16,
+    /// another listener that must be up before the broker is taken for started
+    probe: u16,
     home: PathBuf,
     control: Control,
     /// `listener.security.protocol.map`-style extra lines of a local broker's `server.properties`
@@ -210,10 +218,70 @@ impl Kafka {
                 panic!("OPENCAP_TEST_KAFKA_BROKER needs OPENCAP_TEST_KAFKA_STOP and OPENCAP_TEST_KAFKA_START");
             };
             let home = var("OPENCAP_TEST_KAFKA_HOME").map(PathBuf::from).unwrap_or_default();
-            let k = Kafka { broker, port, home, control: Control::External { stop, start }, extra: String::new() };
+            let k = Kafka {
+                broker,
+                client: String::new(),
+                port,
+                probe: port,
+                home,
+                control: Control::External { stop, start },
+                extra: String::new(),
+            };
             until("the Kafka broker", 120, || listening(k.port));
             return Some(k);
         }
+        let home = Kafka::local_home()?;
+        let dir = Kafka::scratch_dir(name);
+        let (port, controller) = (free_port(), free_port());
+        let properties = format!(
+            "process.roles=broker,controller\nnode.id=1\ncontroller.quorum.voters=1@127.0.0.1:{controller}\n\
+             listeners=PLAINTEXT://127.0.0.1:{port},CONTROLLER://127.0.0.1:{controller}\n\
+             advertised.listeners=PLAINTEXT://127.0.0.1:{port}\ncontroller.listener.names=CONTROLLER\n\
+             listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT\ninter.broker.listener.name=PLAINTEXT\n\
+             {COMMON}{extra}\n"
+        );
+        Some(Kafka::launch(home, dir, port, port, properties, &[], extra))
+    }
+
+    /// A broker whose `CLIENT` listener is SASL over TLS with the certificate of `pki` (PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512,
+    /// the user `alice` with the password `alice-secret`), next to a plaintext `ADMIN` listener for the test's own client:
+    /// `broker` is the plaintext address, `client` the one a stream's connection uses. Always a local broker.
+    pub fn secure(name: &str, pki: &Pki) -> Option<Kafka> {
+        let home = Kafka::local_home()?;
+        let dir = Kafka::scratch_dir(name);
+        let (broker, client, admin, controller) = (free_port(), free_port(), free_port(), free_port());
+        // the broker's certificate and key in one PEM file, the form Kafka's PEM key store reads
+        let keystore = dir.join("keystore.pem");
+        let mut pem = std::fs::read_to_string(&pki.key).unwrap();
+        pem.push_str(&std::fs::read_to_string(&pki.cert).unwrap());
+        std::fs::write(&keystore, pem).unwrap();
+        let properties = format!(
+            "process.roles=broker,controller\nnode.id=1\ncontroller.quorum.voters=1@127.0.0.1:{controller}\n\
+             listeners=BROKER://127.0.0.1:{broker},CLIENT://127.0.0.1:{client},ADMIN://127.0.0.1:{admin},CONTROLLER://127.0.0.1:{controller}\n\
+             advertised.listeners=BROKER://127.0.0.1:{broker},CLIENT://127.0.0.1:{client},ADMIN://127.0.0.1:{admin}\n\
+             controller.listener.names=CONTROLLER\ninter.broker.listener.name=BROKER\n\
+             listener.security.protocol.map=BROKER:PLAINTEXT,CLIENT:SASL_SSL,ADMIN:PLAINTEXT,CONTROLLER:PLAINTEXT\n\
+             sasl.enabled.mechanisms=PLAIN,SCRAM-SHA-256,SCRAM-SHA-512\n\
+             listener.name.client.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required user_alice=\"alice-secret\";\n\
+             listener.name.client.scram-sha-256.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;\n\
+             listener.name.client.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;\n\
+             listener.name.client.ssl.keystore.type=PEM\nlistener.name.client.ssl.keystore.location={keystore}\n\
+             listener.name.client.ssl.client.auth=none\n\
+             {COMMON}",
+            keystore = keystore.display()
+        );
+        let scram = [
+            "--add-scram".to_string(),
+            "SCRAM-SHA-256=[name=alice,password=alice-secret]".to_string(),
+            "--add-scram".to_string(),
+            "SCRAM-SHA-512=[name=alice,password=alice-secret]".to_string(),
+        ];
+        let mut k = Kafka::launch(home, dir, admin, broker, properties, &scram, "");
+        k.client = format!("127.0.0.1:{client}");
+        Some(k)
+    }
+
+    fn local_home() -> Option<PathBuf> {
         let Some(home) =
             var("OPENCAP_TEST_KAFKA_HOME").map(PathBuf::from).filter(|h| h.join("bin/kafka-server-start.sh").exists())
         else {
@@ -225,37 +293,48 @@ impl Kafka {
         if on_path("java").is_none() {
             return skipped("JVM (java)", "Kafka runs on Java 17 or newer");
         }
+        Some(home)
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("opencap-kafka-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (port, controller) = (free_port(), free_port());
-        let properties = format!(
-            "process.roles=broker,controller\nnode.id=1\ncontroller.quorum.voters=1@127.0.0.1:{controller}\n\
-             listeners=PLAINTEXT://127.0.0.1:{port},CONTROLLER://127.0.0.1:{controller}\n\
-             advertised.listeners=PLAINTEXT://127.0.0.1:{port}\ncontroller.listener.names=CONTROLLER\n\
-             listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT\ninter.broker.listener.name=PLAINTEXT\n\
-             log.dirs={data}\nnum.partitions=1\noffsets.topic.replication.factor=1\ntransaction.state.log.replication.factor=1\n\
-             transaction.state.log.min.isr=1\ngroup.initial.rebalance.delay.ms=0\nauto.create.topics.enable=false\n\
-             log.flush.interval.messages=1\n{extra}\n",
-            data = dir.join("data").display()
-        );
+        dir
+    }
+
+    /// Write `properties` (with `{data}` filled in), format the storage and start the broker; `port` is the one the test's
+    /// client talks to and the one waited for, `probe` another listener that must be up too.
+    fn launch(
+        home: PathBuf,
+        dir: PathBuf,
+        port: u16,
+        probe: u16,
+        properties: String,
+        format_args: &[String],
+        extra: &str,
+    ) -> Kafka {
+        let properties = properties.replace("{data}", &dir.join("data").display().to_string());
         std::fs::write(dir.join("server.properties"), &properties).unwrap();
         let storage = Command::new(home.join("bin/kafka-storage.sh"))
             .args(["format", "--ignore-formatted", "-t", "MkU3OEVBNTcwNTJENDM2Qg", "-c"])
             .arg(dir.join("server.properties"))
+            .args(format_args)
             .env("LOG_DIR", dir.join("logs"))
             .output()
             .expect("kafka-storage.sh");
         assert!(storage.status.success(), "kafka-storage.sh format: {}", String::from_utf8_lossy(&storage.stderr));
         let mut k = Kafka {
             broker: format!("127.0.0.1:{port}"),
+            client: String::new(),
             port,
+            probe,
             home,
             control: Control::Local { dir, child: None },
             extra: extra.to_string(),
         };
         k.start();
-        Some(k)
+        k
     }
 
     pub fn dir(&self) -> Option<&Path> {
@@ -281,8 +360,8 @@ impl Kafka {
                 );
             }
         }
-        let port = self.port;
-        until("the Kafka broker to listen", 120, || listening(port));
+        let (port, probe) = (self.port, self.probe);
+        until("the Kafka broker to listen", 120, || listening(port) && listening(probe));
     }
 
     /// Stop it with SIGTERM (a controlled shutdown) and wait for it to be gone.
@@ -306,6 +385,23 @@ impl Kafka {
         }
         let port = self.port;
         until("the Kafka broker to stop", 120, || !listening(port));
+    }
+}
+
+impl Kafka {
+    /// The command that runs one of the distribution's tools (`kafka-console-producer.sh`) against this broker: the local
+    /// distribution's, or the words of `OPENCAP_TEST_KAFKA_TOOLS` followed by the tool's name (CI: `docker exec -i
+    /// opencap-kafka /opt/kafka/bin/` is not words, so the variable is the whole command up to the directory, split on
+    /// spaces, whose last word is joined to the tool's name). `None` when there are none.
+    pub fn tool_prefix(&self, script: &str) -> Option<Vec<String>> {
+        if let Some(words) = var("OPENCAP_TEST_KAFKA_TOOLS") {
+            let mut w: Vec<String> = words.split_whitespace().map(str::to_string).collect();
+            let last = w.pop()?;
+            w.push(format!("{last}{script}"));
+            return Some(w);
+        }
+        let p = self.home.join("bin").join(script);
+        p.exists().then(|| vec![p.display().to_string()])
     }
 }
 

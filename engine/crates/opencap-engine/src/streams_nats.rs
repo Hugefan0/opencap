@@ -7,7 +7,7 @@
 //!   (D-561). A subject that no stream captures gets no answer at all ("no responders"), which waits like a stopped server.
 //! - Each message is published and acknowledged before the next one goes out, so the stream stores them in the outbox's
 //!   order, and a failure at message *n* leaves *n* at the head of the outbox and everything before it acknowledged.
-//! - A message with no key of its own carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>`, the same at every retry:
+//! - A message with no key of its own carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>@<frame time>`, the same at every retry:
 //!   the server drops a repeat inside its duplicate window (two minutes by default), so a message whose acknowledgement was
 //!   lost is not stored twice. A key the shape chose is sent as `Opencap-Key` and takes no part in this (a script's key is
 //!   rarely unique, and the server would silently discard the second message of a pair).
@@ -252,9 +252,10 @@ fn headers_of(item: &Item) -> HeaderMap {
     }
     match &item.env.key {
         Some(k) if !k.chars().any(char::is_control) => h.insert("Opencap-Key", k.as_str()),
-        // the key is generated: stable across retries and unique to the message
         Some(_) => {}
-        None => h.insert("Nats-Msg-Id", item.key.as_str()),
+        // the key is generated: stable across retries and restarts (it is in the row), and unique to the message even if the outbox
+        // file was made again and its row numbers started over (the frame's time, to the millisecond, is part of it)
+        None => h.insert("Nats-Msg-Id", format!("{}@{}", item.key, item.env.at).as_str()),
     }
     h
 }
@@ -313,7 +314,7 @@ mod tests {
     #[test]
     fn a_generated_key_is_the_message_id_and_a_shapes_key_is_not() {
         let h = headers_of(&item(env()));
-        assert_eq!(get(&h, "Nats-Msg-Id").as_deref(), Some("s:node:7"));
+        assert_eq!(get(&h, "Nats-Msg-Id").as_deref(), Some("s:node:7@2026-12-01T10:00:00Z"));
         assert!(h.get("Opencap-Key").is_none());
         let h = headers_of(&item(Envelope { key: Some("Plant A/PLC1/RUN".into()), ..env() }));
         assert!(h.get("Nats-Msg-Id").is_none(), "a key that is not unique must not make the server drop messages");
@@ -338,7 +339,7 @@ mod tests {
         };
         let h = headers_of(&item(e));
         assert!(h.get("Nats-Rollup").is_none() && h.get("nats-expected-last-sequence").is_none());
-        assert_eq!(get(&h, "Nats-Msg-Id").as_deref(), Some("s:node:7"));
+        assert_eq!(get(&h, "Nats-Msg-Id").as_deref(), Some("s:node:7@2026-12-01T10:00:00Z"));
         assert_eq!(get(&h, "Content-Type").as_deref(), Some("application/json"));
         assert!(h.get("Opencap-Key").is_none());
         assert_eq!(get(&h, "X-Site").as_deref(), Some("plant-a"));

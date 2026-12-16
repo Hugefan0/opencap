@@ -5430,7 +5430,7 @@ Status: built by the lead's instruction; owner to confirm at merge. Resolves RFC
 - **A request per record.** `Sender::send` produces one record and waits for the acknowledgement, so the outbox's order is the partition's order and a failure
   at message *n* leaves everything before it acknowledged and *n* at the head. The SQL sinks batch in a transaction because they can roll a message back;
   Kafka cannot take part of a request back, and the drain cannot dead-letter one record of a failed batch, so batching (`batch_max`, as for HTTP) is not done.
-  A stream above some hundreds of messages a second uses a `batch` trigger. **At least once**: a request whose answer was lost is sent again (rskafka has no
+  Measured (D-564): about 1100 records a second sustained. **At least once**: a request whose answer was lost is sent again (rskafka has no
   idempotent producer, no producer id or sequence); every record has the header `idempotency-key` (the outbox's stable key) for a consumer that wants to
   drop a repeat.
 - **The partition is chosen by the sink**, because rskafka has no partitioner: `toPositive(murmur2(key)) % partitions`, Java's `Utils.murmur2` (checked
@@ -5456,8 +5456,9 @@ Status: built by the lead's instruction; owner to confirm at merge.
   one thing the outbox exists to prevent. Every message is published to JetStream and waits for the `PublishAck` of the stream that stores it. A subject that no
   stream captures gets "no responders" and **waits** (it is a missing stream, not a bad message), with the reason in the connection's status.
 - **Each message is acknowledged before the next is published**, so the stream stores them in the outbox's order (publishing a batch and awaiting the acks
-  afterwards would let message *n+1* be stored before a retried *n*). A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>` (the outbox ids
-  never go back: `AUTOINCREMENT`), the same at every retry, so the server drops a repeat inside its duplicate window and a message whose acknowledgement was
+  afterwards would let message *n+1* be stored before a retried *n*). A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>@<frame time>` (the row
+  ids never go back inside one outbox file: `AUTOINCREMENT`; the frame's time, to the millisecond, keeps the id unique if the file is deleted and the row
+  numbers start over, which would otherwise make the server discard the first messages of the new file as repeats for two minutes), the same at every retry, so the server drops a repeat inside its duplicate window and a message whose acknowledgement was
   lost is not stored twice (`duplicate: true` in the answer counts as delivered). A key a shape chose is sent as `Opencap-Key` and is **not** the message id:
   a script's key is a tag path more often than not, and the server would silently discard every message after the first with it. A message's own `Nats-*`
   headers are not passed on (`Nats-Rollup: all` would purge a subject).
@@ -5506,3 +5507,43 @@ Status: built by the lead's instruction; owner to confirm at merge.
   key; subject), the connections of their type only, and checks a topic or subject that has no `{{ }}` hole before it is sent.
 - **Not done:** NATS NKeys, credentials files and client certificates; Kafka client certificates (mTLS), Kerberos and OAUTHBEARER (rskafka has the last); batching;
   a private CA file for HTTP is another story (D-439).
+
+### D-564 Kafka and NATS evidence: real brokers started by the tests; what ran, what did not
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **The brokers were real and were obtained here.** `nats-server` v2.15.4 was first built from its source (`git clone` of the tag through the session's
+  git proxy, Go 1.24 with the toolchain download of the module), and the tests were then run again against the **official release binary** of the same
+  version (`nats-server-v2.15.4-linux-amd64.tar.gz`, SHA-256 checked against the release's `SHA256SUMS`; that URL answers once the repository has been added
+  to the session, the release page and the API do not); Apache Kafka 3.9.2 is the tarball from `archive.apache.org` (SHA-512 checked) on OpenJDK 21, one KRaft node. Both are started, killed and restarted by the tests themselves
+  (`tests/common/brokers.rs`) on free loopback ports with their own data directories, or taken from `OPENCAP_TEST_NATS_URL` and
+  `OPENCAP_TEST_KAFKA_BROKER` with stop and start commands (the SQL tests' way).
+- **Skipping.** With no broker, a test prints `SKIPPED: no nats-server on this machine (...)` and returns; it does not fail and does not pretend to have run.
+  `OPENCAP_TEST_REQUIRE_BROKERS=1` turns that into a failure: the CI job sets it. (The SQL e2e tests are `#[ignore]` and panic when run without a server;
+  these are in the ordinary `cargo test` and skip, because the brokers are one binary away.)
+- **What ran, with real output, against real brokers** (`cargo test -p opencap-engine --test streams_nats_e2e --test streams_kafka_e2e`, all passing):
+  NATS: the outage test (server killed, engine killed meanwhile, server back: every value stored once and in order in two lives of the engine, a 400-byte
+  message that the JetStream stream's `max_msg_size` refuses is a dead letter with the server's reason, every message has a unique `Nats-Msg-Id`); a
+  subject with no stream waits and is delivered in order when the stream is made; the API's test message; TLS with an authority of the test's own and a token
+  (a wrong token waits, none is a dead letter or stored, then the backlog is delivered). Kafka: the outage test (broker stopped with SIGTERM, engine killed,
+  broker back: every value there in order, 0 repeats in 70 to 99 records over several runs, a 1.5 MB record refused with `MessageTooLarge` is a dead letter,
+  every record keyed `Sim/S1` with `content-type` and `idempotency-key`); a topic that does not exist waits and is delivered when it is created; the API's
+  test message with its key, and **six keys in a 7-partition topic land in the same partitions as with Kafka's own `kafka-console-producer.sh`**; SASL over TLS
+  with SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN against a SASL_SSL listener with the test's own authority, a wrong password waiting ("Sasl handshake failed: API
+  error: SaslAuthenticationFailed") and the backlog delivered when it is right. A soak (`-- --ignored soak`): 50 counters at 10 Hz for 30 s, 15,050 messages,
+  each tag in order, the outbox drained to nothing, the count of what the stream queued equal to what the broker holds (once each): both sinks; and at 300
+  counters (3000 a second offered) Kafka sent about 1100 a second and NATS about 900, the outbox grew to 63,000 and drained after the stream was paused, 90,000
+  messages stored once, in order, none lost. (Debug build, the broker and the engine on the same four cores.)
+- **Also run:** `cargo test -p opencap-core -p opencap-streams -p opencap-api` (config, schema drift, conformance, OpenAPI drift), the engine's unit tests and
+  `streams_e2e`; `cargo clippy --all-targets -- -D warnings` on the four touched crates; `cargo fmt --check`; `cargo deny check licenses bans sources` and
+  `advisories` (both ok, `deny.toml` unchanged); the browser test `tests/ui/streams.js` in Chrome against the real engine (the editor offers the two sink types
+  with their own fields and connections, refuses a Kafka topic with a slash and a NATS wildcard, saves and reloads both, shows the key in the preview).
+- **A finding.** One soak run found the same counter value twice for a tag with two different message ids. The sink cannot make that (it sends a row once,
+  with one id): it is the stream's resync after a lag of the tag bus (`Change::Lagged`, RFC 0006 section 4) while the machine was busy starting a JVM. The soak
+  tests now separate the two: the same key twice is the sink's (a failure for NATS, a counted repeat for Kafka), a different key is the stream's.
+- **NOT run, NOT verified.** (1) The `streams-brokers` job of `.github/workflows/rust-engine.yml` was written, not run: there is no runner here. It starts the
+  brokers as processes, as the local runs did (the nats-server release binary and the Kafka tarball, each checked against its published sum, and the runner's
+  JVM; its `curl`, `tar` and checksum lines were run here, only the YAML and the runner's environment are untested). (2) Redpanda, Kafka 4.x and Kafka with ACLs or a multi-broker cluster (leader moves, `min.insync.replicas`, `acks=all` with real replicas) were not
+  tried; a produce of rskafka against Kafka 4 may fail on removed protocol versions. (3) NATS against a clustered or replicated JetStream stream, NATS with user and
+  password (the token path was run; the user path has unit tests of the config and the variables only). (4) TLS for Kafka and NATS with a client certificate. (5) No
+  run was longer than the 30 s soaks (ADR-0018 asks for a short soak: that is it). (6) The release build was not measured. (7) Windows: nothing here is
+  platform-specific, but the tests start Unix processes (`#![cfg(unix)]`).
