@@ -69,7 +69,8 @@ make sense here: `EventId`, `EventType`, `SourceNode` (the tag's variable), `Sou
 drop the condition.
 
 A client that connects **after** an alarm went active calls **`ConditionRefresh`** (on `ConditionType`, with its subscription's
-id; Ignition, UaExpert and Milo-based clients do it on subscribing) and gets a `RefreshStartEvent`, one event for each retained
+id; a client that shows alarms is expected to do it on subscribing, which was not checked here with Ignition or UaExpert; the
+Milo test client calls it explicitly) and gets a `RefreshStartEvent`, one event for each retained
 condition, and a `RefreshEndEvent`, on that subscription only. `ConditionRefresh2` does the same for one monitored item. The replay
 waits for the client to take what it was given, so a client with a short event queue still gets every condition.
 
