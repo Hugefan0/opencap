@@ -75,5 +75,5 @@ and users, as described above. Browse to `ns=2;s=<channel>.<device>.<tag>` (spac
 Which of your SCADA's OPC UA settings to use depends on the product: point its OPC UA client at the endpoint, choose
 the security policy you enabled, and trust the server certificate it presents.
 
-Not available yet: OPC DA and the Modbus, DNP3 and IEC 104 servers.
+Not available yet: OPC DA and the DNP3 outstation. The [Modbus TCP](../modbus-server.md) and [IEC 60870-5-104](../iec104-server.md) servers have their own pages.
 

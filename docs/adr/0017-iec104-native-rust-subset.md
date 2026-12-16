@@ -68,8 +68,9 @@ igs-iec104:
 - The KEPServerEX "IEC 60870-5-104 Client" address syntax is still to be checked (import
   follow-up); the importer keeps tag addresses as they are and says so.
 - Built (D-340 to D-351): the codec `opencap-iec104`, the driver `opencap-driver-iec104`, the
-  testkit station and the lib60870 peer test. The server (north) is not built. Nothing has run
-  against a real RTU.
+  testkit station and the lib60870 peer test. The server (north), `opencap-north-iec104`, is built
+  too (D-530 to D-532, [docs](../northbound/iec104-server.md)), tested against the client driver, raw
+  frames and a lib60870-C master in CI. Nothing has run against a real RTU or a commercial master.
 
 ## Alternatives considered
 - **lib60870-C as an isolated plugin:** needs owner decision 5 and a second package for users,
