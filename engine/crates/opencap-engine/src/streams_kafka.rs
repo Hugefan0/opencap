@@ -115,14 +115,15 @@ impl KafkaSender {
         }
     }
 
-    /// rskafka retries a request that fails with a broken connection or a moving leader by itself; the deadline keeps one
-    /// message from holding the drain longer than the connection's timeout.
+    /// rskafka retries a request that fails with a broken connection or a moving leader by itself (a leader election
+    /// takes a moment, and the retry costs the message nothing). The deadline hands what is still wrong to the drain's own
+    /// backoff after a few seconds, which also reports it in the connection's status.
     fn backoff(&self) -> BackoffConfig {
         BackoffConfig {
             init_backoff: Duration::from_millis(100),
-            max_backoff: Duration::from_secs(2),
+            max_backoff: Duration::from_secs(1),
             base: 2.0,
-            deadline: Some(self.timeout),
+            deadline: Some(self.timeout.min(Duration::from_secs(3))),
         }
     }
 
