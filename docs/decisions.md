@@ -5414,3 +5414,33 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-590 RFC 0002 phase 3: other drivers may be written, one per change; the approval came from the owner's chat request, not a board record (2026-12-16)
+Status: built on the owner's request to the lead; **the lead should confirm it on the board issue** (RFC 0002 section 15 asks for each
+phase's approval to be recorded there).
+
+- **Where it came from.** RFC 0002 section 15 says phase 3 ("other drivers, one per PR, each with its simulator's write support, per-driver
+  section 12 tests") needs a fresh owner approval. The owner then asked the lead, in a chat request in this session, for the gaps to be closed,
+  and listed "Writes work only for Modbus TCP and Logix" among them. The lead read that as the phase 3 approval and told the worker to build
+  it. This is the owner's chat request to the lead. It is **not** a board record, and nobody quoted a board issue.
+- **What it covers.** Only the drivers that a later entry names and builds: **Modbus RTU** (D-591) and **Mitsubishi MELSEC MC** (D-592). It does
+  not cover the other drivers RFC 0002 names for phase 3 (PCCC, S7, FINS, OPC UA client), which stay read-only until they are built the same
+  way and written down in their own entry; it does not cover DNP3, IEC 104, BACnet, SNMP, ADS or the generic EtherNet/IP driver (`enip`),
+  which stay read-only and are untouched; and it is not phase 2 (OPC UA server writes) or phase 4.
+- **What does not change.** Every RFC 0002 section 14 prohibition. Every gate, in the same order: build, node switch, kill switch, device switch with
+  a pinned identity (or `"none"` where the protocol has none), a per-tag grant written by hand in `project.json`, the role, range, step, allowed set,
+  type, inverse scaling, no bit inside a word, the interlocks on good and fresh values, the maintenance window, the rate limits, replay,
+  confirmation and the two-person rule, the audit line before the wire (fail closed), one frame and no retry, the read-back. The `writes` feature
+  stays as D-420 left it: compiled into every build, off by default. ADR-0008 stays amended, not removed.
+- **The rule for each new driver (no shortcut).** (1) Its own `Writer` behind the `writes` feature, as one module, with its read-only guard
+  turned into an allow-list that the guard tests pin; (2) its name added to `WRITE_DRIVERS` in the same change (so a grant on it loads, and a
+  grant on any other driver is still refused); (3) its simulator learns to take writes, with fault switches, and a counting proxy that
+  parses its protocol; (4) the per-driver tests of RFC 0002 section 12 below the engine (what is on the wire per tag type, every refusal,
+  unanswered and rejected writes) and above it (a real `opencap-engine run`: every layer alone gives zero frames, all combinations of the layers give a
+  frame if and only if all are on, the kill switch across a restart, the audit chain, the read-back mismatch); (5) the driver page and
+  `docs/configuration/writes.md` say which addresses can be written. One driver per commit.
+- **Nothing was validated on a real device.** Every test is against a simulator on loopback (RFC 0002 section 14.1 still holds: no write from CI or
+  a cloud session to anything but a simulator). `docs/plan/writes-live-check.md` is still the only on-site procedure and it is for Modbus TCP.
+- **To take it back.** Remove the driver's name from `WRITE_DRIVERS`: a grant on it is then refused at load, and no code path can reach its
+  writer.
+
