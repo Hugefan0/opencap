@@ -263,6 +263,18 @@ impl Resolved {
     }
 }
 
+/// A read of a whole structure (a UDT as one tag, or an array of them) is not decoded: refuse it as soon as the tag list
+/// says what the name addresses, so no request is sent for it (#192). A Logix STRING is a structure that is decoded.
+pub fn refuse_whole_structure(r: Resolved) -> Result<Resolved, String> {
+    if matches!(r.node.kind, Kind::Struct(_)) && !r.is_string {
+        return Err(format!(
+            "tag '{}' addresses a whole structure, which is not read: address a member of it (for example {}.<member>)",
+            r.name, r.name
+        ));
+    }
+    Ok(r)
+}
+
 fn split_index(part: &str) -> (&str, &str) {
     match part.find('[') {
         Some(i) => (&part[..i], &part[i..]),
@@ -415,6 +427,43 @@ mod tests {
         assert_eq!(resolve_read_name("Arr[7]", &l).unwrap().name, "Arr[7]");
         assert_eq!(resolve_read_name("Pump.Run", &l).unwrap().data_size, 1);
         assert_eq!(resolve_read_name("Program:Main.Count", &l).unwrap().data_size, 4);
+    }
+
+    #[test]
+    fn a_whole_non_string_structure_is_refused_naming_the_tag() {
+        let l = sample();
+        let whole = resolve_read_name("pump", &l).unwrap();
+        let why = refuse_whole_structure(whole).unwrap_err();
+        assert_eq!(
+            why,
+            "tag 'Pump' addresses a whole structure, which is not read: address a member of it (for example Pump.<member>)"
+        );
+        assert!(refuse_whole_structure(resolve_read_name("Pump.Speed", &l).unwrap()).is_ok());
+        assert!(refuse_whole_structure(resolve_read_name("Real_1", &l).unwrap()).is_ok());
+        // a STRING structure is still read
+        let mut l = l;
+        l.templates.insert(
+            0x11,
+            Template {
+                name: "STRING".into(),
+                handle: 1,
+                size: 88,
+                members: vec![
+                    Member { name: "LEN".into(), node: Node { kind: Kind::Atomic(0xC4), dims: 0 }, info: 0 },
+                    Member { name: "DATA".into(), node: Node { kind: Kind::Atomic(0xC2), dims: 1 }, info: 0 },
+                ],
+            },
+        );
+        l.tags.insert(
+            "Msg".into(),
+            TagInfo {
+                node: Node { kind: Kind::Struct(0x11), dims: 0 },
+                dim_sizes: [0; 3],
+                instance: 3,
+                no_access: false,
+            },
+        );
+        assert!(refuse_whole_structure(resolve_read_name("Msg", &l).unwrap()).is_ok());
     }
 
     #[test]

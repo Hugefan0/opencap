@@ -12,6 +12,7 @@
 
 pub mod echo;
 pub mod endpoint;
+pub mod flush;
 pub mod line_check;
 pub mod link;
 pub mod settings;
@@ -19,6 +20,7 @@ pub mod transport;
 
 pub use echo::LocalEcho;
 pub use endpoint::{endpoint_for, serial_device_path, Endpoint, EndpointError, Kind, TRANSPORTS};
+pub use flush::FlushBeforeWrite;
 pub use link::{new_owner_id, IoGuard, Lease, LinkKey, LinkPool};
 pub use settings::{Parity, SerialSettings};
 pub use transport::{open_stream, ByteStream};

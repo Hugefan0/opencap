@@ -69,6 +69,8 @@ struct RtState {
     registry: Registry,
     workers: IndexMap<String, Arc<ChannelWorker>>,
     channel_cfg: HashMap<String, String>,
+    /// Store ids of the devices of the wanted channels (all registered, disabled ones too).
+    device_ids: HashSet<String>,
 }
 
 /// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker, or the drain of an HTTP
@@ -270,6 +272,7 @@ impl Poller {
                 registry: Registry::build(&[], &factory),
                 workers: IndexMap::new(),
                 channel_cfg: HashMap::new(),
+                device_ids: HashSet::new(),
             }),
             factory,
             loaded: RwLock::new(loaded),
@@ -860,6 +863,13 @@ impl Poller {
             st.workers.insert(name.clone(), worker);
         }
         st.channel_cfg = new_cfg;
+        // Devices of channels (or channels' devices) the reload removed: drop their slots, so their tags
+        // disappear from the store (a later register continues the version counter).
+        let now_ids: HashSet<String> = wanted.values().flat_map(|c| c.devices.iter().map(|d| d.id.clone())).collect();
+        for gone in st.device_ids.difference(&now_ids) {
+            self.store.unregister(gone);
+        }
+        st.device_ids = now_ids;
         json!({"started": started, "restarted": restarted, "stopped": stopped, "unchanged": unchanged})
     }
 
@@ -3002,6 +3012,40 @@ mod tests {
         let s = poller.config_status();
         assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(true), json!(false)), "{s}");
         assert!(s["error"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reload drops the store slots of the devices it removes (a removed channel, or a removed device of a
+    /// kept channel); the devices that stay keep theirs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reload_unregisters_the_devices_it_removes() {
+        let dir = std::env::temp_dir().join(format!("opencap-reload-unreg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dev = |ch: &str, name: &str| {
+            json!({"id": format!("{ch}/{name}"), "channel": ch, "name": name, "driver": "simulator",
+                "host": "192.0.2.1", "port": 502, "tags": [{"name": "T", "address": "1", "dtype": "int16"}]})
+        };
+        let write = |chs: Vec<(&str, Vec<&str>)>| {
+            let channels: Vec<_> = chs
+                .iter()
+                .map(|(c, ds)| json!({"name": c, "devices": ds.iter().map(|d| dev(c, d)).collect::<Vec<_>>()}))
+                .collect();
+            std::fs::write(dir.join("project.json"), json!({"version": 2, "channels": channels}).to_string()).unwrap();
+        };
+        std::fs::write(dir.join("node.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        write(vec![("A", vec!["S", "S2"]), ("B", vec!["S"])]);
+        let loaded = load_config(&dir).expect("config");
+        let poller = Poller::new(dir.clone(), loaded, None, opencap_drivers::default_factory());
+        poller.start().await.expect("start");
+        for d in ["A/S", "A/S2", "B/S"] {
+            assert!(poller.store.contains(d), "{d} registered");
+        }
+        write(vec![("A", vec!["S"])]);
+        poller.reload().await.expect("reload");
+        assert!(poller.store.contains("A/S"), "a device that stays keeps its slot");
+        assert!(!poller.store.contains("A/S2"), "a removed device of a kept channel is unregistered");
+        assert!(!poller.store.contains("B/S"), "a removed channel's devices are unregistered");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

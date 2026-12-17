@@ -129,3 +129,27 @@ fn a_project_v2_is_checked_too() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn pccc_explicit_file_check_true_is_a_warning_and_unset_or_false_is_not() {
+    let d = dir("pccc-file-check");
+    let pccc = |name: &str, params: Value, port: u16| {
+        let mut dev = device("P", name, "ab_pccc", params, json!({"port": port}));
+        dev["tags"] = json!([{"name": "T", "address": "N7:0", "dtype": "int16"}]);
+        dev
+    };
+    write_project(
+        &d,
+        json!([{"name": "P", "devices": [
+            pccc("A", json!({"file_check": true}), 44818),
+            pccc("B", json!({}), 44819),
+            pccc("C", json!({"file_check": false}), 44820),
+            pccc("D", json!({"file_check": "on"}), 44821)]}]),
+    );
+    let l = load(&d).unwrap();
+    let w: Vec<&String> = l.warnings.iter().filter(|w| w.contains("file_check")).collect();
+    assert_eq!(w.len(), 2, "{:?}", l.warnings);
+    assert!(w[0].starts_with("P/A: file_check=true has no effect on EtherNet/IP"), "{}", w[0]);
+    assert!(w[1].starts_with("P/D: file_check=true has no effect"), "{}", w[1]);
+    let _ = std::fs::remove_dir_all(&d);
+}

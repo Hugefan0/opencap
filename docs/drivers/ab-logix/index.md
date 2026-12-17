@@ -27,6 +27,8 @@ an INT or DINT as binary-coded decimal (a digit above 9 is `bad_decode`). `date`
 [field-check](../../commissioning/field-check.md#array-order-and-date-types)).
 None of them reads from a bit address (`Word.3`).
 
+**Identity.** `identity` reports vendor, product name and code, revision, serial, product type, program name, the connection size and, on Logix controllers, `keyswitch`: `RUN`, `PROGRAM` or `REMOTE` from bits 12-13 of the Identity status word (`UNKNOWN` when they are 0). Micro800 has no keyswitch and the field is left out.
+
 **Array tags (D-472).** A tag with `"array": [n]` reads n elements of a controller array in one request (the element
 count of CIP Read Tag); `"array": [rows, cols]` reads `rows * cols` elements and gives them as rows, the last index
 fastest, as the controller stores them. The address says where the read starts: `Recipe` is from the first element,
@@ -34,7 +36,7 @@ fastest, as the controller stores them. The address says where the read starts: 
 connection carries is read in parts (Read Tag Fragmented). Tags on the same name share one read of the most elements
 any of them asks for; if that is more than the controller's array holds, all of them are `bad_config`. Not read as
 arrays: BOOL (a BOOL array is 32-bit words in the controller: read it as a `uint32` array, or address one bit),
-strings, structures (address a member of one element), and a bit address. A tag that the controller's tag list shows
+strings, structures (address a member of one element), and a bit address. A tag that addresses a whole structure (a UDT, or an array of them) other than a STRING is `bad_config` as soon as the tag list is known, before any request is sent for it, and the message names the tag and says to address a member; the other tags of the device keep polling. A tag that the controller's tag list shows
 is not an array is `bad_config` without being asked. The element path (one segment per index) is byte for byte the one pycomm3 builds, and
 libplctag's `ab_server` stores and addresses a two-dimensional array with the last index fastest, as the driver reads it (D-509; `ab_server`
 is by the author of libplctag, so that is one reading, not two, and neither is a Rockwell controller). Not read from a real controller:

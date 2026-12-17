@@ -27,7 +27,7 @@ The whole transaction (frame, NAK/ENQ recoveries, reply) must fit in `device.tim
 DLE stuffing, ACK/NAK/ENQ with retries, embedded response symbols, duplicate detection, typed reads of N, F, L, B
 (incl. `B3/n` bit numbers), I/O (`I:x.y`, `I:x/b`), S, ST, T/C sub-elements, the processor catalog number
 (`opencap-engine identity`). **Not supported:** half-duplex master/slave, PLC-5 typed reads with
-system addresses, DH+/DH-485 routing beyond DST/SRC, the file-directory check `ab_pccc` does (a missing file is
+system addresses, DH+/DH-485 routing beyond DST/SRC, the processor file-directory check (`file_check` is not done by `ab_pccc` either; a missing file is
 rejected by the PLC's STS 0x10 instead), unsolicited messages from the PLC (ACKed and dropped), and any write.
 
 The data types are those of [PCCC](../ab-pccc/index.md): `bcd16` and `bcd32` are read, `int8`, `uint8` and `date` are
