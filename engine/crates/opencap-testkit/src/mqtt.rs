@@ -65,6 +65,8 @@ struct State {
     cut_at: Option<usize>,
     /// While true a new connection is closed at once.
     refuse: bool,
+    /// While true the broker reads nothing more from its connections (the client's socket buffers fill up).
+    paused: bool,
 }
 
 /// A broker on a loopback port.
@@ -91,6 +93,7 @@ impl FakeBroker {
             conns: BTreeMap::new(),
             cut_at: None,
             refuse: false,
+            paused: false,
         }));
         let shared = state.clone();
         let accept = tokio::spawn(async move {
@@ -182,6 +185,44 @@ impl FakeBroker {
     }
 }
 
+impl FakeBroker {
+    /// Send a QoS 0 PUBLISH to the client of the newest connection (a STATE or NCMD message: this broker keeps no
+    /// subscriptions, the test decides what the client "was sent"). False when no client is connected.
+    pub fn push(&self, topic: &str, payload: &[u8]) -> bool {
+        let st = lock(&self.state);
+        let Some(conn) = st.conns.values().next_back() else { return false };
+        conn.out.send(Out::Write(Instant::now(), publish_packet(topic, payload))).is_ok()
+    }
+
+    /// While `paused`, the broker stops reading from its connections: what the client writes piles up in the socket
+    /// buffers and, in the end, makes the client's writes wait. The packet being read when this is called is finished.
+    pub fn pause_reading(&self, paused: bool) {
+        lock(&self.state).paused = paused;
+    }
+}
+
+fn publish_packet(topic: &str, payload: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(2 + topic.len() + payload.len());
+    body.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+    body.extend_from_slice(topic.as_bytes());
+    body.extend_from_slice(payload);
+    let mut out = vec![0x30];
+    let mut len = body.len();
+    loop {
+        let mut b = (len % 128) as u8;
+        len /= 128;
+        if len > 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if len == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&body);
+    out
+}
+
 impl Drop for FakeBroker {
     fn drop(&mut self) {
         self.accept.abort();
@@ -251,6 +292,9 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
     // the writer closes the connection itself, after what is queued ahead of the close
     let mut closing = false;
     loop {
+        while lock(&state).paused && !*stop.borrow() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let (first, body) = tokio::select! {
             biased;
             _ = stop.changed() => break,

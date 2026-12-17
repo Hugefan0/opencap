@@ -2869,6 +2869,7 @@ dependencies = [
  "chrono",
  "opencap-core",
  "opencap-north",
+ "opencap-testkit",
  "prometheus",
  "prost",
  "prost-build",
