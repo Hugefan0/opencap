@@ -1104,7 +1104,7 @@ impl Poller {
         alarms.configure(&defs, &channels, &node, AlarmNow::real());
         let publish = self.link().filter(|_| node.mqtt).map(|link| {
             let sink: Arc<dyn Sink> = link;
-            AlarmPublish { sink, devices: self.publish_devices().to_vec(), payload, topic_prefix: prefix }
+            AlarmPublish { sink, devices: self.publish_devices(), payload, topic_prefix: prefix }
         });
         let ctx = NorthContext::new(opencap_alarms::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(AlarmEngine::new(alarms.clone(), publish)), ctx));
@@ -1413,7 +1413,7 @@ impl Poller {
         };
         let outbox = link.saf().clone();
         let sink: Arc<dyn Sink> = link;
-        let publisher = Publisher::new(devices.to_vec(), sink, cfg, PublisherOptions::default(), &prefix);
+        let publisher = Publisher::new(devices, sink, cfg, PublisherOptions::default(), &prefix);
         let ctx = NorthContext::new(MQTT_AGENT, self.store.reader(), status).with_outbox(outbox);
         *north = Some(plugin::spawn(Box::new(publisher), ctx));
     }
@@ -1503,8 +1503,7 @@ impl Poller {
         }
         let endpoint = cfg.endpoint.clone();
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
-        let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices.to_vec(), &|name| std::env::var(name).ok())
-        {
+        let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
             Ok(n) => {
                 let n = n.with_service_level(self.opcua_level.clone());
                 // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
@@ -3159,6 +3158,9 @@ mod tests {
         for (name, _, held) in &before {
             assert!(Arc::ptr_eq(held.as_ref().unwrap(), &set), "the {name} agent holds the poller's device set");
         }
+        // and the agents that keep the devices they were started with hold it too, instead of a copy (D-631): this
+        // handle, the poller's cache, five fingerprints, the MQTT publisher and the OPC UA server
+        assert!(Arc::strong_count(&set) >= 9, "{} holders of the device set", Arc::strong_count(&set));
 
         // the same files: nothing restarts, and the set is still the one allocation
         rig.poller.reload().await.expect("reload");
