@@ -1,0 +1,10 @@
+{
+  "document": "poller",
+  "expected_error": "max_inflight",
+  "semantic": true,
+  "data": {
+    "mqtt": {
+      "max_inflight": 0
+    }
+  }
+}

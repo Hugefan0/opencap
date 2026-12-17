@@ -785,6 +785,13 @@ fn d_qos() -> i64 {
 fn d_keepalive() -> i64 {
     30
 }
+/// `mqtt.max_inflight` default: QoS 1 publishes the drain keeps unacknowledged at once. Below AWS IoT Core's limit of 100.
+pub const DEFAULT_MQTT_MAX_INFLIGHT: i64 = 64;
+/// `mqtt.max_inflight` range.
+pub const MQTT_MAX_INFLIGHT_RANGE: std::ops::RangeInclusive<i64> = 1..=1024;
+fn d_max_inflight() -> i64 {
+    DEFAULT_MQTT_MAX_INFLIGHT
+}
 /// `poller.yaml` `mqtt.topic_prefix` default.
 pub const DEFAULT_TOPIC_PREFIX: &str = "opencap";
 fn d_topic_prefix() -> String {
@@ -812,6 +819,11 @@ pub struct MqttCfg {
     pub qos: i64,
     #[serde(default = "d_keepalive")]
     pub keepalive_s: i64,
+    /// How many QoS 1 (or 2) publishes the outbox drain keeps in flight, sent and not yet acknowledged by the broker.
+    /// The drain sends at most this many ahead of the acknowledgements, so its rate is at most `max_inflight` / round
+    /// trip time. 1 to 1024; a broker or a cloud service may allow fewer (AWS IoT Core: 100 per connection).
+    #[serde(default = "d_max_inflight")]
+    pub max_inflight: i64,
     /// First level(s) of every topic opencap derives (D-028): `<prefix>/<channel>/<device>/data|status`
     /// and the LWT `<prefix>/poller/<instance>/status`. Used verbatim (not slugged).
     #[serde(default = "d_topic_prefix")]
@@ -821,6 +833,14 @@ pub struct MqttCfg {
 impl MqttCfg {
     /// pydantic's `_check_topic_prefix` validator, same messages.
     pub fn validate(&self) -> Result<(), String> {
+        if !MQTT_MAX_INFLIGHT_RANGE.contains(&self.max_inflight) {
+            return Err(format!(
+                "max_inflight {} must be between {} and {}",
+                self.max_inflight,
+                MQTT_MAX_INFLIGHT_RANGE.start(),
+                MQTT_MAX_INFLIGHT_RANGE.end()
+            ));
+        }
         let v = &self.topic_prefix;
         let r = crate::pyfmt::py_repr_str(v);
         if v.trim().is_empty() {
@@ -1629,6 +1649,22 @@ mod tests {
             cfg("a//b").validate().unwrap_err(),
             "topic_prefix 'a//b' must not start or end with '/' or contain '//'"
         );
+    }
+
+    #[test]
+    fn max_inflight_defaults_to_64_and_stays_between_1_and_1024() {
+        assert_eq!(MqttCfg::default().max_inflight, 64);
+        let cfg = |n: i64| MqttCfg { max_inflight: n, ..Default::default() };
+        for ok in [1, 32, 64, 100, 1024] {
+            assert!(cfg(ok).validate().is_ok(), "{ok}");
+        }
+        for bad in [-1, 0, 1025, 65535] {
+            let e = cfg(bad).validate().unwrap_err();
+            assert_eq!(e, format!("max_inflight {bad} must be between 1 and 1024"));
+        }
+        let parsed: MqttCfg = serde_json::from_value(serde_json::json!({"max_inflight": 100})).unwrap();
+        assert_eq!(parsed.max_inflight, 100);
+        assert!(serde_json::from_value::<MqttCfg>(serde_json::json!({"max_inflight": "many"})).is_err());
     }
 
     #[test]
