@@ -199,8 +199,8 @@ excluded.
 - One TCP connection per device. A gateway that serves several outstations behind one port and accepts one
   connection only cannot be read yet.
 - No octet strings, device attributes, data sets, files or time-and-interval objects.
-- The **DNP3 outstation** (serving opencap tags to a utility SCADA) is a separate north plugin that is not
-  built yet.
+- The **DNP3 outstation** (serving opencap tags to a utility SCADA) is a separate north plugin, see
+  [DNP3 outstation](../../northbound/dnp3-outstation.md). Its codec is the same crate as this driver's.
 
 ## Test coverage
 

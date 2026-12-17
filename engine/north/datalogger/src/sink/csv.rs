@@ -3,17 +3,17 @@
 //! outbox row and how long each current file is) is replaced atomically; after a crash, what lies beyond that length is
 //! cut off and written again. A file this writer does not know is never cut or overwritten: it is renamed aside.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
-use super::{blocking, Entry, Sink, SinkError};
+use super::{blocking, Entry, Pruner, Sink, SinkError};
 use crate::record::Cell;
 
 const STATE_FILE: &str = ".state.json";
@@ -49,6 +49,92 @@ pub struct Writer {
     /// `None`: read from disk (and repair the files) before the next use.
     state: Option<State>,
     clock: fn() -> DateTime<Utc>,
+    /// `retain_days`: which rotated files may be deleted, and when (never the current file).
+    pruner: Pruner,
+    /// The time of the last record of a finished file, by path and size: a finished file never changes, so it is read
+    /// once.
+    dated: HashMap<PathBuf, (u64, Dated)>,
+}
+
+/// What the last record of a finished file says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dated {
+    /// The time of its last record.
+    At(DateTime<Utc>),
+    /// A header and no record.
+    NoRecords,
+    /// Not read: kept, whatever its name says.
+    Unreadable,
+}
+
+/// The start of a finished file `<table>-<UTC start>[-<n>].csv` of `table`: the stamp of its name. `None` for the current
+/// file, a file of another table and anything else; table names hold no `-`.
+fn finished_start(name: &str, table: &str) -> Option<DateTime<Utc>> {
+    let rest = name.strip_prefix(table)?.strip_prefix('-')?.strip_suffix(".csv")?;
+    let stamp = match rest.split_once('-') {
+        Some((stamp, n)) => {
+            n.parse::<u32>().ok()?;
+            stamp
+        }
+        None => rest,
+    };
+    if stamp.len() != 16 || !stamp.ends_with('Z') {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(stamp, STAMP).ok().map(|t| t.and_utc())
+}
+
+/// The time of the last record of a finished CSV file: the first cell of its last line (the time column is always first).
+/// The file is read once from start to end and parsed the way the writer wrote it (RFC 4180 quoting), so a text cell with
+/// a line break is not taken for a line.
+fn last_record_time(path: &Path) -> std::io::Result<Dated> {
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; 64 * 1024];
+    let (mut in_quotes, mut header_done) = (false, false);
+    // the first cell of the line being read, and of the last finished data line
+    let (mut first, mut in_first, mut line_has_bytes) = (Vec::<u8>::new(), true, false);
+    let mut last: Option<Vec<u8>> = None;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'"' {
+                in_quotes = !in_quotes;
+                line_has_bytes = true;
+                if in_first {
+                    first.push(b);
+                }
+            } else if b == b'\n' && !in_quotes {
+                if line_has_bytes {
+                    if header_done {
+                        last = Some(std::mem::take(&mut first));
+                    } else {
+                        header_done = true;
+                        first.clear();
+                    }
+                }
+                (in_first, line_has_bytes) = (true, false);
+                first.clear();
+            } else {
+                line_has_bytes = true;
+                if in_first {
+                    if b == b',' && !in_quotes {
+                        in_first = false;
+                    } else {
+                        first.push(b);
+                    }
+                }
+            }
+        }
+    }
+    // a line without its newline was never finished: it is not a record
+    let Some(cell) = last else { return Ok(if header_done { Dated::NoRecords } else { Dated::Unreadable }) };
+    Ok(std::str::from_utf8(&cell)
+        .ok()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .map_or(Dated::Unreadable, |t| Dated::At(t.with_timezone(&Utc))))
 }
 
 /// One CSV line (RFC 4180 quoting), with its newline.
@@ -281,6 +367,77 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// `retain_days`: delete the finished files of a table whose last record is older than the cutoff of the rule. The
+    /// current file (`<table>.csv`, no stamp in its name) is never looked at, nor is anything that is not a regular
+    /// file of this directory named like a finished file of a table with a rule; a file whose last record cannot be read
+    /// is kept. A file is read only when the stamp of its name (its start) is already older than the cutoff.
+    fn retain(&mut self) -> Result<(), SinkError> {
+        let Some(now) = self.pruner.begin() else { return Ok(()) };
+        let listing: Vec<(String, PathBuf)> = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                // a symbolic link, a directory: not a file this writer made
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+                .collect(),
+            // nothing was written yet
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io(&self.dir, e)),
+        };
+        let mut keep = std::mem::take(&mut self.dated);
+        for rule in self.pruner.rules() {
+            let cutoff = now - chrono::Duration::days(i64::from(rule.days));
+            let mut deleted = 0u64;
+            for (name, path) in &listing {
+                let Some(start) = finished_start(name, &rule.table) else { continue };
+                if start >= cutoff {
+                    continue;
+                }
+                let len = fs::metadata(path).map_or(0, |m| m.len());
+                let dated = match keep.get(path) {
+                    Some((l, d)) if *l == len => *d,
+                    _ => match last_record_time(path) {
+                        Ok(d) => {
+                            keep.insert(path.clone(), (len, d));
+                            d
+                        }
+                        Err(e) => {
+                            warn!(file = %path.display(), error = %e, "logger.prune_failed");
+                            continue;
+                        }
+                    },
+                };
+                let old = match dated {
+                    Dated::At(last) => last < cutoff,
+                    // nothing was ever logged in it: its start says how old it is
+                    Dated::NoRecords => true,
+                    Dated::Unreadable => {
+                        warn!(file = %path.display(), "logger.prune_unreadable");
+                        false
+                    }
+                };
+                if old {
+                    match fs::remove_file(path) {
+                        Ok(()) => {
+                            keep.remove(path);
+                            deleted += 1;
+                        }
+                        Err(e) => warn!(file = %path.display(), error = %e, "logger.prune_failed"),
+                    }
+                }
+            }
+            if deleted > 0 {
+                info!(table = %rule.table, files = deleted, days = rule.days, "logger.pruned");
+            }
+        }
+        // forget files that are gone (rotated away by `keep_files`)
+        keep.retain(|p, _| p.exists());
+        self.dated = keep;
+        Ok(())
+    }
+}
+
 pub struct CsvSink(Option<Writer>);
 
 impl CsvSink {
@@ -290,7 +447,7 @@ impl CsvSink {
 
     /// Time from somewhere else (tests).
     pub fn with_clock(dir: PathBuf, rotation: Rotation, clock: fn() -> DateTime<Utc>) -> Self {
-        Self(Some(Writer { dir, rotation, state: None, clock }))
+        Self(Some(Writer { dir, rotation, state: None, clock, pruner: Pruner::default(), dated: HashMap::new() }))
     }
 }
 
@@ -301,7 +458,23 @@ impl Sink for CsvSink {
         blocking(&mut self.0, move |w| w.write(&writer, &entries)).await
     }
 
+    fn set_retention(&mut self, rules: Vec<super::Retention>) {
+        if let Some(w) = self.0.as_mut() {
+            w.pruner.set_rules(rules);
+        }
+    }
+
+    fn set_prune_control(&mut self, control: super::PruneControl) {
+        if let Some(w) = self.0.as_mut() {
+            w.pruner.set_control(control);
+        }
+    }
+
     async fn idle(&mut self) -> Result<(), SinkError> {
-        blocking(&mut self.0, Writer::age).await
+        blocking(&mut self.0, |w| {
+            w.age()?;
+            w.retain()
+        })
+        .await
     }
 }

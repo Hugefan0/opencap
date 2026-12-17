@@ -16,8 +16,7 @@ use crate::record::{Cell, ColType, Record};
 pub struct Writer {
     path: PathBuf,
     db: Option<Connection>,
-    rules: Vec<super::Retention>,
-    pruned_at: Option<std::time::Instant>,
+    pruner: super::Pruner,
 }
 
 fn failed(e: rusqlite::Error) -> SinkError {
@@ -127,23 +126,21 @@ pub struct SqliteSink(Option<Writer>);
 
 impl SqliteSink {
     pub fn new(path: PathBuf) -> Self {
-        Self(Some(Writer { path, db: None, rules: Vec::new(), pruned_at: None }))
+        Self(Some(Writer { path, db: None, pruner: super::Pruner::default() }))
     }
 }
 
 impl Writer {
-    /// Delete what the retention rules say, at most once an hour. A table that does not exist yet is skipped.
+    /// Delete what the retention rules say, at most once an hour and only while the wall clock can be trusted (the
+    /// pruner says). A table that does not exist yet is skipped.
     fn prune(&mut self) -> Result<(), SinkError> {
-        if self.rules.is_empty() || self.pruned_at.is_some_and(|t| t.elapsed() < super::PRUNE_EVERY) {
-            return Ok(());
-        }
-        self.pruned_at = Some(std::time::Instant::now());
+        let Some(now) = self.pruner.begin() else { return Ok(()) };
         let db = match self.db.take() {
             Some(db) => db,
             None => self.open()?,
         };
-        for r in &self.rules {
-            let cutoff = opencap_core::value::iso_utc(chrono::Utc::now() - chrono::Duration::days(i64::from(r.days)));
+        for r in self.pruner.rules() {
+            let cutoff = opencap_core::value::iso_utc(now - chrono::Duration::days(i64::from(r.days)));
             let sql = format!(
                 "DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {c} < ?1 LIMIT {n})",
                 t = quoted_table(&r.table),
@@ -181,7 +178,13 @@ impl Sink for SqliteSink {
 
     fn set_retention(&mut self, rules: Vec<super::Retention>) {
         if let Some(w) = self.0.as_mut() {
-            w.rules = rules;
+            w.pruner.set_rules(rules);
+        }
+    }
+
+    fn set_prune_control(&mut self, control: super::PruneControl) {
+        if let Some(w) = self.0.as_mut() {
+            w.pruner.set_control(control);
         }
     }
 

@@ -4812,6 +4812,110 @@
             ],
             "title": "File",
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maxLength": 40,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              "params": {
+                "default": [],
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              "statement": {
+                "maxLength": 8192,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "sql",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "connection",
+              "statement"
+            ],
+            "title": "Sql",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maxLength": 40,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "topic": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "kafka",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "connection",
+              "topic"
+            ],
+            "title": "Kafka",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maxLength": 40,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              "subject": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "nats",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "connection",
+              "subject"
+            ],
+            "title": "Nats",
+            "type": "object"
           }
         ],
         "title": "SinkSpec"
@@ -4956,7 +5060,12 @@
                   "enum": [
                     "mqtt",
                     "http",
-                    "file"
+                    "file",
+                    "postgres",
+                    "mysql",
+                    "sqlserver",
+                    "kafka",
+                    "nats"
                   ]
                 },
                 "used_by": {
@@ -5420,6 +5529,7 @@
                     "plain",
                     "script",
                     "totalizer",
+                    "window",
                     ""
                   ]
                 },
@@ -5443,6 +5553,45 @@
                     }
                   }
                 }
+              }
+            }
+          },
+          "persistence": {
+            "type": "object",
+            "description": "the state file of the totalizers that persist (D-571): `running` while the project has one, the `file`, the write interval, how many totals were `restored` at start, the time of the `last_saved` write, the `last_error` of a write that failed, and the `problem` that made the file at start unusable (it was moved aside and the totals started at 0)",
+            "properties": {
+              "running": {
+                "type": "boolean"
+              },
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "interval_s": {
+                "type": "integer"
+              },
+              "restored": {
+                "type": "integer"
+              },
+              "last_saved": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "problem": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
@@ -6321,6 +6470,30 @@
           "create_table": {
             "type": "boolean",
             "default": true
+          },
+          "retain_days": {
+            "anyOf": [
+              {
+                "maximum": 36500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LogRunWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -6382,6 +6555,45 @@
             },
             "required": [
               "kind"
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "condition",
+                "type": "string"
+              },
+              "when": {
+                "$ref": "#/components/schemas/LogCondition"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "rising",
+                  "while_true"
+                ],
+                "default": "rising"
+              },
+              "every_ms": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 86400000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "with while_true only"
+              }
+            },
+            "required": [
+              "kind",
+              "when"
             ]
           }
         ]
@@ -6485,6 +6697,51 @@
                 "type": "string"
               }
             }
+          },
+          "retention": {
+            "type": "object",
+            "description": "retain_days passes of this destination and what the clock guard refused (docs/spec/data-logger.md section 5a)",
+            "properties": {
+              "rules": {
+                "type": "integer",
+                "description": "tables with a retain_days rule"
+              },
+              "passes": {
+                "type": "integer"
+              },
+              "skipped": {
+                "type": "integer",
+                "description": "passes refused because the wall clock had moved against the monotonic clock by more than step_limit_s"
+              },
+              "last_pass": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_skip": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "time": {
+                    "type": "string"
+                  },
+                  "drift_s": {
+                    "type": "number",
+                    "description": "positive: the wall clock moved forward"
+                  }
+                }
+              },
+              "holding": {
+                "type": "boolean",
+                "description": "a step is being refused now"
+              },
+              "step_limit_s": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -6524,6 +6781,20 @@
               "null"
             ],
             "description": "why the group does not run"
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "inside its run window (null: it has none)"
+          },
+          "condition": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "whether the condition of its trigger held at the last look (null: it has none)"
           }
         },
         "required": [
@@ -7026,6 +7297,118 @@
         "required": [
           "id",
           "state"
+        ]
+      },
+      "LogTerm": {
+        "additionalProperties": false,
+        "title": "LogTerm",
+        "type": "object",
+        "description": "tag op value: true while the tag's value is good and the comparison holds (docs/spec/data-logger.md section 4a).",
+        "properties": {
+          "tag": {
+            "type": "string",
+            "pattern": "^[^/*?\\[]+/[^/*?\\[]+/[^*?\\[]+$",
+            "description": "Channel/Device/Tag, exactly"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "==",
+              "!=",
+              "<",
+              "<=",
+              ">",
+              ">="
+            ]
+          },
+          "value": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 200
+              }
+            ],
+            "description": "a bool or a text goes with == and != only"
+          }
+        },
+        "required": [
+          "tag",
+          "op",
+          "value"
+        ]
+      },
+      "LogCondition": {
+        "title": "LogCondition",
+        "description": "A comparison, or two comparisons joined by and or by or.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/LogTerm"
+          },
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "and": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LogTerm"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "and"
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "or": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LogTerm"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "required": [
+              "or"
+            ]
+          }
+        ]
+      },
+      "LogRunWindow": {
+        "additionalProperties": false,
+        "title": "LogRunWindow",
+        "type": "object",
+        "description": "The group runs only while this holds: from start (its edge, when there is a stop) until stop; without a stop, while start holds.",
+        "properties": {
+          "start": {
+            "$ref": "#/components/schemas/LogCondition"
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LogCondition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "start"
         ]
       }
     }

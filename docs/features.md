@@ -18,7 +18,7 @@ What is planned is on the [roadmap](roadmap.md).
 | **Data types** | Integers, floats, strings, BCD, dates and one- and two-dimensional arrays | [Configuration](configuration/index.md) |
 | **Tag groups** | Group tags under a device, with an `enabled` switch and their own scan rate | [Configuration](configuration/index.md) |
 | **Browse** | List the tags of a device (Logix, OPC UA, DNP3, BACnet, SNMP, ADS, IEC 104) and generate tags from them | [Web UI guide](web-ui.md) |
-| **Derived tags** | Tags computed from other tags: arithmetic, min, max, average, bit extraction, conditions, totalizers. Quality carries through | [Configuration](configuration/index.md) |
+| **Derived tags** | Tags computed from other tags: arithmetic, min, max, average, bit extraction, conditions, time-window aggregates, totalizers that survive a restart. Quality carries through | [Configuration](configuration/index.md) |
 | **System tags** | Health and statistics of the node, channels and devices as ordinary tags under `_System` | [System tags](system-tags.md) |
 
 ## Check before it runs
@@ -50,7 +50,7 @@ What is planned is on the [roadmap](roadmap.md).
 
 | Feature | What it does | Page |
 |---|---|---|
-| **PLC writes** | Modbus TCP and Logix tags can be written through REST and the web UI. A write needs the node switch, the device switch with its pinned identity, a `write` grant on the tag and a role the grant lists. Range and step checks, interlocks, a rate limit, optional two-person confirmation, a kill switch and an append-only audit log | [PLC writes](configuration/writes.md) |
+| **PLC writes** | Modbus TCP, Modbus RTU, MELSEC MC and Logix tags can be written through REST and the web UI. A write needs the node switch, the device switch with its pinned identity, a `write` grant on the tag and a role the grant lists. Range and step checks, interlocks, a rate limit, optional two-person confirmation, a kill switch and an append-only audit log | [PLC writes](configuration/writes.md) |
 
 Writes are compiled into every build and do nothing until you switch every layer on. They have only been tested against
 simulators; run the live check before you use them on a real PLC.

@@ -1546,12 +1546,21 @@ pub struct PollerConfig {
     /// docs/spec/alarms.md: where alarm state is kept and whether alarms go to MQTT.
     #[serde(default, skip_serializing_if = "super::alarms::AlarmsNodeCfg::is_default")]
     pub alarms: super::alarms::AlarmsNodeCfg,
+    /// docs/spec/derived-tags.md section 2.4: where totalizers keep their totals.
+    #[serde(default, skip_serializing_if = "super::derived::DerivedNodeCfg::is_default")]
+    pub derived: super::derived::DerivedNodeCfg,
     /// docs/spec/data-logger.md: the destinations log groups may write to (per node, never in the project).
     #[serde(default, skip_serializing_if = "super::logger::LoggerNodeCfg::is_default")]
     pub logger: super::logger::LoggerNodeCfg,
     /// The tag store as a Modbus TCP slave (north, read-only): `engine/north/modbus`. Off by default.
     #[serde(default, skip_serializing_if = "super::modbus_server::ModbusServerCfg::is_default")]
     pub modbus_server: super::modbus_server::ModbusServerCfg,
+    /// The tag store as an IEC 60870-5-104 controlled station (north, read-only): `engine/north/iec104`. Off by default.
+    #[serde(default, skip_serializing_if = "super::iec104_server::Iec104ServerCfg::is_default")]
+    pub iec104_server: super::iec104_server::Iec104ServerCfg,
+    /// The tag store as a DNP3 outstation (north, read-only): `engine/north/dnp3`. Off by default.
+    #[serde(default, skip_serializing_if = "super::dnp3_server::Dnp3ServerCfg::is_default")]
+    pub dnp3_server: super::dnp3_server::Dnp3ServerCfg,
     /// RFC 0003: this node's place in an active and standby pair. Off by default.
     #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
     pub redundancy: super::redundancy::RedundancyCfg,

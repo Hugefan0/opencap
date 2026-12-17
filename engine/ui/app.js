@@ -362,6 +362,8 @@
     if (k.type === "http") return k.connection + " · " + (k.method || "POST") + " " + k.path;
     if (k.type === "file") return k.connection + " · " + k.path;
     if (k.type === "sql") return k.connection + " · " + tr("streams.sink_sql");
+    if (k.type === "kafka") return k.connection + " · " + k.topic;
+    if (k.type === "nats") return k.connection + " · " + k.subject;
     return "";
   }
   // `Name: value` lines <-> the headers of an http sink
@@ -383,7 +385,7 @@
       tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
-      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false, statement: "", params: "",
+      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false, statement: "", params: "", key: "",
       method: "POST", headers: "", rotate: "none", rotate_mb: "10", max_files: "0", file_header: "",
       durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: "", dead_max: "1000"
     };
@@ -406,7 +408,10 @@
     f.template = sh.template || ""; f.ctype = sh.content_type || "json"; f.program = sh.program || "";
     f.source = sh.kind === "script" && sh.source ? sh.source : SCRIPT_TEMPLATE; f.persist = !!sh.persist;
     f.stype = k.type || "mqtt";
-    f.connection = k.connection || ""; f.topic = k.type === "mqtt" ? (k.topic || "") : (k.path || ""); f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
+    f.connection = k.connection || ""; f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
+    // what the sink calls its target: a topic (MQTT, Kafka), a subject (NATS), a path (HTTP, file)
+    f.topic = k.type === "mqtt" || k.type === "kafka" ? (k.topic || "") : k.type === "nats" ? (k.subject || "") : (k.path || "");
+    f.key = k.key || "";
     f.method = k.method || "POST"; f.headers = headersToText(k.headers);
     f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(k.rotate.max_bytes / 1048576) : "10";
     f.max_files = String(k.max_files || 0); f.file_header = k.header || "";
@@ -488,6 +493,11 @@
         if (!top) top = (s.sink.statement.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "").match(/\?/g) || []).length;
         if (top !== s.sink.params.length) errs["sink.params"] = tr("streams.params_mismatch", { used: top, named: s.sink.params.length });
       }
+    } else if (f.stype === "kafka") {
+      s.sink = { type: "kafka", connection: f.connection.trim(), topic: target };
+      if (f.key.trim()) s.sink.key = f.key.trim();
+    } else if (f.stype === "nats") {
+      s.sink = { type: "nats", connection: f.connection.trim(), subject: target };
     } else if (f.stype === "file") {
       s.sink = { type: "file", connection: f.connection.trim(), path: target };
       if (f.rotate === "size") {
@@ -502,9 +512,12 @@
     if (!s.sink.connection) errs["sink.connection"] = tr("streams.need_connection");
     else if (!STREAM_ID.test(s.sink.connection)) errs["sink.connection"] = tr("streams.bad_id");
     if (f.stype === "sql") { /* a SQL sink has no topic or path */ }
-    else if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
+    else if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" || f.stype === "kafka" ? "streams.need_topic" : f.stype === "nats" ? "streams.need_subject" : "streams.need_path");
     else if (f.stype === "mqtt" && /[+#]/.test(target)) errs["sink.topic"] = tr("streams.topic_wildcards");
-    else if (f.stype !== "mqtt" && /(^|\/)\.\.(\/|$)/.test(target)) errs["sink.topic"] = tr("streams.path_dotdot");
+    // a Kafka topic and a NATS subject are checked here only when they have no {{ }} hole (the engine checks what a hole makes)
+    else if (f.stype === "kafka" && target.indexOf("{{") === -1 && !/^[A-Za-z0-9._-]+$/.test(target)) errs["sink.topic"] = tr("streams.kafka_topic_chars");
+    else if (f.stype === "nats" && target.indexOf("{{") === -1 && (/[\s*>]|^\$|\.\.|^\.|\.$/.test(target))) errs["sink.topic"] = tr("streams.nats_subject_chars");
+    else if (f.stype !== "mqtt" && f.stype !== "kafka" && f.stype !== "nats" && /(^|\/)\.\.(\/|$)/.test(target)) errs["sink.topic"] = tr("streams.path_dotdot");
     var d = { durable: f.stype === "mqtt" ? !!f.durable : true, drop: f.drop, retry: {} };
     var mb = numberField(f.max_mb, "delivery.max_bytes", errs, { int: true, min: 1, max: 1048576 });
     if (mb !== undefined) d.max_bytes = mb * 1048576;
@@ -528,6 +541,7 @@
         if (loc[0] === "body") loc.shift();
         else if (loc[0] === "streams") loc = loc.slice(2);    // ["streams", "<id>", field...]: the id is the stream being saved
         var key = loc.length === 0 ? "" : (["id", "name", "enabled"].indexOf(loc[0]) !== -1 ? loc[0] : loc.slice(0, 2).join("."));
+        if (key === "sink.subject") key = "sink.topic";      // a NATS subject is edited in the field that holds a topic or a path
         var rest = loc.slice(key.split(".").length);
         var msg = (x.msg || "").replace(/^streams\[\d+\] \([^)]*\)\.[^:]*: /, "");
         if (rest.length && !/^\d+$/.test(rest.join("."))) msg = rest.join(".") + ": " + msg;
@@ -3841,7 +3855,7 @@
           var d = this.pv.data;
           return ((d && d.messages) || []).map(function (m, i) {
             var p = m.payload;
-            return { id: i, topic: m.topic, type: m.content_type, size: tr("streams.preview_bytes", { n: m.bytes }),
+            return { id: i, topic: m.topic, key: m.key ? tr("streams.preview_key", { key: m.key }) : "", type: m.content_type, size: tr("streams.preview_bytes", { n: m.bytes }),
               payload: typeof p === "string" ? p : JSON.stringify(p, null, 2),
               note: (m.payload_encoding === "lossy" ? tr("streams.preview_lossy") + " " : "") + (m.truncated ? tr("streams.preview_truncated") : "") };
           });
@@ -3860,7 +3874,7 @@
         isSink: function (t) { return this.form.stype === t; },
         pickSink: function (t) { this.form.stype = t; if (this.form.connection && this.connectionList().indexOf(this.form.connection) === -1) this.form.connection = ""; },
         connectionList: function () { var t = this.form.stype; return (this.connections || []).filter(function (c) { return t === "sql" ? (c.type === "postgres" || c.type === "mysql" || c.type === "sqlserver") : c.type === t; }).map(function (c) { return c.name; }); },
-        targetLabel: function () { return tr(this.form.stype === "mqtt" ? "streams.topic" : "streams.path"); },
+        targetLabel: function () { var t = this.form.stype; return tr(t === "mqtt" || t === "kafka" ? "streams.topic" : t === "nats" ? "streams.subject" : "streams.path"); },
         pickTab: function (name) {
           if (this.keep.shape || this.tabDisabled(name)) return;
           this.tab = name; this.form.skind = name;

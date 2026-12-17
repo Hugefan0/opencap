@@ -84,6 +84,11 @@ async function main() {
       const t = await paneTitle();
       check(t === title, `the ${hash} pane is titled "${title}", not a raw label (got "${t}")`);
     }
+    // the channel pane lists its devices with their scan rate (the device list of the API carries `scan_ms`)
+    await page.goto(base + "/ui/#/tree/ch/Water%20Plant");
+    await page.waitForSelector("#ws-devices tbody tr");
+    const scanCells = await page.evaluate(() => [...document.querySelectorAll("#ws-devices tbody tr")].map((r) => r.children[4].innerText.trim()));
+    check(scanCells.length > 0 && scanCells.every((c) => /200/.test(c)), "the channel pane shows each device's scan rate, not a dash: " + JSON.stringify(scanCells.slice(0, 3)));
     await page.goto(base + "/ui/#/tree/dev/Water%20Plant/Pump1");
     await page.waitForSelector("#ws-tags tbody tr");
     await page.waitForTimeout(1000);
@@ -143,8 +148,14 @@ async function main() {
     check(made.tags.filter((t) => t.address === "RAMP(10000,0,100,1)").length === 2 && made.tags.length === 3, "its three tags were saved, commas and all");
 
     // ---- a device deleted after the engine has started polling it leaves the tree at once
+    // the wizard opens the device it made once the save has finished: let that navigation land before moving on (a release
+    // build is fast enough for it to land after a goto of the test and take the page back to the new device)
+    await waitFor(async () => /Ch2\/PLC1/.test(decodeURIComponent(await page.evaluate(() => location.hash))), "the wizard to open its device", 15000);
     await page.goto(base + "/ui/#/tree/dev/Water%20Plant/Pump1");
     await page.waitForSelector("#ws-tags tbody tr");
+    // a hash change inside the page leaves the previous device's rows on screen until the route has been handled; Duplicate
+    // acts on the selected device, so wait until Pump1 is the one that is selected
+    await waitFor(async () => /Pump1/.test(await paneTitle()), "Pump1 to be the open device", 15000);
     await menu("Edit", "Duplicate Device");
     await page.waitForSelector("#ws-ddlg");
     await page.click("#ws-ddlg .primary");

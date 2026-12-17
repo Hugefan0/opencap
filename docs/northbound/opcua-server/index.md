@@ -47,6 +47,37 @@ done is in [gaps.md](gaps.md). Secure by default:
 - if the server cannot start, polling and MQTT carry on, and the status page, `/health` and
   `GET /api/v1/opcua-server/status` report `running: false` with the error.
 
+## How big it goes
+
+Measured with `engine/north/opcua/tests/scale.rs` (4 vCPU Xeon 2.3 GHz, release build, 2026-12-16): 100,000 tags (111,105 nodes) are
+built in about 0.4 s and served with all values 0.5 s after the start; a client browses the whole tree in 0.4 to 0.6 s (paged, with
+continuation points), reads 10,000 nodes in 15 ms and subscribes to all 100,000 tags with a change on every tag every 2 s at
+58,000 notifications a second (a 99th-percentile delay of 1.1 to 1.3 s on a 1 s interval); memory is 1.9 KB a node (278 MB with the 69 MB
+tag store). The full table, what it does not show, and the one slow case (TranslateBrowsePaths into a folder of 100,000 tags) are
+in [gaps.md](gaps.md).
+
+## Alarms and Conditions (read-only)
+
+The alarms of the node (the alarm page, `/api/v1/alarms`, MQTT) are also OPC UA events. A client subscribes to events on the
+**Server object** (every alarm) or on a **device folder** (that device's alarms) and gets an `AlarmConditionType` event on each
+change: when the alarm goes active, when it is acknowledged (on the page or the API), and when it is cleared or its definition
+goes away. The fields are those of `BaseEventType`, `ConditionType`, `AcknowledgeableConditionType` and `AlarmConditionType` that
+make sense here: `EventId`, `EventType`, `SourceNode` (the tag's variable), `SourceName` (`Channel/Device/Tag`), `Time`,
+`Message`, `Severity` (the alarm's, 1 to 1000), `ConditionName` (`<alarm id>:<condition>`, e.g. `level:hi`), the `ConditionId` (the
+`NodeId` attribute), `Retain`, `EnabledState`, `ActiveState/Id`, `AckedState/Id`, `ClientUserId` (who acknowledged), `Comment`,
+`InputNode`. `Retain` is true while the alarm is active or not yet acknowledged; an event with `Retain` false means the client may
+drop the condition.
+
+A client that connects **after** an alarm went active calls **`ConditionRefresh`** (on `ConditionType`, with its subscription's
+id; a client that shows alarms is expected to do it on subscribing, which was not checked here with Ignition or UaExpert; the
+Milo test client calls it explicitly) and gets a `RefreshStartEvent`, one event for each retained
+condition, and a `RefreshEndEvent`, on that subscription only. `ConditionRefresh2` does the same for one monitored item. The replay
+waits for the client to take what it was given, so a client with a short event queue still gets every condition.
+
+It is **read-only**: `Acknowledge`, `Confirm`, `AddComment`, `Enable` and `Disable` are answered `BadUserAccessDenied` for every
+user (acknowledge on the alarm page or the API; D-582). What is not built (condition instances as nodes, limit alarm types,
+`ConfirmedState`, shelving, event history, an event for a queue that overflowed) is in [gaps.md](gaps.md).
+
 ## Writes
 
 Every variable is `AccessLevel = CurrentRead` for every user and every write is answered `BadNotWritable` (ADR-0008). A tag
@@ -75,5 +106,5 @@ and users, as described above. Browse to `ns=2;s=<channel>.<device>.<tag>` (spac
 Which of your SCADA's OPC UA settings to use depends on the product: point its OPC UA client at the endpoint, choose
 the security policy you enabled, and trust the server certificate it presents.
 
-Not available yet: OPC DA and the Modbus, DNP3 and IEC 104 servers.
+Not available yet: OPC DA and the DNP3 outstation. The [Modbus TCP](../modbus-server.md) and [IEC 60870-5-104](../iec104-server.md) servers have their own pages.
 

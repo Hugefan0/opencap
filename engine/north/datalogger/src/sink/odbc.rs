@@ -16,7 +16,7 @@ use odbc_api::{BindParamDesc, Connection, ConnectionOptions, Cursor, Error as Od
 use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
 
 use super::odbc_dialect::{self as sql, Create};
-use super::{blocking, Entry, Env, Sink, SinkError};
+use super::{blocking, Entry, Env, Pruner, Retention, Sink, SinkError};
 use crate::record::{ColType, Record};
 
 /// The driver's explanation on one line; the diagnostic of odbc-api spans several.
@@ -121,6 +121,7 @@ pub struct Writer {
     p: Params,
     env: Env,
     link: Option<Link>,
+    pruner: Pruner,
 }
 
 impl Writer {
@@ -363,12 +364,73 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// `retain_days`: delete the rows of a table older than the cutoff of its rule, in chunks of `PRUNE_CHUNK` where the
+    /// dialect can bound a DELETE (`sql::prune_sql`), each chunk its own transaction. At most once an hour and only while
+    /// the wall clock can be trusted (the pruner says). A table or column that is not there (yet) is skipped.
+    fn prune(&mut self) -> Result<(), SinkError> {
+        let Some(now) = self.pruner.begin() else { return Ok(()) };
+        let link = match self.link.take() {
+            Some(l) if !l.conn.is_dead().unwrap_or(false) => l,
+            _ => self.connect()?,
+        };
+        let mut result = Ok(());
+        for r in self.pruner.rules() {
+            match self.prune_table(&link, r, now) {
+                Ok(0) => {}
+                Ok(total) => tracing::info!(table = %r.table, rows = total, days = r.days, "logger.pruned"),
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if result.is_err() {
+            link.rollback();
+        }
+        // after an error the connection is made anew
+        if result.is_ok() {
+            self.link = Some(link);
+        }
+        result
+    }
+
+    fn prune_table(&self, link: &Link, r: &Retention, now: chrono::DateTime<chrono::Utc>) -> Result<u64, SinkError> {
+        let cutoff = sql::cutoff(link.dialect, now - chrono::Duration::days(i64::from(r.days)));
+        let delete = sql::prune_sql(link.dialect, &r.table, &r.time_column, super::PRUNE_CHUNK);
+        let mut total = 0u64;
+        for _ in 0..super::PRUNE_MAX_CHUNKS {
+            let mut statement = link.conn.prepare(&delete.sql).map_err(unavailable)?;
+            statement.set_query_timeout_sec(self.p.query_timeout_s).map_err(unavailable)?;
+            if let Err(e) = statement.execute((&cutoff.as_str().into_parameter(),)) {
+                let missing = sqlstate(&e).map(|(state, _)| state);
+                if sql::nothing_to_prune(missing.as_deref(), &e.to_string()) {
+                    // the failed statement may have left the transaction unusable
+                    link.rollback();
+                    return Ok(total);
+                }
+                return Err(unavailable(e));
+            }
+            let deleted = statement.row_count().map_err(unavailable)?;
+            link.commit().map_err(unavailable)?;
+            match deleted {
+                Some(0) | None => break,
+                Some(n) => total += n as u64,
+            }
+            if !delete.bounded {
+                break;
+            }
+        }
+        Ok(total)
+    }
+}
+
 pub struct OdbcSink(Option<Writer>);
 
 /// The sink of an ODBC destination; nothing is connected until the first write.
 pub fn open(cfg: &DestinationCfg, env: Env) -> Box<dyn Sink> {
     match Params::of(cfg) {
-        Some(p) => Box::new(OdbcSink(Some(Writer { p, env, link: None }))),
+        Some(p) => Box::new(OdbcSink(Some(Writer { p, env, link: None, pruner: Pruner::default() }))),
         None => Box::new(super::Unavailable("not an ODBC destination")),
     }
 }
@@ -378,5 +440,21 @@ impl Sink for OdbcSink {
     async fn write(&mut self, writer: &str, entries: &[Entry]) -> Result<(), SinkError> {
         let (writer, entries) = (writer.to_string(), entries.to_vec());
         blocking(&mut self.0, move |w| w.write(&writer, &entries)).await
+    }
+
+    fn set_retention(&mut self, rules: Vec<Retention>) {
+        if let Some(w) = self.0.as_mut() {
+            w.pruner.set_rules(rules);
+        }
+    }
+
+    fn set_prune_control(&mut self, control: super::PruneControl) {
+        if let Some(w) = self.0.as_mut() {
+            w.pruner.set_control(control);
+        }
+    }
+
+    async fn idle(&mut self) -> Result<(), SinkError> {
+        blocking(&mut self.0, Writer::prune).await
     }
 }

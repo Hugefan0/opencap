@@ -485,7 +485,7 @@
           <label class="field"><span x-text="t('derived.f_path')"></span> <input type="text" name="drv-path" autocomplete="off" spellcheck="false" x-model="dd.f.path"><span class="error small" x-show="drvErr('path')" x-text="drvErr('path')"></span></label>
           <label class="field"><span x-text="t('tree.dtype')"></span> <select name="drv-dtype" x-model="dd.f.dtype"><template x-for="n in drvDtypes" :key="n"><option :value="n" x-text="n"></option></template></select></label>
           <label class="field"><span x-text="t('derived.f_unit')"></span> <input type="text" name="drv-unit" autocomplete="off" x-model="dd.f.unit"></label>
-          <label class="field"><span x-text="t('derived.f_kind')"></span> <select name="drv-kind" x-model="dd.f.kind" @change="drvOpenEditor()"><option value="expression" x-text="t('derived.kind_expression')"></option><option value="script" x-text="t('derived.kind_script')"></option><option value="totalizer" x-text="t('derived.kind_totalizer')"></option></select></label>
+          <label class="field"><span x-text="t('derived.f_kind')"></span> <select name="drv-kind" x-model="dd.f.kind" @change="drvKindChanged()"><option value="expression" x-text="t('derived.kind_expression')"></option><option value="script" x-text="t('derived.kind_script')"></option><option value="totalizer" x-text="t('derived.kind_totalizer')"></option><option value="window" x-text="t('derived.kind_window')"></option></select></label>
           <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="drv-enabled" x-model="dd.f.enabled"></label>
           <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="drv-description" autocomplete="off" x-model="dd.f.description"></label>
         </fieldset>
@@ -522,14 +522,25 @@
             <label class="field"><span x-text="t('derived.f_rate')"></span> <select name="drv-rate" x-model="dd.f.rate"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('rate')" x-text="drvErr('rate')"></span></label>
             <label class="field"><span x-text="t('derived.f_per')"></span> <select name="drv-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
             <label class="field"><span x-text="t('derived.f_reset')"></span> <select name="drv-reset" x-model="dd.f.reset"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('reset')" x-text="drvErr('reset')"></span></label>
+            <label class="field check"><span x-text="t('derived.f_persist')"></span> <input type="checkbox" name="drv-persist" x-model="dd.f.persist"></label>
             <p class="muted small wide" x-text="t('derived.totalizer_help')"></p>
+          </fieldset>
+        </template>
+        <template x-if="drvIsWindow()">
+          <fieldset>
+            <label class="field"><span x-text="t('derived.f_aggregate')"></span> <select name="drv-aggregate" x-model="dd.f.aggregate"><template x-for="a in drvAggs" :key="a"><option :value="a" x-text="t('derived.agg_' + a)"></option></template></select></label>
+            <label class="field"><span x-text="t('derived.f_window_s')"></span> <input type="text" inputmode="decimal" name="drv-window-s" x-model="dd.f.window_s"><span class="error small" x-show="drvErr('window_s')" x-text="drvErr('window_s')"></span></label>
+            <label class="field"><span x-text="t('derived.f_window_mode')"></span> <select name="drv-window-mode" x-model="dd.f.window_mode"><option value="sliding" x-text="t('derived.mode_sliding')"></option><option value="tumbling" x-text="t('derived.mode_tumbling')"></option></select></label>
+            <label class="field" x-show="drvIsRate()"><span x-text="t('derived.f_per')"></span> <select name="drv-window-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
+            <p class="muted small wide" x-text="t('derived.window_help')"></p>
           </fieldset>
         </template>
         <h3 x-text="t('derived.sec_when')"></h3>
         <fieldset>
-          <label class="field"><span x-text="t('derived.f_trigger')"></span> <select name="drv-trigger" x-model="dd.f.trigger"><option value="on_change" x-text="t('derived.trig_on_change')"></option><option value="interval" x-text="t('derived.trig_interval')"></option></select></label>
+          <label class="field"><span x-text="t('derived.f_trigger')"></span> <select name="drv-trigger" x-model="dd.f.trigger"><option value="on_change" :disabled="drvIsWindow()" x-text="t('derived.trig_on_change')"></option><option value="interval" x-text="t('derived.trig_interval')"></option></select></label>
           <label class="field" x-show="drvIsInterval()"><span x-text="t('derived.f_every')"></span> <input type="text" inputmode="numeric" name="drv-every" x-model="dd.f.every"><span class="error small" x-show="drvErr('every')" x-text="drvErr('every')"></span></label>
-          <label class="field"><span x-text="t('derived.f_quality')"></span> <select name="drv-quality" x-model="dd.f.quality"><option value="propagate" x-text="t('derived.q_propagate')"></option><option value="expression" x-text="t('derived.q_expression')"></option></select></label>
+          <span class="error small" x-show="drvErr('trigger')" x-text="drvErr('trigger')"></span>
+          <label class="field" x-show="!drvIsWindow()"><span x-text="t('derived.f_quality')"></span> <select name="drv-quality" x-model="dd.f.quality"><option value="propagate" x-text="t('derived.q_propagate')"></option><option value="expression" x-text="t('derived.q_expression')"></option></select></label>
         </fieldset>
         <h3 x-text="t('derived.pv_title')"></h3>
         <div class="drv-preview" id="drv-preview">
@@ -1565,7 +1576,7 @@
 
       <h3 x-text="t('streams.sec_sink')"></h3>
       <label><span x-text="t('streams.sink_type')"></span>
-        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option></select></label>
+        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option><option value="kafka" x-text="t('streams.sink_kafka')"></option><option value="nats" x-text="t('streams.sink_nats')"></option></select></label>
       <label><span x-text="t('streams.connection')"></span>
         <select name="connection" x-model="form.connection" x-show="hasConnections()"><option value="" x-text="t('streams.choose')"></option><template x-for="c in connectionList()" :key="c"><option :value="c" x-text="c"></option></template></select>
         <input name="connection-text" x-model="form.connection" x-show="!hasConnections()" autocomplete="off" spellcheck="false">
@@ -1584,6 +1595,13 @@
         <label class="wide"><span x-text="t('streams.statement')"></span><textarea name="statement" rows="4" spellcheck="false" x-model="form.statement" :placeholder="t('streams.statement_hint')"></textarea><span class="field-error" x-show="err('sink.statement')" x-text="err('sink.statement')"></span></label>
         <label class="wide"><span x-text="t('streams.params')"></span><textarea name="params" rows="3" spellcheck="false" x-model="form.params" :placeholder="t('streams.params_hint')"></textarea><span class="field-error" x-show="err('sink.params')" x-text="err('sink.params')"></span></label>
         <p class="muted small wide" x-text="t('streams.sql_note')"></p>
+      </div></template>
+      <template x-if="isSink('kafka')"><div class="grid-form wide">
+        <label class="wide"><span x-text="t('streams.kafka_key')"></span><input name="key" x-model="form.key" autocomplete="off" spellcheck="false" :placeholder="t('streams.kafka_key_hint')"><span class="field-error" x-show="err('sink.key')" x-text="err('sink.key')"></span></label>
+        <p class="muted small wide" x-text="t('streams.kafka_note')"></p>
+      </div></template>
+      <template x-if="isSink('nats')"><div class="grid-form wide">
+        <p class="muted small wide" x-text="t('streams.nats_note')"></p>
       </div></template>
       <template x-if="isSink('file')"><div class="grid-form wide">
         <label><span x-text="t('streams.rotate')"></span><select name="rotate" x-model="form.rotate"><option value="none" x-text="t('streams.rotate_none')"></option><option value="size" x-text="t('streams.rotate_size')"></option><option value="hourly" x-text="t('streams.rotate_hourly')"></option><option value="daily" x-text="t('streams.rotate_daily')"></option></select></label>
@@ -1616,7 +1634,7 @@
           <pre class="preview-box" id="stream-preview-frame" x-text="pvFrame()"></pre>
           <p class="small"><strong x-text="t('streams.preview_messages')"></strong> <span class="muted" x-text="pvSkipped()"></span></p>
           <template x-for="m in pvMessages()" :key="m.id"><div class="preview-msg">
-            <div class="small"><code x-text="m.topic"></code> · <span x-text="m.type"></span> · <span x-text="m.size"></span> <span class="muted" x-text="m.note"></span></div>
+            <div class="small"><code x-text="m.topic"></code> · <span x-text="m.type"></span> · <span x-text="m.size"></span> <span class="muted" x-show="m.key" x-text="m.key"></span> <span class="muted" x-text="m.note"></span></div>
             <pre class="preview-box" x-text="m.payload"></pre>
           </div></template>
           <ul class="small" id="stream-preview-warnings"><template x-for="(w, i) in pvWarnings()" :key="i"><li class="warn" x-text="w"></li></template></ul>
@@ -2163,10 +2181,51 @@
         <h3 x-text="t('logger.sec_trigger')"></h3>
         <fieldset>
           <label class="field"><span x-text="t('logger.col_trigger')"></span> <select name="dl-kind" x-model="ed.f.kind"><template x-for="k in dlKinds" :key="k"><option :value="k" :selected="k === ed.f.kind" x-text="t('logger.kind_' + k)"></option></template></select></label>
-          <label class="field" x-show="dlIsInterval()"><span x-text="t('logger.every')"></span> <input type="text" inputmode="numeric" name="dl-every" autocomplete="off" x-model="ed.f.every"></label>
-          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.deadband')"></span> <input type="text" inputmode="decimal" name="dl-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"></label>
-          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.heartbeat')"></span> <input type="text" inputmode="numeric" name="dl-heartbeat" autocomplete="off" x-model="ed.f.heartbeat" :placeholder="t('logger.heartbeat_none')"></label>
+          <label class="field" x-show="dlIsCondition()"><span x-text="t('logger.mode')"></span> <select name="dl-mode" x-model="ed.f.mode"><template x-for="m in dlModes" :key="m"><option :value="m" :selected="m === ed.f.mode" x-text="t('logger.mode_' + m)"></option></template></select></label>
+          <label class="field" x-show="dlShowEvery()"><span x-text="t('logger.every')"></span> <input type="text" inputmode="numeric" name="dl-every" autocomplete="off" x-model="ed.f.every"></label>
+          <label class="field" x-show="dlIsOnChange()"><span x-text="t('logger.deadband')"></span> <input type="text" inputmode="decimal" name="dl-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"></label>
+          <label class="field" x-show="dlIsOnChange()"><span x-text="t('logger.heartbeat')"></span> <input type="text" inputmode="numeric" name="dl-heartbeat" autocomplete="off" x-model="ed.f.heartbeat" :placeholder="t('logger.heartbeat_none')"></label>
+          <div class="wide" x-show="dlIsCondition()">
+            <template x-for="c in dlWhenConds()" :key="c.key">
+              <div class="field wide dl-cond" :data-cond="c.key">
+                <span x-text="dlCondTitle(c)"></span>
+                <div class="dl-cond-terms">
+                  <input type="text" :name="dlCondName(c) + '-tag'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag">
+                  <select :name="dlCondName(c) + '-op'" :aria-label="t('logger.cond_op')" x-model="c.op"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op" x-text="o"></option></template></select>
+                  <input type="text" :name="dlCondName(c) + '-value'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value">
+                  <select :name="dlCondName(c) + '-join'" :aria-label="t('logger.cond_join')" x-model="c.join"><template x-for="j in dlJoins" :key="j"><option :value="j" :selected="j === c.join" x-text="t('logger.cond_join_' + (j || 'none'))"></option></template></select>
+                  <span class="dl-cond-second" x-show="dlCondJoined(c)">
+                    <input type="text" :name="dlCondName(c) + '-tag2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag2">
+                    <select :name="dlCondName(c) + '-op2'" :aria-label="t('logger.cond_op')" x-model="c.op2"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op2" x-text="o"></option></template></select>
+                    <input type="text" :name="dlCondName(c) + '-value2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value2">
+                  </span>
+                </div>
+              </div>
+            </template>
+            <span class="muted small" x-text="t('logger.cond_hint')"></span>
+          </div>
           <span class="error small wide" x-show="dlErr('trigger')" x-text="dlErr('trigger')"></span>
+          <label class="field check"><span x-text="t('logger.run_only')"></span> <input type="checkbox" name="dl-use-run" x-model="ed.f.useRun"></label>
+          <label class="field check" x-show="dlUsesRun()"><span x-text="t('logger.run_stop')"></span> <input type="checkbox" name="dl-use-stop" x-model="ed.f.useStop"></label>
+          <div class="wide" x-show="dlUsesRun()">
+            <template x-for="c in dlRunConds()" :key="c.key">
+              <div class="field wide dl-cond" :data-cond="c.key">
+                <span x-text="dlCondTitle(c)"></span>
+                <div class="dl-cond-terms">
+                  <input type="text" :name="dlCondName(c) + '-tag'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag">
+                  <select :name="dlCondName(c) + '-op'" :aria-label="t('logger.cond_op')" x-model="c.op"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op" x-text="o"></option></template></select>
+                  <input type="text" :name="dlCondName(c) + '-value'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value">
+                  <select :name="dlCondName(c) + '-join'" :aria-label="t('logger.cond_join')" x-model="c.join"><template x-for="j in dlJoins" :key="j"><option :value="j" :selected="j === c.join" x-text="t('logger.cond_join_' + (j || 'none'))"></option></template></select>
+                  <span class="dl-cond-second" x-show="dlCondJoined(c)">
+                    <input type="text" :name="dlCondName(c) + '-tag2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_tag')" :placeholder="t('logger.cond_tag')" x-model="c.tag2">
+                    <select :name="dlCondName(c) + '-op2'" :aria-label="t('logger.cond_op')" x-model="c.op2"><template x-for="o in dlOps" :key="o"><option :value="o" :selected="o === c.op2" x-text="o"></option></template></select>
+                    <input type="text" :name="dlCondName(c) + '-value2'" autocomplete="off" spellcheck="false" :aria-label="t('logger.cond_value')" :placeholder="t('logger.cond_value')" x-model="c.value2">
+                  </span>
+                </div>
+              </div>
+            </template>
+          </div>
+          <span class="error small wide" x-show="dlErr('run')" x-text="dlErr('run')"></span>
         </fieldset>
         <h3 x-text="t('logger.sec_table')"></h3>
         <fieldset>

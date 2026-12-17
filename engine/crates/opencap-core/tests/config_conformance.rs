@@ -41,10 +41,13 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.payload.validate()?;
             p.opcua_server.validate()?;
             p.modbus_server.validate()?;
+            p.iec104_server.validate()?;
+            p.dnp3_server.validate()?;
             p.sparkplug.validate()?;
             p.writes.validate()?;
             p.streams.validate()?;
             p.alarms.validate()?;
+            p.derived.validate()?;
             p.logger.validate()?;
             opencap_core::config::streams::validate_connections(&p.connections)
         }

@@ -29,7 +29,7 @@ async function main() {
   const port = await w.freePort();
   fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
     `instance: ui-streams\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-streams}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADMIN}\n    - {name: vera, role: viewer, token_env: UI_VIEWER}\n` +
-    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n  erp: {type: http, base_url: "http://127.0.0.1:1/api/", timeout_ms: 500}\n  exports: {type: file, directory: '${dir}/exports'}\n  reports: {type: postgres, host: 127.0.0.1, port: 1, database: plant, user_env: UI_PG_USER, tls: false}\n`);
+    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n  erp: {type: http, base_url: "http://127.0.0.1:1/api/", timeout_ms: 500}\n  exports: {type: file, directory: '${dir}/exports'}\n  reports: {type: postgres, host: 127.0.0.1, port: 1, database: plant, user_env: UI_PG_USER, tls: false}\n  events: {type: kafka, brokers: ['127.0.0.1:1'], timeout_ms: 500}\n  bus: {type: nats, servers: ['nats://127.0.0.1:1'], timeout_ms: 500}\n`);
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir, env: Object.assign({}, process.env, { UI_ADMIN: ADMIN, UI_VIEWER: VIEWER }) }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p, token, body) => (await http(port, method, p, token || ADMIN, body)).json;
@@ -214,6 +214,68 @@ async function main() {
         await page.waitForSelector("textarea[name=statement]");
         check((await page.inputValue("textarea[name=params]")).split("\n").length === 4, "the editor shows the fields again, one per line");
         await shot(page, "streams-edit-sql");
+
+        // ---- Kafka: a topic, a record key, only the Kafka connections; the preview shows the key the record would have
+        await page.goto(base + "/ui/#/streamnew");
+        await page.waitForSelector("select[name=stype]");
+        await page.fill("input[name=id]", "to-kafka");
+        await page.fill("textarea[name=include]", "Plant A/**");
+        await page.fill("textarea[name=template]", "{\"v\":{{value | json}}}");
+        await page.selectOption("select[name=stype]", "kafka");
+        check(await page.locator("input[name=key]").isVisible() && !(await page.locator("select[name=qos]").count()) && !(await page.locator("select[name=method]").count()) && !(await page.locator("input[name=durable]").isVisible()), "a Kafka sink shows the record key, not QoS, a method or the memory queue");
+        const kafkaOffered = (await page.locator("select[name=connection] option").allInnerTexts()).join(",");
+        check(kafkaOffered.includes("events") && !kafkaOffered.includes("bus") && !kafkaOffered.includes("hist") && !kafkaOffered.includes("reports"), "only the Kafka connections are offered: " + kafkaOffered);
+        check((await page.locator("label:has(input[name=topic]) > span").first().innerText()) === "Topic", "the target is a topic");
+        await page.selectOption("select[name=connection]", "events");
+        await page.fill("input[name=topic]", "plant/a");
+        await page.click("#stream-save");
+        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").includes("Kafka topic"), "the refusal of a topic with a slash", 15000);
+        check(true, "a Kafka topic with a slash is refused before it is sent");
+        await page.fill("input[name=topic]", "plant.{{device | slug}}");
+        await page.fill("input[name=key]", "{{path}}");
+        await waitFor(async () => (await page.locator("#stream-preview .preview-msg").count()) > 0, "the preview of the Kafka stream", 15000);
+        const kshown = await page.locator("#stream-preview .preview-msg").first().innerText();
+        check(kshown.includes("plant.plc1") && kshown.includes("key Plant A/PLC1/LEVEL"), "the preview shows the topic and the key: " + kshown);
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/to-kafka")).sink || {}).type === "kafka", "the stream saved with a Kafka sink", 15000);
+        const ks = (await api("GET", "/api/v1/streams/to-kafka")).sink;
+        check(ks.connection === "events" && ks.topic === "plant.{{device | slug}}" && ks.key === "{{path}}" && ks.qos === undefined, "the Kafka sink keeps its topic and key");
+        await page.waitForSelector("#streams-table");
+        await page.goto(base + "/ui/#/stream/to-kafka");
+        await page.waitForSelector("input[name=key]");
+        check((await page.inputValue("input[name=key]")) === "{{path}}" && (await page.inputValue("input[name=topic]")) === "plant.{{device | slug}}", "the editor shows the topic and the key again");
+        await shot(page, "streams-edit-kafka");
+
+        // ---- NATS: a subject (not a topic or a path), only the NATS connections, wildcards refused
+        await page.goto(base + "/ui/#/streamnew");
+        await page.waitForSelector("select[name=stype]");
+        await page.fill("input[name=id]", "to-nats");
+        await page.fill("textarea[name=include]", "Plant A/**");
+        await page.fill("textarea[name=template]", "{\"v\":{{value | json}}}");
+        await page.selectOption("select[name=stype]", "nats");
+        check(!(await page.locator("input[name=key]").count()) && !(await page.locator("select[name=qos]").count()), "a NATS sink has no key and no QoS");
+        check((await page.locator("label:has(input[name=topic]) > span").first().innerText()) === "Subject", "the target is a subject");
+        const natsOffered = (await page.locator("select[name=connection] option").allInnerTexts()).join(",");
+        check(natsOffered.includes("bus") && !natsOffered.includes("events") && !natsOffered.includes("hist"), "only the NATS connections are offered: " + natsOffered);
+        await page.selectOption("select[name=connection]", "bus");
+        await page.fill("input[name=topic]", "plant.*");
+        await page.click("#stream-save");
+        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").includes("subject to publish to"), "the refusal of a wildcard subject", 15000);
+        check(true, "a subject with a wildcard is refused before it is sent");
+        await page.fill("input[name=topic]", "plant.{{device | slug}}.data");
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/to-nats")).sink || {}).type === "nats", "the stream saved with a NATS sink", 15000);
+        const ns = (await api("GET", "/api/v1/streams/to-nats")).sink;
+        check(ns.connection === "bus" && ns.subject === "plant.{{device | slug}}.data" && ns.topic === undefined, "the NATS sink keeps its subject");
+        await page.waitForSelector("#streams-table");
+        check((await page.locator("#streams-table tr[data-id=to-nats]").innerText()).includes("plant.{{device | slug}}.data"), "the list shows the subject");
+        // the engine's own refusal of a subject is shown at the field too (a hole can make a wildcard only when it runs)
+        await page.goto(base + "/ui/#/stream/to-nats");
+        await page.waitForSelector("input[name=topic]");
+        await page.fill("input[name=topic]", "$JS.API.INFO");
+        await page.click("#stream-save");
+        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").length > 0, "an error at the subject", 15000);
+        await shot(page, "streams-edit-nats");
       }
       await ctx.close();
 

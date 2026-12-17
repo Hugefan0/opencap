@@ -1,0 +1,15 @@
+{
+  "document": "node",
+  "expected_error": "brokers[0]",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "k": {
+        "type": "kafka",
+        "brokers": [
+          "kafka://kafka.example:9092"
+        ]
+      }
+    }
+  }
+}

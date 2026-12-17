@@ -12,15 +12,22 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
 
 ## Not tested
 
-- **Clock steps** (NTP jump, manual change, DST): still not run with a stepped clock (no libfaketime in the test environment).
-  Audited by reading instead, and held by `engine/crates/opencap-engine/tests/clock_audit.rs`, which fails when wall-clock time
-  enters the timing code: the redundancy leases, the witness table and the alarm delays and rate windows run on the monotonic
-  clock; the wall clock only stamps records, alarm events and the "last synced" labels. **One wall-clock decision remains:** the
-  logger's retention cutoff (`retain_days`, SQLite and PostgreSQL) is `now - days`, so a clock that jumps far forward and stays
-  there makes the next hourly prune delete rows that are younger than `retain_days` by the true time. Nothing guards it yet; keep
-  the clock disciplined (NTP/chrony with a step limit) on a node that logs with retention on.
-- **ODBC** data-logger destination and its tests: not run on the development machine (no unixODBC); they are in the
-  `logger-postgres` CI job (`--features odbc`, SQLite and PostgreSQL through psqlodbc), which has not run on GitHub yet.
+- **Clock steps** (NTP jump, manual change, DST): still not run with a stepped clock of the whole engine (no libfaketime in the test
+  environment). Audited by reading instead, and held by `engine/crates/opencap-engine/tests/clock_audit.rs`, which fails when
+  wall-clock time enters the timing code: the redundancy leases, the witness table and the alarm delays and rate windows run on the
+  monotonic clock; the wall clock only stamps records, alarm events and the "last synced" labels. The one wall-clock decision, the
+  data logger's retention cutoff (`now - retain_days`), is guarded (D-551): a pass is refused when the wall clock has moved against
+  the monotonic clock by more than `logger.prune_step_limit_s` since the last allowed pass, with the clocks injected in
+  `north/datalogger/tests/retention.rs` and in `clock_audit.rs`. **What is left:** the guard has no reference on the first pass after
+  a restart of the node, so a clock that is already wrong when the node starts is trusted once; a step that stays is taken as the
+  truth after 24 hours; a CSV file closes after `max_age_s` by the wall clock (a step closes it early or late and deletes nothing);
+  the logger reads a condition's tags when the store reports a change, so a pulse shorter than its reaction time can be missed.
+- **ODBC** data-logger destination: run on the development machine for the first time with the change that added its retention
+  (D-550), against SQLite through the SQLite3 ODBC driver and PostgreSQL through psqlodbc 16 (`tests/odbc.rs`, `tests/odbc_pg.rs`,
+  `cargo test -p opencap-datalogger --features odbc`; unixODBC from apt). **Never run against SQL Server, MySQL, Oracle or a
+  `generic` driver:** their column types, their text encodings and the `DELETE` of their retention (`TOP`, `LIMIT`, `ROWNUM`, the
+  casts) are generated text, checked by unit tests in `odbc_dialect.rs` only. The `logger-postgres` CI job runs the PostgreSQL and
+  SQLite ODBC tests, and has not run on GitHub yet.
 - **PostgreSQL TLS** logger test: skipped (needs a non-root `initdb`).
 - **CI jobs** added in `.github/workflows/rust-engine.yml` (`streams-sql-servers` with SQL Server and MariaDB service containers, the
   mosquitto step, the witness unit check): written and each step run by hand locally, but the workflow itself has not run on GitHub.
@@ -34,6 +41,6 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
 
 - JS shapes: `persist: true` does not persist `ctx.state`; script `file:` is refused (inline `source` only); `ctx.tags` sees only the
   frame's own samples; a shape runs on a blocking thread.
-- Logger retention (`retain_days`) prunes PostgreSQL and SQLite only; ODBC and CSV are not pruned. No start/stop or condition
-  triggers; no KEPServerEX log-group import. No Oracle sink.
+- Data logger: no trigger at a time of day; conditions are one comparison or two joined by `and`/`or` (no nesting, no tag against a
+  tag); no KEPServerEX log-group import. No Oracle sink.
 - Redundancy: no mutual TLS (HMAC pre-shared secret only), no OPC UA `ServerUriArray`.

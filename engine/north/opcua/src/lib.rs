@@ -15,9 +15,13 @@
 //! Read-only (ADR-0008): every variable has `AccessLevel = CurrentRead`, the node manager offers no
 //! write callback, and the server's own services refuse writes, method calls, history updates and
 //! node management for every session (tests in `tests/`).
+//!
+//! The alarms of the node are served as OPC UA Alarms and Conditions events, with `ConditionRefresh`, when the plugin is
+//! given the alarm service ([`OpcUaNorth::with_alarms`], [`conditions`]); acknowledging stays on the alarm page and API.
 
 pub mod address;
 pub mod auth;
+pub mod conditions;
 pub mod config;
 pub mod manager;
 pub mod pki;

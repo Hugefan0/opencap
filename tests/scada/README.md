@@ -1,6 +1,6 @@
 # L1 SCADA compatibility suite
 
-> **Status: not run in CI.** The pytest harness, the asyncua client and `.github/workflows/scada-l1.yml` were removed with the Python engine (D-156, D-159). The Milo and open62541 client sources stay here for a Rust harness later. Parts of this page describe the removed harness.
+> **Status.** The pytest harness, the asyncua client and `.github/workflows/scada-l1.yml` were removed with the Python engine (D-156, D-159). The Milo and open62541 clients are run again by Rust tests of the OPC UA server (`engine/north/opcua/tests/milo_client.rs`, D-581, and `open62541_client.rs`, D-522) from `.github/workflows/opcua-clients.yml`; the Milo client takes `--anonymous true` and a PEM key (`--key`) as well as the options below. Parts of this page describe the removed harness.
 
 
 Level L1 of [`docs/architecture/scada-compatibility.md`](../../docs/architecture/scada-compatibility.md):

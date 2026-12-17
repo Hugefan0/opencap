@@ -210,6 +210,17 @@ async fn groups_are_edited_with_the_rules_of_config_writes() {
                    "destination": "files", "table": "bad name"}),
             json!(["log_groups", "x", "table"]),
         ),
+        (
+            json!({"id": "x", "select": {"include": ["*"]}, "destination": "files", "table": "t",
+                   "trigger": {"kind": "condition", "when": {"tag": "Plant A/PLC1/*", "op": ">", "value": 1}}}),
+            json!(["log_groups", "x", "trigger", "when"]),
+        ),
+        (
+            json!({"id": "x", "select": {"include": ["*"]}, "destination": "files", "table": "t",
+                   "trigger": {"kind": "interval", "every_ms": 1000},
+                   "run": {"start": {"tag": "Plant A/PLC1/RUN", "op": ">", "value": "high"}}}),
+            json!(["log_groups", "x", "run", "start"]),
+        ),
     ] {
         let r = call(&a, "POST", path, "adm", Some(body.clone()), Some(&rev)).await;
         assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {}", r.body);
@@ -340,6 +351,44 @@ async fn an_engine_without_a_logger_and_a_v1_config() {
     assert!(!d.join("project.json").exists());
     let dest = get(&a, "/api/v1/logger/destinations").await;
     assert_eq!(dest["destinations"], json!([]));
+    drop(a);
+    cleanup(&d);
+}
+
+#[tokio::test]
+async fn condition_triggers_and_run_windows_are_stored_as_written() {
+    let (d, a) = setup("conditions", true);
+    let list = get(&a, "/api/v1/logger/groups").await;
+    let rev = list["revision"].as_str().unwrap().to_string();
+    let path = "/api/v1/logger/groups";
+    let body = json!({
+        "id": "hot-pump", "select": {"include": ["Plant A/PLC1/FLOW"]}, "destination": "files", "table": "hot",
+        "trigger": {"kind": "condition", "mode": "while_true", "every_ms": 2000,
+                    "when": {"and": [{"tag": "Plant A/PLC1/RUN", "op": "==", "value": true},
+                                     {"tag": "Plant A/PLC1/FLOW", "op": ">=", "value": 80.5}]}},
+        "run": {"start": {"tag": "Plant A/PLC1/RUN", "op": "==", "value": 1},
+                "stop": {"or": [{"tag": "Plant A/PLC1/FLOW", "op": "<", "value": 5},
+                                {"tag": "Plant A/PLC1/MODE", "op": "!=", "value": "auto"}]}}});
+    let made = call(&a, "POST", path, "adm", Some(body.clone()), Some(&rev)).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let one = call(&a, "GET", "/api/v1/logger/groups/hot-pump", "view", None, None).await;
+    assert_eq!(one.status, StatusCode::OK);
+    // what was written comes back as it was (an integer stays an integer, nothing is added)
+    assert_eq!(one.body["trigger"], body["trigger"]);
+    assert_eq!(one.body["run"], body["run"]);
+    // a change of the condition is a replace like any other
+    let rev = made.body["revision"].as_str().unwrap().to_string();
+    let mut changed = body.clone();
+    changed["trigger"] = json!({"kind": "condition", "when": {"tag": "Plant A/PLC1/RUN", "op": "==", "value": true}});
+    changed.as_object_mut().unwrap().remove("run");
+    let put = call(&a, "PUT", "/api/v1/logger/groups/hot-pump", "adm", Some(changed), Some(&rev)).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    let one = call(&a, "GET", "/api/v1/logger/groups/hot-pump", "view", None, None).await;
+    assert_eq!(
+        one.body["trigger"],
+        json!({"kind": "condition", "when": {"tag": "Plant A/PLC1/RUN", "op": "==", "value": true}})
+    );
+    assert!(one.body.get("run").is_none(), "{}", one.body);
     drop(a);
     cleanup(&d);
 }

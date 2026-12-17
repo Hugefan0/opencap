@@ -125,3 +125,15 @@ has never had a good read publishes only its status topic.
   device id is `<channel>.<device>`). It uses its own connection to the same broker and its own outbox
   (`sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite`; `sparkplug.outbox_max_bytes`, 64 MiB by default). Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
   `spBv1.0/<group_id>/...`.
+
+## Servers for SCADA and HMI
+
+Besides MQTT, opencap serves its tag store to clients that connect to it. All of them are read-only (ADR-0008), off by default,
+and run on the active node of a redundant pair.
+
+| Server | For | Page |
+|---|---|---|
+| OPC UA | HMI and SCADA clients that browse and subscribe | [OPC UA server](opcua-server/index.md) |
+| Modbus TCP | SCADA, HMI and PLCs that read registers | [Modbus TCP server](modbus-server.md) |
+| IEC 60870-5-104 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality and time tags | [IEC 60870-5-104 server](iec104-server.md) |
+| DNP3 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality, time stamps and events | [DNP3 outstation](dnp3-outstation.md) |

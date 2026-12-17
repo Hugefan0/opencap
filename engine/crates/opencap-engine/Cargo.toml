@@ -38,8 +38,9 @@ driver-opcua-client = ["opencap-drivers/driver-opcua-client"]
 driver-ab-df1 = ["opencap-drivers/driver-ab-df1"]
 driver-ab-pccc = ["opencap-drivers/driver-ab-pccc"]
 driver-dnp3 = ["opencap-drivers/driver-dnp3"]
-# RFC 0002 phase 1: the write path (REST, Modbus TCP, Logix). Compiled into every build (owner decision, D-420: PLC writes
-# ship in the first release), and OFF at run time until the node, the device and the tag all say so.
+# RFC 0002 phase 1 and 3: the write path (REST; Modbus TCP, Modbus RTU, Logix, MELSEC MC; one driver per change, D-590). Compiled into every
+# build (owner decision, D-420: PLC writes ship in the first release), and OFF at run time until the node, the device and the
+# tag all say so.
 writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 
 [dev-dependencies]
@@ -68,11 +69,19 @@ tiberius = { version = "0.12", default-features = false, features = ["tds73", "r
 # connection is therefore without TLS for now (docs/configuration/streams.md)
 mysql_async = { version = "0.36", default-features = false, features = ["minimal"] }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+# Kafka sink (D-560): a pure-Rust client (MIT OR Apache-2.0), no librdkafka. No compression features: they pull lz4, zstd and snappy
+# (C code and more licences) for a feature the sink does not use. `transport-tls` is rustls 0.23 with ring, as the rest of the node.
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
+# NATS sink (D-561): JetStream publish and acknowledgement. 0.46 is the newest release whose rust-version (1.79) fits the
+# workspace's 1.85; 0.53 needs 1.89. No nkeys, kv, object store or websockets.
+async-nats = { version = "0.46", default-features = false, features = ["jetstream", "ring", "server_2_10"] }
 serde.workspace = true
 base64.workspace = true
 opencap-north-sparkplug = { path = "../../north/sparkplug" }
 opencap-north-opcua = { path = "../../north/opcua" }
 opencap-north-modbus = { path = "../../north/modbus" }
+opencap-north-iec104 = { path = "../../north/iec104" }
+opencap-north-dnp3 = { path = "../../north/dnp3" }
 opencap-api.workspace = true
 opencap-alarms.workspace = true
 opencap-datalogger.workspace = true

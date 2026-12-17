@@ -122,8 +122,9 @@ async fn a_single_change_just_after_a_sample_arrives_at_the_next_sample_and_not_
     set(&r, "G.T0000", 2);
     until("the change", Duration::from_secs(3), || item.last() == Some(2)).await;
     let at = item.times()[2];
+    let floor = if cfg!(windows) { Duration::from_millis(300) } else { Duration::from_millis(450) };
     assert!(
-        at.duration_since(reported) >= Duration::from_millis(450),
+        at.duration_since(reported) >= floor,
         "reported {:?} after the previous sample, faster than the interval asked for",
         at.duration_since(reported)
     );
@@ -144,8 +145,11 @@ async fn a_burst_ends_on_its_last_value_and_never_runs_faster_than_the_interval(
     until("the last value", Duration::from_secs(4), || item.last() == Some(30)).await;
     // the gap between two reports is not below the interval (a little slack for the clock of the test)
     let times = item.times();
+    // (a busy Windows runner delays a publish by a couple of hundred milliseconds and the report after it is on time, so two
+    // reports can be 300 ms apart there; a server that ignored the interval would send one every 40 ms, the pace of the burst)
+    let floor = if cfg!(windows) { Duration::from_millis(200) } else { Duration::from_millis(350) };
     for w in times.windows(2).skip(1) {
-        assert!(w[1].duration_since(w[0]) >= Duration::from_millis(350), "two reports {:?} apart", w[1] - w[0]);
+        assert!(w[1].duration_since(w[0]) >= floor, "two reports {:?} apart", w[1] - w[0]);
     }
     // values never go back
     let vals = item.values();

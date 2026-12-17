@@ -191,7 +191,7 @@ impl ConfigReader {
         json!({
             "id": dev["id"], "channel": dev["channel"], "name": dev["name"], "driver": dev["driver"],
             "host": dev["host"], "port": dev["port"], "enabled": dev.get("enabled").unwrap_or(&Json::Bool(true)),
-            "tags": dev["tags"].as_array().map_or(0, Vec::len), "sub_device_id": dev["publish"]["sub_device_id"],
+            "scan_ms": dev["scan_ms"], "tags": dev["tags"].as_array().map_or(0, Vec::len), "sub_device_id": dev["publish"]["sub_device_id"],
         })
     }
 

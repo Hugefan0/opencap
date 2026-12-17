@@ -14,7 +14,7 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 
 ## Drivers that are built
 
-Every driver reads. Writes exist for `modbus_tcp`, `ab_logix` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
+Every driver reads. Writes exist for `modbus_tcp`, `modbus_rtu`, `ab_logix`, `melsec_mc` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
 `opencap-engine drivers`.
 
 | Driver | Protocol | Typical devices | Browse tags | Status |
@@ -51,14 +51,14 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 
 | Area | Built | Planned |
 |---|---|---|
-| **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | derived-tag time-window aggregates and a persisted totalizer |
+| **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | a reset action for totalizers |
 | **Publishing** | MQTT QoS 1 with a store-and-forward outbox; retained status topics and last will; Sparkplug B and IoT Gateway JSON payloads | Sparkplug B compatibility checks against Eclipse Tahu |
-| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; OPC UA Alarms & Conditions |
+| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page; the alarms as Alarms & Conditions events with `ConditionRefresh` (read-only); Modbus TCP server, IEC 60870-5-104 server and DNP3 outstation (read-only); [connection recipes](scada/index.md) per SCADA product (not yet run against the products) | an OPC DA bridge on Windows ([RFC 0004](rfc/0004-opc-da-bridge.md), design only); acknowledging alarms from an OPC UA client |
 | **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | edit the device map and overrides in the UI |
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |
 | **Operations** | health endpoints, Prometheus metrics, audit log with a hash chain, Linux archive, container image, Windows service and MSI | redundancy (active and warm standby); deb and rpm packages; code signing |
-| **Writes** | PLC writes for Modbus TCP and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for more drivers; a fence between two nodes |
+| **Writes** | PLC writes for Modbus TCP, Modbus RTU, MELSEC MC and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for the other drivers (one per change, D-590); a fence between two nodes |
 
 ## What comes next
 
@@ -68,7 +68,7 @@ promised.
 | Stage | Contents |
 |---|---|
 | **Next** | field checks of the built drivers; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
-| **After that** | Modbus TCP, DNP3 and IEC 104 servers for SCADA; an OPC DA bridge and an OPC DA client on Windows; derived-tag aggregates; code signing for the Windows installer |
+| **After that** | an OPC DA bridge and an OPC DA client on Windows; code signing for the Windows installer |
 | **Writes** | a live check on a real PLC; more drivers; the redundancy fence; always off by default |
 
 Open an [issue](https://github.com/openscada-projects/opencap/issues) to ask for a driver or a feature.

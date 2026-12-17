@@ -1,0 +1,56 @@
+{
+  "document": "project",
+  "expected_error": "Kafka topic name",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "streams": [
+      {
+        "id": "to-kafka",
+        "name": "Plant A to Kafka",
+        "select": {
+          "include": [
+            "Plant A/**"
+          ]
+        },
+        "trigger": {
+          "kind": "on_change",
+          "per": "tag"
+        },
+        "shape": {
+          "kind": "template",
+          "content_type": "json",
+          "template": "{\"v\":{{value | json}}}"
+        },
+        "sink": {
+          "type": "kafka",
+          "connection": "events-kafka",
+          "topic": "plant/a"
+        }
+      }
+    ]
+  }
+}

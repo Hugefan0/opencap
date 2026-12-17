@@ -1,0 +1,21 @@
+{
+  "document": "poller",
+  "expected_error": "already used by map.0",
+  "semantic": true,
+  "data": {
+    "iec104_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "ioa": 1,
+          "type": "M_SP_NA_1"
+        },
+        {
+          "tag": "S.P.B",
+          "ioa": 1,
+          "type": "M_ME_NC_1"
+        }
+      ]
+    }
+  }
+}

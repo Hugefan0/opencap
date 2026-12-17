@@ -1,0 +1,17 @@
+{
+  "document": "poller",
+  "expected_error": "variation 3 is not one of",
+  "semantic": true,
+  "data": {
+    "dnp3_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "type": "binary_input",
+          "index": 0,
+          "variation": 3
+        }
+      ]
+    }
+  }
+}

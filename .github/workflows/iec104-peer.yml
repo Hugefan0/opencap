@@ -1,18 +1,22 @@
 name: IEC 104 peer
 
-# The iec104 driver against lib60870-C 2.4.1, an IEC 60870-5-104 station written independently of this repository
-# (ADR-0017, D-348). lib60870 is GPL-3.0: it is cloned and built here, on the runner, together with our own peer.c (which
-# only calls its API), into one throwaway executable that the tests start as a SEPARATE PROCESS and talk to over TCP.
-# Nothing of it is linked into opencap, copied into the repository or shipped (owner decision, ADR-0017, NOTICE). The
-# tests fail (instead of skipping) when the peer is missing because OPENCAP_REQUIRE_IEC104_PEER is set. It runs only when
-# the IEC 104 code, the testkit station, the driver interface or this workflow change (docs/ci.md).
+# Both IEC 104 roles against lib60870-C 2.4.1, an IEC 60870-5-104 stack written independently of this repository
+# (ADR-0017, D-348): the iec104 driver (a controlling station) against a lib60870 station, and the iec104 server (north,
+# a controlled station) against a lib60870 master that interrogates, reads and sends ten kinds of command. lib60870 is
+# GPL-3.0: it is cloned and built here, on the runner, together with our own peer.c and client.c (which only call its
+# API), into throwaway executables that the tests start as SEPARATE PROCESSES and talk to over TCP. Nothing of it is
+# linked into opencap, copied into the repository or shipped (owner decision, ADR-0017, NOTICE). The tests fail (instead
+# of skipping) when a peer is missing because OPENCAP_REQUIRE_IEC104_PEER is set. It runs only when the IEC 104 code, the
+# server, the testkit station, the driver interface or this workflow change (docs/ci.md).
 
 on:
   push:
     branches: [main]
     paths:
       - "engine/drivers/iec104/**"
+      - "engine/north/iec104/**"
       - "engine/crates/opencap-iec104/**"
+      - "engine/crates/opencap-core/src/config/iec104_server.rs"
       - "engine/crates/opencap-testkit/src/iec104.rs"
       - "engine/crates/opencap-core/src/driver.rs"
       - "engine/deny.toml"
@@ -21,7 +25,9 @@ on:
   pull_request:
     paths:
       - "engine/drivers/iec104/**"
+      - "engine/north/iec104/**"
       - "engine/crates/opencap-iec104/**"
+      - "engine/crates/opencap-core/src/config/iec104_server.rs"
       - "engine/crates/opencap-testkit/src/iec104.rs"
       - "engine/crates/opencap-core/src/driver.rs"
       - "engine/deny.toml"
@@ -43,21 +49,23 @@ env:
 
 jobs:
   peer:
-    name: iec104 against lib60870-C
+    name: iec104 driver and server against lib60870-C
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build the lib60870-C test peer (GPL-3.0, separate process, never shipped)
+      - name: Build the lib60870-C test peer and test master (GPL-3.0, separate processes, never shipped)
         run: |
           bash engine/drivers/iec104/tests/lib60870_peer/build.sh "$RUNNER_TEMP/iec104-peer-build"
+          bash engine/north/iec104/tests/lib60870_client/build.sh "$RUNNER_TEMP/iec104-peer-build"
           echo "OPENCAP_IEC104_PEER=$RUNNER_TEMP/iec104-peer-build/iec104-peer" >> "$GITHUB_ENV"
+          echo "OPENCAP_IEC104_CLIENT=$RUNNER_TEMP/iec104-peer-build/iec104-client" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine
-      - name: Test against lib60870-C and the conformance vectors
+      - name: Test against lib60870-C (driver and server) and the conformance vectors
         working-directory: engine
-        run: cargo test --locked -p opencap-iec104 -p opencap-driver-iec104
+        run: cargo test --locked -p opencap-iec104 -p opencap-driver-iec104 -p opencap-north-iec104

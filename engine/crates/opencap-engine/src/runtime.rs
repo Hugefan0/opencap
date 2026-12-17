@@ -47,10 +47,22 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct DerivedRun {
     task: tokio::sync::Mutex<Option<(tokio_util::sync::CancellationToken, JoinHandle<()>)>>,
     shared: opencap_streams::derived::DerivedShared,
-    /// Totalizers keep their totals across a reload.
-    totals: opencap_streams::derived::TotalStore,
+    /// What outlives a reload: the totals of totalizers (and the state file that keeps them across a restart) and the
+    /// samples of time windows.
+    state: opencap_streams::derived::DerivedState,
     /// The virtual devices registered in the tag store by the last task.
     devices: StdMutex<HashSet<String>>,
+    /// The writer of the state file of the persisted totalizers (D-571), while a project has any.
+    persist: tokio::sync::Mutex<Option<PersistRun>>,
+    /// The state file was read (once, when the first totalizer that persists is built).
+    state_read: std::sync::atomic::AtomicBool,
+}
+
+struct PersistRun {
+    path: PathBuf,
+    interval: Duration,
+    stop: tokio_util::sync::CancellationToken,
+    task: JoinHandle<()>,
 }
 
 struct RtState {
@@ -192,6 +204,10 @@ pub struct Poller {
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     /// The Modbus TCP server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
     modbus: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// The IEC 60870-5-104 server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
+    iec104: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// The DNP3 outstation (north, read-only): config fingerprint and the running agent. Runs on an active node only.
+    dnp3: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
     /// Always true without `redundancy`.
@@ -276,6 +292,8 @@ impl Poller {
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
             modbus: tokio::sync::Mutex::new((None, None)),
+            iec104: tokio::sync::Mutex::new((None, None)),
+            dnp3: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
@@ -451,6 +469,8 @@ impl Poller {
         // a pair keeps its OPC UA server across a change of role; it is built anew only if the devices changed
         self.restart_opcua(restart_opcua).await;
         self.restart_modbus(false).await;
+        self.restart_iec104(false).await;
+        self.restart_dnp3(false).await;
     }
 
     /// Stop polling and every north agent: what a standby node does. The API, the system tags and the MQTT link stay.
@@ -534,6 +554,8 @@ impl Poller {
             t.abort();
         }
         self.stop_derived().await;
+        // the last totals of a clean stop are written before anything else goes (D-571)
+        self.stop_derived_persistence().await;
         self.stop_alarms().await;
         self.stop_logger().await;
         self.stop_streams().await;
@@ -552,6 +574,18 @@ impl Poller {
                 h.stop(NORTH_STOP_GRACE).await;
             }
             modbus.0 = None; // the next activation starts it again
+        }
+        {
+            let mut iec104 = self.iec104.lock().await;
+            if let Some(h) = iec104.1.take() {
+                h.stop(NORTH_STOP_GRACE).await;
+            }
+            iec104.0 = None; // the next activation starts it again
+            let mut dnp3 = self.dnp3.lock().await;
+            if let Some(h) = dnp3.1.take() {
+                h.stop(NORTH_STOP_GRACE).await;
+            }
+            dnp3.0 = None; // the next activation starts it again
         }
         let workers: Vec<Arc<ChannelWorker>> = wlock(&self.state).workers.drain(..).map(|(_, w)| w).collect();
         wlock(&self.state).channel_cfg.clear();
@@ -624,6 +658,12 @@ impl Poller {
         if done(&self.modbus.lock().await.1) {
             out.push("modbus");
         }
+        if done(&self.iec104.lock().await.1) {
+            out.push("iec104");
+        }
+        if done(&self.dnp3.lock().await.1) {
+            out.push("dnp3");
+        }
         out
     }
 
@@ -636,6 +676,8 @@ impl Poller {
             "sparkplug" => self.restart_sparkplug(true).await,
             "opcua" => self.restart_opcua(true).await,
             "modbus" => self.restart_modbus(true).await,
+            "iec104" => self.restart_iec104(true).await,
+            "dnp3" => self.restart_dnp3(true).await,
             _ => {}
         }
     }
@@ -874,14 +916,76 @@ impl Poller {
         }
     }
 
+    /// Keep the state file of the persisted totalizers (D-571): read it once, when the first totalizer that persists
+    /// is built, then write it every `persist_interval_s` and at a clean stop. Without such a totalizer nothing runs
+    /// and no file is written.
+    async fn ensure_derived_persistence(&self, specs: &[opencap_core::config::derived::DerivedSpec]) {
+        use opencap_streams::derived::state::{load_into, Persister};
+        let (node, saf_path) = {
+            let l = rlock(&self.loaded);
+            (l.poller.derived.clone(), l.poller.saf.path.clone())
+        };
+        let wanted = specs.iter().any(opencap_core::config::derived::DerivedSpec::persists);
+        let path = node.file(&saf_path);
+        let interval = Duration::from_secs(node.persist_interval_s);
+        let mut cur = self.derived.persist.lock().await;
+        if let Some(run) = cur.as_ref() {
+            if wanted && run.path == path && run.interval == interval {
+                return;
+            }
+            // not wanted any more, or another file or interval: write what there is and stop
+            if let Some(run) = cur.take() {
+                run.stop.cancel();
+                let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
+            }
+        }
+        let status = self.derived.shared.persistence.clone();
+        if !wanted {
+            lock(&status).running = false;
+            return;
+        }
+        let totals = self.derived.state.totals.clone();
+        let persister = Persister::new(path.clone(), totals.clone(), status.clone());
+        if !self.derived.state_read.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let path2 = path.clone();
+            let totals2 = totals.clone();
+            let loaded = tokio::task::spawn_blocking(move || load_into(&path2, &totals2)).await;
+            if let Ok(loaded) = loaded {
+                let mut st = lock(&status);
+                st.restored = loaded.restored;
+                st.problem = loaded.problem;
+            }
+        }
+        persister.assume_written();
+        {
+            let mut st = lock(&status);
+            st.file = Some(path.clone());
+            st.interval_s = node.persist_interval_s;
+            st.running = true;
+        }
+        let stop = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(Arc::new(persister).run(interval, stop.clone()));
+        *cur = Some(PersistRun { path, interval, stop, task });
+    }
+
+    /// Write the totals one last time and stop the writer.
+    async fn stop_derived_persistence(&self) {
+        if let Some(run) = self.derived.persist.lock().await.take() {
+            run.stop.cancel();
+            let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
+            lock(&self.derived.shared.persistence).running = false;
+        }
+    }
+
     /// (Re)start the derived-tag task from the loaded config: stop the old one, register the virtual devices, drop the
-    /// ones the project no longer has, and run. Totals are kept; `ctx.state` of a script is not.
+    /// ones the project no longer has, and run. Totals and window samples are kept; `ctx.state` of a script is not.
     async fn restart_derived(&self) {
         self.stop_derived().await;
         let (specs, limits, channels) = {
             let l = rlock(&self.loaded);
             (l.derived.clone(), l.poller.streams.script, l.channels.clone())
         };
+        self.ensure_derived_persistence(&specs).await;
         let dtypes: HashMap<String, opencap_core::config::DType> = channels
             .iter()
             .flat_map(|c| c.devices.iter().map(move |d| (c, d)))
@@ -893,7 +997,7 @@ impl Poller {
             &specs,
             &dtype_of,
             &limits,
-            self.derived.totals.clone(),
+            self.derived.state.clone(),
             Arc::new(opencap_core::value::now_utc),
             Some(&self.derived.shared),
         );
@@ -1353,7 +1457,14 @@ impl Poller {
         let endpoint = cfg.endpoint.clone();
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
         let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
-            Ok(n) => n.with_service_level(self.opcua_level.clone()),
+            Ok(n) => {
+                let n = n.with_service_level(self.opcua_level.clone());
+                // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
+                match self.alarms.get() {
+                    Some(Ok(alarms)) => n.with_alarms(alarms.clone()),
+                    _ => n,
+                }
+            }
             Err(e) => {
                 error!(endpoint = %endpoint, error = %e, "opcua_server_start_failed");
                 // the status page says why instead of showing nothing
@@ -1393,6 +1504,62 @@ impl Poller {
             }
         };
         let ctx = NorthContext::new(opencap_north_modbus::KIND, self.store.reader(), self.status_reader());
+        guard.1 = Some(plugin::spawn(Box::new(north), ctx));
+    }
+
+    /// (Re)start the IEC 60870-5-104 server when its config or the device set changed (the point map is resolved against
+    /// the devices), or always with `force`. Masters reconnect to the new server.
+    async fn restart_iec104(&self, force: bool) {
+        let (cfg, devices) = (rlock(&self.loaded).poller.iec104_server.clone(), self.publish_devices());
+        let fingerprint = json!({"iec104_server": cfg, "devices": devices});
+        let mut guard = self.iec104.lock().await;
+        if !force && guard.0.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        if let Some(h) = guard.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        guard.0 = Some(fingerprint);
+        if !cfg.enabled {
+            return;
+        }
+        let bind = format!("{}:{}", cfg.bind, cfg.port);
+        let north = match opencap_north_iec104::Iec104North::new(cfg, &devices) {
+            Ok(n) => n,
+            Err(e) => {
+                error!(bind = %bind, error = %e, "iec104_server_start_failed");
+                return;
+            }
+        };
+        let ctx = NorthContext::new(opencap_north_iec104::KIND, self.store.reader(), self.status_reader());
+        guard.1 = Some(plugin::spawn(Box::new(north), ctx));
+    }
+
+    /// (Re)start the DNP3 outstation when its config or the device set changed (the map is resolved against the devices),
+    /// or always with `force`. Masters reconnect to the new server and get a restart indication.
+    async fn restart_dnp3(&self, force: bool) {
+        let (cfg, devices) = (rlock(&self.loaded).poller.dnp3_server.clone(), self.publish_devices());
+        let fingerprint = json!({"dnp3_server": cfg, "devices": devices});
+        let mut guard = self.dnp3.lock().await;
+        if !force && guard.0.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        if let Some(h) = guard.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        guard.0 = Some(fingerprint);
+        if !cfg.enabled {
+            return;
+        }
+        let bind = format!("{}:{}", cfg.bind, cfg.port);
+        let north = match opencap_north_dnp3::Dnp3North::new(cfg, &devices) {
+            Ok(n) => n,
+            Err(e) => {
+                error!(bind = %bind, error = %e, "dnp3_server_start_failed");
+                return;
+            }
+        };
+        let ctx = NorthContext::new(opencap_north_dnp3::KIND, self.store.reader(), self.status_reader());
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
 
@@ -1454,6 +1621,8 @@ impl Poller {
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
         self.restart_modbus(false).await;
+        self.restart_iec104(false).await;
+        self.restart_dnp3(false).await;
         let n = |k: &str| changed[k].as_array().map(|a| a.len()).unwrap_or(0);
         let revision = config_revision(&self.config_dir);
         macro_rules! reloaded {
@@ -1930,10 +2099,10 @@ impl EngineView for Poller {
                 Ok(json!({"stream": id, "paused": pause}))
             }
             Op::ClearDead => unreachable!("handled above"),
-            Op::TestPublish { topic, payload } => {
+            Op::TestPublish { topic, key, payload } => {
                 audit(&json!({"stream": id, "action": op.name(), "topic": topic, "bytes": payload.len()}))
                     .map_err(Fail::Audit)?;
-                sink.test_publish(id, topic, payload).map_err(Fail::Invalid)?;
+                sink.test_publish(id, topic, key.as_deref(), payload).map_err(Fail::Invalid)?;
                 Ok(json!({"stream": id, "topic": topic, "bytes": payload.len(), "queued": true}))
             }
         }
@@ -2086,7 +2255,8 @@ impl EngineView for Poller {
             })
             .collect();
         tags.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        json!({"running": running, "problems": problems, "tags": tags})
+        json!({"running": running, "problems": problems, "tags": tags,
+               "persistence": lock(&self.derived.shared.persistence).to_json()})
     }
 
     fn device_detail(&self, device_id: &str) -> Option<Value> {

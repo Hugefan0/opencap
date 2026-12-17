@@ -1,6 +1,6 @@
 [package]
 name = "opencap-driver-melsec-mc"
-description = "opencap engine driver (read-only): Mitsubishi MELSEC over the MC protocol, 3E binary frame, TCP or UDP, native client"
+description = "opencap engine driver: Mitsubishi MELSEC over the MC protocol, 3E binary frame, TCP or UDP, native client (reads; writes behind the writes feature, RFC 0002 phase 3)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,10 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# RFC 0002 phase 3: the write path (off by default at run time, compiled into the engine's default build, D-420)
+writes = ["opencap-core/writes"]
+
 [dependencies]
 opencap-core.workspace = true
 async-trait.workspace = true
@@ -16,6 +20,9 @@ regex.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+opencap-testkit = { path = "../../crates/opencap-testkit" }
 
 [lints]
 workspace = true

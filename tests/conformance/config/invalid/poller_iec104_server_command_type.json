@@ -1,0 +1,15 @@
+{
+  "document": "poller",
+  "expected_error": "unknown variant",
+  "data": {
+    "iec104_server": {
+      "map": [
+        {
+          "tag": "S.P.A",
+          "ioa": 1,
+          "type": "C_SC_NA_1"
+        }
+      ]
+    }
+  }
+}

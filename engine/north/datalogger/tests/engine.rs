@@ -179,3 +179,85 @@ async fn a_group_that_cannot_work_is_reported() {
     assert_eq!(status.destinations()[0]["type"], "sqlite");
     task.stop(Duration::from_secs(5)).await;
 }
+
+fn group_status(status: &LoggerStatus, id: &str) -> serde_json::Value {
+    status.groups().into_iter().find(|g| g["id"] == id).unwrap()
+}
+
+fn firings(status: &LoggerStatus, id: &str) -> u64 {
+    group_status(status, id)["firings"].as_u64().unwrap()
+}
+
+/// Condition triggers and a run window over a real tag store and a real SQLite destination (docs/spec/data-logger.md
+/// sections 4a and 4b): a row per rising edge, rows each period while a condition holds, a group that runs only while its
+/// window is open, and what the status shows of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn condition_triggers_and_a_run_window_log_when_their_conditions_say_so() {
+    let n = |op: &str, value: i64| json!({"tag": "P/D/N", "op": op, "value": value});
+    let rig = Rig::new(
+        "conditions",
+        json!([
+            {"id": "edge", "select": {"include": ["P/D/LEVEL"]}, "destination": "db", "table": "edge",
+             "trigger": {"kind": "condition", "when": n(">=", 10)}},
+            {"id": "gated", "select": {"include": ["P/D/LEVEL"]}, "destination": "db", "table": "gated",
+             "trigger": {"kind": "interval", "every_ms": 100}, "run": {"start": n(">", 100)}},
+            {"id": "during", "select": {"include": ["P/D/LEVEL"]}, "destination": "db", "table": "during",
+             "trigger": {"kind": "condition", "mode": "while_true", "every_ms": 100, "when": n("==", 55)}}
+        ]),
+    );
+    let (task, status) = rig.start();
+    rig.set("LEVEL", Value::Float(1.5));
+    rig.set("N", Value::Int(1));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(group_status(&status, "edge")["condition"], false);
+    assert_eq!(group_status(&status, "gated")["active"], false);
+    assert_eq!(group_status(&status, "gated")["condition"], json!(null), "an interval group has no condition");
+    assert_eq!(group_status(&status, "during")["active"], json!(null), "and no window");
+    assert_eq!((firings(&status, "edge"), firings(&status, "gated"), firings(&status, "during")), (0, 0, 0));
+
+    // a row on each rising edge, none while it stays true or when it falls
+    rig.set("N", Value::Int(10));
+    until("the first edge", || firings(&status, "edge") == 1).await;
+    assert_eq!(group_status(&status, "edge")["condition"], true);
+    rig.set("N", Value::Int(11));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    rig.set("N", Value::Int(2));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(firings(&status, "edge"), 1);
+    rig.set("N", Value::Int(12));
+    until("the second edge", || firings(&status, "edge") == 2).await;
+    // the logger reads the store when it is told of a change: a step is awaited before the next one, as a poll is
+    rig.set("N", Value::Int(0));
+    until("the condition to fall", || group_status(&status, "edge")["condition"] == false).await;
+
+    // a window: nothing while it is closed, a row a period while it is open, nothing again once it closes
+    assert_eq!(firings(&status, "gated"), 0);
+    rig.set("N", Value::Int(200));
+    until("the window to open", || group_status(&status, "gated")["active"] == true).await;
+    until("rows while it is open", || firings(&status, "gated") >= 3).await;
+    rig.set("N", Value::Int(0));
+    until("the window to close", || group_status(&status, "gated")["active"] == false).await;
+    until("the edge condition to fall", || group_status(&status, "edge")["condition"] == false).await;
+    let stopped = firings(&status, "gated");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(firings(&status, "gated"), stopped, "a closed window logs nothing");
+
+    // while_true: one row at once, then one a period, until the condition falls
+    rig.set("N", Value::Int(55));
+    until("the row at the edge", || firings(&status, "during") >= 1).await;
+    until("rows each period", || firings(&status, "during") >= 3).await;
+    rig.set("N", Value::Int(0));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stopped = firings(&status, "during");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(firings(&status, "during"), stopped);
+
+    let db = status.destination("db").unwrap().clone();
+    until("the backlog to drain", || db.queued() == 0).await;
+    // 2 edges (10 and 12), then 200 and 55 each rose from 0 as well
+    assert_eq!(column(&rig.database(), "SELECT COUNT(*) FROM edge")[0], 4);
+    assert_eq!(firings(&status, "edge"), 4);
+    assert_eq!(column(&rig.database(), "SELECT COUNT(*) FROM gated")[0] as u64, firings(&status, "gated"));
+    assert_eq!(column(&rig.database(), "SELECT COUNT(*) FROM during")[0] as u64, firings(&status, "during"));
+    task.stop(Duration::from_secs(5)).await;
+}

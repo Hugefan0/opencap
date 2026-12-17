@@ -19,6 +19,15 @@ use common::Node;
 
 const SECRET: &str = "pair-secret-for-tests";
 
+/// Where a program name resolves on the PATH (or itself, when it is a path).
+fn which_exe(name: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(name);
+    if p.components().count() > 1 {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|c| c.is_file()))
+}
+
 struct Broker {
     child: Option<Child>,
     port: u16,
@@ -37,17 +46,47 @@ impl Broker {
 
     fn up(&mut self) {
         let exe = std::env::var("OPENCAP_TEST_MOSQUITTO").unwrap_or_else(|_| "mosquitto".into());
+        // run a private copy: a distribution may confine `/usr/sbin/mosquitto` by its path (a profile that lets it read only its
+        // own directories), and then it cannot open the configuration file the test wrote in a temporary directory (the Ubuntu
+        // runner of the GitHub CI answered "Unable to open config file" for a file that was there). A copy elsewhere is the
+        // same program under no profile.
+        let private = self.conf.with_file_name("mosquitto-test-copy");
+        let exe = match which_exe(&exe).and_then(|found| std::fs::copy(found, &private).ok().map(|_| private.clone())) {
+            Some(copy) => copy.to_string_lossy().into_owned(),
+            None => exe,
+        };
+        // the broker's own words go to a file so that a failed start says why (it was thrown away, and the CI run that
+        // failed on a runner said only "the broker did not start")
+        let log = self.conf.with_file_name("mosquitto.log");
+        let sink = std::fs::File::create(&log).expect("create the mosquitto log");
         let child = Command::new(exe)
+            .arg("-v")
             .arg("-c")
             .arg(&self.conf)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::from(sink.try_clone().expect("clone the log")))
+            .stderr(Stdio::from(sink))
             .spawn()
             .expect("start mosquitto");
         self.child = Some(child);
         let t = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "the broker did not start");
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "the broker did not start on port {} with {}; its output:\n{}\nwho and what: {}",
+                self.port,
+                self.conf.display(),
+                std::fs::read_to_string(&log).unwrap_or_else(|e| format!("(no log: {e})")),
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "id; ls -ld {0} {1}; cat /proc/self/attr/current 2>&1",
+                        self.conf.display(),
+                        self.conf.parent().unwrap().display()
+                    ))
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -187,7 +226,7 @@ fn the_broker_as_witness_gives_one_active_replaces_a_killed_one_and_hands_over_o
     // a planned switchover
     let (code, body) = r.a.try_http("POST", "/api/v1/redundancy/switchover", Some("ada"), &[], None).unwrap();
     assert_eq!(code, 200, "{body}");
-    until("b to be active", 15, || role(&r.b) == "active");
+    until("b to be active", 30, || role(&r.b) == "active"); // 15 s timed out on a GitHub runner, where this test had never passed
     until("b to poll", 10, || !polls(&r.slave, 2).is_empty());
     assert!(polls(&r.slave, 1).into_iter().max().unwrap() < polls(&r.slave, 2).into_iter().min().unwrap());
     assert_eq!(epoch(&r.b), e0 + 1);

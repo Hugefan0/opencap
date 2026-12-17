@@ -23,7 +23,7 @@ use common::*;
 
 fn binary() -> Option<PathBuf> {
     let path = std::env::var_os("OPENCAP_OPEN62541_CLIENT").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/scada/open62541-client/build/scada_l1_open62541")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/scada/open62541-client/build/scada_l1_open62541")
     });
     if cfg!(unix) && path.is_file() {
         return Some(path);
@@ -91,7 +91,7 @@ async fn open62541_browses_reads_subscribes_and_is_refused_writes() {
     let r = run(bin.clone(), port, "read", vec![(k, v)]).await;
     let n = r["nodes"].as_array().unwrap();
     assert_eq!(n[0]["status"], "0x00000000");
-    assert_eq!(n[0]["value"].as_f64(), Some(50.0), "{}", n[0]);
+    assert_eq!(n[0]["value"].as_f64(), Some(500.0), "the store's value, served as it is: {}", n[0]);
     assert_eq!(n[0]["description"], "Tank level");
     assert_eq!(n[1]["value"].as_i64(), Some(-4), "{}", n[1]);
     for item in n.iter().take(2) {

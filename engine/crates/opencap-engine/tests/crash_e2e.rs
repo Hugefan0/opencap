@@ -75,6 +75,14 @@ fn integrity(path: &Path) {
 /// appear once (exactly-once) and, in insertion order, must not go back (in-order delivery).
 fn check_rows(path: &Path) -> usize {
     let db = Connection::open(path).unwrap();
+    // a kill can land after the file was created and before the table was: nothing was committed yet, which is not damage
+    // (a Windows runner starts the engine slowly enough for this to happen in the first cycles)
+    let has_table: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'counts'", [], |r| r.get(0))
+        .unwrap();
+    if has_table == 0 {
+        return 0;
+    }
     let rows: Vec<String> = db
         .prepare("SELECT time FROM counts ORDER BY rowid")
         .unwrap()

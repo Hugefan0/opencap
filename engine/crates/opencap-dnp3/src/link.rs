@@ -15,6 +15,8 @@ pub const DIR: u8 = 0x80;
 pub const PRM: u8 = 0x40;
 /// Frame count bit of confirmed user data.
 pub const FCB: u8 = 0x20;
+/// Frame count valid: the primary frame's FCB is to be checked (a secondary frame has DFC here).
+pub const FCV: u8 = 0x10;
 const FUNCTION: u8 = 0x0F;
 
 /// Function codes of primary messages (`PRM` set).
@@ -87,6 +89,21 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, LinkError> {
         out.extend_from_slice(&crc16(block).to_le_bytes());
     }
     Ok(out)
+}
+
+/// What an outstation puts on the link: frames with DIR clear, addressed to a master.
+pub mod outstation {
+    use super::{primary, Frame, PRM};
+
+    /// Application data as UNCONFIRMED_USER_DATA (a response needs no link acknowledgement over TCP).
+    pub fn user_data(master: u16, outstation: u16, data: Vec<u8>) -> Frame {
+        Frame { control: PRM | primary::UNCONFIRMED_USER_DATA, dest: master, src: outstation, data }
+    }
+
+    /// A secondary frame without data: ACK, NACK, LINK_STATUS or NOT_SUPPORTED (see [`secondary`]).
+    pub fn reply(master: u16, outstation: u16, function: u8) -> Frame {
+        Frame { control: function & 0x0F, dest: master, src: outstation, data: Vec::new() }
+    }
 }
 
 /// Bytes on the wire of a frame with `user` bytes of user data.

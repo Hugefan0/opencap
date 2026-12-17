@@ -1,0 +1,119 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "RUN",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "log_groups": [
+      {
+        "id": "batch-start",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ]
+        },
+        "destination": "historian",
+        "table": "batch_events",
+        "trigger": {
+          "kind": "condition",
+          "when": {
+            "tag": "Plant A/PLC1/RUN",
+            "op": "==",
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "pump-high",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ]
+        },
+        "destination": "historian",
+        "table": "pump_high",
+        "retain_days": 30,
+        "trigger": {
+          "kind": "condition",
+          "mode": "while_true",
+          "every_ms": 1000,
+          "when": {
+            "and": [
+              {
+                "tag": "Plant A/PLC1/RUN",
+                "op": "==",
+                "value": true
+              },
+              {
+                "tag": "Plant A/PLC1/LEVEL",
+                "op": ">=",
+                "value": 80.5
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "windowed",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ]
+        },
+        "destination": "files",
+        "table": "windowed",
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 5000
+        },
+        "run": {
+          "start": {
+            "tag": "Plant A/PLC1/RUN",
+            "op": "==",
+            "value": true
+          },
+          "stop": {
+            "or": [
+              {
+                "tag": "Plant A/PLC1/LEVEL",
+                "op": "<",
+                "value": 10
+              },
+              {
+                "tag": "Plant A/PLC1/MODE",
+                "op": "!=",
+                "value": "auto"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

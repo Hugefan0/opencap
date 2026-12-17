@@ -5,7 +5,7 @@ change on the SCADA side beyond pointing it at a new server. Strategy and ration
 [ADR-0009](../adr/0009-scada-connectivity-strategy.md).
 
 **Rows marked *verify* are the lead's current understanding and must be confirmed by the
-SCADA research issue on the board before they are documented to users.** Vendor product
+SCADA research issue on the board before they are documented to users.** The recipes in [docs/scada](../scada/index.md) are written, and say "not verified" until someone runs the [L2 checklist](../scada/l2-checklist.md). Vendor product
 names are used only to describe compatibility.
 
 ## Matrix
@@ -30,6 +30,8 @@ names are used only to describe compatibility.
 | Energy SCADA / RTU masters | IEC 60870-5-104 server, DNP3 outstation | — | — | |
 
 ## North servers needed, by number of SCADA rows they unlock
+
+Status 2026-12-16: the OPC UA, Modbus TCP, IEC 104 and DNP3 servers and Sparkplug B are built; the OPC DA bridge is designed ([RFC 0004](../rfc/0004-opc-da-bridge.md)) and not built. The per-product recipes are under [docs/scada](../scada/index.md); none has been run against its product (level L2).
 
 1. **OPC UA server** — almost every row. In flight (`opcua`, Python), Rust port in M3.
 2. **OPC DA bridge (Windows)** — FactoryTalk View, older WinCC, iFIX, AVEVA via OI Gateway.

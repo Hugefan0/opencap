@@ -167,7 +167,7 @@ The host, the port and the common address are read by the suffix of their proper
 
 ## Limits
 
-- Controlling station only (client). The IEC 104 server for SCADA is a separate step.
+- Controlling station only (client). The IEC 104 server for SCADA is a separate feature: [IEC 60870-5-104 server](../../northbound/iec104-server.md).
 - No commands of any kind, no clock synchronisation, no parameter loading, no file transfer, no reset process.
 - No redundancy groups (one connection per device) and no TLS (IEC 62351-3). A station that allows one TCP connection
   from one client is fine; one that needs a redundancy group is not covered.

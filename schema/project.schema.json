@@ -377,6 +377,26 @@
       "additionalProperties": false,
       "description": "A derived (computed) tag of a project v2 (docs/spec/derived-tags.md).",
       "properties": {
+        "aggregate": {
+          "anyOf": [
+            {
+              "enum": [
+                "avg",
+                "min",
+                "max",
+                "sum",
+                "count",
+                "rate"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "window: what is computed over the good samples of the window"
+        },
         "description": {
           "anyOf": [
             {
@@ -448,7 +468,8 @@
           "enum": [
             "expression",
             "script",
-            "totalizer"
+            "totalizer",
+            "window"
           ],
           "type": "string"
         },
@@ -471,7 +492,20 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "totalizer: the time unit of the rate input; window rate: the time unit of the result"
+        },
+        "persist": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "totalizer: keep the total across restarts (default true)"
         },
         "quality": {
           "default": "propagate",
@@ -538,6 +572,29 @@
             }
           ],
           "default": null
+        },
+        "window_mode": {
+          "default": "sliding",
+          "enum": [
+            "sliding",
+            "tumbling"
+          ],
+          "type": "string",
+          "description": "window: sliding = the last window_ms; tumbling = consecutive windows, the output is the last one that ended"
+        },
+        "window_ms": {
+          "anyOf": [
+            {
+              "maximum": 604800000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "window: the length of the window in ms"
         }
       },
       "required": [
@@ -869,6 +926,17 @@
             }
           ],
           "default": null
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogRunWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -930,6 +998,45 @@
           },
           "required": [
             "kind"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "condition",
+              "type": "string"
+            },
+            "when": {
+              "$ref": "#/$defs/LogCondition"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "rising",
+                "while_true"
+              ],
+              "default": "rising"
+            },
+            "every_ms": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 86400000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "with while_true only"
+            }
+          },
+          "required": [
+            "kind",
+            "when"
           ]
         }
       ]
@@ -1486,6 +1593,73 @@
           ],
           "title": "Sql",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "topic": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "kafka",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "topic"
+          ],
+          "title": "Kafka",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "subject": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "nats",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "subject"
+          ],
+          "title": "Nats",
+          "type": "object"
         }
       ],
       "title": "SinkSpec"
@@ -2035,6 +2209,118 @@
         }
       ],
       "title": "TriggerSpec"
+    },
+    "LogTerm": {
+      "additionalProperties": false,
+      "title": "LogTerm",
+      "type": "object",
+      "description": "tag op value: true while the tag's value is good and the comparison holds (docs/spec/data-logger.md section 4a).",
+      "properties": {
+        "tag": {
+          "type": "string",
+          "pattern": "^[^/*?\\[]+/[^/*?\\[]+/[^*?\\[]+$",
+          "description": "Channel/Device/Tag, exactly"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">="
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "maxLength": 200
+            }
+          ],
+          "description": "a bool or a text goes with == and != only"
+        }
+      },
+      "required": [
+        "tag",
+        "op",
+        "value"
+      ]
+    },
+    "LogCondition": {
+      "title": "LogCondition",
+      "description": "A comparison, or two comparisons joined by and or by or.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LogTerm"
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LogTerm"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "and"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LogTerm"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "or"
+          ]
+        }
+      ]
+    },
+    "LogRunWindow": {
+      "additionalProperties": false,
+      "title": "LogRunWindow",
+      "type": "object",
+      "description": "The group runs only while this holds: from start (its edge, when there is a stop) until stop; without a stop, while start holds.",
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/LogCondition"
+        },
+        "stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "start"
+      ]
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/project.schema.json",

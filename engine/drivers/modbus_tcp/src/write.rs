@@ -3,6 +3,9 @@
 //! approved, and only from the address that frame carries (an allow-list: the address is parsed again here and must
 //! be a coil or a holding register). Anything else is refused before the socket.
 //!
+//! The Modbus RTU driver (phase 3) plans its writes with [`plan_write`] and [`address_refusal`] from this module, so
+//! both transports encode a value the same way and refuse the same tags.
+//!
 //! Which function code is used, for a tag the pipeline approved:
 //!
 //! | Tag | Function code |
@@ -44,10 +47,16 @@ pub struct WriteOptions {
 
 impl WriteOptions {
     pub fn from_map(p: &Map<String, Json>) -> Result<Self, String> {
+        Self::from_map_for("modbus_tcp", p)
+    }
+
+    /// The same for another driver that shares this write path (`modbus_rtu`): `driver` only names the driver in the
+    /// error text.
+    pub fn from_map_for(driver: &str, p: &Map<String, Json>) -> Result<Self, String> {
         let flag = |name: &str| match p.get(name) {
             None | Some(Json::Null) => Ok(false),
             Some(Json::Bool(b)) => Ok(*b),
-            Some(v) => Err(format!("modbus_tcp param {name}={v}: expected true or false")),
+            Some(v) => Err(format!("{driver} param {name}={v}: expected true or false")),
         };
         Ok(Self {
             use_fc15: flag("write_use_fc15")?,

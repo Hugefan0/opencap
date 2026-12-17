@@ -8,8 +8,9 @@ publishes them over MQTT and the REST API. Alarms are **read-only toward PLCs**:
 acknowledgement is stored in opencap only, and no code path sends an acknowledgement to a PLC (ADR-0008). The crate that
 holds the alarm engine depends on no driver crate and on no write path (a test walks its dependency tree).
 
-OPC AE (IF-05 in `plan/features/02-client-interfaces.md`) stays deferred. Sparkplug and the OPC UA server are unchanged:
-they publish tags, not alarms (OPC UA Alarms & Conditions is not built).
+OPC AE (IF-05 in `plan/features/02-client-interfaces.md`) stays deferred. Sparkplug publishes tags, not alarms. The OPC UA
+server shows the alarms as Alarms & Conditions events, read-only (`docs/northbound/opcua-server/index.md`, D-582): an
+`AlarmConditionType` event on every change, `ConditionRefresh` for a client that connects later; acknowledging stays here.
 
 ## 1. Definitions
 
@@ -207,5 +208,5 @@ a crash in between sends it again after the restart. `Seq` (the history row numb
 ## 10. Not in v1
 
 Deviation alarms (against a setpoint tag), shelving and suppression, alarm areas and groups, acknowledgement required per
-alarm, notifications (e-mail, SMS), OPC AE, OPC UA Alarms & Conditions, Sparkplug alarm metrics, alarms as stream
+alarm, notifications (e-mail, SMS), OPC AE, acknowledging from an OPC UA client, Sparkplug alarm metrics, alarms as stream
 triggers, import of KEPServerEX Alarms & Events conditions.

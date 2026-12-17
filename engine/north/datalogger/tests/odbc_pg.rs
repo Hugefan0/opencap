@@ -8,9 +8,11 @@
 use std::sync::Arc;
 
 use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
-use opencap_datalogger::sink::{self, Entry, Env, SinkError};
+use opencap_datalogger::sink::{self, Entry, Env, Retention, SinkError};
 use opencap_datalogger::{Cell, ColType, Column, Record};
 
+mod clock;
+use clock::{control, t0, ManualClock, HOUR};
 mod pg;
 use pg::Pg;
 
@@ -250,4 +252,64 @@ async fn a_connection_string_from_the_environment_and_one_row_a_statement(server
         server.query("SELECT writer, last_id FROM opencap_logger_state ORDER BY writer"),
         ["one|1", "two|1", "w|7"]
     );
+}
+
+/// `retain_days` through psqlodbc: the PostgreSQL DELETE of the dialect (`ctid` in chunks, the cutoff cast to
+/// `timestamptz`) on a real server, a table that is not there, and a pass refused while the wall clock has stepped.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a PostgreSQL server and psqlodbc (CI job: data logger against PostgreSQL)"]
+async fn odbc_prunes_old_rows_in_chunks_and_not_on_a_stepped_clock() {
+    use chrono::Duration as Span;
+    let server = Pg::from_env_or_local("odbcprune");
+    data_source(&server);
+    for t in ["odbc_prune_t", "odbc_prune_other"] {
+        server.query(&format!("DROP TABLE IF EXISTS {t}"));
+    }
+    let clock = ManualClock::new(t0());
+    let (ctl, stats) = control(&clock);
+    let (cfg, env) = by_dsn(&server, 500);
+    let mut s = sink::open(&cfg, env);
+    s.set_prune_control(ctl);
+    s.set_retention(vec![
+        Retention { table: "odbc_prune_t".into(), time_column: "time".into(), days: 1 },
+        Retention { table: "odbc_prune_missing".into(), time_column: "time".into(), days: 1 },
+    ]);
+    // the writer's name belongs to this run: the state table remembers each writer's position
+    let writer = format!("odbcprune-{}", std::process::id());
+    let aged = |id: i64, table: &str, name: &str, ago: Span| {
+        let mut e = entry(id, table, name);
+        e.record.rows[0][0] = Some((t0() - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        e
+    };
+    // the first pass: the tables are not there yet, which is not an error
+    s.idle().await.unwrap();
+    assert_eq!(stats.passes(), 1);
+    clock.pass(HOUR);
+
+    let mut many = aged(1, "odbc_prune_t", "old", Span::days(5));
+    many.record.rows = vec![many.record.rows[0].clone(); 25_000];
+    s.write(
+        &writer,
+        &[
+            many,
+            aged(2, "odbc_prune_t", "young", Span::hours(10)),
+            aged(3, "odbc_prune_other", "ancient", Span::days(900)),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.query("SELECT count(*) FROM odbc_prune_t"), ["25001"]);
+
+    clock.step_wall(Span::days(30));
+    clock.pass(HOUR);
+    s.idle().await.unwrap();
+    assert_eq!(server.query("SELECT count(*) FROM odbc_prune_t"), ["25001"], "a stepped clock deletes nothing");
+    assert_eq!((stats.passes(), stats.skipped()), (1, 1));
+
+    clock.step_wall(-Span::days(30));
+    clock.pass(HOUR);
+    s.idle().await.unwrap();
+    assert_eq!(server.query("SELECT name FROM odbc_prune_t"), ["young"]);
+    assert_eq!(server.query("SELECT name FROM odbc_prune_other"), ["ancient"]);
+    assert_eq!((stats.passes(), stats.skipped()), (2, 1));
 }

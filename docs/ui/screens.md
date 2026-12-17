@@ -997,8 +997,11 @@ tree. Three tabs:
   error, the waiting rows and bytes, rows written, refused and dropped, and a **Backlog** panel listing the waiting firings
   oldest first and the recently refused ones.
 
-The **log group editor** picks tags from a device, sets the trigger (interval, or on change with deadband and heartbeat),
-the destination, table and layout, and names the columns.
+The **log group editor** picks tags from a device, sets the trigger (interval; on change with deadband and heartbeat; or a
+condition on tags that logs when it turns true, or at once and then each period while it holds), optionally a run window (log only
+while a start condition holds, or from a start until a stop condition), the destination, table and layout, and names the columns.
+A condition is one comparison (`tag`, `==`, `!=`, `<`, `<=`, `>`, `>=`, a value) or two joined by `and` or `or`; a group outside
+its window shows "Waiting for its start condition".
 
 Screenshots from `tests/ui/datalogger.js`: [log groups](screenshots/logger-groups.png),
 [the editor](screenshots/logger-editor.png), [a new wide group](screenshots/logger-new.png),

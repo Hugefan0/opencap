@@ -215,3 +215,45 @@ fn streams_are_checked_against_the_nodes_connections_and_limits() {
     assert!(e.contains("connections") && e.contains("unknown field"), "{e}");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// The Kafka and NATS sinks: the fixtures' streams load against the fixtures' connections, a sink on a connection of the
+/// other kind is refused with both named, and a node file written in YAML (the secrets are variable names) reads back.
+#[test]
+fn kafka_and_nats_streams_load_against_their_connections_and_no_other() {
+    let d = std::env::temp_dir().join(format!("opencap-streams-brokers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let conf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/conformance/config/valid");
+    let read = |f: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(conf.join(f)).unwrap()).unwrap() };
+    let project = read("project_streams_brokers.json")["data"].clone();
+    let node = read("node_connections_brokers.json")["data"].clone();
+    write(&d, PROJECT_FILE, project.to_string());
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&node).unwrap());
+    let loaded = load_config(&d).expect("a project with Kafka and NATS streams loads");
+    assert_eq!(loaded.streams.len(), 3);
+    assert_eq!(loaded.poller.connections.len(), 6);
+    // a Kafka stream pointed at the NATS connection
+    let mut wrong = project.clone();
+    wrong["streams"][0]["sink"]["connection"] = json!("bus");
+    write(&d, PROJECT_FILE, wrong.to_string());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(
+        e.contains("streams[0] (to-kafka).sink.connection")
+            && e.contains("\"bus\" is a nats connection, the sink is kafka"),
+        "{e}"
+    );
+    // and a NATS stream pointed at a Kafka connection
+    let mut wrong = project.clone();
+    wrong["streams"][2]["sink"]["connection"] = json!("events-kafka");
+    write(&d, PROJECT_FILE, wrong.to_string());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("\"events-kafka\" is a kafka connection, the sink is nats"), "{e}");
+    // a login with a literal password is not a field of the connection: the node file does not load
+    write(&d, PROJECT_FILE, project.to_string());
+    let mut secret = node.clone();
+    secret["connections"]["secure-kafka"]["password"] = json!("hunter2");
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&secret).unwrap());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("unknown field") && e.contains("password"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}

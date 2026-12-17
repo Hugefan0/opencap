@@ -1,0 +1,148 @@
+{
+  "description": "Time-window aggregates of derived tags (docs/spec/derived-tags.md section 2.5, D-570). Each case is one window tag fed by one input. `t` is the monotonic time of the evaluation in ms (the test injects it); a step's input is `v` (a number or a boolean) or `q` (a quality of the input: bad_comm, bad_config, bad_decode, stale, or never = a tag that was never read); its output is `expect` (a good value) or `expect_quality` (a bad one, and no value). Expected values were worked out by hand from the rules of the spec, not taken from the code.",
+  "cases": [
+    {
+      "name": "sliding avg: a sample exactly one window old has left",
+      "window": {"aggregate": "avg", "window_ms": 3000},
+      "steps": [
+        {"t": 0, "v": 10, "expect": 10},
+        {"t": 1000, "v": 20, "expect": 15},
+        {"t": 2000, "v": 30, "expect": 20},
+        {"t": 3000, "v": 40, "expect": 30},
+        {"t": 3500, "v": 50, "expect": 35}
+      ]
+    },
+    {
+      "name": "sliding max: the peak ages out of the window",
+      "window": {"aggregate": "max", "window_ms": 3000},
+      "steps": [
+        {"t": 0, "v": 100, "expect": 100},
+        {"t": 1000, "v": 5, "expect": 100},
+        {"t": 2000, "v": 6, "expect": 100},
+        {"t": 2999, "v": 7, "expect": 100},
+        {"t": 3000, "v": 7, "expect": 7}
+      ]
+    },
+    {
+      "name": "sliding min",
+      "window": {"aggregate": "min", "window_ms": 2000},
+      "steps": [
+        {"t": 0, "v": 4, "expect": 4},
+        {"t": 1000, "v": 9, "expect": 4},
+        {"t": 2000, "v": 8, "expect": 8}
+      ]
+    },
+    {
+      "name": "sliding sum and count of the good samples",
+      "window": {"aggregate": "sum", "window_ms": 3000},
+      "steps": [
+        {"t": 0, "v": 1, "expect": 1},
+        {"t": 1000, "v": 2, "expect": 3},
+        {"t": 2000, "v": 4, "expect": 7},
+        {"t": 3000, "v": 8, "expect": 14}
+      ]
+    },
+    {
+      "name": "sliding count counts samples, not their values",
+      "window": {"aggregate": "count", "window_ms": 3000, "dtype": "uint32"},
+      "steps": [
+        {"t": 0, "v": 0, "expect": 1},
+        {"t": 1000, "v": 0, "expect": 2},
+        {"t": 2000, "q": "bad_comm", "expect": 2},
+        {"t": 3000, "v": 0, "expect": 2},
+        {"t": 4000, "v": 0, "expect": 2}
+      ]
+    },
+    {
+      "name": "a bad sample is left out; a window left with no good sample is bad with the newest bad quality",
+      "window": {"aggregate": "avg", "window_ms": 5000},
+      "steps": [
+        {"t": 0, "v": 10, "expect": 10},
+        {"t": 1000, "q": "bad_comm", "expect": 10},
+        {"t": 2000, "v": 20, "expect": 15},
+        {"t": 3000, "q": "never", "expect": 15},
+        {"t": 4000, "v": 30, "expect": 20},
+        {"t": 5000, "q": "bad_comm", "expect": 25},
+        {"t": 6000, "q": "bad_comm", "expect": 25},
+        {"t": 7000, "q": "bad_comm", "expect": 30},
+        {"t": 8000, "q": "bad_comm", "expect": 30},
+        {"t": 9000, "q": "bad_config", "expect_quality": "bad_config"},
+        {"t": 10000, "q": "stale", "expect_quality": "stale"},
+        {"t": 11000, "v": 1, "expect": 1}
+      ]
+    },
+    {
+      "name": "a tag that was never read gives a stale window",
+      "window": {"aggregate": "max", "window_ms": 3000},
+      "steps": [
+        {"t": 0, "q": "never", "expect_quality": "stale"},
+        {"t": 1000, "v": 3, "expect": 3}
+      ]
+    },
+    {
+      "name": "a rate is the change from the oldest to the newest good sample, per minute here",
+      "window": {"aggregate": "rate", "window_ms": 4000, "per": "minute"},
+      "steps": [
+        {"t": 0, "v": 100, "expect_quality": "stale"},
+        {"t": 1000, "v": 101, "expect": 60},
+        {"t": 2000, "v": 103, "expect": 90},
+        {"t": 4000, "v": 108, "expect": 140}
+      ]
+    },
+    {
+      "name": "a boolean input counts as 0 and 1: the average is the share of the window it was true",
+      "window": {"aggregate": "avg", "window_ms": 4000},
+      "steps": [
+        {"t": 0, "v": true, "expect": 1},
+        {"t": 1000, "v": false, "expect": 0.5},
+        {"t": 2000, "v": false, "expect": 0.3333333333333333},
+        {"t": 3000, "v": true, "expect": 0.5}
+      ]
+    },
+    {
+      "name": "an integer dtype takes the aggregate rounded half away from zero",
+      "window": {"aggregate": "avg", "window_ms": 4000, "dtype": "int32"},
+      "steps": [
+        {"t": 0, "v": 1, "expect": 1},
+        {"t": 1000, "v": 2, "expect": 2},
+        {"t": 2000, "v": -10, "expect": -2}
+      ]
+    },
+    {
+      "name": "tumbling avg: the last window that ended, from the first evaluation",
+      "window": {"aggregate": "avg", "window_ms": 3000, "window_mode": "tumbling"},
+      "steps": [
+        {"t": 0, "v": 1, "expect_quality": "stale"},
+        {"t": 1000, "v": 2, "expect_quality": "stale"},
+        {"t": 2000, "v": 3, "expect_quality": "stale"},
+        {"t": 3000, "v": 100, "expect": 2},
+        {"t": 4000, "v": 200, "expect": 2},
+        {"t": 5999, "v": 300, "expect": 2},
+        {"t": 6000, "v": 0, "expect": 200}
+      ]
+    },
+    {
+      "name": "tumbling: a window with no good sample is bad, the next one recovers",
+      "window": {"aggregate": "count", "window_ms": 2000, "window_mode": "tumbling"},
+      "steps": [
+        {"t": 0, "q": "stale", "expect_quality": "stale"},
+        {"t": 1000, "q": "bad_comm", "expect_quality": "stale"},
+        {"t": 2000, "v": 1, "expect_quality": "bad_comm"},
+        {"t": 3000, "v": 1, "expect_quality": "bad_comm"},
+        {"t": 4000, "v": 1, "expect": 2}
+      ]
+    },
+    {
+      "name": "tumbling max over a stall: the windows nobody evaluated in are empty, so the answer is bad",
+      "window": {"aggregate": "max", "window_ms": 2000, "window_mode": "tumbling"},
+      "steps": [
+        {"t": 0, "v": 5, "expect_quality": "stale"},
+        {"t": 2000, "v": 6, "expect": 5},
+        {"t": 11000, "v": 7, "expect_quality": "stale"},
+        {"t": 12000, "v": 8, "expect": 7},
+        {"t": 13000, "v": 9, "expect": 7},
+        {"t": 14000, "v": 1, "expect": 9}
+      ]
+    }
+  ]
+}

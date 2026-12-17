@@ -225,3 +225,146 @@ fn load_50_simulator_devices() {
     let mut n = n;
     n.stop();
 }
+
+// ------------------------------------------------------------------------------- persisted totalizers (D-571)
+
+#[cfg(unix)]
+fn restart_project() -> Value {
+    let a = sim_device(
+        "S1",
+        json!([{"name": "Flow", "address": "CONST(3600)", "dtype": "float32"},
+               {"name": "A", "address": "CONST(7)", "dtype": "float32"}]),
+    );
+    json!({"version": 2, "revision": 1, "name": "derived-restart", "title": "Derived restart",
+    "channels": [{"name": "Sim", "devices": [a]}],
+    "derived": [
+      {"id": "total", "path": "Derived/Calc/Total", "dtype": "float64", "kind": "totalizer", "inputs": {"f": "Sim/S1/Flow"},
+       "rate": "f", "per": "hour", "trigger": {"kind": "interval", "every_ms": 100}},
+      {"id": "volatile", "path": "Derived/Calc/Volatile", "dtype": "float64", "kind": "totalizer", "inputs": {"f": "Sim/S1/Flow"},
+       "rate": "f", "per": "hour", "persist": false, "trigger": {"kind": "interval", "every_ms": 100}},
+      {"id": "avg", "path": "Derived/Calc/Avg", "dtype": "float64", "kind": "window", "inputs": {"a": "Sim/S1/A"},
+       "aggregate": "avg", "window_ms": 60000, "trigger": {"kind": "interval", "every_ms": 200}},
+      {"id": "cnt", "path": "Derived/Calc/Count", "dtype": "uint32", "kind": "window", "inputs": {"a": "Sim/S1/A"},
+       "aggregate": "count", "window_ms": 60000, "trigger": {"kind": "interval", "every_ms": 200}}
+    ]})
+}
+
+#[cfg(unix)]
+fn with_derived_node_settings(n: &Node, yaml: &str) {
+    let path = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}{yaml}")).unwrap();
+}
+
+#[cfg(unix)]
+fn total_of(n: &Node, tag: &str) -> f64 {
+    values(n, DERIVED)[tag]["value"].as_f64().unwrap_or(f64::NAN)
+}
+
+#[cfg(unix)]
+fn state_file(n: &Node) -> std::path::PathBuf {
+    n.dir.join("derived-state.json") // next to the outbox (`saf.path`)
+}
+
+#[cfg(unix)]
+fn saved_total(n: &Node, id: &str) -> Option<f64> {
+    let text = std::fs::read_to_string(state_file(n)).ok()?;
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    doc["totals"][id]["total"].as_f64()
+}
+
+/// SIGTERM, as a service manager stops the engine, and wait for it to be gone.
+#[cfg(unix)]
+fn terminate(n: &mut Node) {
+    let mut child = n.child.take().expect("running");
+    let status = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(status.success());
+    let t = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(30), "the engine did not stop on SIGTERM");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_persisted_total_survives_a_clean_stop_and_a_window_starts_empty() {
+    let mut n = Node::prepare("derived-clean", restart_project(), false);
+    // an hour between writes: only the clean stop can have written the file
+    with_derived_node_settings(&n, "derived:\n  persist_interval_s: 3600\n");
+    n.start();
+    until("a total above 2 and a good average", || {
+        total_of(&n, "Total") >= 2.0 && total_of(&n, "Avg") == 7.0 && total_of(&n, "Count") >= 3.0
+    });
+    let (code, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    assert_eq!(code, 200, "{st}");
+    let p = &st["persistence"];
+    assert_eq!(
+        (p["running"].clone(), p["restored"].clone(), p["problem"].clone()),
+        (json!(true), json!(0), Value::Null),
+        "{p}"
+    );
+    assert!(p["file"].as_str().unwrap().ends_with("derived-state.json"), "{p}");
+    assert!(!state_file(&n).exists(), "nothing written before the interval or a stop");
+    assert_eq!(
+        st["tags"].as_array().unwrap().iter().filter(|t| t["engine"] == "window").count(),
+        2,
+        "the engine says which tags are windows: {st}"
+    );
+
+    terminate(&mut n);
+    let saved = saved_total(&n, "total").expect("a clean stop writes the totals");
+    assert!(saved >= 2.0, "{saved}");
+    let text = std::fs::read_to_string(state_file(&n)).unwrap();
+    assert!(!text.contains("volatile") && !text.contains("\"avg\""), "only persisted totals are in the file: {text}");
+
+    n.start();
+    until("the tag after the restart", || total_of(&n, "Total").is_finite());
+    let after = total_of(&n, "Total");
+    assert!(after >= saved - 1e-6 && after < saved + 6.0, "the total continues: saved {saved}, now {after}");
+    let (_, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    assert_eq!(st["persistence"]["restored"], json!(1), "{st}");
+    // a totalizer that does not persist begins again, and so does a window
+    until("the volatile total", || total_of(&n, "Volatile").is_finite());
+    assert!(total_of(&n, "Volatile") < saved, "{} vs {saved}", total_of(&n, "Volatile"));
+    until("the window to take its first samples", || total_of(&n, "Count").is_finite());
+    assert!(total_of(&n, "Count") < 8.0, "a window does not survive a restart: {}", total_of(&n, "Count"));
+    n.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_crash_loses_at_most_one_interval_of_the_total() {
+    let mut n = Node::prepare("derived-crash", restart_project(), false);
+    with_derived_node_settings(&n, "derived:\n  persist_interval_s: 1\n");
+    n.start();
+    until("a written total above 2", || saved_total(&n, "total").is_some_and(|t| t >= 2.0));
+    let in_memory_before_kill = total_of(&n, "Total");
+    n.stop(); // SIGKILL: no clean shutdown, no last write
+    let saved = saved_total(&n, "total").expect("the interval wrote it");
+    assert!(saved >= 2.0 && saved <= in_memory_before_kill + 1.5, "{saved} vs {in_memory_before_kill}");
+    // at 1 per second and one write a second, what the file lacks is about a second of counting: the bound is stated
+    // in the docs as one interval; allow the write interval plus the margin of a loaded machine
+    assert!(in_memory_before_kill - saved <= 3.0, "lost {} s of counting", in_memory_before_kill - saved);
+    n.start();
+    until("the tag after the crash", || total_of(&n, "Total").is_finite());
+    let after = total_of(&n, "Total");
+    assert!(after >= saved - 1e-6 && after < saved + 6.0, "saved {saved}, now {after}");
+    n.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrupt_state_file_does_not_stop_the_engine() {
+    let mut n = Node::prepare("derived-corrupt", restart_project(), false);
+    std::fs::write(state_file(&n), b"{\"format\": 1, \"totals\": {\"total\": {\"total\": 500, \"fp").unwrap();
+    n.start();
+    until("the total", || total_of(&n, "Total").is_finite());
+    assert!(total_of(&n, "Total") < 100.0, "the total starts at 0, not at 500: {}", total_of(&n, "Total"));
+    let (_, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    let problem = st["persistence"]["problem"].as_str().unwrap_or_default().to_string();
+    assert!(problem.contains("cannot be used") && problem.contains(".corrupt"), "{st}");
+    assert!(n.dir.join("derived-state.json.corrupt").exists(), "kept for a look");
+    terminate(&mut n);
+    assert!(saved_total(&n, "total").is_some(), "and the next write is a good file");
+}

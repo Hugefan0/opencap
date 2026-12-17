@@ -29,6 +29,31 @@
         }
       }
     },
+    "DerivedNodeCfg": {
+      "additionalProperties": false,
+      "title": "DerivedNodeCfg",
+      "type": "object",
+      "properties": {
+        "state_file": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "persist_interval_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 10
+        }
+      }
+    },
     "ApiCfg": {
       "additionalProperties": false,
       "properties": {
@@ -502,6 +527,184 @@
           ],
           "title": "SqlserverConnection",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "brokers": {
+              "items": {
+                "maxLength": 260,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sasl": {
+              "default": "none",
+              "enum": [
+                "none",
+                "plain",
+                "scram_sha_256",
+                "scram_sha_512"
+              ],
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 10000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "kafka",
+              "type": "string"
+            },
+            "user_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "brokers"
+          ],
+          "title": "KafkaConnection",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "auth": {
+              "default": "none",
+              "enum": [
+                "none",
+                "token_env",
+                "user_env"
+              ],
+              "type": "string"
+            },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "servers": {
+              "items": {
+                "maxLength": 300,
+                "pattern": "^(nats|tls)://[^/@?#\\s]+$",
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 5000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "tls": {
+              "default": false,
+              "type": "boolean"
+            },
+            "token_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "nats",
+              "type": "string"
+            },
+            "user_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "servers"
+          ],
+          "title": "NatsConnection",
+          "type": "object"
         }
       ],
       "title": "ConnectionCfg"
@@ -789,6 +992,13 @@
           "type": "integer",
           "minimum": 1048576,
           "default": 536870912
+        },
+        "prune_step_limit_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "default": 3600,
+          "description": "A retention pass (retain_days) is refused when the wall clock has moved against the monotonic clock by more than this many seconds since the last pass."
         },
         "destinations": {
           "type": "object",
@@ -1660,6 +1870,312 @@
         "type"
       ],
       "type": "object"
+    },
+    "Iec104ServerCfg": {
+      "additionalProperties": false,
+      "description": "The tag store as an IEC 60870-5-104 controlled station (north, read-only). Every command a master sends is answered with a negative confirmation. Served by the Rust engine (`engine/north/iec104`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bind": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 2404,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "allow_remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 8,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "common_address": {
+          "default": 1,
+          "maximum": 65534,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "k": {
+          "default": 12,
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "w": {
+          "default": 8,
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "t1_s": {
+          "default": 15.0,
+          "maximum": 255,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "t2_s": {
+          "default": 10.0,
+          "maximum": 255,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "t3_s": {
+          "default": 20.0,
+          "maximum": 172800,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "time_zone": {
+          "default": "UTC",
+          "type": "string"
+        },
+        "time_tags": {
+          "default": true,
+          "type": "boolean"
+        },
+        "event_queue": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "periodic_s": {
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "background_s": {
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "map": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Iec104MapEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Iec104MapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "<channel>.<device>.<tag>",
+          "type": "string"
+        },
+        "ca": {
+          "description": "common address; default: the server's common_address",
+          "maximum": 65534,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ioa": {
+          "maximum": 16777215,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "type": {
+          "description": "ASDU type; the time-tagged name of a measurand is the same entry (spontaneous changes carry CP56Time2a, interrogation answers none)",
+          "enum": [
+            "M_SP_NA_1",
+            "M_SP_TB_1",
+            "M_DP_NA_1",
+            "M_DP_TB_1",
+            "M_ST_NA_1",
+            "M_ST_TB_1",
+            "M_BO_NA_1",
+            "M_BO_TB_1",
+            "M_ME_NA_1",
+            "M_ME_TD_1",
+            "M_ME_NB_1",
+            "M_ME_TE_1",
+            "M_ME_NC_1",
+            "M_ME_TF_1",
+            "M_IT_NA_1",
+            "M_IT_TB_1"
+          ],
+          "type": "string"
+        },
+        "group": {
+          "description": "interrogation group 1-16 (counter group 1-4 for M_IT)",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "deadband": {
+          "default": 0,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "ioa",
+        "type"
+      ],
+      "type": "object"
+    },
+    "Dnp3ServerCfg": {
+      "additionalProperties": false,
+      "description": "The tag store as a DNP3 outstation (north, read-only). Every control and write is refused (IIN2.0 or control status NOT_SUPPORTED) and never reaches the tag store or a driver. Served by the Rust engine (`engine/north/dnp3`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bind": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "port": {
+          "default": 20000,
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outstation_address": {
+          "default": 10,
+          "maximum": 65519,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "master_addresses": {
+          "default": [
+            1
+          ],
+          "items": {
+            "maximum": 65519,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "idle_timeout_s": {
+          "default": 600,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "confirm_timeout_s": {
+          "default": 10,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_fragment_size": {
+          "default": 2048,
+          "maximum": 4096,
+          "minimum": 249,
+          "type": "integer"
+        },
+        "event_buffer_size": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "allow_remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "map": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Dnp3MapEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Dnp3MapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "description": "<channel>.<device>.<tag>",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "binary_input",
+            "analog_input",
+            "counter",
+            "frozen_counter"
+          ],
+          "type": "string"
+        },
+        "index": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "class": {
+          "description": "0: no events (read in an integrity poll only); 1 to 3: the event class. Default by type: 1, 2, 3, 0.",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "variation": {
+          "description": "The static variation: g1v1/v2, g30v1 to v6, g20v1/v2/v5/v6, g21v1/v2/v5/v6/v9/v10. Default by type and tag type.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "event_variation": {
+          "description": "The event variation: g2v1/v2, g32v1 to v8, g22v1/v2/v5/v6. Default: with a time.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "deadband": {
+          "default": 0,
+          "minimum": 0,
+          "type": "number"
+        },
+        "scale": {
+          "default": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "type",
+        "index"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/node.schema.json",
@@ -1685,6 +2201,9 @@
     },
     "defaults": {
       "$ref": "#/$defs/DeviceDefaults"
+    },
+    "derived": {
+      "$ref": "#/$defs/DerivedNodeCfg"
     },
     "instance": {
       "default": "opencap-1",
@@ -1730,6 +2249,12 @@
     },
     "modbus_server": {
       "$ref": "#/$defs/ModbusServerCfg"
+    },
+    "iec104_server": {
+      "$ref": "#/$defs/Iec104ServerCfg"
+    },
+    "dnp3_server": {
+      "$ref": "#/$defs/Dnp3ServerCfg"
     }
   },
   "title": "NodeConfig",

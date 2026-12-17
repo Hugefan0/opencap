@@ -1,0 +1,90 @@
+# Stress test: how many tags before something gives
+
+Measured on 2026-12-16 with `tests/stress/stress.py` (the script is in the repository, so you can repeat it on your own
+hardware). **These are one machine's numbers**: a 4 vCPU Intel Xeon at 2.3 GHz with 15 GB of RAM, Linux, the release build of
+`opencap-engine`. The broker (Mosquitto 2.0.18), the Modbus slave and the measuring script ran on the **same machine**, so they
+took CPU from the engine. A bigger machine, a real network and real devices will give different numbers; no PLC was involved.
+
+Each step writes a project, starts the engine with MQTT publishing on, waits for the first complete scan, warms up for 10 s and
+then measures 20 s. A step is marked **broken** when the engine dies, does not get ready, misses its scan period (overruns),
+serves tags that are not good quality, falls behind on MQTT publishing (the outbox grows) or needs more RAM than the limit set.
+
+```bash
+python3 tests/stress/stress.py <opencap-engine> --kind sim --tags-per-device 1000 --steps 100000,250000,500000,1000000
+python3 tests/stress/stress.py <opencap-engine> --kind modbus --tags-per-device 500 --steps 25000,100000,250000
+```
+
+## Where it breaks, in short
+
+| Limit | Where | What happens |
+|---|---|---|
+| **MQTT publishing** | about **720 messages per second** through the store-and-forward outbox (QoS 1, in-order, a window of 32) | The outbox grows without bound while polling is fine. With 100 tags per device and a 1 s publish interval this is **about 700 devices**; with 1000 tags per device the polling limit comes first. CPU was only 0.4 cores, so it is not CPU-bound. |
+| **Polling, simulator, 1 s scan** | **500,000 tags works**, 1,000,000 does not | At 1,000,000 tags (1000 devices of 1000) 16,189 scans overran in 20 s, the p99 cycle was 2 s and the engine used 11 GB of RAM. |
+| **Polling, 100 ms scan** | 100,000 tags works, **250,000 does not** | 1,185 of 2,500 cycles per second were completed. |
+| **One device with many tags** | 250,000 tags on one device works, **500,000 do not** (3 overruns, p99 2 s) | The API's value list of such a device takes 0.8 s at 250,000 and 1.5 s at 500,000 tags. |
+| **Memory** | **about 11 to 12 KB of RAM per tag**, linearly | 100,000 tags use 1.1 GB, 500,000 use 5.5 GB, 1,000,000 use 11 GB. This is the limit that decides the size of the machine. |
+| **Modbus TCP on loopback** | 250,000 tags (500 devices, 4,000 requests/s) works, **500,000 do not** | The engine used about 1 core; the Python test slave had reached about 5,000 requests/s, so this limit is **at least partly the test slave**, not the engine. |
+
+## Simulator driver, 1 s scan, 100 tags per device
+
+| Tags | Devices | Ready | CPU (cores) | RAM | Poll cycles/s (expected) | p99 cycle | MQTT msgs/s | Outbox growth in 20 s | Result |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 25,000 | 250 | 0.5 s | 0.12 | 315 MB | 250 (250) | 0.05 s | 248 | 30 | ok |
+| 50,000 | 500 | 0.7 s | 0.22 | 604 MB | 500 (500) | 0.05 s | 498 | 30 | ok |
+| 100,000 | 1,000 | 1.7 s | 0.41 | 1,139 MB | 1,011 (1,000) | 0.1 s | 722 | **5,536** | **MQTT behind** |
+
+## Simulator driver, 1 s scan, 1,000 tags per device
+
+| Tags | Devices | Ready | CPU (cores) | RAM | Poll cycles/s (expected) | p99 cycle | MQTT msgs/s | Result |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 100,000 | 100 | 1.4 s | 0.23 | 1,161 MB | 100 (100) | 0.1 s | 100 | ok |
+| 250,000 | 250 | 3.4 s | 0.58 | 2,856 MB | 250 (250) | 0.25 s | 250 | ok |
+| 500,000 | 500 | 7.7 s | 1.12 | 5,491 MB | 502 (500) | 0.5 s | 499 | ok |
+| 1,000,000 | 1,000 | 15.5 s | 2.03 | 10,986 MB | **862** (1,000) | **2.0 s** | 558 | **overruns, MQTT behind, RAM** |
+
+## Simulator driver, 100 ms scan, 1,000 tags per device
+
+| Tags | Devices | CPU (cores) | RAM | Poll cycles/s (expected) | p99 cycle | Result |
+|---:|---:|---:|---:|---:|---:|---|
+| 25,000 | 25 | 0.30 | 306 MB | 250 (250) | 0.05 s | ok |
+| 50,000 | 50 | 0.58 | 600 MB | 500 (500) | 0.05 s | ok |
+| 100,000 | 100 | 0.97 | 1,129 MB | 999 (1,000) | 0.1 s | ok |
+| 250,000 | 250 | 1.53 | 2,790 MB | **1,185** (2,500) | 0.25 s | **23,713 overruns** |
+
+## One device with all the tags (simulator, 1 s scan)
+
+| Tags | Ready | CPU (cores) | RAM | p99 cycle | API value list | Result |
+|---:|---:|---:|---:|---:|---:|---|
+| 10,000 | 0.5 s | 0.02 | 150 MB | 0.05 s | 23 ms | ok |
+| 100,000 | 1.5 s | 0.21 | 1,183 MB | 0.25 s | 237 ms | ok |
+| 250,000 | 3.9 s | 0.67 | 2,810 MB | 0.5 s | 794 ms | ok |
+| 500,000 | 9.2 s | 1.44 | 5,452 MB | 2.0 s | 1,499 ms | **3 overruns** |
+
+## Modbus TCP over loopback, 1 s scan, 500 tags per device (float32)
+
+| Tags | Devices | Modbus requests/s | CPU (cores) | RAM | Poll cycles/s (expected) | p99 cycle | Result |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 5,000 | 10 | 91 | 0.01 | 87 MB | 10 (10) | 0.05 s | ok |
+| 25,000 | 50 | 454 | 0.06 | 319 MB | 50 (50) | 0.05 s | ok |
+| 50,000 | 100 | 897 | 0.13 | 615 MB | 100 (100) | 0.25 s | ok |
+| 100,000 | 200 | 1,723 | 0.23 | 1,171 MB | 200 (200) | 0.25 s | ok |
+| 250,000 | 500 | 4,024 | 0.57 | 2,937 MB | 500 (500) | 1.0 s | ok (the p99 reaches the scan period) |
+| 500,000 | 1,000 | 4,997 | 0.96 | 5,857 MB | **699** (1,000) | 2.0 s | **14,000 overruns** (the slave is at its limit too) |
+| 750,000 | 1,500 | 4,587 | 1.14 | 8,655 MB | **673** (1,500) | 5.0 s | **13,500 overruns** |
+
+No tag was ever served with bad quality in any step, and no device went offline: the engine fell behind (late scans, a growing
+outbox) before it failed.
+
+## The web UI under load
+
+The browser run `tests/ui/explore_large.js` opens every page of the web UI on a node with the OPC UA server, the Modbus TCP
+server, the IEC 104 server and the DNP3 outstation all on, a live broker, an alarm and a derived tag. With 100,000 tags in
+500 devices every page showed in under 400 ms and the browser logged no error; the engine used 1.6 GB. The API took 411 ms for
+the device list and 84 ms for the project at that size.
+
+## What to do with this
+
+- Plan **about 12 KB of RAM per tag** and keep below half of the machine's RAM.
+- For more than about 700 devices publishing every second, **publish fewer, larger messages** (more tags per device, a longer
+  `interval_ms`) or use several nodes: the outbox's throughput is the first limit you reach.
+- Measure on your own hardware with the script above before you size a production node. The numbers here carry no promise.

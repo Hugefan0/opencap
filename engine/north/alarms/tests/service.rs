@@ -115,6 +115,33 @@ fn readings_make_records_and_history_and_acknowledgement_names_the_user() {
 }
 
 #[test]
+fn a_follower_sees_every_row_committed_after_it_subscribed_in_order() {
+    let dir = Dir::new("follow");
+    let s = open(&dir, &[level()]);
+    assert!(level_to(&s, 85.5, 1).len() == 1, "raised before anybody follows");
+    let mut rx = s.subscribe();
+    assert!(rx.try_recv().is_err(), "the row of before is not replayed");
+    s.ack("level:hi", Some(1), "operator1", Some("seen"), at(2), ok_audit).unwrap();
+    assert_eq!(level_to(&s, 10.0, 3).len(), 1);
+    assert_eq!(level_to(&s, 90.0, 4).len(), 1);
+    let seen: Vec<(Event, AlarmState, Option<String>)> =
+        std::iter::from_fn(|| rx.try_recv().ok()).map(|r| (r.event, r.record.state, r.who)).collect();
+    assert_eq!(
+        seen,
+        [
+            (Event::Acknowledged, AlarmState::Acknowledged, Some("operator1".to_string())),
+            (Event::Cleared, AlarmState::Cleared, None),
+            (Event::Activated, AlarmState::Active, None),
+        ]
+    );
+    // a definition that goes away removes the standing condition, and the follower hears of it
+    let cfg = AlarmsNodeCfg::default();
+    s.configure(&[], &channels(), &cfg, at(5));
+    let row = rx.try_recv().expect("the removal is a row");
+    assert_eq!((row.event, row.record.state), (Event::Removed, AlarmState::Cleared));
+}
+
+#[test]
 fn refusals_change_nothing() {
     let dir = Dir::new("refuse");
     let s = open(&dir, &[level()]);

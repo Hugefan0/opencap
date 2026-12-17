@@ -350,7 +350,7 @@ impl ConfigWriter {
         let _ = fs::remove_dir_all(&tmp);
         let result = result?;
         let v2 = v2_from_import(&result);
-        let ImportResult { devices_file, same_address, summary, problems } = result;
+        let ImportResult { devices_file, same_address, summary, problems, log_groups: _ } = result;
         let rows: Vec<Json> = same_address
             .iter()
             .take(SAME_ADDRESS_ROWS)
@@ -413,7 +413,8 @@ impl ConfigWriter {
                 "format": "project_v2", "prefer": prefer.name(),
                 "base_fingerprint": super::import_project::base_fingerprint(&self.dir),
                 "devices_file": without_nulls(serde_json::to_value(&kep.devices_file).map_err(|e| WriteFailure::new(500, e.to_string()))?),
-                "summary": kep.summary, "problems": kep.problems});
+                "summary": kep.summary, "problems": kep.problems,
+                "log_groups": without_nulls(serde_json::to_value(kep.v2.as_ref().map(|v| &v.project.log_groups)).unwrap_or(Json::Null))});
             let doc = json!({"created": now, "expires": now + TTL_S, "who": who, "report": report, "staged": staged});
             let path = work.join(STAGED_FILE);
             fs::write(&path, doc.to_string()).map_err(|e| WriteFailure::new(503, e.to_string()))?;
@@ -461,11 +462,17 @@ impl ConfigWriter {
                 "this staged import was made by an older version; upload the export again",
             ));
         }
+        // the log groups a staged import made travel with it; one staged before they existed has none
+        let log_groups: Vec<super::logger::LogGroup> = super::loader::from_json(
+            staged.get("log_groups").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| WriteFailure::new(500, format!("the staged import is damaged: {e}")))?;
         let v2 = Some(v2_from_import(&ImportResult {
             devices_file: devices_file.clone(),
             same_address: Vec::new(),
             summary: Json::Null,
             problems: Vec::new(),
+            log_groups,
         }));
         let kep = Kep {
             v2,

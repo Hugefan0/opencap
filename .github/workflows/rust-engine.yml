@@ -92,8 +92,8 @@ jobs:
         run: cargo test --locked
       - name: Without the write path (the cargo feature writes is a default feature of the engine; these build and test the crates alone, without it)
         run: |
-          cargo clippy --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-ab-logix --all-targets -- -D warnings
-          cargo test --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-ab-logix
+          cargo clippy --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-modbus-rtu -p opencap-driver-melsec-mc -p opencap-driver-ab-logix --all-targets -- -D warnings
+          cargo test --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-modbus-rtu -p opencap-driver-melsec-mc -p opencap-driver-ab-logix
           cargo build --locked -p opencap-engine --no-default-features --features driver-simulator
       - name: systemd unit for the engine (deploy/opencapd.service, #57)
         working-directory: .
@@ -101,6 +101,8 @@ jobs:
           sudo install -m 0755 engine/target/debug/opencap-engine /usr/local/bin/opencap-engine
           systemd-analyze verify deploy/opencapd.service
       - name: Redundancy with the broker as witness (RFC 0003, mosquitto)
+        env:
+          OPENCAP_E2E_STDERR: "1"      # both nodes' logs in this step's output: a timeout here used to say only "timed out"
         run: |
           sudo apt-get install -y --no-install-recommends mosquitto
           cargo test --locked -p opencap-engine --test redundancy_mqtt_e2e -- --ignored
@@ -144,6 +146,33 @@ jobs:
           OPENCAP_DNP3_PEER="$RUNNER_TEMP/dnp3-peer/dnp3-peer" \
             cargo test --locked -p opencap-driver-dnp3 --test opendnp3_peer -- --ignored
 
+  dnp3-outstation-opendnp3:
+    name: dnp3 outstation against opendnp3
+    # The DNP3 outstation (north, engine/north/dnp3, D-545) read by opendnp3 3.1.2 as a MASTER: a second, independent
+    # implementation of the other end. The same pinned sources as the job above (the build script of the driver's peer
+    # fetches and checks them and builds libopendnp3, then the master peer is linked); test only, never shipped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false
+      - name: Build the opendnp3 test master
+        run: north/dnp3/tests/opendnp3_master/build.sh "$RUNNER_TEMP/dnp3-peer"
+      - name: Test the outstation against it
+        run: |
+          OPENCAP_DNP3_MASTER="$RUNNER_TEMP/dnp3-peer/dnp3-master" \
+            cargo test --locked -p opencap-north-dnp3 --test opendnp3_master -- --ignored
+
   windows:
     name: build and test on Windows
     needs: changes
@@ -166,7 +195,9 @@ jobs:
       - name: Build
         run: cargo build --locked --all-targets
       - name: Test
-        run: cargo test --locked
+        # --no-fail-fast: one run lists every failing test binary on Windows, not only the first (the job went unnoticed
+        # while it did not compile, so more than one test may need a look)
+        run: cargo test --locked --no-fail-fast
       # The kill-during-apply crash-safety test (D-412, D-416) is not `cfg`'d out on Windows, but a plain `cargo test` would not
       # notice if it were filtered or ignored: run it by name and require that it ran and that the kills landed on both sides
       # of the commit (TerminateProcess in the middle of a rename over an existing file is what Windows adds to the test).
@@ -258,6 +289,57 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends mariadb-client
           cargo test --locked -p opencap-engine --test streams_mysql_e2e -- --ignored --nocapture
+
+  streams-brokers:
+    name: streams Kafka and NATS sinks against real brokers
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # The brokers are programs the tests start and stop themselves, as on the machine where they were written: nats-server
+    # (the release binary) and Apache Kafka (KRaft, one node; the runner's JVM). The tests kill and restart them to prove that a stream
+    # loses no message across a broker outage, a killed engine, a topic or a JetStream stream that is made late, a refused login
+    # and a message the broker refuses (docs/configuration/streams.md, D-562, D-564). OPENCAP_TEST_REQUIRE_BROKERS makes a missing
+    # broker a failure here, never a skip. NOT RUN where it was written (there is no GitHub runner there): the tests themselves ran
+    # against the nats-server 2.15.4 release binary and Apache Kafka 3.9.2, fetched from these URLs; the YAML and the runner's
+    # environment are the untested part.
+    env:
+      OPENCAP_TEST_REQUIRE_BROKERS: "1"
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false        # the build-test job writes the shared cache
+      - name: nats-server 2.15.4 with JetStream (the release binary, checked against the release's SHA256SUMS)
+        run: |
+          base=https://github.com/nats-io/nats-server/releases/download/v2.15.4
+          file=nats-server-v2.15.4-linux-amd64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$file" "$base/$file"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep " $file\$" SHA256SUMS | sha256sum -c -)
+          mkdir "$RUNNER_TEMP/nats" && tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/nats"
+          echo "OPENCAP_TEST_NATS_SERVER=$RUNNER_TEMP/nats/nats-server-v2.15.4-linux-amd64/nats-server" >> "$GITHUB_ENV"
+      - name: Apache Kafka 3.9.2 (needs a JVM, which the runner has)
+        run: |
+          java -version
+          base=https://archive.apache.org/dist/kafka/3.9.2
+          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz" "$base/kafka_2.13-3.9.2.tgz"
+          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz.sha512" "$base/kafka_2.13-3.9.2.tgz.sha512"
+          want="$(tr -d ' \n' < "$RUNNER_TEMP/kafka.tgz.sha512" | sed 's/.*://' | tr 'A-F' 'a-f')"
+          have="$(sha512sum "$RUNNER_TEMP/kafka.tgz" | cut -d' ' -f1)"
+          [ "$want" = "$have" ] || { echo "the Kafka download does not match its published SHA-512"; exit 1; }
+          mkdir "$RUNNER_TEMP/kafka" && tar -xzf "$RUNNER_TEMP/kafka.tgz" -C "$RUNNER_TEMP/kafka"
+          echo "OPENCAP_TEST_KAFKA_HOME=$RUNNER_TEMP/kafka/kafka_2.13-3.9.2" >> "$GITHUB_ENV"
+      - name: The NATS sink (outage, killed engine, missing stream, refused message, the test message; TLS and a token)
+        run: cargo test --locked -p opencap-engine --test streams_nats_e2e -- --nocapture --test-threads=1
+      - name: The Kafka sink (outage, killed engine, topic made late, refused record, the test message and Kafka's own partitioner; SASL and TLS)
+        run: cargo test --locked -p opencap-engine --test streams_kafka_e2e -- --nocapture --test-threads=1
 
   logger-postgres:
     name: data logger against PostgreSQL

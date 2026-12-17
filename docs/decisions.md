@@ -5414,3 +5414,659 @@ Status: built by the lead's instruction; owner to confirm at merge.
   server on the build machine), so there is **no independent peer**; the vectors are not captured from a device. No real drive or I/O block
   was read. The docs say so, ROADMAP marks the field check open, `docs/drivers/field-validation.md` has a "not yet validated" row.
   The natural next step is a CI workflow with OpENer as the peer, like `ads-peer.yml`.
+
+### D-530 IEC 60870-5-104 server (north): a read-only point map, off by default
+Status: built by the lead's instruction ("the IEC 104 server"); owner to confirm at merge. The server ADR-0017 announced; modelled on D-517.
+
+- **What:** `iec104_server:` in `node.yaml` serves tags as an IEC 104 controlled station (`engine/north/iec104`, `docs/northbound/iec104-server.md`).
+  STARTDT/STOPDT/TESTFR; general interrogation (station, groups 1 to 16, the global address); counter interrogation (RQT 1 to 5, FRZ 0 only);
+  the read command; spontaneous changes (cause 3) of every mapped point with quality bits and a CP56Time2a time tag; optional cyclic
+  (cause 1) and background (cause 2) data; k and w windows and t1 to t3 in a pure state machine (`link.rs`, tested with a fake clock).
+- **A map in `node.yaml`, as for Modbus:** each entry is tag (`<channel>.<device>.<tag>`) to common address, information object address and ASDU
+  type (the eight families; the time-tagged name of a type is the same entry, so `M_ME_NC_1` and `M_ME_TF_1` do not differ: an interrogation answer
+  has no time tag, a spontaneous change has CP56Time2a unless `time_tags: false`), with an optional group and, for a measurand, a deadband.
+  A tag that is gone is skipped and logged. `Iec104ServerCfg` is in the node and poller schemas with one valid and four invalid fixtures.
+- **Read-only (ADR-0008):** the crate depends on no driver crate, the serial or FFI crates or `writes`, and its sources name the tag store's
+  reader only. `tests/no_write_path.rs` fails on any of it (checked by hand that it fails when a driver dependency or `DeviceWriter` is added).
+  The client driver is a **dev-dependency** (`tests/client.rs` reads the server with it); the guard walks normal dependencies, as the Modbus
+  one does, and also requires that no driver is named in `[dependencies]` and that the one dev-dependency is `opencap-driver-iec104`.
+  `iec104` stays in `WRITE_INTERFACES` of the grants for the future; no setting enables a write.
+- **Safe by default:** off; loopback bind unless `allow_remote: true` (IEC 104 has no authentication); optional `allowed_clients`; `max_connections`;
+  a standby node does not serve (RFC 0003); a reload restarts the server only when its config or the devices changed.
+- **Choices:** quality from the tag as the spike's table (§5.3; `bad_comm` IV+NT, `stale` NT, never read IV+NT, `bad_config` and `bad_decode` IV);
+  a value the type cannot hold is never sent as good (IV, and OV for a measurand out of range); SB and BL are never set; counters are served on a
+  counter interrogation only (not in a general one, not spontaneous); the value of a point is read from the store when asked, so an interrogation
+  is as current as the poll; a spontaneous change is queued per connection (`event_queue`, oldest dropped and counted), and one still waiting when
+  an interrogation, a cyclic scan or a read that carries a newer value of the point is queued is dropped, so a master never sees an old value
+  after a new one; after a lag on the change bus every point is compared with the store.
+- **Not done:** a status API and system tags (the server logs and counts); TLS (IEC 62351-3) and redundancy groups of edition 2 (each connection is
+  independent); M_EI_NA_1 after a start; packed sequences (SQ = 1) in what the server sends; CP24 types; counter freeze and reset; a check with a
+  commercial SCADA master (Geo SCADA, VTScada, zenon).
+
+### D-531 IEC 104 server evidence: raw frames, the client driver, and lib60870-C as a master
+Status: built by the lead's instruction; owner to confirm at merge. Extends D-348 (the same owner decision, 2026-12-04, ADR-0017 §6).
+
+- **Unit tests** (36 in the north crate, 12 new in the codec, 7 in the config model): the encoder's bytes for the standard layouts and a round trip
+  through the codec's parser of every one of the 25 monitor types; the value and quality mapping; every answer of the request handler,
+  including that **no command reaches the tag source even to read** (a counting source) and that every one of the 31 control-direction type
+  ids is refused with every cause; the link state machine (windows, wrap at 32768, t1 to t3).
+- **Raw frames** (`tests/frames.rs`, 20 tests): every octet sent and expected is a literal written from the standard, not produced by the codec or
+  the server: data transfer control, a whole station interrogation frame by frame, groups, counters, read, 22 kinds of command and 10 variants
+  (deactivation, other cause, test bit, originator, unknown or global station, a monitor type from a master, cause 44), spontaneous data with CP56Time2a
+  and each quality, the deadband, packing by type, the k window, t1, t2, t3 and w with short timers, cyclic and background data, the connection limit and
+  the allow-list. The store's version and values did not move through the commands.
+- **The client driver** (`tests/client.rs`): opencap's own `iec104` driver, which has its own decoder, state machine and station model, reads the
+  server: values, qualities as its mapping gives them, a counter, an object and a station the server does not have, spontaneous changes with their source
+  time to the millisecond, a quality change and a reconnect.
+- **lib60870-C 2.4.1 as a master** (`tests/lib60870_client.rs`): `tests/lib60870_client/client.c` (ours, calls the public API only) is built in CI with the pinned
+  checkout (`build.sh`, same commit as D-348) into a throwaway executable and started as a separate process; it interrogates, reads, sends ten kinds of command
+  and waits for spontaneous data. The test asserts the master's own decoding: the data with causes 20, 37 and 5, ten negative confirmations (cause 7, P/N), CP56Time2a
+  and IV/NT bits, STOPDT confirmed; and the server's counters (ten commands refused). `iec104-peer.yml` builds both executables and fails, instead of
+  skipping, when one is missing. NOTICE, `docs/ci.md` and `oss-reuse.md` say so. Nothing of lib60870 is linked, copied or shipped.
+- **Engine end to end** (`tests/iec104_server_e2e.rs`): a real `opencap-engine run` with a simulator device: interrogation, three spontaneous changes of a counter with
+  rising values and a current time, a refused command, a reload that moves an object (the old connection is closed, the new map is served), a node file that
+  binds to the network without `allow_remote` (refused by `check` and by a reload, the old map keeps serving), and a disabled server that does not listen.
+- **Not checked:** any commercial master; a soak test; a map of tens of thousands of points; a master that sends interrogations while its window is full for a long time;
+  IEC 104 over TLS. A first run against lib60870 found nothing to fix, which says the layouts agree between two stacks, not that a given SCADA product will accept
+  every choice (D-532).
+
+### D-532 IEC 104 server: where the standard or the spike left a choice
+Status: decided in the build under the lead's instruction ("clock-sync command answered negatively"); owner to confirm at merge.
+
+- **Clock synchronisation (C_CS_NA_1) is answered negatively** (cause 7 with P/N) and never applied: the host clock is not set from a master (read-only, ADR-0008).
+  The spike's other proposal (§6 Q1: a positive confirmation carrying opencap's own time) is not taken. Some masters alarm on the negative answer: switch the
+  synchronisation off for this station in the master (documented).
+- **Every command gets a negative activation confirmation on the common address it was sent to** (mirror of the request, cause 7 and P/N), also to an unknown station, so
+  that the master matches it to its request; a deactivation gets cause 9, any other cause 45; a type id the server does not know gets 44. An interrogation or a read of a
+  station with no point gets 46, a read of an object that is not mapped 47, a qualifier that is no group 7 with P/N, a freeze or reset in a counter interrogation 7 with P/N.
+  The refusal table (31 type ids) is in the server crate (`refuse.rs`), not the codec: the codec's own guard forbids those names in its source.
+- **Data transfer:** an I frame before STARTDT, a send number out of step, an acknowledgement of a frame never sent, or a framing error closes the connection (as the 104
+  profile and lib60870 do). TESTFR is answered in both states. STOPDT discards what was queued; a new STARTDT does not replay it, the master interrogates.
+- **Originator address:** answers carry the request's originator, spontaneous, cyclic and background data 0.
+- **Time:** the tag's `source_ts` (a good value) or the time the store noticed the change (any other quality), in `time_zone` with the summer-time bit from that zone; no
+  time at all is `now` with IV. The standard does not say which zone a station uses, so the setting is the master's to agree.
+- **No M_EI_NA_1** after a start: a master that needs it interrogates anyway; sending it at every STARTDT would make opencap's own driver interrogate twice.
+
+### D-533 The IEC 104 codec crate gets an encode side
+Status: built with D-530; owner to confirm at merge.
+
+- `opencap_iec104::encode` (no I/O, no dependencies) writes monitor-direction ASDUs from the codec's own `Object`s (`encode_asdu`, checked against the type's family, time tag,
+  step range and the 249-octet limit), M_EI_NA_1, and `mirror`, which answers a master's request with its own octets and one of seven causes (7, 9, 10, 44 to 47). It cannot
+  frame a command of its own. `tests/server_encode.rs` checks every type id and cause; the existing `tests/read_only.rs`, which scans every codec source for the names of
+  commands, covers `encode.rs` too and stays green. The client still can send only `Request`'s three ASDUs.
+- The server's encoder is therefore not independent of the codec's parser (a mistake could cancel out), which is why the raw-frame tests use literal octets and why the master
+  of the lib60870 test is another stack.
+### D-540 DNP3 outstation (north): a read-only point map, off by default
+Status: built by the lead's task (ROADMAP row "DNP3 outstation and IEC 60870-5-104 server (north)", the DNP3 half); owner to confirm at merge. ADR-0015 as amended.
+
+- **What:** `dnp3_server:` in `node.yaml` serves tags to a DNP3 master over TCP (`engine/north/dnp3`, crate `opencap-north-dnp3`,
+  docs/northbound/dnp3-outstation.md). A map entry puts a tag (`<channel>.<device>.<tag>`) at a point index of `binary_input` (g1, events
+  g2), `analog_input` (g30, g32), `counter` (g20, g22) or `frozen_counter` (g21, static only), with a class (default 1, 2, 3, none), a static
+  and an event variation (default by type; a float tag is g30v5 and g32v7, an integer tag g30v1 and g32v3), a `deadband` and a `scale`. Static data is read
+  from the tag store when a request arrives, events come from the change bus. Class 0, 1, 2, 3, range and index-list reads, the variation the master asks for if the type has
+  it, multi-fragment responses with a CONFIRM for each, IIN1.1 to 1.3 and 2.3, IIN1.7 at the start of every connection.
+- **The codec grew, it was not copied:** `opencap-dnp3` gained `request` (any request a master sends: function codes, object blocks, qualifiers,
+  the sizes of the objects of controls and writes) and `encode` (response header and IIN, object table written out apart from the one the master side
+  decodes with, a fragment builder, the echo of a refused control, the time delay object) and the link replies with DIR clear. `app::Request`, what
+  the master can send, is untouched and still has three variants.
+- **Same shape as D-517:** config in the shared schema (`schema/node.schema.json`, `poller.schema.json`, validators run by the loader, conformance
+  fixtures `poller_dnp3_server*.json`), engine wiring through the north handle (`restart_dnp3`, stopped on a standby node, rebuilt when the config or the
+  device set changes). **Safe by default:** off; loopback bind unless `allow_remote: true`; `allowed_clients`; only the listed `master_addresses` are served
+  (default `[1]`); `max_connections` and `idle_timeout_s` bound the resources; a map entry whose tag is gone is skipped and logged. No status API or system tags (D-517
+  had none): the counters are in the stop log line and in `Dnp3Status` for the code.
+- **Choices:** one TCP connection is one master with **its own event buffer** (the spike's first PR said one master and a new connection replacing the old; this lets a primary and a
+  backup SCADA each see every event, and `max_connections` bounds the cost); the link address checks drop a frame for another outstation or from a master that is not listed;
+  broadcast frames (0xFFFC to 0xFFFF) are dropped without an answer; a tag may feed several points; indices are unique per type.
+- **Not done:** see D-544. A status page, a field check with Geo SCADA, VTScada or zenon, an IEC 60870-5-104 server.
+- **Check:** D-545.
+
+### D-541 DNP3 outstation: every request that is not a read is refused, function by function
+Status: built with D-540; owner to confirm at merge. ADR-0008, ADR-0015 section 2.
+
+- **The rule:** an unsupported function code is IIN2.0 NO_FUNC_CODE_SUPPORT; an object that is not served, or not for that function, IIN2.1 OBJECT_UNKNOWN; a bad qualifier or range IIN2.2 PARAMETER_ERROR. The control
+  functions are answered the way a control handler that says no answers: SELECT, OPERATE and DIRECT_OPERATE of g12v1 and g41v1 to v4 get the request's objects echoed back with **status NOT_SUPPORTED (4)** in
+  each. The standard says the "no response" functions (DIRECT_OPERATE_NR, IMMED_FREEZE_NR, FREEZE_CLEAR_NR, FREEZE_AT_TIME_NR, AUTHENTICATION_REQUEST_NO_ACK) get no response, so they are refused silently and counted.
+  WRITE of g50 (the clock) is IIN2.0 (the host clock is never set, IIN1.4 is never raised); WRITE of any other object IIN2.1; freeze, restart, initialize and application functions, ASSIGN_CLASS,
+  RECORD_CURRENT_TIME, ENABLE and DISABLE_UNSOLICITED, the file functions, authentication, and every unassigned code are IIN2.0. DELAY_MEASURE is answered (g52v2, 0 ms): it measures and sets nothing.
+- **The one write that works:** WRITE g80v1 index 7 to 0 clears **that connection's own** IIN1.7. A master (opendnp3 does it at once) otherwise sees the restart bit for ever and polls again. Writing it to 1 or any other
+  bit is IIN2.2. It touches no tag, no driver and no other connection. This is the spike's rule for the outstation (section 3.2), and the opposite of the master driver's, which never sends it (D-495, ADR-0015 amendment).
+- **Nothing reaches the store:** `session.rs` is given a `TagSource` with one method, `get`. The crate has no dependency on a driver, the serial crate, the FFI crate or the `writes` feature (a dev-dependency on the master driver, for the
+  integration test, is the only one and `cargo metadata` shows it is not a normal dependency), and `tests/no_write_path.rs` fails if that changes or if a source names `DeviceWriter`, `register`, the driver trait, the push path,
+  the grants or the demand reader. A request for every function code over a real socket checks the answer, the silence, the counters, and that the device's version and values in the store did not change (`tests/server.rs`).
+- **Logging:** a refusal is counted by function code and logged once per connection and function code (`dnp3_server_request_refused`), so a master that retries does not fill the log.
+
+### D-542 DNP3 outstation: events, class assignment, confirm and overflow
+Status: built with D-540; owner to confirm at merge.
+
+- **Events** are made per connection from the change bus (one subscription per connection, taken before the baseline so that no change is missed): a binary input on a change of state or flags; an analog input or counter on a change of
+  flags or a move of more than `deadband` since the **last event** (whole numbers compared for an integer event variation). Time is the tag's `source_ts`, else the time it was noticed. A class comes from the map only (ASSIGN_CLASS is refused); class 0 makes no events.
+- **Buffer:** at most `event_buffer_size` (default 1000) per class and connection; when a class is full the oldest event of that class is dropped and IIN2.3 is set. The bit stays until a confirm empties the buffer or a class 0 read is answered
+  (the response that carries the overflow still has the bit; the master then has the state of every point), and is also set when the change bus skipped changes for a slow connection (`Change::Lagged`; the baseline is taken again).
+- **Confirm:** a response with events (and every fragment but the last of a long one) has CON set. Events are *selected* when a response carries them and *removed* when its sequence number is confirmed; a new request, or `confirm_timeout_s`
+  (default 10) without the confirm, releases them to be sent again; a confirm of another sequence number is ignored. Class reads in one request are selected together, so events keep the order they happened in.
+- **Not done:** persistence of events over a restart (a connection starts with an empty buffer and IIN1.7, so the master does an integrity poll); relative-time events (g2v3) and common time of occurrence objects (events carry g2v2 and g32 and g22 absolute times).
+
+### D-543 DNP3 outstation: quality to flags (spike section 5.3), variations without flags, saturation
+Status: built with D-540; owner to confirm at merge. ADR-0006, ADR-0015 section 3.
+
+- **Flags** are the table of `docs/spikes/dnp3.md` section 5.3: `good` ONLINE; `bad_comm` COMM_LOST with ONLINE clear and the last value; `stale` with a value COMM_LOST; `stale` never read RESTART and 0; `bad_config` ONLINE clear and 0; `bad_decode` ONLINE and
+  REFERENCE_ERR for an analog input, ONLINE clear for the others. A value that cannot be reported (a string, NaN, a negative count) is 0 with ONLINE clear. The table is lossy in a round trip (an opencap master reads `stale` with a value as `bad_comm`); the spike says so.
+- **A variation without a flags octet** (g1v1, g20v5, g20v6, g21v9, g21v10, g30v3, g30v4) cannot say a point is not good, so a point that is not good goes out in the variation of the same type that has flags, even when the point or the master asked for the plain one.
+- **A value beyond the variation** (a count above 65535 in g20v2, an analog above the 16 or 32 bits, a float above `f32::MAX` in g30v5) is saturated and flagged with bit 5 (OVER_RANGE of an analog, ROLLOVER of a count: the nearest the standard has), never wrapped or sent as infinity.
+- **Variation of a request:** the master's variation is honoured when the type has it (g30v2 of a float tag, g1v1 of the binary inputs); a variation the type does not have is IIN2.1.
+
+### D-544 DNP3 outstation: what is not built (unsolicited responses, time, security)
+Status: recorded with D-540; owner to decide.
+
+- **Unsolicited responses are not built and there is no setting for them.** ENABLE_UNSOLICITED and DISABLE_UNSOLICITED are IIN2.0, so a master falls back to polling (opendnp3 logs the failed start-up task and goes on, shown by a test). They would need the
+  start-up null response, confirm timers with retries and the per-class enable state per connection; the spike's section 3.2 wants them behind a setting, off by default. Left for a later step; polled event reads cover Geo SCADA, VTScada and zenon in their default
+  exception-scan mode, which is unverified (D-545).
+- **Time:** no time synchronisation (WRITE g50, RECORD_CURRENT_TIME refused) and NEED_TIME is never set. The node's clock is the time base; event times follow it.
+- **Security and transport:** no Secure Authentication, TLS, serial or UDP. Restrict with `allowed_clients`, `master_addresses` and a firewall.
+- **Objects:** no binary or analog output status (g10, g40), double-bit inputs (g3, g4), octet strings, device attributes, data sets, files, time-and-interval. A frozen counter is a point whose tag holds the frozen value; FREEZE is refused.
+- **API and metrics:** none yet; counters are in the stop log line.
+
+### D-545 DNP3 outstation: evidence, and what was not run
+Status: recorded with D-540.
+
+- **Run here, and passed:** the codec tests (`opencap-dnp3`: 27 new ones, with hex worked out from the layouts and a bit-by-bit CRC); the outstation's session tests (37, every request and its answer), its socket tests (14: raw frames with a refusal
+  for **every** function code, link addressing and FCB, events from the change bus, two masters, limits), the tests with opencap's master driver as the master (6), `no_write_path` (4), the config tests and conformance fixtures; and **opendnp3 3.1.2 as a master**
+  (8 tests, `tests/opendnp3_master.rs`, `#[ignore]` for a plain `cargo test`): integrity, class and range polls, other variations, events with their time and confirm, quality flags, a response in 300 points of fragments, every control (SELECT and OPERATE, DIRECT_OPERATE of a CROB and of an analog output)
+  answered NOT_SUPPORTED, freeze, restart, enable and disable unsolicited refused and counted, and opendnp3's own start-up (DISABLE_UNSOLICITED refused, IIN1.7 cleared by its write, integrity poll, ENABLE_UNSOLICITED refused). The peer is `tests/opendnp3_master/master.cpp`,
+  built by `build.sh` from the same pinned sources as the driver's outstation peer; the CI job "dnp3 outstation against opendnp3" in `rust-engine.yml` runs it. On the machine that wrote it the build script's archive downloads were refused by the proxy, so the
+  pinned commits were cloned by hand into the same layout; the CI job itself has **not** run yet: read its first result.
+- **Not run:** a real SCADA master (Geo SCADA, VTScada, zenon), an opendnp3 master with unsolicited reporting on (the outstation does not have it), a second independent master other than opendnp3, a soak or a load test, the engine binary with the outstation enabled
+  (the wiring is checked by compilation and clippy, not by a run).
+- **Docs:** the quality table, the refusal table and "Check on site" are in docs/northbound/dnp3-outstation.md; docs/drivers/dnp3 and ADR-0015 point to it.
+### D-590 RFC 0002 phase 3: other drivers may be written, one per change; the approval came from the owner's chat request, not a board record (2026-12-16)
+Status: built on the owner's request to the lead; **the lead should confirm it on the board issue** (RFC 0002 section 15 asks for each
+phase's approval to be recorded there).
+
+- **Where it came from.** RFC 0002 section 15 says phase 3 ("other drivers, one per PR, each with its simulator's write support, per-driver
+  section 12 tests") needs a fresh owner approval. The owner then asked the lead, in a chat request in this session, for the gaps to be closed,
+  and listed "Writes work only for Modbus TCP and Logix" among them. The lead read that as the phase 3 approval and told the worker to build
+  it. This is the owner's chat request to the lead. It is **not** a board record, and nobody quoted a board issue.
+- **What it covers.** Only the drivers that a later entry names and builds: **Modbus RTU** (D-591) and **Mitsubishi MELSEC MC** (D-592). It does
+  not cover the other drivers RFC 0002 names for phase 3 (PCCC, S7, FINS, OPC UA client), which stay read-only until they are built the same
+  way and written down in their own entry; it does not cover DNP3, IEC 104, BACnet, SNMP, ADS or the generic EtherNet/IP driver (`enip`),
+  which stay read-only and are untouched; and it is not phase 2 (OPC UA server writes) or phase 4.
+- **What does not change.** Every RFC 0002 section 14 prohibition. Every gate, in the same order: build, node switch, kill switch, device switch with
+  a pinned identity (or `"none"` where the protocol has none), a per-tag grant written by hand in `project.json`, the role, range, step, allowed set,
+  type, inverse scaling, no bit inside a word, the interlocks on good and fresh values, the maintenance window, the rate limits, replay,
+  confirmation and the two-person rule, the audit line before the wire (fail closed), one frame and no retry, the read-back. The `writes` feature
+  stays as D-420 left it: compiled into every build, off by default. ADR-0008 stays amended, not removed.
+- **The rule for each new driver (no shortcut).** (1) Its own `Writer` behind the `writes` feature, as one module, with its read-only guard
+  turned into an allow-list that the guard tests pin; (2) its name added to `WRITE_DRIVERS` in the same change (so a grant on it loads, and a
+  grant on any other driver is still refused); (3) its simulator learns to take writes, with fault switches, and a counting proxy that
+  parses its protocol; (4) the per-driver tests of RFC 0002 section 12 below the engine (what is on the wire per tag type, every refusal,
+  unanswered and rejected writes) and above it (a real `opencap-engine run`: every layer alone gives zero frames, all combinations of the layers give a
+  frame if and only if all are on, the kill switch across a restart, the audit chain, the read-back mismatch); (5) the driver page and
+  `docs/configuration/writes.md` say which addresses can be written. One driver per commit.
+- **Nothing was validated on a real device.** Every test is against a simulator on loopback (RFC 0002 section 14.1 still holds: no write from CI or
+  a cloud session to anything but a simulator). `docs/plan/writes-live-check.md` is still the only on-site procedure and it is for Modbus TCP.
+- **To take it back.** Remove the driver's name from `WRITE_DRIVERS`: a grant on it is then refused at load, and no code path can reach its
+  writer.
+
+### D-591 Modbus RTU can be written (RFC 0002 phase 3, first driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real device or on a real serial port.
+
+- **What is built.** `drivers/modbus_rtu/src/write.rs` (feature `writes` only; `modbus_rtu`'s own `writes` feature turns on
+  `opencap-driver-modbus-tcp/writes`) implements `Writer` for `ModbusRtuDriver`. The request for a value is planned by the Modbus TCP code
+  (`plan_write`, `address_refusal`, `WriteOptions`), so both transports encode and refuse the same way: FC05 (FC15 with
+  `write_use_fc15`) for a coil, FC06 (FC16 with `write_use_fc16`) for a 16-bit holding register, FC16 for `int32`, `uint32`, `float32`, FC22 for a bit in
+  a register only with `write_mask_register`; discrete inputs, input registers, 64-bit types, strings, arrays, BCD and a bit in a register without FC22
+  are refused. `WRITE_DRIVERS` has `modbus_rtu`. Nothing else about the RTU driver changed: its read path, parameters and plans are as before.
+- **What a serial line needed that Modbus TCP did not.**
+  1. *Broadcast.* Unit id 0 is the broadcast address: every device on the line would carry out the write and none would answer. The shared
+     Modbus parameters default `unit_id` to 0, so a device that nobody configured would broadcast. The RTU writer refuses `unit_id` 0 and 248 to 255
+     (`Writer::refusal`, so the pipeline answers 422 with the reason before any value check, and again in `write`). The code of that answer is
+     `write.bit_in_word`, the one code `WriteHost::address_refusal` has for "the driver cannot write this address"; the text says why.
+  2. *One line, many units.* A write takes the same line lock a read takes (`Lease::io`), waits the same inter-frame gap and sets the device's unit id on
+     the line's client right before it sends, so a write cannot carry another unit's id; a test interleaves two units on one line and reads the unit ids
+     the slave saw.
+  3. *No transaction id.* A write that gets no answer, or an unusable one (another unit, another function code), is `Unknown` **and closes the line
+     for every unit on it**, whatever `close_on_timeout` says (a late reply could be read as the next request's). An exception answer is `Rejected` and keeps the line.
+     Never retried: exactly one frame per request, counted on the wire.
+- **Test support.** `opencap-testkit`: `ModbusSlave::start_rtu(units)` (RTU frames on a TCP socket: its own CRC and length-by-function-code framing,
+  `rtu.rs`; it answers only the listed units, carries out a broadcast without answering, drops a frame with a bad CRC), `CountingProxy::start_rtu`
+  (counts RTU frames by function code), `ModbusSlave::set_identity` (FC43/14, off by default so the Modbus TCP tests are unchanged) and the new
+  behaviour `SlaveBehaviour::AcknowledgeWithoutStoring` (answers a write as done and keeps the old value).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/modbus_rtu/tests/rtu_write.rs` (12): each tag type with exactly one frame; FC15/16/22; every
+  refused tag with zero frames; broadcast and reserved units with zero frames; exception is `Rejected` and the line stays; no answer, no store and a lost
+  connection are `Unknown` with one frame; a unit that is not on the line; two units on one line carry their own ids and one unit's silent write closes the line for both; the gap is
+  kept before a write; an acknowledged-and-ignored write is `Written` at the driver (the read-back is what finds it); the refusals the pipeline asks for.
+  `crates/opencap-engine/tests/writes_rtu_e2e.rs` (7, a real `opencap-engine run`, writes through REST, polled through the RTU counting proxy): each layer alone (node, kill switch, device,
+  grant, role, **identity pin** against FC43/14, type, range, **step**, scaled range, bit in a word, discrete input) gives zero frames; unit 0 gives zero frames; an interlock; with every layer on
+  exactly FC06, FC16, FC06 (scaled) and FC05 appear, all with the device's unit id, and the audit carries the pinned and observed identity; reject / swallow / discard /
+  acknowledge-and-ignore give `failed`, `written` (unknown, confirmed by the read-back), `unknown` and `read_back_mismatch`, one frame each, never retried, and the audit lists them in order; **all 64
+  combinations of the six layers put a frame on the wire if and only if all six are on**; two-person approval, the kill switch across a restart, the audit chain.
+  The read-only guards of the RTU driver (`rtu_plan_and_read_only.rs`) now skip only `write.rs` and the one accessor, and pin that the module sits behind the feature and calls only the five listed requests.
+- **Found while doing it, not changed here.** (1) `tokio-modbus` 0.17 checks the echo of a write (address, value, quantity) only with `debug_assert!`: a
+  device that answers a write with a different echo is accepted in a release build, so the driver cannot see a short FC16 acknowledgement and the read-back
+  is the only check (and a debug build would panic in the client). This is the same for Modbus TCP, which this change does not touch. (2) Modbus TCP also
+  defaults `unit_id` to 0, and a TCP-to-RTU gateway may treat unit 0 as broadcast on its serial side; the TCP writer does not refuse it (changing the existing driver was
+  outside this task). Set `unit_id` on a gateway device that has writes on.
+- **Not done.** `transport: serial` was never written through (the code path is the same line abstraction, tested over TCP only); a Modbus RTU device behind a real
+  gateway; the live check is not extended (`docs/plan/writes-live-check.md` is Modbus TCP).
+
+### D-592 Mitsubishi MELSEC (MC protocol, 3E frame) can be written (RFC 0002 phase 3, second driver; follows D-590)
+Status: built by the lead's instruction; owner to confirm at merge. Nothing is validated on a real PLC.
+
+- **Why this driver.** Of the three the lead named (PCCC, S7, MELSEC) it has the simplest well-specified write: the MC 3E batch write (command
+  1401) is the layout of the batch read the driver already builds, plus the write data; one request, one reply of an end code and no data; no session,
+  no negotiation, no job numbers (S7), no typed-write or file-number rules (PCCC). Its in-repo test PLC is a plain TCP server that could be
+  written from the frame layout.
+- **What is built.** `drivers/melsec_mc/src/write.rs` (feature `writes` only) implements `Writer` for `MelsecMcDriver`. A word is written
+  with 1401 in word units (subcommand 0000, iQ-R 0002): `D`, `W`, `R`, `ZR` with `int16`/`uint16` (one word) and `int32`/`uint32`/`float32` (two words
+  in the order of `first_word_low`, the exact inverse of the reader); a bit with 1401 in bit units (0001, iQ-R 0003), one point, one nibble: `M`, `L`,
+  `B` with `bool`, a native bit write with no read-modify-write. Refused before the socket (by `Writer::refusal`, so the pipeline answers with the
+  reason, and again in `write`): `X`, `Y`, `DX`, `DY`, `SB`, `SM`, `F`, `V`, the timer and counter contacts and coils, `SD`, `SW`, `TN`, `SN`, `CN`; a bit
+  inside a word (`D100.5`: the MC protocol has no masked write, RFC 0002 section 14.7); word access to a bit device; 64-bit types, strings, arrays, BCD.
+  `melsec_mc` is added to `WRITE_DRIVERS`.
+- **The read-only guard became an allow-list with its own door.** `Conn::exchange` (the read door) still passes only `check_read_only` frames, so
+  nothing in the read path can send a write. `Conn::exchange_write` (feature `writes`) passes only `write::check_write_frame`: command 1401 with one of four
+  subcommands, a length field that matches the frame, and one or two words (or one bit and one nibble) with the right data length. `read_only.rs` pins that the
+  module and the door sit behind the feature, that `write.rs` names no other write or control command code, that it uses the write door and never the read door, and that
+  the read door kept its guard; `frame.rs`'s `WRITE_COMMANDS` list and its refusals are untouched (its request builder became `pub(crate)` so the write module can use the same header), and the existing guard tests pass unchanged except that they skip `write.rs`.
+- **Outcomes.** End code 0 with no data is `Written`; an error end code is `Rejected` (`write.device_rejected`, the end code in the text) and the socket stays; no answer, a
+  lost connection, a bad frame or an end code 0 that carries data is `Unknown` and **the socket is closed** (3E replies carry no sequence number: a late reply must never be taken as the next
+  answer). Never retried; exactly one command per request, counted on the wire.
+- **Known limits, said in the docs.** The MC reference does not say whether a rejected write of two words leaves both words untouched, so a rejected 32-bit write is reported as
+  failed and the person is told to look at the value (the pipeline does not read back after a rejection). The identity map of this driver has the PLC's own `cpu_type` and
+  `cpu_code` (from read CPU model) and also `plc_type`, `protocol` and `frame`, which are the device's configuration: a pin on those proves nothing, and the docs say to pin `cpu_type`.
+  The PLC's own settings (remote password, write in RUN, Ethernet module permissions) can make it answer every write with an end code.
+- **Test support.** `opencap-testkit`: `McSim` (a MELSEC PLC for tests: it parses 3E frames itself, answers batch read in word units, batch write in word units and in bit units, read CPU model; checks the data length of every
+  request as a PLC does (end code 0xC061); packs bit devices 16 to a word; behaviours reject with an end code, swallow, drop the connection, discard, or acknowledge without storing) and `CountingProxy::start_mc` (parses
+  3E requests and records each as a class (read, CPU model, write, other) with its exact command and subcommand).
+- **Tests (RFC 0002 section 12, per driver).** `drivers/melsec_mc/tests/mc_write.rs` (14): the request bytes for a word, a bit and iQ-R against the layout of the reference; value encodings in both word orders; every refused tag with zero
+  frames; the write door allows 1401 only (reads, every other write and control command, bad subcommands, three points, a wrong length are refused, and the read door refuses the write frames);
+  each tag type lands with exactly one command; what is written reads back as the same value (encoder against the reader's decoder, both word orders); iQ-R; a rejection keeps the socket;
+  no answer / no store / lost connection are `Unknown` with one frame and the socket closed; an acknowledged-and-ignored write is `Written` at the driver and found by the read-back; the identity is read.
+  `crates/opencap-engine/tests/writes_melsec_e2e.rs` (6, a real `opencap-engine run`): each layer alone (node, kill switch, device, grant, role, **identity pin** on `cpu_type`, type, range, **step**, scaled range, bit in a word, input device)
+  gives zero commands; an interlock; with every layer on a word, a float32, a uint32, a scaled uint16 and a bit are written with exactly one 1401 each (subcommands 0000 and 0001), a preview sends nothing, and the audit has the
+  pinned and observed identity; reject / swallow / discard / acknowledge-and-ignore give `failed`, `written` (confirmed by the read-back), `unknown` and `read_back_mismatch`; **all 64 combinations of the six layers put a 1401 on the wire if and only if all six are on**; two-person
+  approval, the kill switch across a restart, the audit chain.
+- **Not done.** UDP was not written through (the write door is the same for UDP, `Conn` is shared, and the test PLC is TCP only); the other MC commands (random write, remote control, memory) are not built and stay refused; strings and 64-bit values; nothing was run on a real PLC; the live check is not extended.
+
+## D-570: time-window aggregates are a derived tag kind, `window`, not functions of the expression language (docs/spec/derived-tags.md section 2.5)
+
+**Decision.** A derived tag of `kind: "window"` aggregates **one input** over a time window: `aggregate` (`avg`, `min`, `max`, `sum`, `count`, `rate`), `window_ms` (1 s to 7 days), `window_mode` (`sliding`, the default, or `tumbling`), and `per` for a rate. It is evaluated **on a timer** (default `interval` 1000 ms; `on_change` is refused at load, because a window must age while its input stays still), takes one sample of its input per evaluation, and answers from the **good** samples only. **Sliding:** the window at `now` is `(now - window_ms, now]`, so a sample exactly one window old has left. **Tumbling:** consecutive windows `[start, start + window_ms)` from the first evaluation of the tag (not aligned to the wall clock), the output is the last window that ended and there is none before the first one ends. **Quality:** a sample that is not good is left out and does not spoil the others; a window with no good sample is bad with the quality of the newest sample that was left out (`stale` if none). `rate` is `(newest - oldest) / elapsed` per `per`, so it needs two samples at two times. **Clock:** the window is driven by an injected **monotonic** clock (`DerivedState::mono`, milliseconds from any origin; the engine's is an `Instant`), so a step of the wall clock neither adds nor drops a sample; the output's timestamp is the evaluation time. **Memory is bounded when the project loads:** a sliding window holds one 16-byte sample per evaluation, at most 10 000 per tag and 1 000 000 per node (16 MB), a tumbling window is one accumulator; the ring also has a hard cap that drops the oldest sample and counts it. A reload keeps the samples of a window whose definition did not change (the state outlives the set); a restart begins with an empty window. `quality: "expression"`, an `on_change` trigger, a second input, a text input and a non-numeric `dtype` are refused. API, schema (`schema/project.schema.json`), conformance fixtures (`tests/conformance/config/{valid,invalid}/project_derived*.json`) and the dialog of the Derived Tags branch (a *Time window* kind with aggregate, seconds, mode and the rate unit; the trigger is forced to a timer) know it.
+
+**Why a kind and not `avg_window(tag, 60s)`.** The first design the owner's brief suggests is functions in the expression language. They would put state in an expression: each call site needs its own samples keyed by its place in the text, the plain evaluator (which has no state and runs in microseconds, D-262) and the QuickJS path would both need the same clock and the same ring, the preview and `check` (which evaluate a draft once) would show a window with one sample as if it were an answer, and the 76 vectors that prove both paths agree would need a time axis. A kind has the state in one place, a trigger that says when it is evaluated, a definition that the loader can bound (the memory limits above could not be checked for an expression until it ran), and it composes the same way (`max_5m - min_5m` is an expression over two window tags). The cost is that `avg_window(a, 60) * 2` is two tags, not one. **Why the simple mean:** the samples are taken on a fixed timer, so their mean is the time average to the precision of the interval; a time-weighted mean over irregular samples would need `on_change` evaluation, which a window cannot have.
+
+**Tested.** `window.rs` unit tests (boundaries, each aggregate, bad samples, empty windows, the ring cap, tumbling and a stall), `tests/conformance/derived/window.json` (13 cases, 65 steps worked out by hand, run through the whole `DerivedSet` with the clock injected: quality rules, an empty window, boundaries, dtype rounding, a bool input), a reload that keeps and changes a window, a wall clock that jumps, the task over a real store with a chain on top of a window, 3 config unit tests (the fields of a window, the node's sample budget, the opt-out of persistence), six invalid project fixtures and one invalid node fixture, and the valid project fixture with four window tags and a non-persisting totalizer. A real engine (`derived_e2e`) shows two window tags good with a simulator input, and empty after a restart.
+
+**Not done.** A history of samples that survives a restart (a window refills; `sum` and `count` are low until a whole window has passed); tumbling windows aligned to the wall clock (an hourly average starts when the engine does, not on the hour); a window over several tags (use an expression, then a window on its result); window functions in expressions.
+
+## D-571: totalizers keep their total across restarts: `derived-state.json`, an atomic write on an interval and at a clean stop, one interval of risk
+
+**Decision.** A totalizer persists unless it says `"persist": false`. The totals are one small JSON file, `derived-state.json`, next to the outbox (`saf.path`; the node settings `derived.state_file` and `derived.persist_interval_s`, 1 to 3600, default 10, move them). `opencap-streams::derived::state`: `load_into` reads it once, when the first persisting totalizer is built; `Persister` writes it every interval **only when a persisted total changed** and once more at a clean stop (`Runtime::stop`, so SIGTERM and a service stop; the final write is made after the derived task stopped, so it holds the last evaluation). The write is atomic: a temporary file in the same directory, `fsync`, rename over the old file, `fsync` of the directory, on a blocking thread. **What is kept:** per tag id the total, whether the reset input was high (a reset input that stays high across a restart is not a new rising edge), and a fingerprint (the rate input's path and its unit). The last evaluation time and rate are **not** kept, so the stretch the engine was down is never integrated. When the fingerprint no longer matches (another rate tag, another unit) the total is dropped with a warning; a tag the project no longer has is forgotten, a disabled one keeps its total; `persist: false` drops a total that came from the file. **A file that cannot be read** never stops the engine: not JSON, another format number, no totals object or empty means the file is moved to `derived-state.json.corrupt`, the totals start at 0, and the reason is in the log and in `GET /api/v1/derived/_state` (`persistence.problem`); one entry with a total that is not a finite number is skipped and the others are read. A write that fails is counted in `persistence.last_error` and logged once. **The recorded risk: a crash (power loss, `kill -9`) loses at most one `persist_interval_s` of counting; a clean stop loses nothing.** API: `_state` has a `persistence` block (`api/openapi.json`, additive: the version number was left for the lead to bump).
+
+**Why a JSON file and not the outbox SQLite.** The state is a handful of numbers that must be replaced as a whole and be readable by an operator who has to explain a wrong total; an atomic rename gives the crash safety that is wanted and needs no schema, no migration and no lock; SQLite is what the outbox needs because it is a queue. The cost is that the file is rewritten whole (a few hundred bytes for a project of totalizers). The file is next to the outbox like `alarms.sqlite`, not in the project directory, because the project directory is what the config revision, the sync of a redundant pair and a `git` checkout of the project cover, and a total that changes every 10 s must not change a revision.
+
+**Tested.** Unit tests on the state (`derived::tests`): a total continues in a new instance over the saved file, a crash loses exactly what came after the last write (the test writes at 4, counts to 9, "crashes", restarts at 4), a clean stop writes under a one-hour interval, the interval write happens on its own, 9 vectors of file contents (`tests/conformance/derived/totalizer_state.json`: no file, good, with a byte order mark, cut short, empty, another format, not an object, no totals, one bad entry), a corrupt file is moved aside and the next write reads back, an unwritable file is reported and counting goes on, a leftover temporary file is harmless, a reset input held high across a restart, a changed rate input or unit and a deleted or opted-out tag, a reload with and without persistence. A real engine (`derived_e2e`): SIGTERM and restart continue the total (`persistence.restored` is 1; a `persist: false` total and a window begin again), SIGKILL under a 1 s interval loses no more than 3 s of counting and the restart continues from the file, a corrupt file starts the engine with totals at 0 and the file aside.
+
+**Not done.** A reset by API or UI (the totalizer's `reset` input is the reset, and it is a tag the PLC or another derived tag can drive; an API reset would need an audited admin route through the engine view, which was not cheap enough to add here); presetting a total; counting the increments of a counter instead of integrating a rate; synchronising totals between the two nodes of a redundant pair (the standby has its own file, written while it is active, so after a failover it continues from its own last total, which can be behind); the Windows service stop is not tested with a real service manager (the clean-stop write is the same code path as SIGTERM).
+
+## D-572: `import-kep` reads the Data Logger's log groups and makes disabled opencap log groups; the shape is partly real, the code numbers are not verified
+
+**Decision.** `config::kep_logger` turns `project._datalogger[*].log_groups[*]` into `log_groups` of the project (`docs/configuration/data-logger.md`). **Per group:** `select.include` is the exact paths of the log items that resolve to a tag of an imported device (`Channel.Device.Group.Tag` split against the known devices, the longest `Channel.Device.` prefix wins; an alias is followed; a system tag, an Advanced Tag, a tag of an excluded device and a tag that is not there are listed with the reason); a group with no resolvable item is **not made** and is in `log_groups.skipped`. **Trigger** from the two flags of the first trigger (`LOG_ON_STATIC_INTERVAL`, `LOG_ON_DATA_CHANGE`), **not** from the trigger-type code: interval only is `interval`, change only `on_change`, both is `on_change` with a heartbeat of the interval when it is 1 s or more and an `interval` under that (the report says that a change between two rows is then logged at the next one), none (a condition or time-of-day trigger) gets an `interval` of the group's update rate as a **placeholder** and says so; a second trigger, a monitor item and start/stop conditions are listed as not carried over. **Table** is `LOG_GROUP_TABLE_NAME` (a name opencap does not accept is replaced by one made from the group's name, with a note), the layout is `narrow`: the table format code and the column mapping are **not** carried over because their meaning is unverified and KEPServerEX's wide layout keeps value, quality and timestamp columns per item, which opencap's does not; the value column of each tag is in the report (`column_map`) for a `layout: wide` made by hand. **Destination:** one `kep-dsn-N` per distinct data source name, and `destinations_needed` in the report has the `node.yaml` text (type `odbc`, `dsn` for the user to fill in, the login in `OPENCAP_KEP_DSN_<N>_USER` and `_PASSWORD`, the export's login and query timeouts). **The DSN, its user name and password and the store-and-forward directory are never copied, not even into the report**: the existing test of the real-shape fixture treats them as `CANARY_*` secrets and asserts that no output holds one; the report lists the *names* of the properties it did not read, never their values. **Every imported group is `enabled: false`**, whatever KEPServerEX said (the export's flag is in the report): an import never starts writing to a database, and the destination does not exist yet. The ids are slugs, numbered when two collide; the summary line, `problems` (each starts with `log group "<name>"`), the console and `import_summary.json` (`log_groups`, and `not_imported.data_logger.converted`) say what was done.
+
+**What the shape rests on.** The sanitised real-shape fixture (`tests/fixtures/kep_real_shape.json`, from one real KEPServerEX 6.x export, D-408) holds **one** disabled log group with seven items, one trigger and eight column mappings. Its **keys** are therefore real. The **meaning of the code numbers** (time units, table selection, table format, trigger type) is not known from any source here beyond the values that one group has: unit code 0 is read as milliseconds (its 100, 500 and 1000 with code 0 look like KEPServerEX's defaults, which is an inference, not a documented fact) and codes 1 to 4 as seconds, minutes, hours, days in the order of the dialog, which is **UNVERIFIED**, and every group that relies on one of those says so in `problems`. The seven items of the real group name channels that the sanitiser reduced away, so on the real fixture the group is skipped with its reason; **the positive paths (items resolved, triggers, units, aliases, deadbands, two data sources, id collisions) are tested on a synthetic fixture** (`tests/fixtures/kep_log_groups.json`, built from the keys of the real group), which proves the importer does what it says and not that KEPServerEX writes exactly that. One real export with several log groups would settle the codes; `docs/import/index.md` says how to add it.
+
+**Tested.** `tests/kep_log_groups.rs` (11 tests): the groups made and their triggers, tables, destinations and ids; the report (unresolved items with reasons, what was not carried over, the node text); no canary of the fixture (DSN, user, password, directory) in the project, the base, the reports or the console text; the imported project loads and a group cannot be enabled before its destination exists; the real-shape group is reported and skipped. The golden `tests/conformance/kep_import/real_shape.expected.json` changed (a `log_groups` section and one more line in `problems`), and the assertion of `kep_real_shape.rs` that every problem names a device or channel now also accepts `log group`.
+
+**Not done.** Condition, time-of-day and start/stop triggers (the logger has none, `docs/spec/data-logger.md` section 9); per-item deadbands; KEPServerEX's table formats and column mapping as a layout; carrying the data source name (an operator who needs it reads it from KEPServerEX).
+
+## D-573: a re-import adds log groups and never removes one; a disabled log group may name a destination the node does not have yet
+
+**Decision.** (1) `kep_logger::merge_log_groups` is the three-way rule of the devices, by group `id`, for the log groups of an import into an existing project (`import_project::plan_project_import`): the last import's groups are recorded in `.import-base.json` (`log_groups`, additive: an older base has none and reads as none); a group the project lacks is added (disabled) unless the base had it and you removed it (a note, not added again); a group that both have and you never changed is updated to the export's; changed by both is a conflict `log_groups/<id>` (yours stays, `--prefer import` takes the export's); a group the export dropped stays (a note: an import never removes a log group); a project with no base keeps every group it has and adds the others; and if the merged groups would not validate together (two groups on one table with other columns) none of the export's are merged, with the note. The merge report has `merge.log_groups` (`added`, `updated`, `kept_yours`), the audit entry `log_groups_added` and `log_groups_updated`, the CLI a `log groups (added disabled, never removed)` line, and a staged import carries its groups in `staged.json` (without credentials) to the apply. The sentence "log groups are never touched by an import" in the docs is replaced by this rule; streams, derived tags, alarms, `node.yaml` and write grants still are. (2) **`check_log_groups` no longer requires the destination of a disabled group to exist.** Without that an imported project would not load (the destinations are in `node.yaml`, which an import does not write) and importing would break the node; with it, enabling a group whose destination is not defined is still refused with an error that names the destination (tested on `check_log_groups`; the write routes validate the whole project through the same check). Nothing runs for a disabled group (`north/datalogger` skips it), so no behaviour changes for a project that already loaded.
+
+**Why not remove on a re-import.** For a device an untouched one is removed when the export drops it. A log group writes into a database somebody reads; deleting its definition because an export no longer lists it is a change that should be an act of the operator, not a side effect, and a re-import cannot tell a dropped group from one the exporter failed to read. The cost is that a group deleted in KEPServerEX stays here until it is deleted here.
+
+**Tested.** `tests/kep_log_groups.rs`: the same export again changes nothing and the base holds the groups; an export that adds a group, changes a group the operator did not touch, changes one they did, drops one, and a project where the operator deleted one and added one (added, updated, conflict kept yours, note, nothing removed, the revision, the audit counts, a second run is quiet); `--prefer import`; no base; a staged import applied; groups that cannot be merged. All the existing import tests pass unchanged (`import_merge`, `import_merge_groups`, `import_merge_props`, `import_project`, `import_stage`, `kep_import`, `kep_arrays`, `kep_csv`, `kep_real_shape` with its golden updated as above, and the engine's `import_into_cli`, which kills the process during an apply).
+### D-550 Data logger retention reaches CSV and ODBC destinations
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `retain_days` now deletes for every destination type (spec section 5a). **CSV:** a finished file `<table>-<UTC start>[-n].csv`
+  goes when its **last record** is older than `now - retain_days`. The last record is read once per file (a quote-aware pass over the first
+  cell of each line, so a text value with a line break is not taken for a record; the result is cached by path and size) and only for a
+  file whose name already says it started before the cutoff. Never deleted: the current file `<table>.csv`, links (`file_type().is_file()`
+  is false for them, so nothing outside the configured directory is read or removed), directories, files that do not match the
+  finished-file name of a table with a rule, and a file whose last record is not a time. A file with a header and no record is dated by its
+  name. A delete that fails is a warning (`logger.prune_failed`), not an outage of the destination. **ODBC:** one `DELETE` per dialect
+  (`odbc_dialect::prune_sql`: `ctid`/`rowid` subselect with `LIMIT` for PostgreSQL and SQLite, `LIMIT` for MySQL, `TOP (n)` for SQL
+  Server, `ROWNUM <= n` for Oracle, one plain `DELETE` for `generic`), 10 000 rows per statement and each statement its own transaction, the
+  cutoff written as the column is written and cast in the statement. A missing table or column is skipped (SQLSTATE `42S02`, `42S22`,
+  `42P01`, `42703`, or `HY000` with "no such table/column": the SQLite driver).
+- **Why by the last record and not the name or the file's mtime:** the stamp in the name is when the file was *started*, so a file that
+  filled slowly would be old by name while its last rows are young; the mtime changes when a file is copied back from a backup, so it is
+  neither. The last record is the one thing that says what the file holds. A file is read only after its name says it could be old, and
+  anything that cannot be dated is kept: a file kept too long is recoverable, a deleted one is not (the rule the audit log's `prune`
+  already follows, D-166).
+- **Not done:** compressing or moving old files instead of deleting them; a retention rule on a CSV file written by two groups with
+  different `retain_days` (the smallest wins, as for the databases).
+
+### D-551 A retention pass is refused when the wall clock has stepped (the last wall-clock decision of docs/known-gaps.md)
+Status: built from the lead's task; owner to confirm at merge.
+
+- **Problem:** the cutoff is `now - retain_days`; a wall clock that jumps forward and stays makes the next pass delete rows that are
+  younger than `retain_days` by the true time.
+- **Decision:** `sink::prune::PruneGuard` (one per process, so a reload of the configuration does not forget; `PruneGuard::process()`)
+  is asked before every pass of every sink. It remembers the wall and the monotonic time of the last allowed pass and refuses a pass when
+  `(wall now - wall then) - (mono now - mono then)` is more than `logger.prune_step_limit_s` from zero, either way (default 3600, 60 to
+  604800, `node.yaml`). A refused pass deletes nothing, is counted (`PruneStats`), logged (`logger.prune_skipped`, warning) and shown in the
+  destination status as `retention {rules, passes, skipped, last_pass, last_skip{time, drift_s}, holding, step_limit_s}` (API
+  `LoggerDestinationStatus`). The reference moves only on an allowed pass, so a step that stays is refused at every pass, and the passes
+  go on when the clock is back. The first pass of a process has nothing to compare with and is allowed. The clocks are a trait
+  (`Clock { wall, mono }`), so tests step the wall clock by days: `north/datalogger/tests/retention.rs` (SQLite, CSV, the running logger and
+  its status), `odbc.rs`, `odbc_pg.rs`, `postgres.rs` (a pass refused on a real server), and `clock_audit.rs` (the injected-clock test and
+  the source audit that no sink reads the wall clock for a cutoff).
+- **Hold of 24 hours (a choice, not obvious):** if refusals were for ever, a node that boots before its clock is set (no RTC: 1970, then
+  NTP steps to the real date) would never prune again until restarted, although its clock is now right. So after 24 hours of refusals
+  counted from the first, the new clock is taken as the truth (`logger.prune_clock_accepted`). That bounds how long the guard protects
+  against a clock that is wrong for good, and bounds the cost of a clock that was corrected. Both are on the status page and in the log.
+- **Not done:** no reference exists for the first pass after a restart of the node, so a clock that is wrong when the node starts is
+  trusted once. A guard against a wrong clock at boot would need a persistent reference (the newest row of the table, or a file); the rows'
+  own times are the clock being doubted. A CSV file still closes after `max_age_s` by the wall clock; a step moves a rotation, it deletes
+  nothing.
+- **Rejected:** comparing only with the previous *look* (a step that stays would block one pass and the next hourly pass would delete);
+  using the file or table's newest row as the reference (a logger that was off for 100 days would never prune).
+
+### D-552 Data logger: condition triggers and a run window (start/stop)
+Status: built from the lead's task; owner to confirm at merge.
+
+- **What:** `trigger.kind: condition` with `when` and `mode: rising` (one firing of every tag of the group each time the condition turns
+  true) or `while_true` (a firing at once at that edge, then one per `every_ms` while it holds; missed periods are skipped). A group-level
+  `run: {start, stop?}` makes the group run only inside a window: `start` alone is a level; with `stop` it opens on the edge of `start`
+  and closes when `stop` holds (so a `start` that is still true after a stop does not reopen it). While closed nothing is logged and
+  nothing is timed; a window that opens makes an on_change group log what it sees once more, an interval group's first row is one
+  period later, a `while_true` group logs at once. Spec sections 4a and 4b.
+- **Quality:** a term is true only for a good tag whose value compares; bad or stale or never-read, missing, NaN, and a value of another
+  kind than the one it is compared with are false for every operator (so `!=` too). A condition that is false logs nothing and is no
+  error. A tag that goes bad and comes back while the comparison holds is therefore a false then a true: an edge, and a `rising` group
+  logs it. That follows "bad quality is false" literally; holding the last state through a fault would have made the condition true
+  while its tag is unknown.
+- **Starting point:** the conditions' state at logger start (and at a reload) is the baseline and is no edge. A tag not read yet is
+  false, so after a restart of the node the first reading that makes a condition true is an edge. (An on_change group likewise logs
+  its first good value.)
+- **Where it lives:** `group.rs` keeps the conditions, the window and the timers (`start`, `changed`, `tick`, `due_at`), so everything
+  is tested with the `now_ms` and the readings a test gives (`group::tests`, 9 new tests); `engine.rs` only calls them on bus changes of
+  the watched devices (items of an on_change group, tags of conditions) and on the timer. The tag store is read when a change is
+  reported, so a pulse shorter than the logger's reaction time can be missed; the engine test waits for each step as a poll would.
+- **References:** the tags of conditions and windows are references like the others (D-513 to D-515): a rename of a tag rewrites them
+  (`trigger.when.and[0].tag`, `run.start.tag`, ...), a delete is refused while they name it (`references.rs`, `tag_references.rs`). A
+  condition on a tag that is not in the configuration makes the group report an error and not run.
+- **Wired through:** `schema/project.schema.json` and `api/openapi.json` (`LogCondition`, `LogTerm`, `LogRunWindow`, the `condition`
+  trigger, `run`; `retain_days`, missing from the OpenAPI `LogGroup`, added; destination `retention`, group `active` and `condition`),
+  conformance vectors (`project_log_groups_conditions` and five invalid ones, `node_logger` with `prune_step_limit_s`), the group status
+  and the Data Logger page (a trigger kind, the condition and run-window fields, the list text, the state "Waiting for its start
+  condition"; `tests/ui/datalogger.js`).
+- **Not done:** conditions of more than two terms, nested ones, tag against tag, a trigger at a time of day, a falling-edge trigger.
+
+### D-553 A condition is a closed form, not the derived-tag expression language
+Status: built from the lead's task; owner to confirm at merge.
+
+- **Considered:** reusing the plain-expression path of derived tags (`opencap-streams::derived::expr`, a JavaScript subset). The crate
+  is already a dependency of the logger (the `Catalog` and `Selector`), so there is no dependency cycle.
+- **Chosen:** `{tag, op, value}` or `{and|or: [term, term]}` in `opencap-core::config::logger` (`Condition`, one `Raw` form for serde so
+  a bad condition gets "a condition is {tag, op, value}, or {and: [term, term]}, or {or: ...}" and not "data did not match any variant").
+- **Why:** the expression language binds *input names* to tags and is "optimistic" (`compile` returns `None` for what it does not
+  understand and the whole expression falls to QuickJS, where a syntax error is only found when the engine is built, `docs/spec/derived-tags.md`
+  section 2.1), so a log group could be loaded with a condition that never runs. A closed form is validated when the project loads (exact tag path,
+  no pattern, a text or a bool only with `==` and `!=`), is written back as it came (an integer stays an integer), can be renamed
+  through by the reference code, is shown and edited as plain fields by the page, and cannot contain a call, a loop or a string
+  that the logger would have to evaluate. A user who needs more can make a derived tag and compare it.
+- **Cost:** two terms at most and no arithmetic; that is the KEPServerEX DataLogger's own trigger (a comparison on a tag), plus
+  `and`/`or`.
+
+### D-554 What the data logger change was tested against, and what it was not
+Status: recorded by the lead's task.
+
+- **Run and passed (this change, Linux sandbox):** `cargo test -p opencap-datalogger` (the unit tests of the groups, conditions and
+  windows; `tests/retention.rs` with an injected clock for SQLite, CSV, the running logger; `tests/engine.rs` with a real tag store and
+  a SQLite destination; `tests/sinks.rs`); with `--features odbc` against **SQLite through the SQLite3 ODBC driver** and **PostgreSQL 16
+  through psqlodbc 16** (`tests/odbc.rs`, `tests/odbc_pg.rs`, the latter with `-- --ignored`, including a 25 000-row retention in three
+  chunks and a pass refused on a stepped clock); `tests/postgres.rs -- --ignored` against a PostgreSQL 16 server run as the `postgres`
+  user (the TLS test is the known skip: `initdb` cannot run as root); `opencap-core` config, schema drift and conformance;
+  `opencap-api` logger tests; `opencap-engine` `clock_audit` and `logger_api_e2e` (a real engine, a simulator counter, a condition and a
+  window through the API); `tests/ui/datalogger.js` in Chrome.
+- **Not run:** the ODBC destination against SQL Server, MySQL, Oracle or a `generic` driver (the retention `DELETE`s for them are text
+  produced and compared in `odbc_dialect.rs`); the `logger-postgres` and browser CI jobs on GitHub; the clock guard against a real
+  stepped clock (no libfaketime): the clocks are injected.
+- **Note for whoever shares a cargo target directory between worktrees:** cargo's metadata hash of a workspace member is relative to
+  the workspace root, so two worktrees at different paths with the same features share artifact names, and a build that finds the other
+  worktree's newer artifact "fresh" links against *its* `opencap-core` (seen as a compile error about a `DerivedKind::Window` that was not in
+  this tree). Touching the sources (`find engine -name '*.rs' -exec touch {} +`) before building forces a rebuild from this tree's code.
+### D-560 Kafka sink: `rskafka`, `acks=all`, a request per record, the partition chosen here
+Status: built by the lead's instruction; owner to confirm at merge. Resolves RFC 0006 Q8.
+
+- **Client chosen: `rskafka` 0.6** (MIT OR Apache-2.0), `default-features = false, features = ["transport-tls"]`. Pure Rust, async, rustls 0.23 with ring
+  (the node's own TLS stack), SASL PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512 (through `rsasl`), and it sends every produce request with `acks=-1`. ADR-0018 asks
+  for an open-source Rust crate first and for a real test; it passed the tests of D-564 against Apache Kafka 3.9.2. `cargo deny check licenses bans sources`
+  passes with the unchanged `engine/deny.toml` (the new tree: rskafka, rsasl, crc32c, integer-encoding, pbkdf2, time, deranged and a few more, all MIT or
+  Apache-2.0; `webpki-roots` is in `Cargo.lock` but is not part of the build, as an inactive optional dependency of `async-nats`).
+- **Alternatives, and why not:** `rdkafka` 0.40 (librdkafka through FFI: BSD-2-Clause C code, needs cmake and a C toolchain on every build machine and
+  OpenSSL and a SASL library for the login; ADR-0018 b allows it only when no usable Rust crate exists, and `rskafka` was usable. It was **not built here**,
+  so nothing is claimed about whether it would build cleanly); `kafka` 0.10 (kafka-rust: only its crates.io metadata was read; it has no SASL). The
+  compression features of rskafka (lz4, zstd, snappy: C code and more crates) are off: the sink does not compress.
+- **A request per record.** `Sender::send` produces one record and waits for the acknowledgement, so the outbox's order is the partition's order and a failure
+  at message *n* leaves everything before it acknowledged and *n* at the head. The SQL sinks batch in a transaction because they can roll a message back;
+  Kafka cannot take part of a request back, and the drain cannot dead-letter one record of a failed batch, so batching (`batch_max`, as for HTTP) is not done.
+  Measured (D-564): about 1100 records a second sustained. **At least once**: a request whose answer was lost is sent again (rskafka has no
+  idempotent producer, no producer id or sequence); every record has the header `idempotency-key` (the outbox's stable key) for a consumer that wants to
+  drop a repeat.
+- **The partition is chosen by the sink**, because rskafka has no partitioner: `toPositive(murmur2(key)) % partitions`, Java's `Utils.murmur2` (checked
+  against the six vectors of Kafka's `UtilsTest`), which is what the Java producer's default partitioner does (librdkafka's default is CRC32, and it offers this one as `murmur2_random`). A keyless record goes to the
+  first partition so a stream stays in order (Kafka's own null-key spreading would not keep it). The partition list of a topic is read once and again after
+  an error; the sink never creates a topic.
+- **The record key** is the stream's `key` template, else the **device path** `Channel/Device` of the frame (the lead's "device or tag path": the device, so that a
+  device's tags stay in order with one another, and `{{path}}` for the tag), else a script's own `key`. It is made by the shaper (`Shaper` now wraps the three
+  levels and renders the key once per frame, `Message.record_key`), travels in the outbox envelope (`Envelope.record_key`) and is shown in the preview. The test
+  message of the API (`POST /streams/{id}/test-publish`) carries it too (`StreamOp::TestPublish` has a `key`).
+- **Topic** is a template checked after it is rendered (`a-z A-Z 0-9 . _ -`, at most 249, not `.` or `..`): a tag name cannot name another topic or put a
+  `/` into one. The rendered topic is checked again before the send.
+- **Check:** `streams_kafka` unit tests (murmur2 vectors, partition choice, record contents, classification of the broker's errors, dead letters for a stream
+  that is gone and a bad topic, a missing login variable waits), the shape and preview tests, and `streams_kafka_e2e` (D-564).
+
+### D-561 NATS sink: JetStream publish and acknowledgement only; `Nats-Msg-Id` makes a resend harmless
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **Client: `async-nats` 0.46** (Apache-2.0), `default-features = false, features = ["jetstream", "ring", "server_2_10"]` (no nkeys, kv, object store, service or
+  websockets). 0.46 is the newest release whose `rust-version` (1.79) fits the workspace's 1.85; 0.53 needs 1.89. `cargo deny check licenses bans sources` passes
+  unchanged.
+- **There is no plain (core) publish, not even as an option.** It has no answer: the outbox would delete a message the server may never have seen, which is the
+  one thing the outbox exists to prevent. Every message is published to JetStream and waits for the `PublishAck` of the stream that stores it. A subject that no
+  stream captures gets "no responders" and **waits** (it is a missing stream, not a bad message), with the reason in the connection's status.
+- **Each message is acknowledged before the next is published**, so the stream stores them in the outbox's order (publishing a batch and awaiting the acks
+  afterwards would let message *n+1* be stored before a retried *n*). A message carries `Nats-Msg-Id: <stream>:<instance>:<outbox row id>@<frame time>` (the row
+  ids never go back inside one outbox file: `AUTOINCREMENT`; the frame's time, to the millisecond, keeps the id unique if the file is deleted and the row
+  numbers start over, which would otherwise make the server discard the first messages of the new file as repeats for two minutes), the same at every retry, so the server drops a repeat inside its duplicate window and a message whose acknowledgement was
+  lost is not stored twice (`duplicate: true` in the answer counts as delivered). A key a shape chose is sent as `Opencap-Key` and is **not** the message id:
+  a script's key is a tag path more often than not, and the server would silently discard every message after the first with it. A message's own `Nats-*`
+  headers are not passed on (`Nats-Rollup: all` would purge a subject).
+- **Subject** is a template checked after it is rendered (tokens, no wildcard, no space, not under `$`: a tag called `>` or `$JS.API.STREAM.DELETE.X` is a
+  shape error) and again before the send. A message larger than the server's `max_payload` is a dead letter (the server would close the connection over it, and
+  the message would block the head of the outbox for ever).
+- **The connection** reconnects by itself; while it is down the message waits at once instead of holding the drain for a whole timeout. The last thing the server
+  complained about (an authorization violation, a permissions violation) is added to the reason of a publish that gets no answer.
+- **Durability, said in the docs:** the acknowledgement is the stream's write, not an `fsync` (JetStream syncs every two minutes by default); `sync_interval:
+  always` and a replicated stream are the server's side of "a power cut loses nothing".
+- **Check:** `streams_nats` unit tests (message id and header rules, classification, bad subjects, missing token variable), shape and preview tests, and
+  `streams_nats_e2e` (D-564).
+
+### D-562 What waits and what is a dead letter: unknown topic and refused login WAIT (a correction of the brief)
+Status: built by the lead's instruction, with one deliberate difference; owner to confirm at merge.
+
+- **The brief** said to treat unknown-topic and auth errors "as permanent per the existing classification". **The existing classification does not do that**: the
+  HTTP sink waits on 401 and 403 ("so a rotated or mistyped token costs time, not data", D-439) and the SQL sinks wait on a missing table and a wrong
+  statement; only what the target says about *the message* (a 4xx other than those, SQLSTATE class 22 and 23) is a dead letter. The new sinks follow what the
+  code does. A message that is dead-lettered is gone when `dead_max` is passed (the rest are only counted), so a missing topic or a mistyped password that
+  turned a backlog into dead letters would lose the data for something the operator can fix in a minute.
+- **Waits** (Kafka and NATS): the brokers or the server are away, a timeout, a refused login or certificate, a topic that does not exist
+  (`UnknownTopicOrPartition`, or not in the metadata), a missing right (`TopicAuthorizationFailed`, a permissions violation), no leader, too few in-sync replicas,
+  a subject no JetStream stream stores, a full or failing stream, any error the sink does not know. **Dead letters:** Kafka `MessageTooLarge`,
+  `RecordListTooLarge`, `InvalidRecord`, `CorruptMessage`, `InvalidTopicException`, `UnsupportedForMessageFormat`, `InvalidTimestamp`; NATS a message over the
+  server's `max_payload` or JetStream's `STREAM_MESSAGE_EXCEEDS_MAXIMUM` (10054) and `STREAM_HEADER_EXCEEDS_MAXIMUM` (10097); both: a stream that is no longer in
+  the project, a topic or subject that fails the check again at send time. The two lists are `refuses_record` and `refuses_message`, one line each, with tests
+  that name every error on both sides: moving an error from one to the other is a one-word change.
+- **The status says why:** the connection's `last_error` reads `kafka: ...` or `nats: ...` with the broker's own words ("the topic "x" does not exist on ...
+  (create it; the sink creates none)", "no JetStream stream stores this subject", "Server error TopicAuthorizationFailed ...", "authorization violation").
+
+### D-563 Kafka and NATS in the configuration: connections hold the addresses and the names of secrets, never a secret
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **Sinks** `{"type": "kafka", "connection", "topic", "key"?}` and `{"type": "nats", "connection", "subject"}`; **connections** `{type: kafka, brokers, tls,
+  ca_file, sasl, user_env, password_env, timeout_ms}` and `{type: nats, servers, tls, ca_file, auth, token_env, user_env, password_env, timeout_ms}`. Unknown
+  fields are refused, so there is no field a password or a token could be written to; the variable names are checked as names (a secret typed in their place is
+  refused). A stream names a connection, never a host. The frozen schemas (`schema/project`, `node`, `poller`), the OpenAPI contract and the conformance
+  fixtures follow (`node_connections_brokers`, `project_streams_brokers`, eleven invalid ones); the OpenAPI `SinkSpec` and the connection types of
+  `GET /connections` now also list the SQL family, which they had missed.
+- **Credentials never cross the network in the clear.** `sasl: plain` needs `tls: true` (SCRAM sends a proof, so it may run on a closed network without TLS);
+  NATS `token_env` and `user_env` need `tls: true` or `tls://` addresses. This is stricter than MQTT and HTTP (which send a password or token over `mqtt://` or
+  `http://` if asked) and the same kind of refusal as MySQL's: the load tells the operator what to set. TLS is off by default (a broker on a plant network is the
+  usual case; SQL's default of on would refuse the common set-up), and verifies against `ca_file` or the system's authorities when on.
+- `delivery.durable: false` is refused for both (the memory queue is the MQTT link's); the editor offers the two sink types with their own fields (topic and record
+  key; subject), the connections of their type only, and checks a topic or subject that has no `{{ }}` hole before it is sent.
+- **Not done:** NATS NKeys, credentials files and client certificates; Kafka client certificates (mTLS), Kerberos and OAUTHBEARER (rskafka has the last); batching;
+  a private CA file for HTTP is another story (D-439).
+
+### D-564 Kafka and NATS evidence: real brokers started by the tests; what ran, what did not
+Status: built by the lead's instruction; owner to confirm at merge.
+
+- **The brokers were real and were obtained here.** `nats-server` v2.15.4 was first built from its source (`git clone` of the tag through the session's
+  git proxy, Go 1.24 with the toolchain download of the module), and the tests were then run again against the **official release binary** of the same
+  version (`nats-server-v2.15.4-linux-amd64.tar.gz`, SHA-256 checked against the release's `SHA256SUMS`; that URL answers once the repository has been added
+  to the session, the release page and the API do not); Apache Kafka 3.9.2 is the tarball from `archive.apache.org` (SHA-512 checked) on OpenJDK 21, one KRaft node. Both are started, killed and restarted by the tests themselves
+  (`tests/common/brokers.rs`) on free loopback ports with their own data directories, or taken from `OPENCAP_TEST_NATS_URL` and
+  `OPENCAP_TEST_KAFKA_BROKER` with stop and start commands (the SQL tests' way).
+- **Skipping.** With no broker, a test prints `SKIPPED: no nats-server on this machine (...)` and returns; it does not fail and does not pretend to have run.
+  `OPENCAP_TEST_REQUIRE_BROKERS=1` turns that into a failure: the CI job sets it. (The SQL e2e tests are `#[ignore]` and panic when run without a server;
+  these are in the ordinary `cargo test` and skip, because the brokers are one binary away.)
+- **What ran, with real output, against real brokers** (`cargo test -p opencap-engine --test streams_nats_e2e --test streams_kafka_e2e`, all passing):
+  NATS: the outage test (server killed, engine killed meanwhile, server back: every value stored once and in order in two lives of the engine, a 400-byte
+  message that the JetStream stream's `max_msg_size` refuses is a dead letter with the server's reason, every message has a unique `Nats-Msg-Id`); a
+  subject with no stream waits and is delivered in order when the stream is made; the API's test message; TLS with an authority of the test's own and a token
+  (a wrong token waits, none is a dead letter or stored, then the backlog is delivered). Kafka: the outage test (broker stopped with SIGTERM, engine killed,
+  broker back: every value there in order, 0 repeats in 70 to 99 records over several runs, a 1.5 MB record refused with `MessageTooLarge` is a dead letter,
+  every record keyed `Sim/S1` with `content-type` and `idempotency-key`); a topic that does not exist waits and is delivered when it is created; the API's
+  test message with its key, and **six keys in a 7-partition topic land in the same partitions as with Kafka's own `kafka-console-producer.sh`**; SASL over TLS
+  with SCRAM-SHA-256, SCRAM-SHA-512 and PLAIN against a SASL_SSL listener with the test's own authority, a wrong password waiting ("Sasl handshake failed: API
+  error: SaslAuthenticationFailed") and the backlog delivered when it is right. A soak (`-- --ignored soak`): 50 counters at 10 Hz for 30 s, 15,050 messages,
+  each tag in order, the outbox drained to nothing, the count of what the stream queued equal to what the broker holds (once each): both sinks; and at 300
+  counters (3000 a second offered) Kafka sent about 1100 a second and NATS about 900, the outbox grew to 63,000 and drained after the stream was paused, 90,000
+  messages stored once, in order, none lost. (Debug build, the broker and the engine on the same four cores.)
+- **Also run:** `cargo test -p opencap-core -p opencap-streams -p opencap-api` (config, schema drift, conformance, OpenAPI drift), the engine's unit tests and
+  `streams_e2e`; `cargo clippy --all-targets -- -D warnings` on the four touched crates; `cargo fmt --check`; `cargo deny check licenses bans sources` and
+  `advisories` (both ok, `deny.toml` unchanged); the browser test `tests/ui/streams.js` in Chrome against the real engine (the editor offers the two sink types
+  with their own fields and connections, refuses a Kafka topic with a slash and a NATS wildcard, saves and reloads both, shows the key in the preview).
+- **A finding.** One soak run found the same counter value twice for a tag with two different message ids. The sink cannot make that (it sends a row once,
+  with one id): it is the stream's resync after a lag of the tag bus (`Change::Lagged`, RFC 0006 section 4) while the machine was busy starting a JVM. The soak
+  tests now separate the two: the same key twice is the sink's (a failure for NATS, a counted repeat for Kafka), a different key is the stream's.
+- **NOT run, NOT verified.** (1) The `streams-brokers` job of `.github/workflows/rust-engine.yml` was written, not run: there is no runner here. It starts the
+  brokers as processes, as the local runs did (the nats-server release binary and the Kafka tarball, each checked against its published sum, and the runner's
+  JVM; its `curl`, `tar` and checksum lines were run here, only the YAML and the runner's environment are untested). (2) Redpanda, Kafka 4.x and Kafka with ACLs or a multi-broker cluster (leader moves, `min.insync.replicas`, `acks=all` with real replicas) were not
+  tried; a produce of rskafka against Kafka 4 may fail on removed protocol versions. (3) NATS against a clustered or replicated JetStream stream, NATS with user and
+  password (the token path was run; the user path has unit tests of the config and the variables only). (4) TLS for Kafka and NATS with a client certificate. (5) No
+  run was longer than the 30 s soaks (ADR-0018 asks for a short soak: that is it). (6) The release build was not measured. (7) Windows: nothing here is
+  platform-specific, but the tests start Unix processes (`#![cfg(unix)]`).
+### D-580 OPC UA server at 100,000 tags: a measured gate, a shutdown race fixed, one slow service recorded
+Status: built from the lead's task (ROADMAP "OPC UA server hardening", 100k-node scale); owner to confirm at merge.
+
+- **What:** `north/opcua/tests/scale.rs` serves 100,000 tags (5 channels, 100 devices, tag groups, one tag in twenty scaled with
+  `EURange` and `EngineeringUnits`) and runs the async-opcua client against it: start-up and address-space build time, a Browse of the
+  whole tree paged with continuation points (225 Browse and 2 BrowseNext calls), TranslateBrowsePaths on 5,000 paths, one Read of
+  10,000 nodes and a Read of every node, a subscription of 5,000 items and one of 100,000 items (40 subscriptions) while the store changes
+  every tag every two seconds (notifications a second, the time from the store's update to the client's notification, how long a
+  one-node Read waits meanwhile, process CPU), and memory from `/proc/self/status`. One JSON line is printed; bounds are asserted at
+  about ten times the measurement (memory three to four times). `ten_thousand_tags` runs with `cargo test` (a debug build, about 7 s);
+  the 100k tests are `#[ignore]`d and run one per process, in release (`gaps.md` has the command and the numbers, with the machine
+  and the date). No server code was changed to meet them: at 100,000 nodes the server was already inside the bounds the task asked
+  for (built in 0.3 to 0.4 s, 1.92 KB a node).
+- **Found and fixed:** stopping the plugin could return `opcua: the server stopped on its own` as an error, because the shutdown token also
+  ends the server and the loop's `select!` took the "server ended" branch when both were ready (the runtime logged an error at a clean
+  stop). The branch now returns `Ok` when the shutdown token is cancelled. `tests/shutdown.rs` stops the plugin 40 times while values
+  arrive; it failed in round 12 before the change.
+- **Found, not fixed:** TranslateBrowsePathsToNodeIds is linear in the number of children of each folder on the path, per path: in a
+  folder of 100,000 tags 200 paths take 12.9 to 13.6 s. The stack has no hook for the service in `InMemoryNodeManagerImpl`; a fix is a
+  wrapper `NodeManager` around the tag manager (the pattern D-582 uses for the core one) that finds a child by the NodeId rule this server
+  uses, which was not worth its surface for a service SCADA clients rarely use in bulk and that is slow only in a folder of tens of
+  thousands of tags. The heavy flat-device test records the number.
+- **Not shown:** a client over a network, a secure channel at this size, 250,000 tags, many clients at once. The numbers are of one
+  4-vCPU VM, with the client in the same process as the server.
+- **Check:** `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact <name>` for each of the three
+  heavy tests (three runs each, 2026-12-16, all inside their bounds), `cargo test -p opencap-north-opcua --test scale` (debug),
+  `--test shutdown`.
+
+### D-581 OPC UA server: the Eclipse Milo client (Ignition's stack) runs in CI, and was run here
+Status: built from the lead's task (L1 of `docs/architecture/scada-compatibility.md`); owner to confirm at merge.
+
+- **What:** `engine/north/opcua/tests/milo_client.rs` starts the server on a loopback port with policies `None` and `Basic256Sha256_SignAndEncrypt`
+  (a `pki_dir`, the client's certificate copied into `trusted/` the way an administrator does), anonymous and one user from environment
+  variables, and runs the existing Milo scenario client (`tests/scada/milo-client`, Milo `sdk-client` 0.6.16, EPL-2.0, Java 17, Maven; a
+  separate process) as one JVM a scenario: `endpoints` (both endpoints, anonymous and user name tokens, the server certificate on the
+  secure one), `connect` (anonymous on both, the user on the secure one, a wrong password refused on both; then a second client whose
+  certificate is not trusted: refused on the secure endpoint, fine on `None`, its certificate waits in `rejected/`), `browse` two references
+  a page (continuation points), `translate` (two paths and a miss: `BadNoMatch`), `read` over the secure channel (value, data type,
+  `AccessLevel` and `UserAccessLevel` 1, `EURange`, `EngineeringUnits`, description, `BadNodeIdUnknown`), `subscribe` (both items changed),
+  and `write` on both channels (`BadNotWritable`, value unchanged). It prints `milo-report: {...}` and writes the same JSON to
+  `OPENCAP_MILO_REPORT`. The client got two options for this: `--anonymous true` and a PEM key (`--key`, PKCS#1 or PKCS#8, read with
+  BouncyCastle, which Milo already depends on), because async-opcua writes its key as `private/private.pem`.
+  `.github/workflows/opcua-clients.yml` has a `milo` job beside the open62541 one (Java 17 and Maven are on the runner image, so no
+  `setup-java` action whose pinned hash could not be looked up here; the Maven repository is cached; `OPENCAP_REQUIRE_OPCUA_PEER` makes
+  a missing client fail), and `docs/ci.md` lists it.
+- **Run here:** Java 21 (OpenJDK) and Maven 3.9.11, `mvn -B -q -f tests/scada/milo-client/pom.xml package` (Milo 0.6.16 from Maven
+  Central), then `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test --release -p opencap-north-opcua --test milo_client -- --nocapture`: passed in 17.6 s,
+  2026-12-16. Milo reported `0x80210000` (`BadIdentityTokenRejected`) for the wrong password on both endpoints and `BadNotWritable` for the writes.
+  The GitHub job itself has not run (Java 17 from `JAVA_HOME_17_X64` and the runner's Maven are assumptions from the runner image).
+- **Found on the way:** both client tests looked for their binary at `../../tests/scada/...` from the crate (`engine/tests/scada`, which does
+  not exist; it is `../../../tests/scada`): CI sets the variable, a local run did not find it. Fixed in both. The open62541 test expected
+  50.0 for the scaled tag `Level` where the store holds 500 (a driver scales before the store; the server serves the store's value, as Milo
+  shows): corrected to 500.0. That test has still not run against the real open62541 client.
+- **Not done:** Milo's `reconnect` and `deadband` scenarios (in the client, no Rust driver yet), Aes128 and Aes256 policies with Milo, a
+  user certificate (X.509 token) with Milo, TLS-level checks of what Milo negotiates.
+- **Check:** the run above; `tests/milo_client.rs` fails (not skips) with `OPENCAP_REQUIRE_OPCUA_PEER` set and no client.
+
+### D-582 OPC UA Alarms and Conditions: built read-only (the build D-523 asked for), with what the stack could not do worked around
+Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to confirm at merge. Replaces the "not built" of D-523 and D-402.
+
+- **Decision.** The alarms of the node are served as OPC UA events, read-only. D-523's smallest honest build, as written: (1) a
+  retained-condition table (`north/opcua/src/conditions.rs`, `Conditions`), (2) `ConditionRefresh` and `ConditionRefresh2`, (3) live
+  `AlarmConditionType` events on change, (4) tests with two client stacks; no `Acknowledge`. The server does not ship events without the
+  refresh: the three go together or none (the check D-523 named: a client that connects after an alarm went active must get it).
+- **The feed.** `opencap_alarms::Service::subscribe()` is new: a `tokio::sync::broadcast` of every history row the service commits
+  (`commit` and the acknowledgement), 1,024 deep, and the only change to the alarms crate (it reads the tag store and has no write path;
+  its dependency test passes). The OPC UA plugin takes `with_alarms(service)` (the engine passes it in `restart_opcua`), takes the
+  receiver, then fills the table from `Service::standing()` (a receiver first, so nothing falls between). A row becomes an event only if it
+  changes what the table holds (so the periodic check and the stream never both say a thing); every 2 s, and on a lagged receiver, the
+  table is checked against `standing()` and the differences are events. That is what makes a standby node, whose alarm state is copied in
+  with `replace_state` and no rows, show its alarms (RFC 0003 R5), and what recovers from a missed row.
+- **Events.** `Retain` = the alarm is active or not yet acknowledged; a cleared and acknowledged, removed or disabled alarm is one more event
+  with `Retain` false and leaves the table. The notifier of an event is the device folder of the alarm's tag (the stack also delivers it to
+  monitors on the Server object); the folder gets `EventNotifier = SubscribeToEvents` only when alarms are served. `SourceNode` is the tag's
+  variable (the NodeId rule `<folder>.<tag>`; a first version kept a table of every tag, which cost 20 MB at 100,000 tags and was dropped, the 100k test showed it). EventIds are 16 bytes (boot time, counter). The event type is a struct of this crate (`ConditionEvent`) that implements the
+  stack's `Event` trait: the generated `AlarmConditionType` has no `ConditionId` and answers nothing for a `TwoStateVariable` value.
+- **`ConditionRefresh`.** A `Call` is given to the first node manager that owns the method's NodeId, and the core namespace's manager answers
+  `BadNotSupported` to a method it does not know, so `WithConditions` wraps the core manager (it builds it with the stack's own builder, and
+  delegates the other 29 methods of `NodeManager` unchanged) and is registered first. It answers the five methods below and `ConditionRefresh`
+  itself: for each event monitored item of the named subscription (of the calling session only; `BadSubscriptionIdInvalid` otherwise) it
+  queues `RefreshStartEvent`, the retained conditions in the scope of the item's node (the Server object: all; a device folder: its own),
+  `RefreshEndEvent`, with the public `Subscription::notify_event`, so that only that subscription sees them. **A full event queue drops its
+  oldest event without a signal** (read in `monitored_item.rs`), so the replay is given a queue's worth at a time and only into an empty
+  queue: the first batch inside the call, the rest by a task that polls every 50 ms and gives up after 60 s. The test refreshes 150
+  conditions into a queue of 20 and gets 152 events. Live events have no such pacing: a burst bigger than the client's queue loses events for
+  that client, which the stack does not report and the client repairs with a refresh (gaps.md).
+- **The ConditionId select clause.** The standard way for a client to ask for the `ConditionId` (the `NodeId` attribute of `ConditionType`,
+  an empty browse path) is rejected by the stack's filter validation, which then *drops* the clause, shifting every later field in the
+  event; a test shows the shift (12 fields where 13 were asked). `init` registers the three condition types in the type tree with an empty
+  path and a made-up property id.
+- **Refused.** `Acknowledge`, `Confirm`, `AddComment`, `Enable`, `Disable` are `BadUserAccessDenied` for every user, whatever the object:
+  acknowledging changes a record, which is a write path (ADR-0008, RFC 0002 phase 2), not an OPC UA method. Nothing changes.
+- **Not done** (gaps.md has the list): condition instances as address-space nodes (the `ConditionId` names none), limit alarm types,
+  `ConfirmedState`, branches, shelving and suppression, event history, `HasNotifier` references, the overflow event, a status line for the
+  conditions on the settings page.
+- **Check.** `tests/conditions.rs` (6 tests, async-opcua client), `tests/milo_client.rs` (Milo over `Basic256Sha256SignAndEncrypt` with a user: the
+  refresh delivers the alarm that was active before it connected, 13 fields including the ConditionId, then the acknowledgement and the
+  clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
+  Ignition or UaExpert.
+

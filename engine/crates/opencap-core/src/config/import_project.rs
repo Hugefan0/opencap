@@ -57,6 +57,8 @@ pub struct ImportBase {
     pub generated_from: Option<String>,
     pub channels: Vec<Channel>,
     pub excluded: Vec<ExcludedDevice>,
+    /// The log groups the last import made (D-572); a base from before that has none.
+    pub log_groups: Vec<super::logger::LogGroup>,
 }
 
 impl BaseState {
@@ -70,7 +72,13 @@ impl BaseState {
 }
 
 /// The text of `.import-base.json` for an import result.
-pub fn base_text(channels: &[Channel], excluded: &[ExcludedDevice], generated_from: Option<&str>, at: &str) -> String {
+pub fn base_text(
+    channels: &[Channel],
+    excluded: &[ExcludedDevice],
+    generated_from: Option<&str>,
+    at: &str,
+    log_groups: &[super::logger::LogGroup],
+) -> String {
     let doc = without_nulls(json!({
         "format": BASE_FORMAT,
         "note": "The last KEPServerEX import, kept so that the next one can be merged with the project (three-way merge, ADR-0013). Written by opencap; do not edit. Deleting it makes the next import keep the project as it is.",
@@ -78,6 +86,7 @@ pub fn base_text(channels: &[Channel], excluded: &[ExcludedDevice], generated_fr
         "generated_from": generated_from,
         "channels": channels,
         "excluded": excluded,
+        "log_groups": log_groups,
     }));
     devices_json_text(&doc)
 }
@@ -99,12 +108,17 @@ pub fn read_base(dir: &Path) -> BaseState {
     }
     let channels = from_json::<Vec<Channel>>(doc["channels"].clone());
     let excluded = from_json::<Vec<ExcludedDevice>>(doc.get("excluded").cloned().unwrap_or_else(|| json!([])));
+    // an older base has no log groups; one that cannot be read is treated as having none
+    let log_groups =
+        from_json::<Vec<super::logger::LogGroup>>(doc.get("log_groups").cloned().unwrap_or_else(|| json!([])))
+            .unwrap_or_default();
     match (channels, excluded) {
         (Ok(channels), Ok(excluded)) => BaseState::Found(ImportBase {
             imported_at: doc["imported_at"].as_str().unwrap_or_default().to_string(),
             generated_from: doc["generated_from"].as_str().map(str::to_string),
             channels,
             excluded,
+            log_groups,
         }),
         (Err(e), _) | (_, Err(e)) => BaseState::Unreadable(e),
     }
@@ -192,6 +206,23 @@ fn keep_unchanged(raw_channels: &[Json], merged: &[Channel]) -> Vec<Json> {
         .collect()
 }
 
+/// `merged` log groups, the raw text of those that did not change (so an import does not reformat what it did not touch).
+fn keep_unchanged_groups(raw: &[Json], merged: &[super::logger::LogGroup]) -> Vec<Json> {
+    merged
+        .iter()
+        .map(|g| {
+            let m = to_json(g);
+            raw.iter()
+                .find(|r| r.get("id").and_then(Json::as_str) == Some(g.id.as_str()))
+                .filter(|r| {
+                    from_json::<super::logger::LogGroup>((*r).clone()).map(|x| to_json(&x)).is_ok_and(|x| x == m)
+                })
+                .cloned()
+                .unwrap_or(m)
+        })
+        .collect()
+}
+
 /// Everything an import into a project works out before anything is written.
 pub(super) struct Plan {
     pub merged: Merged,
@@ -207,6 +238,7 @@ pub(super) struct Plan {
     pub merged_doc: Json,
     pub warnings: Vec<String>,
     pub stubs_added: Vec<String>,
+    pub log_groups: super::kep_logger::LogMerge,
 }
 
 fn base_body(text: &str) -> Json {
@@ -241,7 +273,7 @@ impl ConfigWriter {
             BaseState::Found(b) => Some(Side { channels: &b.channels, excluded: &b.excluded }),
             _ => None,
         };
-        let merged = merge_import_with(
+        let mut merged = merge_import_with(
             base_side,
             Side { channels: &project.channels, excluded: &project.excluded },
             Side { channels: &v2.project.channels, excluded: &v2.project.excluded },
@@ -252,13 +284,32 @@ impl ConfigWriter {
                               "excluded": project.excluded.iter().map(to_json).collect::<Vec<_>>()});
         let merged_doc = json!({"channels": merged.channels.iter().map(to_json).collect::<Vec<_>>(),
                                 "excluded": merged.excluded.iter().map(to_json).collect::<Vec<_>>()});
-        let project_changed = ours_doc != merged_doc;
+        // the log groups: added, never removed (D-572)
+        let base_logs = match &base {
+            BaseState::Found(b) => Some(b.log_groups.as_slice()),
+            _ => None,
+        };
+        let log_merge =
+            super::kep_logger::merge_log_groups(base_logs, &project.log_groups, &v2.project.log_groups, prefer);
+        merged.conflicts.extend(log_merge.conflicts.iter().cloned());
+        merged.notes.extend(log_merge.notes.iter().cloned());
+        let logs_changed = log_merge.merged != project.log_groups;
+        let project_changed = ours_doc != merged_doc || logs_changed;
         let mut new_doc = old_doc.clone();
         if project_changed {
             let raw_channels = old_doc.get("channels").and_then(Json::as_array).cloned().unwrap_or_default();
             if let Some(o) = new_doc.as_object_mut() {
                 o.insert("channels".into(), Json::Array(keep_unchanged(&raw_channels, &merged.channels)));
                 o.insert("excluded".into(), merged_doc["excluded"].clone());
+                if logs_changed {
+                    let raw = old_doc.get("log_groups").and_then(Json::as_array).cloned().unwrap_or_default();
+                    let groups = keep_unchanged_groups(&raw, &log_merge.merged);
+                    if groups.is_empty() {
+                        o.remove("log_groups");
+                    } else {
+                        o.insert("log_groups".into(), Json::Array(groups));
+                    }
+                }
                 o.insert("revision".into(), json!(project.revision + 1));
                 for (k, v) in
                     [("generated_from", &v2.project.generated_from), ("generated_at", &v2.project.generated_at)]
@@ -276,8 +327,13 @@ impl ConfigWriter {
         }
         let old_base_text = fs::read_to_string(self.dir.join(BASE_FILE)).ok();
         let at = iso(now_s());
-        let mut new_base_text =
-            base_text(&v2.project.channels, &v2.project.excluded, v2.project.generated_from.as_deref(), &at);
+        let mut new_base_text = base_text(
+            &v2.project.channels,
+            &v2.project.excluded,
+            v2.project.generated_from.as_deref(),
+            &at,
+            &v2.project.log_groups,
+        );
         let base_changed = match &old_base_text {
             None => true,
             Some(old) => base_body(old) != base_body(&new_base_text),
@@ -304,6 +360,7 @@ impl ConfigWriter {
             merged_doc,
             warnings,
             stubs_added,
+            log_groups: log_merge,
         })
     }
 
@@ -343,6 +400,8 @@ impl ConfigWriter {
                     "tags_added": s.tags_added, "tags_removed": s.tags_removed, "tags_changed": s.tags_changed,
                     "excluded_added": s.excluded_added, "excluded_removed": s.excluded_removed,
                 },
+                "log_groups": {"added": plan.log_groups.added, "updated": plan.log_groups.updated,
+                               "kept_yours": plan.log_groups.kept_yours},
                 "conflicts_total": m.conflicts.len(),
                 "conflicts_by_kind": {"field": by_kind("field"), "removed_by_import": by_kind("removed_by_import"),
                                       "removed_by_you": by_kind("removed_by_you")},
@@ -449,6 +508,7 @@ impl ConfigWriter {
                 "devices_changed": s.devices_changed.len(), "tags_added": s.tags_added, "tags_removed": s.tags_removed,
                 "tags_changed": s.tags_changed, "conflicts": plan.merged.conflicts.len(),
                 "renames": plan.merged.renames.len(), "stubs_added": plan.stubs_added, "problems": kep.problems.len(),
+                "log_groups_added": plan.log_groups.added.len(), "log_groups_updated": plan.log_groups.updated.len(),
             })),
         };
         if let Err(e) = audit.record(actor, &entry) {
@@ -498,6 +558,15 @@ pub fn summary_lines(report: &Json) -> Vec<String> {
             c["ours"],
             c["theirs"],
             c["note"].as_str().map(|n| format!(" ({n})")).unwrap_or_default()
+        ));
+    }
+    let lg = |k: &str| m["log_groups"][k].as_array().map_or(0, Vec::len);
+    if lg("added") + lg("updated") + lg("kept_yours") > 0 {
+        out.push(format!(
+            "log groups (added disabled, never removed): +{} ~{}, {} kept as they are",
+            lg("added"),
+            lg("updated"),
+            lg("kept_yours")
         ));
     }
     for r in m["renames"].as_array().into_iter().flatten() {

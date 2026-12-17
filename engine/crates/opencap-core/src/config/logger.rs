@@ -24,6 +24,9 @@ pub const DEFAULT_CSV_BYTES: i64 = 10 * 1024 * 1024;
 const DEFAULT_CSV_AGE_S: i64 = 86_400;
 pub const DEFAULT_ODBC_LOGIN_S: i64 = 10;
 pub const DEFAULT_ODBC_QUERY_S: i64 = 30;
+/// How far the wall clock may move against the monotonic clock between two retention passes before the pass is refused
+/// (`logger.prune_step_limit_s`, spec section 5a).
+pub const DEFAULT_PRUNE_STEP_LIMIT_S: i64 = 3600;
 /// The columns of a narrow table besides the time.
 pub const NARROW_COLUMNS: [&str; 4] = ["tag", "value", "text", "quality"];
 /// The table in which a database destination keeps the last outbox row it wrote.
@@ -52,6 +55,12 @@ fn d_odbc_login() -> i64 {
 }
 fn d_odbc_query() -> i64 {
     DEFAULT_ODBC_QUERY_S
+}
+fn d_prune_step() -> i64 {
+    DEFAULT_PRUNE_STEP_LIMIT_S
+}
+fn is_default_prune_step(v: &i64) -> bool {
+    *v == DEFAULT_PRUNE_STEP_LIMIT_S
 }
 fn is_default_dialect(d: &OdbcDialect) -> bool {
     *d == OdbcDialect::Auto
@@ -307,13 +316,23 @@ pub struct LoggerNodeCfg {
     pub outbox_dir: Option<String>,
     #[serde(default = "d_outbox_bytes")]
     pub outbox_max_bytes: i64,
+    /// A retention pass (`retain_days`) is refused when the wall clock has moved against the monotonic clock by more than
+    /// this many seconds since the last pass: a clock that jumped forward would make the cutoff delete rows that are
+    /// younger than `retain_days`.
+    #[serde(default = "d_prune_step", skip_serializing_if = "is_default_prune_step")]
+    pub prune_step_limit_s: i64,
     #[serde(default)]
     pub destinations: BTreeMap<String, DestinationCfg>,
 }
 
 impl Default for LoggerNodeCfg {
     fn default() -> Self {
-        Self { outbox_dir: None, outbox_max_bytes: DEFAULT_OUTBOX_BYTES, destinations: BTreeMap::new() }
+        Self {
+            outbox_dir: None,
+            outbox_max_bytes: DEFAULT_OUTBOX_BYTES,
+            prune_step_limit_s: DEFAULT_PRUNE_STEP_LIMIT_S,
+            destinations: BTreeMap::new(),
+        }
     }
 }
 
@@ -336,6 +355,13 @@ impl LoggerNodeCfg {
         if !((1 << 20)..=(1 << 40)).contains(&self.outbox_max_bytes) {
             return Err(format!("logger.outbox_max_bytes: {} is not between 1 MiB and 1 TiB", self.outbox_max_bytes));
         }
+        if !(60..=7 * 86_400).contains(&self.prune_step_limit_s) {
+            return Err(format!(
+                "logger.prune_step_limit_s: {} is not between 60 and {}",
+                self.prune_step_limit_s,
+                7 * 86_400
+            ));
+        }
         for (name, d) in &self.destinations {
             if !is_slug(name) {
                 return Err(format!(
@@ -345,6 +371,203 @@ impl LoggerNodeCfg {
             d.validate(&format!("logger.destinations.{name}"))?;
         }
         Ok(())
+    }
+}
+
+/// A comparison of a condition (spec section 4a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CmpOp {
+    #[serde(rename = "==")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+}
+
+impl CmpOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CmpOp::Eq => "==",
+            CmpOp::Ne => "!=",
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Gt => ">",
+            CmpOp::Ge => ">=",
+        }
+    }
+
+    /// `==` and `!=`: the only comparisons of a text or a bool.
+    pub fn is_equality(self) -> bool {
+        matches!(self, CmpOp::Eq | CmpOp::Ne)
+    }
+}
+
+/// What a tag is compared with: a number (an integer stays one when written back), a bool or a text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CondValue {
+    Bool(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
+/// `tag op value`: true while the tag's value is good and the comparison holds. A tag whose quality is not good makes the
+/// term false, whatever the operator (so `!=` is false too).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CondTerm {
+    /// `Channel/Device/Tag`, exactly (no pattern).
+    pub tag: String,
+    pub op: CmpOp,
+    pub value: CondValue,
+}
+
+/// A condition: one term, or two terms joined by `and` or by `or`. A closed form on purpose, so that it is checked when the
+/// configuration loads and edited as three fields (spec section 4a).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Condition {
+    Term(CondTerm),
+    And(CondTerm, CondTerm),
+    Or(CondTerm, CondTerm),
+}
+
+/// How a condition is written: `{tag, op, value}`, `{"and": [term, term]}` or `{"or": [term, term]}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCondition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    op: Option<CmpOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<CondValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    and: Option<Vec<CondTerm>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    or: Option<Vec<CondTerm>>,
+}
+
+impl TryFrom<RawCondition> for Condition {
+    type Error = String;
+
+    fn try_from(r: RawCondition) -> Result<Self, String> {
+        const FORMS: &str = "a condition is {tag, op, value}, or {and: [term, term]}, or {or: [term, term]}";
+        let pair = |list: Vec<CondTerm>, word: &str| -> Result<(CondTerm, CondTerm), String> {
+            let n = list.len();
+            let mut it = list.into_iter();
+            match (it.next(), it.next(), it.next()) {
+                (Some(a), Some(b), None) => Ok((a, b)),
+                _ => Err(format!("{word} takes exactly two terms, got {n}")),
+            }
+        };
+        let term = r.tag.is_some() || r.op.is_some() || r.value.is_some();
+        match (term, r.and, r.or) {
+            (true, None, None) => match (r.tag, r.op, r.value) {
+                (Some(tag), Some(op), Some(value)) => Ok(Condition::Term(CondTerm { tag, op, value })),
+                _ => Err(format!("a comparison needs tag, op and value; {FORMS}")),
+            },
+            (false, Some(list), None) => pair(list, "and").map(|(a, b)| Condition::And(a, b)),
+            (false, None, Some(list)) => pair(list, "or").map(|(a, b)| Condition::Or(a, b)),
+            _ => Err(FORMS.into()),
+        }
+    }
+}
+
+impl From<Condition> for RawCondition {
+    fn from(c: Condition) -> Self {
+        let blank = RawCondition { tag: None, op: None, value: None, and: None, or: None };
+        match c {
+            Condition::Term(t) => RawCondition { tag: Some(t.tag), op: Some(t.op), value: Some(t.value), ..blank },
+            Condition::And(a, b) => RawCondition { and: Some(vec![a, b]), ..blank },
+            Condition::Or(a, b) => RawCondition { or: Some(vec![a, b]), ..blank },
+        }
+    }
+}
+
+impl Serialize for Condition {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        RawCondition::from(self.clone()).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Condition {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Condition::try_from(RawCondition::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl CondTerm {
+    fn validate(&self, at: &str) -> Result<(), String> {
+        if self.tag.contains(['*', '?', '[']) || split_tag_path(&self.tag).is_none() || self.tag.len() > 400 {
+            return Err(format!(
+                "{at}.tag: {:?} must be the exact path of a tag, Channel/Device/Tag (no pattern)",
+                self.tag
+            ));
+        }
+        match &self.value {
+            CondValue::Number(_) => {}
+            CondValue::Bool(_) | CondValue::Text(_) => {
+                if !self.op.is_equality() {
+                    return Err(format!(
+                        "{at}.op: a text or a bool is compared with == or !=, not {}",
+                        self.op.as_str()
+                    ));
+                }
+                if let CondValue::Text(t) = &self.value {
+                    if t.chars().count() > 200 || t.chars().any(char::is_control) {
+                        return Err(format!("{at}.value: a text of at most 200 printable characters"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Condition {
+    pub fn terms(&self) -> Vec<&CondTerm> {
+        match self {
+            Condition::Term(t) => vec![t],
+            Condition::And(a, b) | Condition::Or(a, b) => vec![a, b],
+        }
+    }
+
+    pub fn validate(&self, at: &str) -> Result<(), String> {
+        match self {
+            Condition::Term(t) => t.validate(at),
+            Condition::And(a, b) => {
+                a.validate(&format!("{at}.and[0]"))?;
+                b.validate(&format!("{at}.and[1]"))
+            }
+            Condition::Or(a, b) => {
+                a.validate(&format!("{at}.or[0]"))?;
+                b.validate(&format!("{at}.or[1]"))
+            }
+        }
+    }
+}
+
+/// What a `condition` trigger logs (spec section 4a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CondMode {
+    /// One firing (every tag of the group) each time the condition turns from false to true.
+    #[default]
+    Rising,
+    /// A firing when it turns true, then one every `every_ms` while it stays true.
+    WhileTrue,
+}
+
+impl CondMode {
+    fn is_rising(&self) -> bool {
+        *self == CondMode::Rising
     }
 }
 
@@ -360,6 +583,25 @@ pub enum LogTrigger {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heartbeat_ms: Option<i64>,
     },
+    /// Log when a condition on tags holds (spec section 4a).
+    Condition {
+        when: Condition,
+        #[serde(default, skip_serializing_if = "CondMode::is_rising")]
+        mode: CondMode,
+        /// With `while_true` only: the period.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_ms: Option<i64>,
+    },
+}
+
+/// A group that runs only while a condition holds (spec section 4b): it starts when `start` is true and, with a `stop`
+/// condition, goes on until `stop` is true; without one it runs exactly while `start` is true.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunWindow {
+    pub start: Condition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Condition>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -403,9 +645,40 @@ pub struct LogGroup {
     /// destination keeps `keep_files` instead). Absent: nothing is ever deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retain_days: Option<u32>,
+    /// The group runs only while this holds. Absent: always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunWindow>,
 }
 
 impl LogGroup {
+    /// Every tag a condition of the group names (the trigger's and the run window's), with the field it is in.
+    pub fn condition_tags(&self) -> Vec<(String, &str)> {
+        fn take<'a>(out: &mut Vec<(String, &'a str)>, field: &str, c: &'a Condition) {
+            match c {
+                Condition::Term(t) => out.push((format!("{field}.tag"), t.tag.as_str())),
+                Condition::And(a, b) => {
+                    out.push((format!("{field}.and[0].tag"), a.tag.as_str()));
+                    out.push((format!("{field}.and[1].tag"), b.tag.as_str()));
+                }
+                Condition::Or(a, b) => {
+                    out.push((format!("{field}.or[0].tag"), a.tag.as_str()));
+                    out.push((format!("{field}.or[1].tag"), b.tag.as_str()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let LogTrigger::Condition { when, .. } = &self.trigger {
+            take(&mut out, "trigger.when", when);
+        }
+        if let Some(run) = &self.run {
+            take(&mut out, "run.start", &run.start);
+            if let Some(stop) = &run.stop {
+                take(&mut out, "run.stop", stop);
+            }
+        }
+        out
+    }
+
     pub fn time_column(&self) -> &str {
         self.time_column.as_deref().unwrap_or("time")
     }
@@ -464,6 +737,25 @@ impl LogGroup {
                     ));
                 }
             }
+            LogTrigger::Condition { when, mode, every_ms } => {
+                when.validate(&format!("{at}.trigger.when"))?;
+                match (mode, every_ms) {
+                    (CondMode::Rising, Some(_)) => {
+                        return Err(format!(
+                            "{at}.trigger.every_ms: only with mode while_true (rising logs once per edge)"
+                        ));
+                    }
+                    (CondMode::WhileTrue, None) => {
+                        return Err(format!("{at}.trigger.every_ms: mode while_true needs the period"));
+                    }
+                    (CondMode::WhileTrue, Some(every)) if !(MIN_PERIOD_MS..=MAX_PERIOD_MS).contains(every) => {
+                        return Err(format!(
+                            "{at}.trigger.every_ms: {every} is not between {MIN_PERIOD_MS} and {MAX_PERIOD_MS}"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
             LogTrigger::OnChange { deadband, heartbeat_ms } => {
                 if !deadband.is_finite() || *deadband < 0.0 {
                     return Err(format!("{at}.trigger.deadband: must be a number of 0 or more"));
@@ -475,6 +767,12 @@ impl LogGroup {
                         ));
                     }
                 }
+            }
+        }
+        if let Some(run) = &self.run {
+            run.start.validate(&format!("{at}.run.start"))?;
+            if let Some(stop) = &run.stop {
+                stop.validate(&format!("{at}.run.stop"))?;
             }
         }
         if !is_slug(&self.destination) {
@@ -605,6 +903,11 @@ pub fn validate_log_groups(groups: &[LogGroup]) -> Result<(), String> {
 pub fn check_log_groups(groups: &[LogGroup], node: &LoggerNodeCfg) -> Result<(), String> {
     for (i, g) in groups.iter().enumerate() {
         let at = format!("log_groups[{i}] ({})", g.id);
+        // a disabled group writes nothing: it may name a destination the node does not have yet (an imported group
+        // does, D-572); enabling it is checked again by the API
+        if !g.enabled && !node.destinations.contains_key(&g.destination) {
+            continue;
+        }
         let Some(d) = node.destinations.get(&g.destination) else {
             let known: Vec<&str> = node.destinations.keys().map(String::as_str).collect();
             let known =
@@ -702,6 +1005,92 @@ mod tests {
             assert!(e.contains(want), "{want}: {e}");
         }
         wide(json!({"columns": {"P/E/A": "a_of_e"}})).unwrap();
+    }
+
+    fn term(tag: &str, op: &str, value: Value) -> Value {
+        json!({"tag": tag, "op": op, "value": value})
+    }
+
+    #[test]
+    fn conditions_are_a_term_or_two_terms_joined_and_are_written_back_as_they_came() {
+        let one = term("P/D/RUN", "==", json!(true));
+        let both = json!({"and": [term("P/D/LEVEL", ">=", json!(5)), term("P/D/MODE", "!=", json!("off"))]});
+        let either = json!({"or": [term("P/D/A", "<", json!(1.5)), term("P/D/B", "==", json!(0))]});
+        for (when, mode, every) in [
+            (one.clone(), None, None),
+            (both.clone(), Some("rising"), None),
+            (either.clone(), Some("while_true"), Some(1000)),
+        ] {
+            let mut trigger = json!({"kind": "condition", "when": when});
+            if let Some(m) = mode {
+                trigger["mode"] = json!(m);
+            }
+            if let Some(e) = every {
+                trigger["every_ms"] = json!(e);
+            }
+            let g = group(json!({"trigger": trigger.clone()})).unwrap();
+            let mut written = serde_json::to_value(&g.trigger).unwrap();
+            // `rising` is the default and is not written
+            if mode == Some("rising") {
+                trigger.as_object_mut().unwrap().remove("mode");
+            }
+            assert_eq!(written.take(), trigger, "an integer stays an integer, a default is left out");
+        }
+        let g = group(json!({"run": {"start": one, "stop": both}})).unwrap();
+        assert_eq!(
+            g.condition_tags(),
+            [
+                ("run.start.tag".to_string(), "P/D/RUN"),
+                ("run.stop.and[0].tag".to_string(), "P/D/LEVEL"),
+                ("run.stop.and[1].tag".to_string(), "P/D/MODE")
+            ]
+        );
+        let text = serde_json::to_string(&g).unwrap();
+        assert!(text.contains(r#""stop":{"and":[{"tag":"P/D/LEVEL","op":">=","value":5}"#), "{text}");
+    }
+
+    #[test]
+    fn bad_conditions_and_triggers_are_refused_with_the_field() {
+        let cond = |when: Value| group(json!({"trigger": {"kind": "condition", "when": when}}));
+        let t = || term("P/D/RUN", "==", json!(1));
+        let cases: Vec<(Result<LogGroup, String>, &str)> = vec![
+            (cond(json!({})), "a condition is {tag, op, value}"),
+            (cond(json!({"tag": "P/D/A", "op": "=="})), "needs tag, op and value"),
+            (cond(json!({"and": [t()]})), "and takes exactly two terms, got 1"),
+            (cond(json!({"or": [t(), t(), t()]})), "or takes exactly two terms, got 3"),
+            (cond(json!({"and": [t(), t()], "or": [t(), t()]})), "a condition is {tag, op, value}"),
+            (cond(json!({"and": [t(), t()], "tag": "P/D/A", "op": "==", "value": 1})), "a condition is"),
+            (cond(json!({"not": t()})), "unknown field"),
+            (cond(term("P/D/*", "==", json!(1))), "exact path of a tag"),
+            (cond(term("P/D", "==", json!(1))), "exact path of a tag"),
+            (cond(term("P/D/A", "~=", json!(1))), "unknown variant"),
+            (cond(term("P/D/A", ">", json!("x"))), "a text or a bool is compared with == or !="),
+            (cond(term("P/D/A", "<=", json!(true))), "a text or a bool is compared with == or !="),
+            (cond(term("P/D/A", "==", json!(null))), "needs tag, op and value"),
+            (cond(json!({"and": [t(), term("P/D/*", "==", json!(1))]})), "when.and[1].tag"),
+            (
+                group(json!({"trigger": {"kind": "condition", "when": t(), "every_ms": 1000}})),
+                "only with mode while_true",
+            ),
+            (group(json!({"trigger": {"kind": "condition", "when": t(), "mode": "while_true"}})), "needs the period"),
+            (
+                group(json!({"trigger": {"kind": "condition", "when": t(), "mode": "while_true", "every_ms": 50}})),
+                "every_ms",
+            ),
+            (group(json!({"trigger": {"kind": "condition", "when": t(), "mode": "sometimes"}})), "unknown variant"),
+            (group(json!({"trigger": {"kind": "condition"}})), "missing field"),
+            (group(json!({"run": {"stop": t()}})), "missing field"),
+            (group(json!({"run": {"start": term("a/b", "==", json!(1))}})), "run.start.tag"),
+            (group(json!({"run": {"start": t(), "stop": term("P/D/*", "==", json!(1))}})), "run.stop.tag"),
+            (group(json!({"run": {"start": t(), "latch": true}})), "unknown field"),
+        ];
+        for (r, want) in cases {
+            let e = r.unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        // a text is compared with == and !=, and the longest values are allowed
+        cond(term("P/D/MODE", "!=", json!("auto"))).unwrap();
+        group(json!({"trigger": {"kind": "condition", "when": t(), "mode": "while_true", "every_ms": 100}})).unwrap();
     }
 
     #[test]

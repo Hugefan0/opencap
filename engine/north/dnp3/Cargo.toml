@@ -1,0 +1,31 @@
+[package]
+name = "opencap-north-dnp3"
+description = "DNP3 outstation for the opencap tag store: a configurable, read-only point map (every control and write is refused with the IIN or control status IEEE 1815 gives)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Read-only toward PLCs (ADR-0008): this crate reads the tag store and depends on no driver crate, on `opencap-plctag-sys`
+# or on the `writes` feature. `tests/no_write_path.rs` walks `cargo metadata` and fails otherwise. The master driver is a
+# dev-dependency only: the integration test reads the outstation with it.
+[dependencies]
+opencap-core.workspace = true
+opencap-north.workspace = true
+opencap-dnp3.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+opencap-driver-dnp3 = { path = "../../drivers/dnp3" }
+serde_json.workspace = true
+chrono.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
+
+[lints]
+workspace = true

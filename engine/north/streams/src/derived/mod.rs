@@ -11,6 +11,8 @@
 
 pub mod expr;
 pub mod js;
+pub mod state;
+pub mod window;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +21,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use opencap_core::config::derived::{
-    order, split_tag_path, DerivedKind, DerivedSpec, DerivedTrigger, Per, QualityMode, DEFAULT_INTERVAL_MS,
+    order, split_tag_path, DerivedKind, DerivedSpec, DerivedTrigger, Per, QualityMode, WindowAgg, WindowMode,
+    DEFAULT_INTERVAL_MS,
 };
 use opencap_core::config::streams::ScriptLimits;
 use opencap_core::config::DType;
@@ -231,21 +234,60 @@ impl TagStats {
     }
 }
 
-/// The running state of a totalizer; kept across a reload by the caller (a restart begins at 0).
+/// The running state of a totalizer; kept across a reload by the caller, and across a restart when the totalizer
+/// persists (`state`, D-571).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TotState {
     pub total: f64,
     last_t: Option<DateTime<Utc>>,
     last_rate: Option<f64>,
     last_reset: bool,
+    /// What the total is a total *of* (the rate input's path and its unit): a total is dropped when that changes.
+    fp: String,
+    /// Written to the state file.
+    persist: bool,
+    /// Read from the state file at start and not evaluated since (an opt-out of persistence drops it).
+    from_file: bool,
 }
 
 pub type TotalStore = Arc<Mutex<HashMap<String, TotState>>>;
+
+/// A window tag's samples and what they were taken for (a changed definition starts a new window).
+pub struct WinEntry {
+    fp: String,
+    window: window::Window,
+}
+
+pub type WindowStore = Arc<Mutex<HashMap<String, WinEntry>>>;
+
+/// The monotonic clock of the windows, in milliseconds from any fixed origin. A test injects its own.
+pub type MonoClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+fn system_mono() -> MonoClock {
+    let origin = std::time::Instant::now();
+    Arc::new(move || i64::try_from(origin.elapsed().as_millis()).unwrap_or(i64::MAX))
+}
+
+/// What outlives one [`DerivedSet`]: the totals and the windows survive a reload of the configuration (the runtime
+/// keeps this), the totals also a restart when they persist; the clock of the windows is injected.
+#[derive(Clone)]
+pub struct DerivedState {
+    pub totals: TotalStore,
+    pub windows: WindowStore,
+    pub mono: MonoClock,
+}
+
+impl Default for DerivedState {
+    fn default() -> Self {
+        DerivedState { totals: Default::default(), windows: Default::default(), mono: system_mono() }
+    }
+}
 
 enum Engine {
     Plain(Plain),
     Script(ScriptId),
     Totalizer { rate: usize, reset: Option<usize>, per: Per },
+    Window { agg: WindowAgg, mode: WindowMode, span_ms: i64, period_ms: i64, per_s: f64 },
 }
 
 /// A tag that could not be built.
@@ -263,6 +305,8 @@ struct Tag {
     stats: Arc<TagStats>,
     /// The `interval` period, when the trigger is one.
     every: Option<Duration>,
+    /// What this tag's kept state (a total, a window) is for; see [`TotState`].
+    fingerprint: String,
 }
 
 /// The tags in dependency order, with the script host they share.
@@ -270,8 +314,55 @@ pub struct DerivedSet {
     tags: Vec<Tag>,
     by_path: HashMap<String, usize>,
     host: Option<Arc<ScriptHost>>,
-    totals: TotalStore,
+    state: DerivedState,
     problems: Vec<BuildProblem>,
+}
+
+/// What a tag's kept state is for: the input a total or a window reads and how it is read.
+fn fingerprint_of(spec: &DerivedSpec, paths: &[String]) -> String {
+    match spec.kind {
+        DerivedKind::Totalizer => {
+            let rate = spec.rate.as_deref().and_then(|r| spec.inputs.get(r)).map_or("", String::as_str);
+            format!("rate={rate};per={}", spec.per.map_or("", |p| per_name(p)))
+        }
+        DerivedKind::Window => format!(
+            "in={};agg={};mode={:?};window={};every={:?};per={}",
+            paths.first().map_or("", String::as_str),
+            spec.aggregate.map_or("", WindowAgg::as_str),
+            spec.window_mode,
+            spec.window_ms.unwrap_or(0),
+            spec.effective_trigger(),
+            spec.per.map_or("", |p| per_name(p)),
+        ),
+        _ => String::new(),
+    }
+}
+
+fn per_name(p: Per) -> &'static str {
+    match p {
+        Per::Second => "second",
+        Per::Minute => "minute",
+        Per::Hour => "hour",
+        Per::Day => "day",
+    }
+}
+
+/// A rebuilt set forgets the state of what the project no longer has (a deleted totalizer or window), and of a totalizer
+/// that no longer persists when its total came from the state file: the user opted out, the old total is not theirs.
+fn keep_state_of(specs: &[DerivedSpec], state: &DerivedState) {
+    let ids = |kind: DerivedKind| -> std::collections::HashSet<&str> {
+        specs.iter().filter(|s| s.kind == kind).map(|s| s.id.as_str()).collect()
+    };
+    let totalizers = ids(DerivedKind::Totalizer);
+    let windows = ids(DerivedKind::Window);
+    let no_persist: std::collections::HashSet<&str> =
+        specs.iter().filter(|s| s.kind == DerivedKind::Totalizer && !s.persists()).map(|s| s.id.as_str()).collect();
+    state
+        .totals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id, st| totalizers.contains(id.as_str()) && !(st.from_file && no_persist.contains(id.as_str())));
+    state.windows.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| windows.contains(id.as_str()));
 }
 
 fn tag_seed(id: &str) -> u32 {
@@ -285,7 +376,7 @@ impl DerivedSet {
         specs: &[DerivedSpec],
         dtype_of: &dyn Fn(&str) -> Option<DType>,
         limits: &ScriptLimits,
-        totals: TotalStore,
+        state: DerivedState,
     ) -> DerivedSet {
         let mut problems = Vec::new();
         let ordered = match order(specs) {
@@ -293,9 +384,10 @@ impl DerivedSet {
             Err(e) => {
                 // the loader refuses this; a caller that built a set from a draft gets every tag as a problem
                 problems.extend(specs.iter().map(|s| BuildProblem { id: s.id.clone(), message: e.clone() }));
-                return DerivedSet { tags: Vec::new(), by_path: HashMap::new(), host: None, totals, problems };
+                return DerivedSet { tags: Vec::new(), by_path: HashMap::new(), host: None, state, problems };
             }
         };
+        keep_state_of(specs, &state);
         let mut host: Option<Arc<ScriptHost>> = None;
         let mut tags: Vec<Tag> = Vec::new();
         let derived_dtype: HashMap<&str, DType> = specs.iter().map(|s| (s.path.as_str(), s.dtype)).collect();
@@ -337,6 +429,26 @@ impl DerivedSet {
                         _ => Err("a totalizer needs its rate input and the unit of the rate".to_string()),
                     }
                 }
+                DerivedKind::Window => match (spec.aggregate, spec.window_ms, paths.first()) {
+                    (Some(agg), Some(span_ms), Some(input)) => {
+                        let numeric = !matches!(
+                            dtype_of(input).or_else(|| derived_dtype.get(input.as_str()).copied()),
+                            Some(DType::String | DType::Date)
+                        );
+                        if numeric {
+                            Ok(Engine::Window {
+                                agg,
+                                mode: spec.window_mode,
+                                span_ms,
+                                period_ms: every.map_or(DEFAULT_INTERVAL_MS, |d| d.as_millis() as i64),
+                                per_s: spec.per.map_or(1.0, Per::seconds),
+                            })
+                        } else {
+                            Err(format!("a window aggregates numbers: {input} is text"))
+                        }
+                    }
+                    _ => Err("a window tag needs its aggregate, its window and one input".to_string()),
+                },
             };
             let engine = match built {
                 Ok(e) => {
@@ -344,6 +456,7 @@ impl DerivedSet {
                         Engine::Plain(_) => "plain",
                         Engine::Script(_) => "script",
                         Engine::Totalizer { .. } => "totalizer",
+                        Engine::Window { .. } => "window",
                     };
                     Some(e)
                 }
@@ -353,10 +466,11 @@ impl DerivedSet {
                     None
                 }
             };
-            tags.push(Tag { spec: spec.clone(), paths, engine, stats, every });
+            let fingerprint = fingerprint_of(spec, &paths);
+            tags.push(Tag { spec: spec.clone(), paths, engine, stats, every, fingerprint });
         }
         let by_path = tags.iter().enumerate().map(|(i, t)| (t.spec.path.clone(), i)).collect();
-        DerivedSet { tags, by_path, host, totals, problems }
+        DerivedSet { tags, by_path, host, state, problems }
     }
 
     pub fn problems(&self) -> &[BuildProblem] {
@@ -401,13 +515,19 @@ impl DerivedSet {
             let m = t.stats.last_error().map(|(_, m)| m);
             return Out::bad(Quality::BadConfig, None, m.or_else(|| Some("the tag could not be built".into())));
         };
-        let ts =
-            if t.every.is_some() || matches!(engine, Engine::Totalizer { .. }) { Some(now) } else { newest(inputs) };
+        let ts = if t.every.is_some() || matches!(engine, Engine::Totalizer { .. } | Engine::Window { .. }) {
+            Some(now)
+        } else {
+            newest(inputs)
+        };
+        if let Engine::Window { agg, mode, span_ms, period_ms, per_s } = engine {
+            return self.windowed(t, &inputs[0], (*agg, *mode, *span_ms, *period_ms, *per_s), ts);
+        }
         let worst = worst(inputs);
         if t.spec.quality == QualityMode::Propagate && worst != Quality::Good {
             if let Engine::Totalizer { .. } = engine {
                 // the time of a bad period is not integrated: restart from the next good evaluation
-                let mut g = self.totals.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.totals.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(s) = g.get_mut(&t.spec.id) {
                     s.last_t = None;
                     s.last_rate = None;
@@ -440,6 +560,7 @@ impl DerivedSet {
             Engine::Totalizer { rate, reset, per } => {
                 self.totalize(t, inputs, *rate, *reset, *per, now).map(|n| (Res::Num(n), None))
             }
+            Engine::Window { .. } => unreachable!("a window tag is evaluated above"),
         };
         match result {
             Ok((res, asked)) => match coerce(t.spec.dtype, &res) {
@@ -450,6 +571,53 @@ impl DerivedSet {
                 Err(e) => Out::bad(Quality::BadDecode, ts, Some(e)),
             },
             Err(e) => Out::bad(Quality::BadDecode, ts, Some(e)),
+        }
+    }
+
+    /// One evaluation of a window tag: sample the input at the monotonic time, ask the window.
+    fn windowed(
+        &self,
+        t: &Tag,
+        input: &Reading,
+        (agg, mode, span_ms, period_ms, per_s): (WindowAgg, WindowMode, i64, i64, f64),
+        ts: Option<DateTime<Utc>>,
+    ) -> Out {
+        let sample = match (&input.value, input.quality) {
+            (Some(Value::Bool(b)), Quality::Good) => window::Sample::Good(f64::from(u8::from(*b))),
+            (Some(Value::Str(_)), Quality::Good) => {
+                return Out::bad(Quality::BadDecode, ts, Some("the input of a window has no numeric value".into()))
+            }
+            (Some(v), Quality::Good) => match v.as_f64().filter(|n| n.is_finite()) {
+                Some(n) => window::Sample::Good(n),
+                None => {
+                    return Out::bad(Quality::BadDecode, ts, Some("the input of a window has no numeric value".into()))
+                }
+            },
+            // a good reading with no value is a tag never read
+            (None, Quality::Good) => window::Sample::Bad(Quality::Stale),
+            (_, q) => window::Sample::Bad(q),
+        };
+        let now_ms = (self.state.mono)();
+        let out = {
+            let mut g = self.state.windows.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = g.entry(t.spec.id.clone()).or_insert_with(|| WinEntry {
+                fp: t.fingerprint.clone(),
+                window: window::Window::new(agg, mode, span_ms, period_ms, per_s),
+            });
+            if entry.fp != t.fingerprint {
+                *entry = WinEntry {
+                    fp: t.fingerprint.clone(),
+                    window: window::Window::new(agg, mode, span_ms, period_ms, per_s),
+                };
+            }
+            entry.window.push(now_ms, sample)
+        };
+        match out {
+            window::WinOut::Value(n) => match coerce(t.spec.dtype, &Res::Num(n)) {
+                Ok(v) => Out { value: Some(v), quality: Quality::Good, ts, error: None },
+                Err(e) => Out::bad(Quality::BadDecode, ts, Some(e)),
+            },
+            window::WinOut::Bad(q) => Out::bad(q, ts, None),
         }
     }
 
@@ -468,8 +636,17 @@ impl DerivedSet {
             _ => return Err("the rate input has no numeric value".into()),
         };
         let period = t.every.unwrap_or(Duration::from_millis(DEFAULT_INTERVAL_MS as u64));
-        let mut g = self.totals.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.totals.lock().unwrap_or_else(|e| e.into_inner());
         let s = g.entry(t.spec.id.clone()).or_default();
+        if s.fp != t.fingerprint {
+            if !s.fp.is_empty() {
+                // the rate input or its unit was changed: the old total counted something else
+                warn!(derived = %t.spec.id, was = %s.fp, now = %t.fingerprint, "derived.total_dropped");
+            }
+            *s = TotState { fp: t.fingerprint.clone(), ..Default::default() };
+        }
+        s.persist = t.spec.persists();
+        s.from_file = false;
         let r = reset.is_some_and(|i| plain_arg(&inputs[i]).truthy());
         if r && !s.last_reset {
             s.total = 0.0;
@@ -539,6 +716,8 @@ fn js_res(v: JsVal) -> Res {
 pub struct DerivedShared {
     pub stats: Arc<Mutex<HashMap<String, Arc<TagStats>>>>,
     pub problems: Arc<Mutex<Vec<BuildProblem>>>,
+    /// The state file of the persisted totalizers (D-571).
+    pub persistence: Arc<Mutex<state::PersistStatus>>,
 }
 
 /// The virtual devices of the derived tags and their writers.
@@ -563,11 +742,11 @@ impl DerivedTask {
         specs: &[DerivedSpec],
         dtype_of: &dyn Fn(&str) -> Option<DType>,
         limits: &ScriptLimits,
-        totals: TotalStore,
+        state: DerivedState,
         clock: Clock,
         shared: Option<&DerivedShared>,
     ) -> DerivedTask {
-        let set = DerivedSet::build(specs, dtype_of, limits, totals);
+        let set = DerivedSet::build(specs, dtype_of, limits, state);
         let mut layouts: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
         let mut place = Vec::new();
         for i in 0..set.len() {

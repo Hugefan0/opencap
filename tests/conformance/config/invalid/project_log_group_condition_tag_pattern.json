@@ -1,0 +1,56 @@
+{
+  "document": "project",
+  "expected_error": "exact path of a tag",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "RUN",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "log_groups": [
+      {
+        "id": "g1",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ]
+        },
+        "destination": "historian",
+        "table": "t",
+        "trigger": {
+          "kind": "condition",
+          "when": {
+            "tag": "Plant A/PLC1/*",
+            "op": "==",
+            "value": 1
+          }
+        }
+      }
+    ]
+  }
+}

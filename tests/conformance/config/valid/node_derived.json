@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "data": {
+    "instance": "n1",
+    "derived": {
+      "state_file": "data/derived-state.json",
+      "persist_interval_s": 30
+    }
+  }
+}
