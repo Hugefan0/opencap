@@ -222,3 +222,16 @@ impl Driver for AbPcccEipDriver {
         Map::new()
     }
 }
+
+/// Load-time check (#440): `file_check` is accepted but has no effect on EtherNet/IP, because libplctag does not
+/// expose the processor file directory. Only an explicit `true` warns, so existing configs (and `false`) stay quiet.
+pub fn file_check_warning(device: &opencap_core::config::Device) -> Option<String> {
+    let explicit = matches!(device.params.get("file_check"), Some(v) if !v.is_null());
+    if !explicit || !PcccParams::from_map(&device.params, &device.id).ok()?.file_check {
+        return None;
+    }
+    Some(format!(
+        "{}: file_check=true has no effect on EtherNet/IP: the processor file directory is not read, so a block for a missing or short file is rejected by the PLC itself (bad_config); remove the setting",
+        device.id
+    ))
+}

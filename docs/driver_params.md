@@ -45,7 +45,7 @@ KEPServer keys are shown without the driver prefix where obvious.
 | `max_elements` | int | 100 | — (elements per file-block read) |
 | `max_gap` | int | 4 | — (unused elements allowed between merged tags) |
 | `request_size` | int | 232 | `controllogix_ethernet.DEVICE_REQUEST_SIZE` (max data bytes per read; clamped to 255, the PCCC 1-byte limit) |
-| `file_check` | bool | true | — (read the PLC's file directory once and reject blocks for missing/short files before sending) |
+| `file_check` | bool | true | — (accepted but **has no effect**: the processor file directory is not read on EtherNet/IP, and not over DF1 either; a block for a missing or short file is rejected by the PLC itself and the tags report `bad_config`. An explicit `true` gives a warning at load / `opencap check`) |
 
 ## s7
 | key | type | default | KEPServer source |
@@ -336,7 +336,7 @@ The whole transaction (frame, NAK/ENQ recoveries, reply) must fit in `device.tim
 DLE stuffing, ACK/NAK/ENQ with retries, embedded response symbols, duplicate detection, typed reads of N, F, L, B
 (incl. `B3/n` bit numbers), I/O (`I:x.y`, `I:x/b`), S, ST, T/C sub-elements, the processor catalog number
 (`opencap identity`). **Not supported:** half-duplex master/slave (the importer flags it), PLC-5 typed reads with
-system addresses, DH+/DH-485 routing beyond DST/SRC, the file-directory check `ab_pccc` does (a missing file is
+system addresses, DH+/DH-485 routing beyond DST/SRC, the processor file-directory check (`file_check` is not done by `ab_pccc` either; a missing file is
 rejected by the PLC's STS 0x10 instead), unsolicited messages from the PLC (ACKed and dropped), and any write.
 
 ## simulator  (computed values for demos, the UI, desktop tests and benchmarks; no network)

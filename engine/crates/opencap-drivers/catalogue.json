@@ -251,7 +251,7 @@
         "properties": {
           "file_check": {
             "default": true,
-            "description": "read the processor's file directory once and reject blocks for missing or short files before sending",
+            "description": "accepted but has no effect: the processor file directory is not read (the PLC rejects a block for a missing or short file itself); an explicit true warns at load",
             "enum": [
               true,
               false,
