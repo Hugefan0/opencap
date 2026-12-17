@@ -16,7 +16,7 @@ use tracing::{error, info, warn};
 
 use opencap_alarms::{AlarmEngine, Now as AlarmNow, Publish as AlarmPublish, Service as Alarms};
 use opencap_api::{BrowseFailure, BrowseTarget, EngineView, ReadOnceError};
-use opencap_core::config::{config_revision, load_config, Channel, LoadedConfig, PollerConfig};
+use opencap_core::config::{config_revision, load_config, Channel, Device, LoadedConfig, PollerConfig};
 use opencap_core::driver::DriverFactory;
 use opencap_core::registry::Registry;
 use opencap_core::store::TagStore;
@@ -64,6 +64,25 @@ struct PersistRun {
     stop: tokio_util::sync::CancellationToken,
     task: JoinHandle<()>,
 }
+
+/// What a north agent was started from: its own settings (small) and the device set it serves. An agent restarts exactly
+/// when one of the two changed. The device set is the poller's cached `Arc` ([`Poller::publish_devices`]): the agents
+/// share one allocation and an unchanged set is recognised by its pointer, where each used to keep a serialized copy of
+/// every tag (D-630). Equality is the models' own (`Device == Device`), so the order of the keys of a `params` map is
+/// no change, as before.
+struct Fingerprint {
+    settings: Value,
+    devices: Arc<Vec<Device>>,
+}
+
+impl PartialEq for Fingerprint {
+    fn eq(&self, other: &Self) -> bool {
+        self.settings == other.settings && (Arc::ptr_eq(&self.devices, &other.devices) || self.devices == other.devices)
+    }
+}
+
+/// A north agent that restarts when its fingerprint changes: what it was started from, and the running agent.
+type Agent = tokio::sync::Mutex<(Option<Fingerprint>, Option<NorthHandle>)>;
 
 struct RtState {
     registry: Registry,
@@ -176,7 +195,7 @@ pub struct Poller {
     link_task: StdMutex<Option<JoinHandle<()>>>,
     north: tokio::sync::Mutex<Option<NorthHandle>>,
     /// What the Sparkplug edge node was started from, and the node (#51).
-    sparkplug: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    sparkplug: Agent,
     /// The Sparkplug node's outbox, while it runs (the outbox status and controls reach it here).
     sparkplug_outbox: StdMutex<Option<SafOutbox>>,
     /// The alarms of this node (docs/spec/alarms.md), opened at start; `Err` says why there are none.
@@ -199,15 +218,18 @@ pub struct Poller {
     stream_links: StdMutex<HashMap<String, StreamLink>>,
     /// Streams an operator paused: kept across a reload, not across a restart.
     paused_streams: StdMutex<std::collections::HashSet<String>>,
-    opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    opcua: Agent,
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     /// The Modbus TCP server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
-    modbus: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    modbus: Agent,
     /// The IEC 60870-5-104 server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
-    iec104: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    iec104: Agent,
     /// The DNP3 outstation (north, read-only): config fingerprint and the running agent. Runs on an active node only.
-    dnp3: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    dnp3: Agent,
+    /// The device set the north agents serve ([`Poller::publish_devices`]): kept while it does not change, so that every
+    /// agent holds the same allocation.
+    publish_set: StdMutex<Arc<Vec<Device>>>,
     reload_lock: tokio::sync::Mutex<()>,
     /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
     /// Always true without `redundancy`.
@@ -298,6 +320,7 @@ impl Poller {
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
             logger_status: StdMutex::new(Err("the logger has not started yet".into())),
+            publish_set: StdMutex::new(Arc::new(Vec::new())),
             reload_lock: tokio::sync::Mutex::new(()),
             active: std::sync::atomic::AtomicBool::new(true),
             fence: opencap_core::worker::open_fence(),
@@ -867,15 +890,37 @@ impl Poller {
 
     /// The devices every north plugin publishes: the enabled devices of the active channels, and the virtual devices of
     /// the enabled derived tags (the same `Device` model, driver `derived`, never polled).
-    fn publish_devices(&self) -> Vec<opencap_core::config::Device> {
-        let mut devices: Vec<_> =
-            self.active_channels().into_iter().flat_map(|c| c.devices).filter(|d| d.enabled).collect();
-        devices.extend(self.derived_devices());
-        devices
+    ///
+    /// The set is cached: when it equals the one handed out last the same `Arc` comes back, so the agents (and the
+    /// fingerprints that tell whether one must restart) share one allocation instead of one clone of every tag each.
+    /// The comparison runs on borrowed devices; a changed set is cloned once.
+    fn publish_devices(&self) -> Arc<Vec<Device>> {
+        let derived = self.derived_devices();
+        let mut cache = lock(&self.publish_set);
+        let loaded = rlock(&self.loaded);
+        let live = || {
+            loaded
+                .channels
+                .iter()
+                .filter(|c| c.enabled && self.only.as_ref().is_none_or(|o| o.contains(&c.name)))
+                .flat_map(|c| c.devices.iter())
+                .filter(|d| d.enabled)
+        };
+        let mut cached = cache.iter();
+        let same = live().all(|d| cached.next() == Some(d))
+            && derived.iter().all(|d| cached.next() == Some(d))
+            && cached.next().is_none();
+        if same {
+            return cache.clone();
+        }
+        let mut devices: Vec<Device> = live().cloned().collect();
+        devices.extend(derived);
+        *cache = Arc::new(devices);
+        cache.clone()
     }
 
     /// The virtual devices of the derived tags, with the default topic of a device.
-    fn derived_devices(&self) -> Vec<opencap_core::config::Device> {
+    fn derived_devices(&self) -> Vec<Device> {
         let l = rlock(&self.loaded);
         let prefix = l.poller.mqtt.topic_prefix.clone();
         let mut out: Vec<_> =
@@ -1059,7 +1104,7 @@ impl Poller {
         alarms.configure(&defs, &channels, &node, AlarmNow::real());
         let publish = self.link().filter(|_| node.mqtt).map(|link| {
             let sink: Arc<dyn Sink> = link;
-            AlarmPublish { sink, devices: self.publish_devices(), payload, topic_prefix: prefix }
+            AlarmPublish { sink, devices: self.publish_devices().to_vec(), payload, topic_prefix: prefix }
         });
         let ctx = NorthContext::new(opencap_alarms::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(AlarmEngine::new(alarms.clone(), publish)), ctx));
@@ -1368,7 +1413,7 @@ impl Poller {
         };
         let outbox = link.saf().clone();
         let sink: Arc<dyn Sink> = link;
-        let publisher = Publisher::new(devices, sink, cfg, PublisherOptions::default(), &prefix);
+        let publisher = Publisher::new(devices.to_vec(), sink, cfg, PublisherOptions::default(), &prefix);
         let ctx = NorthContext::new(MQTT_AGENT, self.store.reader(), status).with_outbox(outbox);
         *north = Some(plugin::spawn(Box::new(publisher), ctx));
     }
@@ -1382,8 +1427,10 @@ impl Poller {
             drop(l);
             (rlock(&self.loaded).poller.clone(), self.publish_devices())
         };
-        let fingerprint = json!({"sparkplug": poller.sparkplug, "mqtt": poller.mqtt, "instance": poller.instance,
-                                 "devices": devices});
+        let fingerprint = Fingerprint {
+            settings: json!({"sparkplug": poller.sparkplug, "mqtt": poller.mqtt, "instance": poller.instance}),
+            devices: devices.clone(),
+        };
         let mut guard = self.sparkplug.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
             return;
@@ -1441,7 +1488,7 @@ impl Poller {
     /// is built from the devices), or always with `force`. Clients reconnect to the new server.
     async fn restart_opcua(&self, force: bool) {
         let (cfg, devices) = (rlock(&self.loaded).poller.opcua_server.clone(), self.publish_devices());
-        let fingerprint = json!({"opcua_server": cfg, "devices": devices});
+        let fingerprint = Fingerprint { settings: json!({"opcua_server": cfg}), devices: devices.clone() };
         let mut guard = self.opcua.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
             return;
@@ -1456,7 +1503,8 @@ impl Poller {
         }
         let endpoint = cfg.endpoint.clone();
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
-        let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
+        let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices.to_vec(), &|name| std::env::var(name).ok())
+        {
             Ok(n) => {
                 let n = n.with_service_level(self.opcua_level.clone());
                 // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
@@ -1483,7 +1531,7 @@ impl Poller {
     /// devices), or always with `force`. Clients reconnect to the new server.
     async fn restart_modbus(&self, force: bool) {
         let (cfg, devices) = (rlock(&self.loaded).poller.modbus_server.clone(), self.publish_devices());
-        let fingerprint = json!({"modbus_server": cfg, "devices": devices});
+        let fingerprint = Fingerprint { settings: json!({"modbus_server": cfg}), devices: devices.clone() };
         let mut guard = self.modbus.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
             return;
@@ -1511,7 +1559,7 @@ impl Poller {
     /// the devices), or always with `force`. Masters reconnect to the new server.
     async fn restart_iec104(&self, force: bool) {
         let (cfg, devices) = (rlock(&self.loaded).poller.iec104_server.clone(), self.publish_devices());
-        let fingerprint = json!({"iec104_server": cfg, "devices": devices});
+        let fingerprint = Fingerprint { settings: json!({"iec104_server": cfg}), devices: devices.clone() };
         let mut guard = self.iec104.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
             return;
@@ -1539,7 +1587,7 @@ impl Poller {
     /// or always with `force`. Masters reconnect to the new server and get a restart indication.
     async fn restart_dnp3(&self, force: bool) {
         let (cfg, devices) = (rlock(&self.loaded).poller.dnp3_server.clone(), self.publish_devices());
-        let fingerprint = json!({"dnp3_server": cfg, "devices": devices});
+        let fingerprint = Fingerprint { settings: json!({"dnp3_server": cfg}), devices: devices.clone() };
         let mut guard = self.dnp3.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
             return;
@@ -3003,5 +3051,170 @@ mod tests {
         assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(true), json!(false)), "{s}");
         assert!(s["error"].is_string());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    // --- the north agents and the device set (D-630) -------------------------------------------------------------
+
+    fn free_port() -> u16 {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    }
+
+    /// The one device of the rig's project, `description` and `params` being what a test edits.
+    fn rig_project(description: &str, params: Value) -> Value {
+        let tag = |name: &str, address: &str| json!({"name": name, "address": address, "dtype": "float32"});
+        let mut first = tag("N", "SINE(60000, 20, 95)");
+        first["description"] = json!(description);
+        json!({"version": 2, "revision": 1, "name": "rig", "channels": [{"name": "Sim", "devices": [
+            {"id": "Sim/S1", "channel": "Sim", "name": "S1", "driver": "simulator", "host": "sim", "port": 0,
+             "scan_ms": 200, "min_scan_ms": 100, "params": params, "publish": {"sub_device_id": "S1"},
+             "tags": [first, tag("L", "RAMP(30000, 0, 100)")]}]}]})
+    }
+
+    /// A poller over [`rig_project`] with the Sparkplug node, the OPC UA server, the Modbus TCP server, the IEC 104
+    /// server and the DNP3 outstation all on (`servers`) or all off: the five agents that keep a fingerprint.
+    struct AgentRig {
+        dir: PathBuf,
+        poller: Arc<Poller>,
+    }
+
+    impl AgentRig {
+        async fn start(name: &str, servers: bool) -> Self {
+            let dir = std::env::temp_dir().join(format!("opencap-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("config")).unwrap();
+            let cfg = dir.join("config");
+            std::fs::write(cfg.join("project.json"), rig_project("a", json!({"a": 1, "b": 2})).to_string()).unwrap();
+            let text = |p: &std::path::Path| p.display().to_string().replace('\\', "/");
+            let mut node = format!(
+                "instance: t\nlog_level: WARNING\nmqtt: {{host: 127.0.0.1, port: 1}}\nsaf: {{path: \"{}\"}}\n",
+                text(&dir.join("saf.sqlite"))
+            );
+            if servers {
+                node += &format!(
+                    "sparkplug: {{enabled: true}}\n\
+                     opcua_server: {{enabled: true, endpoint: \"opc.tcp://127.0.0.1:{}/opencap\", anonymous: true, pki_dir: \"{}\"}}\n\
+                     modbus_server: {{enabled: true, port: {}}}\n\
+                     iec104_server: {{enabled: true, port: {}}}\n\
+                     dnp3_server: {{enabled: true, port: {}}}\n",
+                    free_port(),
+                    text(&dir.join("pki")),
+                    free_port(),
+                    free_port(),
+                    free_port()
+                );
+            }
+            std::fs::write(cfg.join("node.yaml"), node).unwrap();
+            let loaded = load_config(&cfg).expect("config");
+            let poller = Poller::new(cfg, loaded, None, opencap_drivers::default_factory());
+            poller.start().await.expect("start");
+            Self { dir, poller }
+        }
+
+        /// Edit the project on disk and reload it.
+        async fn edit(&self, description: &str, params: Value) {
+            std::fs::write(self.dir.join("config/project.json"), rig_project(description, params).to_string()).unwrap();
+            self.poller.reload().await.expect("reload");
+        }
+
+        /// Which task each agent runs on (`None`: no agent runs) and the device set its fingerprint holds.
+        async fn agents(&self) -> Vec<(&'static str, Option<tokio::task::Id>, Option<Arc<Vec<Device>>>)> {
+            let p = &self.poller;
+            let mut out = Vec::new();
+            for (name, agent) in [
+                ("sparkplug", &p.sparkplug),
+                ("opcua", &p.opcua),
+                ("modbus", &p.modbus),
+                ("iec104", &p.iec104),
+                ("dnp3", &p.dnp3),
+            ] {
+                let g = agent.lock().await;
+                out.push((name, g.1.as_ref().map(|h| h.task_id()), g.0.as_ref().map(|f| f.devices.clone())));
+            }
+            out
+        }
+
+        async fn finish(self) {
+            self.poller.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn tasks(
+        agents: &[(&'static str, Option<tokio::task::Id>, Option<Arc<Vec<Device>>>)],
+    ) -> Vec<Option<tokio::task::Id>> {
+        agents.iter().map(|a| a.1).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reload_that_changes_nothing_restarts_no_north_agent_and_the_agents_share_one_device_set() {
+        let rig = AgentRig::start("agents-same", true).await;
+        let before = rig.agents().await;
+        assert_eq!(before.len(), 5);
+        for (name, task, _) in &before {
+            assert!(task.is_some(), "the {name} agent is running");
+        }
+        // one allocation: the agents' fingerprints, and the set the poller hands to the next one
+        let set = rig.poller.publish_devices();
+        assert_eq!(set.len(), 1);
+        for (name, _, held) in &before {
+            assert!(Arc::ptr_eq(held.as_ref().unwrap(), &set), "the {name} agent holds the poller's device set");
+        }
+
+        // the same files: nothing restarts, and the set is still the one allocation
+        rig.poller.reload().await.expect("reload");
+        let again = rig.agents().await;
+        assert_eq!(tasks(&again), tasks(&before), "no agent was restarted by a reload that changed nothing");
+        assert!(Arc::ptr_eq(&rig.poller.publish_devices(), &set));
+
+        // the keys of a `params` map in another order are no change (the models compare maps, not their bytes)
+        rig.edit("a", json!({"b": 2, "a": 1})).await;
+        let reordered = rig.agents().await;
+        assert_eq!(tasks(&reordered), tasks(&before), "another key order is no change");
+        assert!(Arc::ptr_eq(&rig.poller.publish_devices(), &set));
+        rig.finish().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_of_a_device_restarts_the_agents_that_serve_the_devices_as_it_always_did() {
+        let rig = AgentRig::start("agents-edit", true).await;
+        let before = rig.agents().await;
+        let old_set = rig.poller.publish_devices();
+
+        // a tag description is in the set the agents were started from: all five restart, on the new set
+        rig.edit("a changed description", json!({"a": 1, "b": 2})).await;
+        let after = rig.agents().await;
+        let new_set = rig.poller.publish_devices();
+        assert!(!Arc::ptr_eq(&new_set, &old_set) && *new_set != *old_set, "the set changed");
+        for (b, a) in before.iter().zip(&after) {
+            assert!(a.1.is_some() && a.1 != b.1, "the {} agent was restarted by the edit", a.0);
+            assert!(Arc::ptr_eq(a.2.as_ref().unwrap(), &new_set), "and holds the new set");
+        }
+
+        // a value of `params` is a change as well
+        let before = after;
+        rig.edit("a changed description", json!({"a": 1, "b": 3})).await;
+        let after = rig.agents().await;
+        for (b, a) in before.iter().zip(&after) {
+            assert!(a.1 != b.1, "the {} agent was restarted by a changed param", a.0);
+        }
+        rig.finish().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_that_is_off_keeps_the_shared_device_set_and_starts_nothing() {
+        let rig = AgentRig::start("agents-off", false).await;
+        let set = rig.poller.publish_devices();
+        for (name, task, held) in rig.agents().await {
+            assert!(task.is_none(), "the {name} agent is off");
+            assert!(Arc::ptr_eq(held.as_ref().unwrap(), &set), "the {name} fingerprint is the shared set, not a copy");
+        }
+        rig.edit("another", json!({"a": 1, "b": 2})).await;
+        let new_set = rig.poller.publish_devices();
+        assert!(!Arc::ptr_eq(&new_set, &set));
+        for (name, task, held) in rig.agents().await {
+            assert!(task.is_none(), "the {name} agent is still off");
+            assert!(Arc::ptr_eq(held.as_ref().unwrap(), &new_set));
+        }
+        rig.finish().await;
     }
 }
