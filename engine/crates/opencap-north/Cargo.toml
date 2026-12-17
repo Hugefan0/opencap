@@ -18,6 +18,7 @@ chrono-tz.workspace = true
 indexmap.workspace = true
 serde_json.workspace = true
 rumqttc.workspace = true
+prometheus.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 thiserror.workspace = true

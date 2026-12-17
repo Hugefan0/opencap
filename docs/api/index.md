@@ -34,6 +34,9 @@ Device ids contain `/` and spaces: `curl -H "Authorization: Bearer $T" 'http://1
 | `driver_events_total` | counter | `driver`, `event`: things a driver counts on its own; the SNMP trap listener (D-500) counts `trap_accepted`, `inform_acknowledged`, `inform_repeated`, `varbind_unmatched` and each reason a datagram was dropped (`unknown_source`, `bad_community`, `malformed`, `oversize`, `rate_limited`, ...). Series appear with the first event |
 | `push_subscribed_tags` | gauge | `device`: tags delivered by a live subscription now, not polled |
 | `mqtt_published_total` | counter | messages acknowledged by the broker |
+| `mqtt_inflight` | gauge | `agent`: MQTT messages sent and not yet acknowledged, the drain's window (at most [`mqtt.max_inflight`](../northbound/index.md#how-fast-it-drains)); `mqtt` for the node's link, `streams-<connection>` for a stream's MQTT connection |
+| `mqtt_ack_seconds` | histogram | `agent`: seconds from sending an MQTT message to the broker's acknowledgement (the round trip, plus any wait for the broker) |
+| `mqtt_resent_total` | counter | `agent`: outbox rows that were in flight when an MQTT session ended; the next session sends them again, so the broker can get at most that many a second time |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
 | `stream_count` | gauge | `stream`, `counter` = `frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`, `refused`, `paused_dropped`: what an [output stream](../configuration/streams.md) did since the last reload |

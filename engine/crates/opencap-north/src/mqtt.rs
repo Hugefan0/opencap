@@ -42,6 +42,7 @@ use tracing::{debug, error, info, warn};
 
 use opencap_core::config::{slug, MqttCfg};
 use opencap_core::metrics::METRICS;
+use prometheus::{Histogram, IntCounter, IntGauge};
 
 use crate::saf::{OutMsg, StoreAndForward};
 
@@ -133,6 +134,25 @@ enum Ended {
     Stopped,
 }
 
+/// The link's series of `mqtt_inflight`, `mqtt_ack_seconds` and `mqtt_resent_total`, resolved once (`agent` is the
+/// outbox's: `mqtt`, `streams-<connection>`).
+struct LinkMetrics {
+    inflight: IntGauge,
+    ack_seconds: Histogram,
+    resent: IntCounter,
+}
+
+impl LinkMetrics {
+    fn new(agent: &str) -> Self {
+        let agent = if agent.is_empty() { "mqtt" } else { agent };
+        Self {
+            inflight: METRICS.mqtt_inflight.with_label_values(&[agent]),
+            ack_seconds: METRICS.mqtt_ack_seconds.with_label_values(&[agent]),
+            resent: METRICS.mqtt_resent.with_label_values(&[agent]),
+        }
+    }
+}
+
 pub struct MqttLink {
     cfg: MqttCfg,
     /// A user name is configured but its password is not available (`password_env` empty or unset): the broker would
@@ -156,6 +176,7 @@ pub struct MqttLink {
     /// Messages of non-durable streams (RFC 0006 §7 `durable: false`): a bounded in-memory queue sent ahead of the
     /// outbox, lost when the process stops or the connection breaks while they are in flight.
     volatile: StdMutex<(VecDeque<OutMsg>, usize)>,
+    metrics: LinkMetrics,
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -189,6 +210,7 @@ impl MqttLink {
         let tap = std::env::var_os("OPENCAP_PUBLISH_TAP")
             .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(StdMutex::new));
         let no_credentials = credentials_missing(&cfg);
+        let metrics = LinkMetrics::new(lock(&saf).agent());
         if no_credentials {
             warn!(
                 host = %cfg.host,
@@ -215,6 +237,7 @@ impl MqttLink {
             last_error: StdMutex::new(None),
             tap,
             volatile: StdMutex::new((VecDeque::new(), 0)),
+            metrics,
         }
     }
 
@@ -484,12 +507,15 @@ impl MqttLink {
         rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
     ) -> Result<Ended, String> {
         let mut pipe = Pipe::new(self.max_inflight());
+        pipe.ack_seconds = Some(self.metrics.ack_seconds.clone());
         let result = self.drain(client, rx, &mut pipe).await;
         // what is still in flight is forgotten (clean session) and goes out again with the next session
         let again = pipe.rows_in_flight();
         if again > 0 {
+            self.metrics.resent.inc_by(again as u64);
             debug!(rows = again, "mqtt_in_flight_at_session_end");
         }
+        self.metrics.inflight.set(0);
         result
     }
 
@@ -583,6 +609,7 @@ impl MqttLink {
         }
         let done = pipe.pop_acked();
         self.delete_acked(&done)?;
+        self.metrics.inflight.set(pipe.unacked as i64);
         Ok((failure, done.len()))
     }
 
@@ -600,6 +627,7 @@ impl MqttLink {
         for m in &batch {
             self.submit(client, pipe, m).await?;
         }
+        self.metrics.inflight.set(pipe.unacked as i64);
         Ok((batch.len(), attend))
     }
 
@@ -704,6 +732,8 @@ struct Pipe {
     /// The id of the last outbox row handed to the client: the next refill continues after it.
     cursor: i64,
     max: usize,
+    /// `mqtt_ack_seconds` of the link, when there is one.
+    ack_seconds: Option<Histogram>,
 }
 
 impl Pipe {
@@ -717,6 +747,7 @@ impl Pipe {
             unacked: 0,
             cursor: 0,
             max,
+            ack_seconds: None,
         }
     }
 
@@ -787,6 +818,9 @@ impl Pipe {
             if !slot.acked {
                 slot.acked = true;
                 self.unacked -= 1;
+                if let Some(h) = &self.ack_seconds {
+                    h.observe(slot.at.elapsed().as_secs_f64());
+                }
             }
         }
     }

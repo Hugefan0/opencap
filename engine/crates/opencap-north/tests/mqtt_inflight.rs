@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencap_core::config::MqttCfg;
+use opencap_core::metrics::METRICS;
 use opencap_north::mqtt::{LinkOptions, MqttLink};
 use opencap_north::saf::{SafOptions, StoreAndForward};
 use opencap_testkit::{Acks, FakeBroker};
@@ -112,14 +113,19 @@ fn numbers(items: Vec<String>) -> Vec<usize> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_window_holds_at_most_max_inflight_and_slides_one_slot_per_acknowledgement() {
     let r = rig("window", 8, 40, |_| {}).await;
+    let inflight = METRICS.mqtt_inflight.with_label_values(&["window"]);
+    let acks = METRICS.mqtt_ack_seconds.with_label_values(&["window"]);
     until("8 messages", || r.broker.count() == 8).await;
     stays("nothing beyond the window is sent while nothing is acknowledged", 300, || r.broker.count() == 8).await;
     assert_eq!(r.queued(), 40, "nothing is deleted before its acknowledgement");
+    assert_eq!((inflight.get(), acks.get_sample_count()), (8, 0), "mqtt_inflight shows the full window");
     // one acknowledgement: one slot, refilled at once, while the other seven are still out
     r.broker.ack(&[0]);
     until("the 9th message", || r.broker.count() == 9).await;
     until("row 0 deleted", || r.queued() == 39).await;
     stays("one slot, one message", 200, || r.broker.count() == 9).await;
+    assert_eq!((inflight.get(), acks.get_sample_count()), (8, 1));
+    assert!(acks.get_sample_sum() >= 0.3, "the acknowledgement took the 300 ms the broker held it for");
     r.broker.ack(&[1, 2]);
     until("11 messages", || r.broker.count() == 11).await;
     assert_eq!(r.queued(), 37);
@@ -128,6 +134,8 @@ async fn the_window_holds_at_most_max_inflight_and_slides_one_slot_per_acknowled
     r.broker.ack_all();
     until("the outbox empty", || r.queued() == 0).await;
     assert_eq!(numbers(r.broker.payloads()), (0..40).collect::<Vec<_>>());
+    assert_eq!(acks.get_sample_count(), 40);
+    until("mqtt_inflight back to 0", || inflight.get() == 0).await;
     r.stop().await;
 }
 
@@ -162,6 +170,7 @@ async fn acknowledgements_out_of_order_do_not_delete_past_a_gap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_with_messages_in_flight_keeps_the_rows_and_the_next_session_starts_from_the_oldest() {
     let r = rig("cut", 8, 12, |_| {}).await;
+    let resent = METRICS.mqtt_resent.with_label_values(&["cut"]);
     until("8 messages", || r.broker.count() == 8).await;
     r.broker.ack(&[0, 1, 2]); // rows 0, 1, 2 are deleted and 3 more rows go out
     until("11 messages sent", || r.broker.count() == 11).await;
@@ -172,6 +181,7 @@ async fn a_cut_with_messages_in_flight_keeps_the_rows_and_the_next_session_start
     r.broker.set_acks(Acks::Immediate);
     r.broker.cut();
     until("a second session", || r.link.connects.load(std::sync::atomic::Ordering::SeqCst) == 2).await;
+    assert_eq!(resent.get(), 8, "rows 3 to 10 were in the window when the connection went");
     until("the outbox drained", || r.queued() == 0).await;
     let after_cut: Vec<usize> = numbers(r.broker.payloads()).split_off(11);
     // everything that was not deleted is sent again from the oldest of it, in order (row 5 included: it was behind a gap)
