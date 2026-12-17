@@ -212,7 +212,7 @@ Store-and-forward tags are in plan 11; diagnostics capture and the event log are
 ### SYS-12 Modem tags (manual p. 109, 133–136)
 - **What:** For channels on a modem: status (bit field and text), last event (code and text), the
   number actually dialled, and writable dial, hang-up, mode and phone number tags.
-- **Decision:** Defer — follows plan 08 (COM-01): no modem support is planned. If adopted, only the
+- **Decision:** Out of scope with COM-01 (owner, 2026-12-17, D-593, #109). Earlier: Defer — follows plan 08 (COM-01): no modem support is planned. If adopted, only the
   status tags (`_Status`, `_StringStatus`, `_LastEvent`, `_StringLastEvent`, `_DialNumber`) as
   read-only values; client control of the modem (dial, hang up, mode, number) is COM-04 in
   plan 08 and out of scope.
@@ -259,5 +259,5 @@ Store-and-forward tags are in plan 11; diagnostics capture and the event log are
 | SYS-09 | Writable parameter-control and action tags | Out of scope | Out of scope | #19 | — |
 | SYS-10 | Property tags | Adapt | Planned (#119) | #119 | M3 |
 | SYS-11 | Statistics tags | Adapt | Planned (#22) | #22, #56 | M3 |
-| SYS-12 | Modem tags | Defer | Planned (#109) | #109 | — |
+| SYS-12 | Modem tags | Out of scope | Out of scope | #109 | — |
 | SYS-13 | Communication serialization tags | Adapt | Planned (#104) | #104 | — |

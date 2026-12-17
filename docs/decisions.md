@@ -6531,3 +6531,19 @@ Status: step F of D-630; owner to confirm at merge.
   worker is compared by). A unit test checks the digest against `Sha256::digest(serde_json::to_string(channel))` and that a changed
   description, scan rate or `enabled` is another digest; the runtime tests read `unchanged` and `restarted` in the reload's answer.
 - Measured: 2.41 to 2.28 KB per tag (the run to run spread is as large as the step: 2.07 to 2.28 over six runs).
+### D-593 Owner answers of 2026-12-17: no modems, no KEPServerEX Configuration API shim, no OPC AE; dynamic tags yes
+
+The owner answered the four questions the issue triage of 2026-12-17 put on the board, in chat to the lead:
+
+- **#109, dial-up and radio modems: no.** No site reaches PLCs over a modem. COM-01 to COM-03 and SYS-12 are out of scope
+  (COM-04 already was). The importer still reports a modem channel instead of importing it silently (#108).
+- **#118, dynamic tags: yes.** TAG-13 is adopted, off by default, in the Rust OPC UA server (`engine/north/opcua`): a
+  device setting turns it on, a per-device limit caps it, the tags are runtime-only and read-only and never written to
+  the project (plan 06, TAG-13).
+- **#141, KEPServerEX Configuration API compatibility layer: no.** No site scripts against `/config/v1`. API-34 is out
+  of scope; `/api/v1` is the only configuration API.
+- **#145, OPC AE server: no.** Alarms reach SCADA clients through OPC UA Alarms & Conditions (D-582) and MQTT. IF-05 is
+  out of scope; RFC 0004 (OPC DA bridge) gets no AE part.
+
+Recorded in `plan/checklist.md`, the plan feature files 02, 06, 07, 08 and 10, and `docs/architecture/01-requirements.md`.
+#109, #141 and #145 are closed as not planned; #118 stays open and is ready to build.

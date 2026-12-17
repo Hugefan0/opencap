@@ -114,7 +114,7 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
   AE, enable simple events, events per callback (0–1000, default 100, 0 = no limit), minimum time
   between callbacks and minimum keep-alive (100–60000 ms, default 1000); changes apply once all
   AE clients have left.
-- **Decision:** Defer — alarms first reach clients through OPC UA Alarms & Conditions and an MQTT
+- **Decision:** Out of scope (owner, 2026-12-17, D-593, #145: OPC UA Alarms & Conditions is enough). Earlier: Defer — alarms first reach clients through OPC UA Alarms & Conditions and an MQTT
   alarm topic (FR-5, alarms spec #24); OPC AE only through the Windows bridge after OPC DA (FR-8).
 - **Status:** Not started (board backlog, no issue).
 - **Requirements** (when built):
@@ -363,7 +363,7 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
 | IF-02 | OPC DA server | Defer | Planned (#18) | #18 | M5 |
 | IF-03 | OPC DA settings: versions, browsing, timeouts, limits | Defer | Planned (#18) | #18 | M5 |
 | IF-04 | OPC DA compliance options | Defer | Planned (#18) | #18 | M5 |
-| IF-05 | OPC AE server and its settings | Defer | Planned (#145) | #145 | M5 |
+| IF-05 | OPC AE server and its settings | Out of scope | Out of scope | #145 | — |
 | IF-06 | OPC UA server: transport, profiles, address space | Adapt | Done (Python; Rust Planned #50) | #61, #74, #50 | M1/M3 |
 | IF-07 | OPC UA security policies and user authentication | Adapt | Done in Rust (D-398; X.509 user tokens not) | #61, #74, #21 | M1/M3 |
 | IF-08 | OPC UA session, subscription and queue limits | Adapt | Done (Rust, D-395) | #50 | M3 |

@@ -2,49 +2,50 @@
 
 Status, assignments and priorities for opencap. This file and issue #1 carry the same text.
 
-**Last updated:** 2026-11-30, v0.1 push (Rust only). Config write routes and the KEPServerEX-style UI are on main.
+**Last updated:** 2026-12-17, read from `main` after PR #436. Released: `v1.0.1` (2026-12-11). Every CI job on `main`
+is green. The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last section, "What is left", is the work list.
 
 ## Decisions in force
-- **Rust is the only engine** (ADR-0018). No new Python. Python is deleted when v0.1 is done (`docs/plan/v0.1-rust.md`).
-- **Drivers: open source first.** An open-source Rust crate, then a C/C++ library through FFI, then our own code, with the reason recorded in `docs/decisions.md`. Read-only toward PLCs until the audited write feature lands (ADR-0008 amended, D-115).
-- **Writes to PLCs: decided (RFC 0002 Accepted, D-115).** Phase 1 only (option B): REST and UI writes with a confirmation step and the two-person rule, on Modbus TCP and Logix only; every write stored for audit. Defaults: 1-year audit retention, 8-hour maximum maintenance window, select-before-operate only for DNP3 and IEC 104. Every RFC 0002 section 14 prohibition stays. Each later phase needs the owner's approval first; do not start phase 2 on our own.
-- **Release:** no `v0.1.0` tag until the owner has tested the Phoenix PLC and says so. PyPI is skipped.
-- **Workers:** two at a time (core, drivers), on the Sonnet model.
+- **Rust is the only engine** (ADR-0018). The Python engine is deleted; no new Python.
+- **Drivers: open source first.** An open-source Rust crate, then a C/C++ library through FFI, then our own code, with the reason recorded in `docs/decisions.md`.
+- **Writes to PLCs (RFC 0002).** Phase 1 (Modbus TCP and Logix, REST and UI, off by default, two-person rule available, audited) is built. Phase 3 started on the owner's chat request of 2026-12-16 (D-590): Modbus RTU (D-591) and MELSEC MC (D-592) added, one driver per change; every other driver stays read-only. Every RFC 0002 section 14 prohibition stays. A board record of the phase 3 approval is still to be made.
+- **Release:** `v1.0.0` and `v1.0.1` are tagged and published (archives, MSIs, desktop installers, amd64 and arm64 image on GHCR). PyPI is dropped. No field validation has been done yet; the release notes and the docs say so.
 
-## Merged on `main` (this push)
-- **Drivers:** Siemens S7 with batch reads, Mitsubishi MELSEC, Allen-Bradley Logix, PCCC over EtherNet/IP (libplctag, read-only binding with a CI guard), native DF1 serial, Omron FINS, Modbus TCP and RTU, the simulator driver, and the OPC UA client (polled reads).
-- **North side:** MQTT with store-and-forward, Sparkplug B, IoT Gateway JSON, the read-only OPC UA server (with the owner-approved RUSTSEC-2023-0071 ignore, D-127).
-- **Core:** system tags (both halves), project v2 loading, config validation (timezone and DST), config and API events, one log format with reason codes, readiness / about / support endpoints, the web UI served by the engine.
-- **Packaging and docs:** Rust-only container and release workflow, a Linux binary artifact on release runs, ADR-0018, the v0.1 plan, the user guide (`docs/user-guide.md`), `docs/run-linux.md`.
-- **Tests:** Windows wall-clock hardening, and the OPC UA certificate flake fixed at its root cause.
+## Built on `main`
+- **Drivers (16):** Modbus TCP and RTU, Allen-Bradley Logix, PCCC and DF1, Siemens S7, Mitsubishi MC, Omron FINS, OPC UA client (polled and subscriptions), DNP3, BACnet/IP, SNMP, IEC 60870-5-104, Beckhoff ADS, EtherNet/IP generic, and the simulator. All simulator-tested; peer-tested where an independent implementation exists.
+- **North side:** MQTT with store-and-forward, Sparkplug B, IoT Gateway JSON, output streams (MQTT, HTTP, file, SQL, Kafka, NATS; templates, jq, JavaScript), OPC UA server (hardened, 100k tags, read-only Alarms & Conditions), Modbus TCP server, IEC 104 server, DNP3 outstation.
+- **Core features:** derived tags (with window aggregates and a persisted totalizer), alarms, data logger (CSV, SQLite, PostgreSQL, ODBC), redundancy (beta), PLC writes (four drivers), system tags, KEPServerEX import (CLI and UI, three-way merge, log groups).
+- **Packaging:** Linux archive, deb and rpm (amd64), Windows service and MSI, desktop apps (MSI, deb, AppImage), container image, docs site.
 
 ## In flight
-- **Core worker:** config write routes (G7): channels, devices done; tags (#311), map and override (#313), validate and devices/test (#306), whoami and pending (#310) in review. Next: PLC writes per RFC 0002 phase 1.
-- **UI worker:** channel and device dialogs done; next: tag dialogs, import, wizards.
-- **Python-era PRs #244, #249, #251:** closed (contradict the Rust-only rule).
+- PR #434 (open62541 client `--user`): has merge conflicts; the open62541 job passes on `main` since the anonymous-login fix in #436, so it is likely superseded. Verify and close.
+- PR #435 (Dependabot, `actions/cache`): to review.
 
-## Not done for v0.1
-1. Admin API parity (#140, #132). The web UI needs it; some panels fail until it lands.
-2. Real-hardware test with a Phoenix Contact PLC (waiting on the owner's port probe).
-3. Deleting Python, after replacements exist for the Python test simulators and suites.
-4. Release setup: `v0.1.0` tag, GHCR, PyPI, code signing.
-5. OPC UA follow-ups: client subscriptions; server X.509 user tokens, `_System` folder, array tags.
-6. Other follow-ups: Rust serial rules (#256), outbox robustness (#142), scan modes (#111), derived tags (#55), Modbus TCP server (#52), Driver `browse()` (#173).
+## Next (engineering)
+1. OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths, D-580): #438.
+2. Device map and overrides editable in the web UI.
+3. KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents.
+4. Totalizer reset in the API and UI; a browser test of the derived-tag fields: #439.
+5. Output streams: copy a built-in preset into a stream; inbound sources; JS `persist` and script files.
+6. arm64 deb/rpm; mutual TLS on the redundancy peer link; MySQL sink TLS.
+7. Dynamic tags in the OPC UA server, off by default (#118, D-593).
+8. OPC DA client and bridge on Windows (the bridge waits on the owner, below).
 
 ## Waiting on the owner
-- Phoenix probe: `nc -zv PLC_IP 502`, `4840`, `44818`, and `uname -m` on the test machine.
-- Result of the Phoenix PLC test; then the `v0.1.0` tag.
-- Release decisions still open: GHCR visibility (default: public only if the repo is public), code signing (default: unsigned test builds), Windows service account (default: LocalService), and the three questions on #16.
-- Approval for each later write phase (phase 2 and on).
-
-## Parked for v0.2
-DNP3, BACnet and IEC 60870-5-104 (issues #180 to #215). Same open-source-first rule.
+- Phoenix Contact PLC: the port probe (`nc -zv PLC_IP 502`, `4840`, `44818`, `uname -m`) and then the first `opencap-engine field-check` run.
+- The live write check on a real PLC (`docs/plan/writes-live-check.md`).
+- SCADA L2 runs against real products (`docs/scada/l2-checklist.md`).
+- RFC 0004 §9 answers for the OPC DA bridge.
+- Code signing; a package repository for deb/rpm; the three questions on #16.
+- Approval of each further write phase or driver, recorded on the board.
 
 ## Housekeeping
-- 71 issues open. Likely finished or mostly finished, to verify and close: #123 (both halves merged), #46, #48, #50 (core merged, follow-ups remain).
-- Decision-log numbers: core uses D-100 to D-119, drivers D-120 to D-139. Check `docs/decisions.md` on `main` before adding one.
+- **Issue triage, 2026-12-17:** every open issue was checked against `main` and got a decision comment. 37 closed (33 done, 4 not planned: #49, #107, #191, #252), 32 kept open with their remaining scope rewritten for Rust only, and 6 follow-ups filed (#438 to #443).
+- **Owner answers, 2026-12-17 (D-593):** no to modems (#109), the KEPServerEX Configuration API shim (#141) and OPC AE (#145), all closed as not planned; yes to dynamic tags (#118, off by default, ready to build). 36 issues are open, this board included.
+- **Need outside material:** #168 a real KEPServerEX tag CSV export, #169 the IoT Gateway bad-tag fields (labelled `help wanted`). Still blocked upstream: #102 (Tauri and gtk-rs 0.18).
+- [plan/checklist.md](../plan/checklist.md) is out of date with the work since November.
+- Decision-log numbers: check the highest number in `docs/decisions.md` on `main` before adding one (D-593 at this update).
 
 ## Risks
-- No run against a real PLC yet. Everything is simulator-tested.
-- Every PR touches `docs/decisions.md`, so merges conflict one after another.
-- Two workers running all day use a lot of the shared usage limit.
+- No run against a real PLC or a real SCADA client yet. Everything is simulator- or peer-tested.
+- Every PR touches `docs/decisions.md` and `ROADMAP.md`, so parallel branches conflict there.

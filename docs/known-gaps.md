@@ -1,6 +1,7 @@
 # Known gaps and untested areas
 
-Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) was merged. Each line says what is missing and why.
+Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) was merged; brought up to date with `main` on
+2026-12-17 (after PR #436). Each line says what is missing and why.
 
 ## Accepted risks (decisions)
 
@@ -31,10 +32,9 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
   `cargo test -p opencap-datalogger --features odbc`; unixODBC from apt). **Never run against SQL Server, MySQL, Oracle or a
   `generic` driver:** their column types, their text encodings and the `DELETE` of their retention (`TOP`, `LIMIT`, `ROWNUM`, the
   casts) are generated text, checked by unit tests in `odbc_dialect.rs` only. The `logger-postgres` CI job runs the PostgreSQL and
-  SQLite ODBC tests, and has not run on GitHub yet.
+  SQLite ODBC tests and passes on `main`. The SQL Server and MariaDB stream-sink job, the mosquitto redundancy step and the
+  witness unit check also run on GitHub and pass since PR #436.
 - **PostgreSQL TLS** logger test: skipped (needs a non-root `initdb`).
-- **CI jobs** added in `.github/workflows/rust-engine.yml` (`streams-sql-servers` with SQL Server and MariaDB service containers, the
-  mosquitto step, the witness unit check): written and each step run by hand locally, but the workflow itself has not run on GitHub.
 - Redundancy was tested on one machine with UDP relays to cut links; not on two hosts, real switches or real PLCs. The MQTT witness
   has an inherent same-instant claim race (best effort by design).
 - SQL Server and MariaDB sinks were tested against one server version each (SQL Server 2022-class container build, MariaDB).

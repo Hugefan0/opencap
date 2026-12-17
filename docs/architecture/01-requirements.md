@@ -148,7 +148,8 @@ no telemetry, ever, unless the owner decides otherwise.
 ### Out of scope
 KEPServerEX licensing/activation (we have none), EFM exporter (oil and gas flow measurement;
 revisit on demand), OPC .NET (Xi), OPC HDA (revisit with the local historian), writes
-(ADR-0008).
+(ADR-0008). Owner decisions of 2026-12-17 (D-593): dial-up and radio modems (phonebook, auto-dial,
+modem tags), a KEPServerEX Configuration API compatibility layer, and an OPC AE server.
 
 ## 1.2 Non-functional requirements
 
