@@ -39,7 +39,7 @@ pub use address::{epath_size, parse_logix_address, LogixAddress};
 pub use decode::{coerce_value, decode_block, DecodeError};
 pub use params::{AbParams, Batching};
 pub use plan::{plan_tags, LogixBlock, LogixItem, LogixRead};
-pub use tags::{probe_names, resolve_read_name, Resolved, TagList};
+pub use tags::{probe_names, refuse_whole_structure, resolve_read_name, Resolved, TagList};
 
 use conn::{Conn, NameResult, NetError, ReadFail};
 use upload::UploadError;
@@ -280,7 +280,7 @@ impl AbLogixDriver {
         let (mut new_missing, mut recased) = (Vec::new(), Vec::new());
         for name in block.names() {
             if !cache.resolved.contains_key(name) {
-                let hit = resolve_read_name(name, &cache.list);
+                let hit = resolve_read_name(name, &cache.list).and_then(refuse_whole_structure);
                 match &hit {
                     Err(_) => new_missing.push(name.to_string()),
                     Ok(r) if r.name != name => recased.push(format!("{name} -> {}", r.name)),
