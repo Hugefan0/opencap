@@ -218,6 +218,9 @@ pub struct Poller {
     factory: DriverFactory,
     loaded: RwLock<LoadedConfig>,
     store: Arc<TagStore>,
+    /// Dynamic tags (TAG-13, D-650): the wanted set per device with the feature on. Memory only, empty at start; the OPC UA
+    /// server fills it, the channel workers poll what it holds.
+    dynamic: Arc<opencap_core::dynamic::DynamicTags>,
     state: RwLock<RtState>,
     link: StdMutex<Option<Arc<MqttLink>>>,
     link_task: StdMutex<Option<JoinHandle<()>>>,
@@ -330,6 +333,7 @@ impl Poller {
                 channel_cfg: HashMap::new(),
                 device_ids: HashSet::new(),
             }),
+            dynamic: opencap_core::dynamic::DynamicTags::new(factory.clone()),
             factory,
             loaded: RwLock::new(loaded),
             systags: SystemTags::new(store.clone(), me.clone() as Weak<dyn Source>, None),
@@ -379,6 +383,11 @@ impl Poller {
             write_service: OnceLock::new(),
             me: me.clone(),
         })
+    }
+
+    /// The dynamic tags of this node (TAG-13, D-650): what OPC UA clients hold, per device with the feature on.
+    pub fn dynamic_tags(&self) -> &Arc<opencap_core::dynamic::DynamicTags> {
+        &self.dynamic
     }
 
     /// The node's `writes` section of the running config (RFC 0002).
@@ -874,6 +883,9 @@ impl Poller {
         let stats_interval_s = rlock(&self.loaded).poller.stats_interval_s;
         let mut st = wlock(&self.state);
         st.registry = Registry::build(wanted.values(), &self.factory);
+        // the devices that have dynamic tags, before any worker starts: a worker follows the registry's entry for its device
+        self.dynamic
+            .configure(st.registry.plans.values().filter(|p| p.ok() && p.device.enabled).map(|p| p.device.clone()));
         let names: Vec<String> = st.workers.keys().cloned().collect();
         for name in names {
             if !wanted.contains_key(&name) {
@@ -916,6 +928,7 @@ impl Poller {
                 stats_interval_s,
                 on_cycle: Some(on_cycle),
                 fence: Some(self.fence.clone()),
+                dynamic: Some(self.dynamic.clone()),
                 ..Default::default()
             };
             let worker = ChannelWorker::new(ch, &plans, self.store.clone(), self.factory.clone(), opts);
@@ -928,6 +941,11 @@ impl Poller {
         let now_ids: HashSet<String> = wanted.values().flat_map(|c| c.devices.iter().map(|d| d.id.clone())).collect();
         for gone in st.device_ids.difference(&now_ids) {
             self.store.unregister(gone);
+            self.store.unregister(&opencap_core::dynamic::slot_name(gone));
+        }
+        // a device that no longer has dynamic tags loses their slot (a device that still has them keeps its own)
+        for id in now_ids.iter().filter(|id| !self.dynamic.is_enabled(id)) {
+            self.store.unregister(&opencap_core::dynamic::slot_name(id));
         }
         st.device_ids = now_ids;
         json!({"started": started, "restarted": restarted, "stopped": stopped, "unchanged": unchanged})
@@ -1556,7 +1574,20 @@ impl Poller {
         let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
         let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
             Ok(n) => {
-                let n = n.with_service_level(self.opcua_level.clone());
+                let n = n.with_service_level(self.opcua_level.clone()).with_dynamic_tags(self.dynamic.clone());
+                // a Read of a new dynamic tag waits for its first value only while the device can be asked: this node holds
+                // its lease and the device is not demoted
+                let (me, fence) = (self.me.clone(), self.fence.clone());
+                let n = n.with_dynamic_gate(Arc::new(move |id: &str| {
+                    let fenced =
+                        (opencap_core::value::mono() * 1e6) as u64 >= fence.load(std::sync::atomic::Ordering::Relaxed);
+                    !fenced
+                        && me
+                            .upgrade()
+                            .and_then(|p| p.worker_for(id))
+                            .and_then(|w| w.health(id))
+                            .is_none_or(|h| h.state != opencap_core::health::State::Demoted)
+                }));
                 // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
                 match self.alarms.get() {
                     Some(Ok(alarms)) => n.with_alarms(alarms.clone()),
@@ -2569,6 +2600,32 @@ impl EngineView for Poller {
         let dp = rlock(&self.state).registry.plans.get(device_id)?.clone();
         let rtt = rlock(&self.loaded).poller.check.est_rtt_ms;
         Some(opencap_core::registry::device_plan_json(&dp, rtt))
+    }
+
+    fn device_dynamic_tags(&self, device_id: &str) -> Option<Value> {
+        self.worker_for(device_id)?;
+        let (cfg, tags) = self.dynamic.list(device_id)?;
+        let slot = opencap_core::dynamic::slot_name(device_id);
+        let items: Vec<Value> = tags
+            .into_iter()
+            .map(|t| {
+                let tv = self.store.get(&slot, &t.key);
+                json!({
+                    "key": t.key,
+                    "address": t.address,
+                    "dtype": t.dtype.as_str(),
+                    "dims": t.dims,
+                    "created": opencap_core::value::iso_utc(t.created),
+                    "last_used": opencap_core::value::iso_utc(t.last_used),
+                    "items": t.items,
+                    "value": tv.as_ref().and_then(|v| v.value.as_ref()).map_or(Value::Null, |v| v.to_json()),
+                    "quality": tv.as_ref().map_or("stale", |v| v.quality.as_str()),
+                })
+            })
+            .collect();
+        Some(
+            json!({"enabled": cfg.enabled, "max": cfg.max, "idle_s": cfg.idle_s, "count": items.len(), "items": items}),
+        )
     }
 
     async fn device_identity(&self, device_id: &str) -> Result<Value, ReadOnceError> {

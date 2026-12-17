@@ -23,6 +23,7 @@ pub mod address;
 pub mod auth;
 pub mod conditions;
 pub mod config;
+pub mod dynamic;
 pub mod manager;
 pub mod pki;
 pub mod server;

@@ -2850,6 +2850,7 @@ dependencies = [
  "async-opcua",
  "async-trait",
  "chrono",
+ "futures-util",
  "opencap-alarms",
  "opencap-core",
  "opencap-north",

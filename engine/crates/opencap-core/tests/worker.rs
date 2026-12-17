@@ -912,9 +912,10 @@ async fn a_dynamic_tag_added_while_the_device_runs_is_read_within_a_cycle_and_la
         .await;
     assert!(dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good));
     // the dynamic cycles do not touch the device's cycle time or its configured reads
-    let sc = s.rig.script("S/D");
-    assert!(sc.reads_of("d") >= 2 && sc.reads_of("a") >= 1);
-    drop(sc);
+    {
+        let sc = s.rig.script("S/D");
+        assert!(sc.reads_of("d") >= 2 && sc.reads_of("a") >= 1);
+    }
     w.stop().await;
 }
 
