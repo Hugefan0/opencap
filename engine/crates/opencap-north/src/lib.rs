@@ -9,3 +9,4 @@ pub mod plugin;
 pub mod publisher;
 pub mod saf;
 pub mod saf_check;
+pub mod server_status;
