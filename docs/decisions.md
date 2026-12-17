@@ -6070,3 +6070,111 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
   clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
   Ignition or UaExpert.
 
+
+### D-630 Memory per tag: 11.9 KB to about 2.2 KB; where it went (a heap profile) and the guard that keeps it there
+Status: built from the lead's measured design (the memory row of `docs/stress-test.md`); owner to confirm at merge. D-631 to D-633 are the steps.
+
+- **Measured before.** `tests/stress/stress.py --kind sim --tags-per-device 1000 --steps 100000` on this commit's parent
+  (`b53e247`, release): 1,160 MB, **11.9 KB of RSS per tag**, the same for 100 or 1,000 devices and with MQTT off. That is live heap, not
+  a leak. A `valgrind --tool=massif` run of the same binary at 10,000 tags (10 devices of 1,000, `--time-unit=B`) gave 90.9 MB of
+  useful heap in steady state (peak 98.0 MB): 44.5 MB (49 %) were the five north-agent fingerprints (`json!({.. "devices": devices})`
+  in `restart_sparkplug`, `restart_opcua`, `restart_modbus`, `restart_iec104`, `restart_dnp3`: each a `serde_json::Value` tree of every
+  tag, 8.9 MB each, kept **even while the agent is off**), about 25 MB copies of the `Tag` struct (360 bytes each) in six places (the
+  loaded project, `Registry.channels`, `DevicePlan.device`, `Runner.device`, the clones the publisher and the alarms were handed), 7.9 MB
+  `Runner.tags` (a `HashMap<String, Tag>`), 2.1 MB `channel_cfg` strings, 4.5 MB the simulator driver's plan, 1.3 MB the tag store.
+- **What was done, one commit each, release binary measured after each** (RSS KB per tag; the run-to-run spread of one binary is about
+  0.1 to 0.2, and 0.4 for D; each figure is every run that was made):
+
+  | Step | What | KB per tag |
+  |---|---|---|
+  | before | `b53e247` | 11.92, 11.88, 11.88 |
+  | A (D-630) | fingerprints share one cached device set | 5.93, 5.88, 5.89 |
+  | B (D-631) | `Runner` finds tags by store index | 4.97, 4.93, 4.93 |
+  | C (D-631) | one `Arc<Device>` for registry, plan, runner | 4.14, 4.10, 4.10 |
+  | D (D-631) | publisher, alarms, OPC UA keep the poller's `Arc` | 3.72, 3.28, 3.68 |
+  | E (D-632) | `Tag.scale` and `Tag.write` boxed | 2.23, 2.41, 2.37, 2.38 |
+  | F (D-633) | `channel_cfg` is a SHA-256 digest | 2.28, 2.28, 2.24, 2.07 |
+
+  After (`4f7e2fa`'s binary): massif at 10,000 tags **13.3 MB** of steady heap (peak 16.4 MB) against 90.9 (98.0), so 1.33 KB of live heap
+  a tag. RSS at 1,000, 10,000 and 100,000 tags is 32, 52 and 222 MB: **a fixed 33 MB and about 1.9 KB per tag** (the rest of the gap to
+  the heap is what glibc keeps from the start-up peak). A Modbus TCP ladder step (100 devices of 500 float32 tags, 50,000 tags, the
+  script's own slave) went from 12.62 and 12.63 to 3.20 and 3.22 KB per tag, no tag served bad.
+- **A, the fingerprints (the big one).** `Poller::publish_devices()` is now cached: it compares the set it would hand out, device by
+  device on borrowed data (no clone), with the one it handed out last and returns the same `Arc<Vec<Device>>` when they are equal; a
+  changed set is cloned once. A fingerprint is `Fingerprint { settings: Value, devices: Arc<Vec<Device>> }`, equal when the settings
+  are and the `Arc`s are the same allocation or `Device == Device`. **A hash of the serialized devices was not used**, although a
+  prototype of it measured the same: a hash of bytes restarts an agent when only the key order of a `params` map changed, and the
+  `Value` equality it replaces does not (`serde_json` is built with `preserve_order`, so the maps keep their order but compare without
+  it). The behaviour is the old one: an agent restarts exactly when its settings or the device set changed. An agent that is off
+  holds the shared `Arc`, no copy. `NorthHandle::task_id()` (new) lets a test tell a restarted agent from a kept one.
+- **The guard.** `stress.py --max-kb-per-tag N` marks a step broken when its RSS per tag is above N (off by default; the script now exits
+  1 when a step broke). `tests/stress/memory_guard.sh <engine> [limit]` is the quick form: 50,000 simulator tags, about 30 s, limit 4.5
+  KB (2.4 to 2.6 measured, 12.2 before). It needs a release build and mosquitto, so **CI was left alone**; the command is for whoever
+  changes `Tag`, `Device` or the agents. A unit test also fails if a `Tag` grows past 144 bytes (D-632).
+- **Tests.** `runtime::tests` (three, over a poller with Sparkplug, OPC UA, Modbus, IEC 104 and DNP3 all on): a reload that changes
+  nothing starts no agent again (task ids equal) and a `params` map in another key order is no change; every fingerprint, the cache and
+  the publisher/OPC UA server hold one allocation (`Arc::ptr_eq`, strong count); a tag description or a param value restarts all
+  five, exactly as before; an agent that is off holds the shared set and starts nothing. Making `Fingerprint::eq` ignore the devices
+  fails the second one.
+- **Not done, and where the rest is** (massif at 10,000 tags, 13.5 MB): the simulator driver's plan 4.5 MB (a `HashMap<String,
+  (SimAddress, DType)>` and a `Vec<Num>`: the simulator only, a stress tool, 450 bytes a tag; a real driver's plan was not profiled
+  separately); three copies of the tags, 4.1 MB (the loaded project, the shared `Arc<Device>` of registry, plan and runner, the published
+  set: one more could go if a channel held `Vec<Arc<Device>>`, which changes the config model's public type); the tag store 1.5 MB. Memory
+  held after start-up and not live (the load builds a `Value` tree of the whole project, `activate` clones the channels twice) was
+  tried: borrowing the channels in `apply_channels` and in the start-up count changed nothing measurable (2.28 against 2.27) and was
+  dropped. `malloc_trim` or `MALLOC_ARENA_MAX` after start was not tried. A reload plans every device again and the runners of an
+  unchanged channel keep the old plan, so two equal copies of a device exist until the next reload (as before this change).
+- **Check.** `cargo test -p opencap-core -p opencap-engine -p opencap-north -p opencap-alarms -p opencap-north-opcua
+  -p opencap-driver-opcua-client -p opencap-api -p opencap-datalogger -p opencap-north-sparkplug -p opencap-streams
+  -p opencap-driver-modbus-tcp -p opencap-driver-simulator -p opencap-driver-ab-logix -p opencap-driver-bacnet-ip -p opencap-driver-enip
+  -p opencap-driver-ab-pccc -p opencap-driver-ab-df1 -p opencap-driver-ads -p opencap-drivers`: 1,652 passed, 0 failed, 21 ignored (the
+  ignored ones were ignored before); `cargo clippy ... --all-targets -- -D warnings` on core, engine, north, alarms, north-opcua, api,
+  datalogger, modbus-tcp; `cargo check --all-targets` on every crate that builds a `Tag`; the browser tests `project_view wizards
+  tag_groups import_merge opcua_server alarms derived datalogger streams tag_types_arrays outbox redundancy browse_dialogs` (Chrome;
+  `north_servers` is not in this tree's `run_all.sh`). 2026-12-17, one 4-vCPU VM; the numbers are of that machine.
+
+### D-631 One allocation of a device: the registry, the plan, the runner and the north agents share it
+Status: step B, C and D of D-630; owner to confirm at merge.
+
+- **B.** `Runner` kept a `HashMap<String, Tag>` (a clone of every enabled tag, 790 bytes a tag) and a `HashMap<String, f64>` of stale
+  limits. It keeps `enabled: Vec<u32>`, the position in `device.tags` of each store index (the enabled tags in config order, a repeated
+  name keeping its first place as the store's layout does), and finds a tag by `writer.index_of(name)`, the store's own name index. The
+  stale limits are worked out when the device registers. A test puts disabled tags in front of a scaled tag, a tag that fails its
+  scaling and a tag with a ten-minute scan rate, and checks each still gets its own scale and its own stale limit.
+- **C.** `DevicePlan.device` is an `Arc<Device>`. `plan_device(&Device, ..)` is as it was (one copy into a new `Arc`);
+  `plan_device_shared(Arc<Device>, ..)` keeps the allocation it is given. `Registry::build` takes any iterator of `&Channel`, copies each
+  device once into the `Arc` of its plan, and `Registry.channels`, which nothing read, is gone. `ChannelWorker::new` gives the runner
+  the plan's `Arc` when `*plan.device == *device` (compared, not assumed: a stale plan is not trusted); a unit test checks both cases.
+  `DevicePlan.device` changed type: its users in `registry.rs`, `check.rs` and `runtime.rs` needed one line each; the drivers do not
+  read it.
+- **D.** `Publisher::new`, `OpcUaNorth::new` take `impl Into<Arc<Vec<Device>>>` (a `Vec` still works), `opencap_alarms::Publish.devices`
+  is an `Arc<Vec<Device>>`. The publisher keeps the `Arc` when every device is enabled and filters a copy otherwise. The Modbus, IEC 104,
+  DNP3 and Sparkplug builders already took `&[Device]` and keep nothing.
+- **Risk.** The runner no longer has its own `Tag` map, so `finish()` (every value of every cycle) finds the scale through the store's
+  layout instead: the same one hash lookup, plus an index. CPU in the 100,000-tag run was 0.25 cores before and 0.18 to 0.23 after (one run each, a noisy figure).
+
+### D-632 `Tag.scale` and `Tag.write` are boxed: a `Tag` is 136 bytes, not 360
+Status: step E of D-630; owner to confirm at merge.
+
+- A node holds three copies of every tag (D-630) and most tags have no scaling and no write grant, yet the two options sat inline
+  (`Option<Scale>` 64 bytes, `Option<TagWrite>` 176: 360 bytes in all, 136 boxed). `scale: Option<Box<Scale>>` and `write: Option<Box<TagWrite>>`:
+  serde is transparent for `Box`, so the project files, the API and the schema are the same (a unit test round-trips both and checks the
+  JSON). About 30 construction sites, nearly all tests, changed to `Box::new`; the drivers that read `tag.scale.as_ref()` compile
+  unchanged. `WriteFrame.scale` stays an `Option<Scale>` (copied out with `as_deref().cloned()`), so the drivers' write path is untouched.
+- **`array` was left a `Vec`.** Boxing it as well would save 16 more bytes a tag (about 50 a tag over three copies, 1.5 %) and change a
+  dozen more places that build `Tag { array: Some(vec![..]) }`; not worth it. A test fails if a `Tag` grows past 144 bytes, so the next
+  field has to be thought about.
+- Measured: 3.72 (3.28 to 3.72) to 2.23 to 2.41 KB per tag, more than the three copies explain, because the smaller allocations also
+  fragment less.
+
+### D-633 `channel_cfg` is a digest; what a reload still compares
+Status: step F of D-630; owner to confirm at merge.
+
+- `RtState.channel_cfg` held the JSON text of every channel (about 200 bytes a tag) so that a reload could leave a worker alone when its
+  channel's text was the same. It now holds the SHA-256 of that text, computed while the channel is serialized (`serde_json::to_writer`
+  into the hasher: no `String` of megabytes). Equality is exactly the old equality of strings, up to a 2^-256 accident: the same text
+  has the same digest, so a reload that changes nothing keeps every worker; **any change of the text restarts the worker, including the
+  key order of a `params` map** (the north agents of D-630 do not restart on that, the workers did and still do: the text is what a
+  worker is compared by). A unit test checks the digest against `Sha256::digest(serde_json::to_string(channel))` and that a changed
+  description, scan rate or `enabled` is another digest; the runtime tests read `unchanged` and `restarted` in the reload's answer.
+- Measured: 2.41 to 2.28 KB per tag (the run to run spread is as large as the step: 2.07 to 2.28 over six runs).
