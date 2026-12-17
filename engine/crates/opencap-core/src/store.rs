@@ -317,6 +317,9 @@ struct Bus {
 struct Directory {
     ids: HashMap<String, DeviceId>,
     slots: Vec<Option<Arc<DeviceSlot>>>,
+    /// Last version of a device that was unregistered: a later `register` continues from it,
+    /// so a device's version never goes backwards.
+    retired_versions: HashMap<DeviceId, u64>,
 }
 
 impl Directory {
@@ -415,7 +418,7 @@ impl TagStore {
                     old.layout.names.iter().cloned().zip(std::mem::take(&mut st.values)).collect();
                 (prev, st.version, st.last_good, st.writer)
             }
-            None => (HashMap::new(), 0, None, 0),
+            None => (HashMap::new(), dir.retired_versions.get(&id).copied().unwrap_or(0), None, 0),
         };
         let values: Vec<TagValue> = layout
             .names
@@ -438,12 +441,16 @@ impl TagStore {
     }
 
     /// Drop the device: its writer becomes stale and reads see an unknown device. A later
-    /// `register` starts again at version 1.
+    /// `register` continues the version counter (it never goes backwards).
     pub fn unregister(&self, device: &str) {
         let mut dir = self.write_dir();
         let Some(id) = dir.ids.get(device).copied() else { return };
         if let Some(old) = dir.slots[id.index()].take() {
-            old.lock().retired = true;
+            let mut st = old.lock();
+            st.retired = true;
+            let v = st.version;
+            drop(st);
+            dir.retired_versions.insert(id, v);
         }
     }
 
@@ -588,10 +595,27 @@ struct Txn<'a> {
     changes: Option<Vec<(TagIndex, TagValue)>>,
 }
 
+/// Value equality for change detection: like `==`, but a NaN equals a NaN, so a sensor that
+/// keeps reporting NaN is not a change every cycle.
+fn same_value(a: &Option<Value>, b: &Option<Value>) -> bool {
+    fn eq(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Float(x), Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
+            (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| eq(x, y)),
+            _ => a == b,
+        }
+    }
+    match (a, b) {
+        (Some(a), Some(b)) => eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl Txn<'_> {
     fn good(&mut self, i: usize, value: Option<Value>, source_ts: Option<DateTime<Utc>>) {
         let e = &mut self.st.values[i];
-        let changed = e.quality != Quality::Good || e.source_ts != source_ts || e.value != value;
+        let changed = e.quality != Quality::Good || e.source_ts != source_ts || !same_value(&e.value, &value);
         e.value = value;
         e.quality = Quality::Good;
         e.source_ts = source_ts;
@@ -1006,6 +1030,33 @@ mod tests {
     }
 
     #[test]
+    fn version_never_goes_backwards_across_unregister() {
+        let c = store();
+        let w = c.register(&dev(&["A"], &[]));
+        upd(&w, &[("A", good(int(1), t0()))]);
+        upd(&w, &[("A", good(int(2), t0()))]);
+        let before = c.version("S/D");
+        c.unregister("S/D");
+        assert_eq!(c.version("S/D"), 0);
+        c.register(&dev(&["A"], &[]));
+        assert_eq!(c.version("S/D"), before + 1);
+    }
+
+    #[test]
+    fn repeated_nan_is_not_a_change() {
+        let c = store();
+        let mut rx = c.subscribe("t");
+        let w = c.register(&dev(&["A"], &[]));
+        let nan = || good(Value::Float(f64::NAN), t0());
+        upd(&w, &[("A", nan())]);
+        while rx.try_recv().is_ok() {}
+        upd(&w, &[("A", nan())]);
+        assert_eq!(rx.try_recv().unwrap_err(), TryRecvError::Empty, "a repeated NaN is not a change");
+        upd(&w, &[("A", good(Value::Float(1.0), t0()))]);
+        assert_eq!(batch(&mut rx).changes.len(), 1);
+    }
+
+    #[test]
     fn last_good_is_newest_good_ts() {
         let c = store();
         let w = c.register(&dev(&["A", "B"], &[]));
@@ -1095,10 +1146,11 @@ mod tests {
         same(snap.get("A").cloned(), good(int(1), t0()));
         assert_eq!(snap["C"], TagValue::bad(Quality::Stale, None));
         assert_eq!(c.last_good("S/D"), Some(t0()));
+        let before = c.version("S/D");
         c.unregister("S/D");
         assert!(!c.contains("S/D") && c.devices().is_empty());
         c.register(&dev(&["A"], &[]));
-        assert_eq!(c.version("S/D"), 1, "unregister forgets the version, as Python does");
+        assert_eq!(c.version("S/D"), before + 1, "the version continues after unregister");
         assert_eq!(c.get("S/D", "A").unwrap(), TagValue::bad(Quality::Stale, None));
     }
 
