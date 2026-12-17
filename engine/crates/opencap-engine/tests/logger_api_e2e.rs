@@ -29,6 +29,18 @@ fn until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
+/// The value of a tag now (the tag path as `Channel/Device/Tag`), once the engine serves one.
+fn until_value(n: &Node, tag: &str) -> i64 {
+    let (dev, name) = tag.rsplit_once('/').unwrap();
+    let mut value = None;
+    until("the counter to have a value", || {
+        let (code, body) = n.http("GET", &format!("/api/v1/devices/{}/values", dev.replace('/', "%2F")), "vera", None);
+        value = (code == 200).then(|| body[name]["value"].as_i64()).flatten();
+        value.is_some()
+    });
+    value.unwrap()
+}
+
 fn get(n: &Node, path: &str) -> Value {
     let (code, body) = n.http("GET", path, "vera", None);
     assert_eq!(code, 200, "{path}: {body}");
@@ -190,12 +202,18 @@ fn a_condition_trigger_and_a_run_window_work_in_a_real_engine() {
     node.start();
 
     let mut revision = get(&node, "/api/v1/logger/groups")["revision"].as_str().unwrap().to_string();
+    // The counter rises by one a read (200 ms) from the moment the node starts, and a condition that is already true when the
+    // group is loaded has no edge to log. How far the counter is by then depends on how fast the machine makes the three
+    // groups and reloads (a Windows runner was past `N >= 3` before the logger had the group, and the edge never came), so the
+    // thresholds are 4 s and 8 s of counting ahead of where it is now, which is more than the changes take.
+    let n_now = until_value(&node, "Sim/S1/N");
+    let (edge_at, window_at) = (n_now + 20, n_now + 40);
     let groups = [
         json!({"id": "edge", "select": {"include": ["Sim/S1/LEVEL"]}, "destination": "db", "table": "edge",
-               "trigger": {"kind": "condition", "when": {"tag": "Sim/S1/N", "op": ">=", "value": 3}}}),
+               "trigger": {"kind": "condition", "when": {"tag": "Sim/S1/N", "op": ">=", "value": edge_at}}}),
         json!({"id": "late", "select": {"include": ["Sim/S1/N"]}, "destination": "db", "table": "late",
                "trigger": {"kind": "interval", "every_ms": 250},
-               "run": {"start": {"tag": "Sim/S1/N", "op": ">=", "value": 6}}}),
+               "run": {"start": {"tag": "Sim/S1/N", "op": ">=", "value": window_at}}}),
         // a condition on a tag that is not there: reported, and the others run
         json!({"id": "nowhere", "select": {"include": ["Sim/S1/N"]}, "destination": "db", "table": "nowhere",
                "trigger": {"kind": "condition", "when": {"tag": "Sim/S1/GONE", "op": "==", "value": 1}}}),
