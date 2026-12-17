@@ -27,6 +27,8 @@ an INT or DINT as binary-coded decimal (a digit above 9 is `bad_decode`). `date`
 [field-check](../../commissioning/field-check.md#array-order-and-date-types)).
 None of them reads from a bit address (`Word.3`).
 
+**Identity.** `identity` reports vendor, product name and code, revision, serial, product type, program name, the connection size and, on Logix controllers, `keyswitch`: `RUN`, `PROGRAM` or `REMOTE` from bits 12-13 of the Identity status word (`UNKNOWN` when they are 0). Micro800 has no keyswitch and the field is left out.
+
 **Array tags (D-472).** A tag with `"array": [n]` reads n elements of a controller array in one request (the element
 count of CIP Read Tag); `"array": [rows, cols]` reads `rows * cols` elements and gives them as rows, the last index
 fastest, as the controller stores them. The address says where the read starts: `Recipe` is from the first element,

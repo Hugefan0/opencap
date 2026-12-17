@@ -183,6 +183,9 @@ impl AbLogixDriver {
         if let Some(t) = identity.product_type() {
             ident.insert("product_type".into(), json!(t));
         }
+        if !micro800 {
+            ident.insert("keyswitch".into(), json!(identity.keyswitch()));
+        }
         if let Some(p) = program {
             ident.insert("program_name".into(), json!(p));
         }

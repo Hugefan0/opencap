@@ -147,7 +147,7 @@ pub(crate) fn list_identity_body() -> Vec<u8> {
     item.extend(0x0Eu16.to_le_bytes()); // device type: programmable logic controller
     item.extend(0x0089u16.to_le_bytes()); // product code
     item.extend([32, 11]); // revision
-    item.extend(0x0030u16.to_le_bytes()); // status
+    item.extend(0x1060u16.to_le_bytes()); // status: keyswitch RUN (bits 12-13 = 1), a connection in run mode
     item.extend(0x00A1_B2C3u32.to_le_bytes()); // serial number
     item.push(name.len() as u8);
     item.extend(name);
