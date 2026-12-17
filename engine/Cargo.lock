@@ -2783,6 +2783,7 @@ dependencies = [
  "futures-util",
  "indexmap",
  "opencap-core",
+ "opencap-testkit",
  "prometheus",
  "rumqttc",
  "rusqlite",

@@ -59,14 +59,26 @@ impl Broker {
         // failed on a runner said only "the broker did not start")
         let log = self.conf.with_file_name("mosquitto.log");
         let sink = std::fs::File::create(&log).expect("create the mosquitto log");
-        let child = Command::new(exe)
-            .arg("-v")
-            .arg("-c")
-            .arg(&self.conf)
-            .stdout(Stdio::from(sink.try_clone().expect("clone the log")))
-            .stderr(Stdio::from(sink))
-            .spawn()
-            .expect("start mosquitto");
+        // "Text file busy": the other test of this file is copying its own binary at the same time, and a process this test
+        // forks meanwhile holds that file open for writing until it execs. The condition passes in milliseconds: try again.
+        let mut attempts = 0;
+        let child = loop {
+            let spawned = Command::new(&exe)
+                .arg("-v")
+                .arg("-c")
+                .arg(&self.conf)
+                .stdout(Stdio::from(sink.try_clone().expect("clone the log")))
+                .stderr(Stdio::from(sink.try_clone().expect("clone the log")))
+                .spawn();
+            match spawned {
+                Ok(child) => break child,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 100 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("start mosquitto: {e}"),
+            }
+        };
         self.child = Some(child);
         let t = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_err() {
