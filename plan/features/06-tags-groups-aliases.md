@@ -186,14 +186,18 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   and the server creates a temporary tag and starts scanning it.
 - **Decision:** Adopt, off by default (owner, 2026-12-17, D-593, #118), because it lets clients create load on PLCs (FR-2). Built in the Rust OPC UA server (`engine/north/opcua`). The
   DDE `@rate` form is not offered (DDE is out, ADR-0009).
-- **Status:** Not started
+- **Status:** Done (D-650 to D-653)
 - **Requirements:**
-  - Device param `dynamic_tags: false` (default); when true, an OPC UA read or subscription of an
-    unknown `Channel.Device.<address>[@type]` creates a runtime-only, read-only tag after `plan()`
-    accepts the address; at most `dynamic_tags_max` per device; never written to the project.
-  - Dynamic tags are not browsable; they are dropped when the last client releases them.
+  - Device field `dynamic_tags: {enabled: false, max: 100, idle_s: 60}` (a typed field of project v2, not a driver param: D-650);
+    when enabled, an OPC UA read or subscription of an unknown `Channel.Device.<address>[@type]` creates a runtime-only, read-only
+    tag after the driver's `plan()` accepts the address; at most `max` per device; never written to the project. Anonymous
+    sessions need the node switch `opcua_server.dynamic_tags_anonymous`.
+  - Dynamic tags are not browsable; they are dropped `idle_s` after the last client released them (no monitored item, no read).
+  - `GET /api/v1/devices/{id}/dynamic-tags` lists them; the OPC UA status counts them (`opcua_dynamic_tags`,
+    `opcua_dynamic_refused_total{reason}`).
 - **Acceptance:** OPC UA client test against the Modbus simulator: create, read, release; limit
-  enforced; nothing reaches the wire when disabled.
+  enforced; nothing reaches the wire when disabled. Met by `engine/north/opcua/tests/dynamic.rs` (client stack, Milo, open62541),
+  `opencap-core/tests/worker.rs` and `opencap-engine/tests/dynamic_tags_e2e.rs` (Modbus slave behind a counting proxy).
 
 ### TAG-14 Tag groups in the browse tree (manual p. 104–105)
 - **What:** Groups nest from the device level down to organise tags (for example one group per
@@ -272,7 +276,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-10 | Scaling | Adopt | Done | #64; vectors #3 | M2 |
 | TAG-11 | Scaled data type | Adopt | Planned (#115) | #115 | — |
 | TAG-12 | Static (user-defined) tags | Adopt | Done | — | M1 |
-| TAG-13 | Dynamic tags | Adopt | Planned (#118) | #118 | M5 |
+| TAG-13 | Dynamic tags | Adopt | Done (D-650 to D-653) | #118 | M5 |
 | TAG-14 | Tag groups in the browse tree | Adapt | Done | — (OPC UA: #74, #50) | M1 |
 | TAG-15 | Tag group objects in the API and UI | Adapt | Done | #117 | — |
 | TAG-16 | Alias map | Defer | Planned (#108) | #108 | — |

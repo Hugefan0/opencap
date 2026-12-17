@@ -124,6 +124,8 @@
         if (!s || !s.monitored_items) return [];
         return [
           { id: "refused", label: tr("opcua.fact_refused"), value: s.monitored_items.refused },
+          { id: "dynamic", label: tr("opcua.fact_dynamic"), value: s.dynamic_tags ? s.dynamic_tags.current : 0 },
+          { id: "dynamic-refused", label: tr("opcua.fact_dynamic_refused"), value: s.dynamic_tags ? Object.values(s.dynamic_tags.refused || {}).reduce(function (a, b) { return a + b; }, 0) : 0 },
           { id: "auth", label: tr("opcua.fact_auth"), value: s.auth_failures },
           { id: "rejected", label: tr("opcua.fact_rejected"), value: s.rejected_requests },
           { id: "security", label: tr("opcua.fact_security"), value: s.security_rejected_requests },
@@ -143,6 +145,7 @@
           { id: "policies", label: tr("opcua.sec_policies"), value: policies },
           { id: "none", label: tr("opcua.sec_none"), value: yn(sec.none_offered) },
           { id: "anonymous", label: tr("opcua.sec_anonymous"), value: yn(sec.anonymous) },
+          { id: "dynamic-anonymous", label: tr("opcua.sec_dynamic_anonymous"), value: yn(sec.dynamic_tags_anonymous) },
           { id: "users", label: tr("opcua.sec_users"), value: String(sec.users === undefined ? "—" : sec.users) },
           { id: "x509", label: tr("opcua.sec_x509"), value: yn(sec.x509_users) },
           { id: "remote", label: tr("opcua.sec_remote"), value: yn(sec.allow_insecure_remote) },

@@ -495,6 +495,10 @@ async fn validation_rules_refuse_with_their_reasons_and_no_frame() {
     r.host.set("SETPOINT", Value::Int(0));
     assert_eq!(code(r.svc.request(&op, ask("SETPOINT", json!(61))).await), Code::Step);
     assert_eq!(code(r.svc.request(&op, ask("NOPE", json!(1))).await), Code::UnknownTag);
+    // a dynamic tag (TAG-13, D-650) is not a tag of the project: its key is as unknown as any other name, so it can never be
+    // written, whatever an OPC UA client made of it
+    assert_eq!(code(r.svc.request(&op, ask("400005@uint16", json!(1))).await), Code::UnknownTag);
+    assert_eq!(code(r.svc.request(&op, ask("400005", json!(1))).await), Code::UnknownTag);
     assert_eq!(code(r.svc.request(&op, ask("READONLY", json!(1))).await), Code::NoGrant);
     let mut other = ask("SETPOINT", json!(1));
     other.device = "plant/none".into();

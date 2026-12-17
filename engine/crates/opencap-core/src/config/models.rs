@@ -64,8 +64,8 @@ pub fn underscore_names(channels: &[Channel]) -> Vec<String> {
 }
 
 /// Device names the REST paths use as sub-resources. Python `API_DEVICE_NAMES`.
-pub const API_DEVICE_NAMES: [&str; 8] =
-    ["tags", "values", "plan", "identity", "status", "read-once", "browse", "tags:generate"];
+pub const API_DEVICE_NAMES: [&str; 9] =
+    ["tags", "values", "plan", "identity", "status", "read-once", "browse", "tags:generate", "dynamic-tags"];
 
 /// Rule violations of one name (PRJ-13). Python `_name_faults`.
 pub(super) fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {
@@ -543,6 +543,69 @@ pub struct Device {
     /// The device's write switch and pinned identity (project v2 only, RFC 0002 §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writes: Option<super::grants::DeviceWrites>,
+    /// Dynamic tags (TAG-13, D-650; project v2 only): an OPC UA client may read an address of this device that is not a
+    /// configured tag. Left out of the file while it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_tags: Option<DynamicTagsCfg>,
+}
+
+/// `dynamic_tags` of a device (TAG-13, D-650): off unless `enabled`; `max` tags at a time; a tag no client holds is
+/// dropped after `idle_s`. Runtime only: the tags are never written to the project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicTagsCfg {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "d_dyn_max")]
+    pub max: i64,
+    #[serde(default = "d_dyn_idle")]
+    pub idle_s: i64,
+}
+
+/// `dynamic_tags.max` range and default.
+pub const DYNAMIC_MAX_RANGE: std::ops::RangeInclusive<i64> = 1..=10_000;
+/// `dynamic_tags.idle_s` range and default.
+pub const DYNAMIC_IDLE_RANGE: std::ops::RangeInclusive<i64> = 5..=3600;
+fn d_dyn_max() -> i64 {
+    100
+}
+fn d_dyn_idle() -> i64 {
+    60
+}
+
+impl Default for DynamicTagsCfg {
+    fn default() -> Self {
+        Self { enabled: false, max: d_dyn_max(), idle_s: d_dyn_idle() }
+    }
+}
+
+impl DynamicTagsCfg {
+    pub fn validate(&self, device: &str) -> Result<(), String> {
+        if !DYNAMIC_MAX_RANGE.contains(&self.max) {
+            return Err(format!(
+                "{device}: dynamic_tags.max must be between {} and {} (got {})",
+                DYNAMIC_MAX_RANGE.start(),
+                DYNAMIC_MAX_RANGE.end(),
+                self.max
+            ));
+        }
+        if !DYNAMIC_IDLE_RANGE.contains(&self.idle_s) {
+            return Err(format!(
+                "{device}: dynamic_tags.idle_s must be between {} and {} (got {})",
+                DYNAMIC_IDLE_RANGE.start(),
+                DYNAMIC_IDLE_RANGE.end(),
+                self.idle_s
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Device {
+    /// True when OPC UA clients may create dynamic tags on this device.
+    pub fn dynamic_enabled(&self) -> bool {
+        self.dynamic_tags.as_ref().is_some_and(|d| d.enabled)
+    }
 }
 
 impl Device {
@@ -568,6 +631,7 @@ impl Device {
             groups: Vec::new(),
             source: Map::new(),
             writes: None,
+            dynamic_tags: None,
         }
     }
 
@@ -575,6 +639,11 @@ impl Device {
     pub fn validate(&self) -> Result<(), String> {
         if !KNOWN_DRIVERS.contains(&self.driver.as_str()) {
             return Err(format!("{}: {}", self.id, driver_name_error(&self.driver)));
+        }
+        // dynamic tags (TAG-13, D-650): the ranges. (A derived tag's virtual device has the driver `derived`, which no device of
+        // a project can name, so the feature cannot be on for it.)
+        if let Some(d) = &self.dynamic_tags {
+            d.validate(&self.id)?;
         }
         crate::device_time::check_param(self.params.get("device_timezone"))
             .map_err(|e| format!("{}: params.device_timezone {e}", self.id))?;
@@ -684,7 +753,14 @@ pub struct DevicesFile {
 
 impl DevicesFile {
     pub fn validate(&self) -> Result<(), String> {
-        validate_channels(&self.channels)
+        validate_channels(&self.channels)?;
+        // dynamic tags are a project v2 setting, as the write switch is
+        for dev in self.channels.iter().flat_map(|c| &c.devices) {
+            if dev.dynamic_tags.is_some() {
+                return Err(format!("{}: dynamic_tags is a project v2 setting (devices.json cannot hold it)", dev.id));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1247,6 +1323,10 @@ pub struct OpcUaServerCfg {
     pub trusted_certs_dir: Option<String>,
     #[serde(default)]
     pub anonymous: bool,
+    /// May an anonymous session create or read a dynamic tag (TAG-13, D-650)? Off: `BadUserAccessDenied`. Only a device
+    /// with `dynamic_tags.enabled` has them at all. Left out of the file while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dynamic_tags_anonymous: bool,
     #[serde(default)]
     pub username_env: Option<String>,
     #[serde(default)]
@@ -1451,6 +1531,12 @@ pub const SPARKPLUG_LEGACY_OUTBOX: &str = "data/sparkplug-outbox.sqlite";
 fn d_sp_outbox_max() -> i64 {
     64 * 1024 * 1024
 }
+/// A guess (D-642): the right rate is whatever the primary host can consume.
+fn d_sp_replay_rate() -> i64 {
+    1000
+}
+/// The most `sparkplug.replay_rate` may be.
+pub const SPARKPLUG_REPLAY_RATE_MAX: i64 = 100_000;
 
 /// `poller.yaml` `sparkplug` (Python `SparkplugCfg`): the Sparkplug B 3.0 edge node (#51),
 /// served by `engine/north/sparkplug` on its own connection to the `mqtt` broker.
@@ -1474,6 +1560,10 @@ pub struct SparkplugCfg {
     pub outbox: Option<String>,
     #[serde(default = "d_sp_outbox_max")]
     pub outbox_max_bytes: i64,
+    /// Messages per second the held history is handed to the broker connection after the births (D-641, D-642);
+    /// 0 is unlimited. The default is a guess: the right value is what the primary host can consume.
+    #[serde(default = "d_sp_replay_rate")]
+    pub replay_rate: i64,
 }
 
 impl Default for SparkplugCfg {
@@ -1513,6 +1603,11 @@ impl SparkplugCfg {
         }
         if self.outbox_max_bytes < 1 {
             return Err("sparkplug: outbox_max_bytes must be >= 1".into());
+        }
+        if !(0..=SPARKPLUG_REPLAY_RATE_MAX).contains(&self.replay_rate) {
+            return Err(format!(
+                "sparkplug: replay_rate must be between 0 and {SPARKPLUG_REPLAY_RATE_MAX} (0: unlimited)"
+            ));
         }
         if self.outbox.as_deref().is_some_and(|p| p.trim().is_empty() || p.contains('\0')) {
             return Err("sparkplug: outbox must be a file path".into());

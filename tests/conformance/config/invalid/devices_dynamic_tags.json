@@ -1,0 +1,33 @@
+{
+  "document": "devices",
+  "expected_error": "dynamic_tags is a project v2 setting",
+  "semantic": true,
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "SPEED",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ],
+            "dynamic_tags": {
+              "enabled": true
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

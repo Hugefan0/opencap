@@ -5,6 +5,7 @@
 pub mod mqtt;
 pub mod payload;
 pub mod payload_iotgw;
+pub mod pipe;
 pub mod plugin;
 pub mod publisher;
 pub mod saf;

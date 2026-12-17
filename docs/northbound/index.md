@@ -149,7 +149,9 @@ has never had a good read publishes only its status topic.
 - **Sparkplug B**: set `sparkplug.enabled: true` in `node.yaml` to publish an edge node (`group_id`, optional
   `edge_node_id`, `primary_host_id`, and a `devices` map from opencap device id to Sparkplug device id; the default
   device id is `<channel>.<device>`). It uses its own connection to the same broker and its own outbox
-  (`sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite`; `sparkplug.outbox_max_bytes`, 64 MiB by default). Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
+  (`sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite`; `sparkplug.outbox_max_bytes`, 64 MiB by default). After an outage the held history is replayed after the births at
+  `sparkplug.replay_rate` messages per second (0 to 100,000; 0 is unlimited; default 1000, a guess: use what your primary host can
+  consume); a row is deleted once the connection has written it. Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
   `spBv1.0/<group_id>/...`.
 
 ## Servers for SCADA and HMI

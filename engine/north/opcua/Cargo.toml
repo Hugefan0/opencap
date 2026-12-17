@@ -21,6 +21,7 @@ opencap-alarms.workspace = true
 serde_json.workspace = true
 tokio-util.workspace = true
 prometheus.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 opcua = { package = "async-opcua", version = "0.19", default-features = false, features = ["server", "client"] }

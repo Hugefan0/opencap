@@ -683,6 +683,17 @@
           "title": "Driver",
           "type": "string"
         },
+        "dynamic_tags": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DynamicTags"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "enabled": {
           "default": true,
           "title": "Enabled",
@@ -803,6 +814,35 @@
         }
       },
       "title": "DeviceWrites",
+      "type": "object"
+    },
+    "DynamicTags": {
+      "additionalProperties": false,
+      "description": "Dynamic tags (TAG-13): an OPC UA client may read an address of the device that is not a configured tag. Runtime only, read only, never written to the project.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "idle_s": {
+          "default": 60,
+          "description": "Seconds a tag that no client holds is kept.",
+          "maximum": 3600,
+          "minimum": 5,
+          "title": "Idle S",
+          "type": "integer"
+        },
+        "max": {
+          "default": 100,
+          "description": "Dynamic tags of the device at one time.",
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        }
+      },
+      "title": "DynamicTags",
       "type": "object"
     },
     "ExcludedDevice": {

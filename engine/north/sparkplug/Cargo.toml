@@ -33,6 +33,8 @@ protox = "0.10"
 [dev-dependencies]
 base64.workspace = true
 serde_json.workspace = true
+opencap-testkit = { path = "../../crates/opencap-testkit" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

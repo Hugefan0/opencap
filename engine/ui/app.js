@@ -1967,8 +1967,8 @@
           });
         },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
-        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled"]; },
-        blankDevice: function () { return { name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "" }; },
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags"]; },
+        blankDevice: function () { return { name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }; },
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
           if (!this.canEdit() || !ch) return;
@@ -1982,6 +1982,7 @@
           if (!d) { this.say(tr("writes.meta_pending")); return; }
           var f = { name: d.name, driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
+          this.dvDynamicFields(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver };
           this.loadDrivers(); this.ensureDriverInfo(d.driver);
@@ -2090,6 +2091,7 @@
           if (!d) { this.say(tr("writes.meta_pending")); return; }
           var f = { name: this.freeDeviceName(d.channel, d.name + tr("ws.copy_suffix")), driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
+          this.dvDynamicFields(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "new", dup: id, channel: d.channel, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver,
                           copyTags: JSON.parse(JSON.stringify(d.tags || [])), copyPublish: d.publish ? JSON.parse(JSON.stringify(d.publish)) : null };
@@ -2097,6 +2099,13 @@
           this.focusDv();
         },
         dvIsDup: function () { return !!this.devDlg.dup; },
+        // dynamic tags (TAG-13): the device's `dynamic_tags` block as the dialog's three fields
+        dvDynamicFields: function (f, d) {
+          var dt = d.dynamic_tags || {};
+          f.dynamic = dt.enabled === true;
+          f.dynamic_max = dt.max === undefined || dt.max === null ? "" : String(dt.max);
+          f.dynamic_idle_s = dt.idle_s === undefined || dt.idle_s === null ? "" : String(dt.idle_s);
+        },
         focusDv: function () { setTimeout(function () { var d = document.getElementById("ws-ddlg"); if (d) d.focus(); }, 0); },
         closeDv: function () { this.devDlg = { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" }; },
         dvTitle: function () { if (this.devDlg.dup) return tr("ws.duplicate_device_title", { name: this.devDlg.dup, n: (this.devDlg.copyTags || []).length }); return this.devDlg.mode === "edit" ? tr("ws.edit_device_title", { name: this.devDlg.id }) : tr("ws.new_device_title", { channel: this.devDlg.channel }); },
@@ -2121,6 +2130,18 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
           var perr = {}, params = parseJsonField(f.params, "params", perr);
           if (params === undefined) errs.params = perr.params; else out.params = params || {};
+          // dynamic tags: a device that never had them and has them off keeps the block out of its file
+          var orig = this.devDlg.orig, had = !!(orig && orig.dynamic_tags);
+          if (f.dynamic || had) {
+            var dt = { enabled: !!f.dynamic };
+            [["dynamic_max", "max", 1, 10000], ["dynamic_idle_s", "idle_s", 5, 3600]].forEach(function (r) {
+              var t = String(f[r[0]] === undefined ? "" : f[r[0]]).trim();
+              if (!t) return;
+              if (!/^[0-9]+$/.test(t) || parseInt(t, 10) < r[2] || parseInt(t, 10) > r[3]) { errs[r[0]] = tr("ws.dyn_range", { lo: r[2], hi: r[3] }); return; }
+              dt[r[1]] = parseInt(t, 10);
+            });
+            out.dynamic_tags = dt;
+          }
           return out;
         },
         // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
@@ -2133,6 +2154,12 @@
           Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
           Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
           if (any) patch.params = pp;
+          // dynamic tags: only the keys that changed (a merge patch merges the block)
+          if (vals.dynamic_tags) {
+            var od = o.dynamic_tags || {}, dp = {};
+            Object.keys(vals.dynamic_tags).forEach(function (k) { if (vals.dynamic_tags[k] !== od[k] && !(k === "enabled" && !vals.dynamic_tags[k] && !od.enabled)) dp[k] = vals.dynamic_tags[k]; });
+            if (Object.keys(dp).length) patch.dynamic_tags = dp;
+          }
           return patch;
         },
         submitDv: function () {

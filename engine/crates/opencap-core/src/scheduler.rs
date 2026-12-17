@@ -98,6 +98,14 @@ impl DeviceSchedule {
         overrun
     }
 
+    /// Make slot `index` due at `at` (an earlier time than it was: a slot that is due sooner is not delayed). Dynamic
+    /// tags use it: a tag a client just asked for is read now, not at the end of the slot's period.
+    pub fn set_due(&mut self, index: usize, at: f64) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.index == index) {
+            slot.next_due = slot.next_due.min(at);
+        }
+    }
+
     pub fn remove(&mut self, index: usize) {
         self.slots.retain(|s| s.index != index);
     }
@@ -139,6 +147,20 @@ mod tests {
         assert_eq!(next_due_after(0.0, 1.0, 2.0, 2.2), (3.0, false));
         // on time
         assert_eq!(next_due_after(5.0, 1.0, 5.0, 5.4), (6.0, false));
+    }
+
+    #[test]
+    fn set_due_brings_a_slot_forward_and_never_pushes_it_back() {
+        let mut s = DeviceSchedule::new(&[(0, 5.0), (1, 1.0)], 100.0, 0.0, &mut rng());
+        s.complete(0, 100.0, 100.1);
+        s.complete(1, 100.0, 100.1);
+        assert_eq!(s.slots()[0].next_due, 105.0);
+        s.set_due(0, 101.5);
+        assert_eq!(s.slots()[0].next_due, 101.5);
+        s.set_due(0, 200.0);
+        assert_eq!(s.slots()[0].next_due, 101.5);
+        s.set_due(9, 0.0); // no such slot: nothing happens
+        assert_eq!(s.due().unwrap().index, 1);
     }
 
     #[test]

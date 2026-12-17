@@ -128,3 +128,42 @@ async fn open62541_browses_reads_subscribes_and_is_refused_writes() {
 
     rig.stop().await;
 }
+
+/// Dynamic tags (TAG-13, D-650) through open62541's client: a NodeId the project does not hold is read, subscribed to and refused
+/// a write; the same NodeId on a device that has the feature off is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open62541_reads_and_subscribes_to_a_dynamic_tag_and_is_refused_a_write() {
+    let Some(bin) = binary() else { return };
+    let c = common::dynamic_rig::ctx(common::dynamic_rig::on(10, 60)).await;
+    let port = c.rig.port;
+    let (k, v) =
+        nodes_file("dyn-read", &["ns=2;s=SITE.PLC.40005", "ns=2;s=SITE.PLC.40006@Short", "ns=2;s=SITE.OFF.40005"]);
+    let r = run(bin.clone(), port, "read", vec![(k, v)]).await;
+    let n = r["nodes"].as_array().unwrap();
+    assert_eq!(n[0]["status"], "0x00000000", "{}", n[0]);
+    assert_eq!(n[0]["value"].as_i64(), Some(5), "{}", n[0]);
+    assert_eq!(n[1]["value"].as_i64(), Some(6), "{}", n[1]);
+    for item in n.iter().take(2) {
+        assert_eq!(item["accessLevel"].as_u64(), Some(1), "CurrentRead only: {item}");
+    }
+    assert_eq!(n[2]["status"], BAD_NODE_ID_UNKNOWN, "a device with the feature off: {}", n[2]);
+
+    let bump = c.bump.clone();
+    let ticker = tokio::spawn(async move {
+        for i in 1..=200i64 {
+            bump.store(i, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let (k, v) = nodes_file("dyn-sub", &["ns=2;s=SITE.PLC.40010"]);
+    let r = run(bin.clone(), port, "subscribe", vec![(k, v), ("timeout".into(), "20".into())]).await;
+    ticker.abort();
+    assert_eq!(r["created_ok"], 1, "{r}");
+    assert_eq!(r["initial"], 1, "{r}");
+    assert_eq!(r["changed"], 1, "the value was seen to change: {r}");
+
+    let r = run(bin, port, "write", vec![("node".into(), "ns=2;s=SITE.PLC.40005".into())]).await;
+    assert_eq!(r["status"], BAD_NOT_WRITABLE, "{r}");
+    assert_ne!(r["after"].as_i64(), Some(7), "the write must not reach the value: {r}");
+    c.stop().await;
+}

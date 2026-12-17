@@ -61,6 +61,10 @@ pub struct OpcUaNorth {
     conditions: std::sync::Arc<Conditions>,
     /// TranslateBrowsePathsToNodeIds answered from an index of the children of a big folder (D-600)
     path_index: bool,
+    /// Dynamic tags (TAG-13, D-650): the engine's registry. `None`: this server has none, whatever the devices say.
+    dynamic: Option<std::sync::Arc<opencap_core::dynamic::DynamicTags>>,
+    /// Is a device worth waiting for (not demoted, not fenced)? A Read of a new dynamic tag waits only when it is.
+    dynamic_gate: Option<crate::dynamic::Gate>,
 }
 
 impl OpcUaNorth {
@@ -83,7 +87,22 @@ impl OpcUaNorth {
             alarms: None,
             conditions: Conditions::new(),
             path_index: true,
+            dynamic: None,
+            dynamic_gate: None,
         })
+    }
+
+    /// Serve dynamic tags (TAG-13, D-650): a NodeId `Channel.Device.<address>[@type]` that is not in the address space makes a
+    /// tag in `registry` on a device that has `dynamic_tags.enabled`. The registry is emptied when the server starts and stops.
+    pub fn with_dynamic_tags(mut self, registry: std::sync::Arc<opencap_core::dynamic::DynamicTags>) -> Self {
+        self.dynamic = Some(registry);
+        self
+    }
+
+    /// Say which devices are worth waiting for: a Read of a new dynamic tag waits for its first value only when `gate(device)`.
+    pub fn with_dynamic_gate(mut self, gate: crate::dynamic::Gate) -> Self {
+        self.dynamic_gate = Some(gate);
+        self
     }
 
     /// Leave TranslateBrowsePathsToNodeIds to the stack's own walk over every child of a folder (D-600): slow in a folder of
@@ -183,6 +202,15 @@ impl OpcUaNorth {
                 self.status.clone(),
                 usize::try_from(cfg.max_monitored_items).unwrap_or(usize::MAX),
                 self.path_index,
+                self.dynamic.clone().filter(|_| self.devices.iter().any(Device::dynamic_enabled)).map(|registry| {
+                    crate::dynamic::DynamicConfig {
+                        registry,
+                        devices: self.devices.clone(),
+                        anonymous: cfg.dynamic_tags_anonymous,
+                        gate: self.dynamic_gate.clone(),
+                        status: self.status.clone(),
+                    }
+                }),
             ))
             .token(token);
         {
@@ -382,6 +410,10 @@ impl NorthPlugin for OpcUaNorth {
         let status = self.status.clone();
         let result = self.serve(&mut ctx, &status).await;
         status.set_running(false);
+        if let Some(registry) = &self.dynamic {
+            // the sessions that held the dynamic tags are gone with the server
+            registry.clear();
+        }
         if let Err(e) = &result {
             status.set_error(e.to_string());
         }
@@ -409,6 +441,14 @@ impl OpcUaNorth {
             )));
         }
         info!(namespace = ns, endpoint = %self.cfg.endpoint, "opcua: address space");
+        // dynamic tags (TAG-13): none from an earlier server stay, and the nodes learn where their values are
+        let dyn_nodes = tags.dynamic().cloned();
+        if let Some(d) = &dyn_nodes {
+            if let Some(registry) = &self.dynamic {
+                registry.clear();
+            }
+            d.bind(ns, ctx.store.clone());
+        }
 
         // device id -> tag -> variable
         let mut map: HashMap<String, HashMap<String, Var>> = HashMap::new();
@@ -447,17 +487,21 @@ impl OpcUaNorth {
         let update = Duration::from_millis(u64::try_from(self.cfg.update_ms).unwrap_or(250).max(10));
         let subs = handle.subscriptions().clone();
         let mut pending: HashMap<NodeId, (DataTypeId, TagValue)> = HashMap::new();
-        let flush = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>| {
-            if pending.is_empty() {
+        // the dynamic nodes' values: their shape is the node's own (a dynamic tag comes and goes)
+        let mut pending_dyn: HashMap<NodeId, (DataTypeId, Option<Vec<u32>>, TagValue)> = HashMap::new();
+        let flush = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>,
+                     pending_dyn: &mut HashMap<NodeId, (DataTypeId, Option<Vec<u32>>, TagValue)>| {
+            if pending.is_empty() && pending_dyn.is_empty() {
                 return;
             }
-            let batch: Vec<(NodeId, opcua::types::DataValue)> = pending
+            let mut batch: Vec<(NodeId, opcua::types::DataValue)> = pending
                 .drain()
                 .map(|(id, (t, tv))| {
                     let dv = shaped_value(t, shapes.get(&id).map(Vec::as_slice), &tv);
                     (id, dv)
                 })
                 .collect();
+            batch.extend(pending_dyn.drain().map(|(id, (t, dims, tv))| (id, shaped_value(t, dims.as_deref(), &tv))));
             crate::manager::set_values(&nm, &subs, batch);
         };
         let load = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>,
@@ -485,7 +529,7 @@ impl OpcUaNorth {
         for dev in self.devices.iter() {
             load(&mut pending, &dev.id, &ctx.store);
         }
-        flush(&mut pending);
+        flush(&mut pending, &mut pending_dyn);
 
         // the alarms: the retained conditions start as they stand, and every row the alarm service commits after this point
         // is an event (a follower is taken before the state is read, so nothing falls in between)
@@ -503,6 +547,7 @@ impl OpcUaNorth {
         let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
         let mut mirror_tick = tokio::time::interval(Duration::from_secs(5));
         let mut tick = tokio::time::interval(update);
+        let mut dyn_tick = tokio::time::interval(Duration::from_secs(1));
         let mut shown_level = self.service_level.load(std::sync::atomic::Ordering::Relaxed);
         handle.set_service_level(shown_level);
         loop {
@@ -560,7 +605,14 @@ impl OpcUaNorth {
                         Err(e) => format!("opcua: the server task failed: {e}"),
                     }));
                 }
-                _ = tick.tick() => flush(&mut pending),
+                _ = tick.tick() => flush(&mut pending, &mut pending_dyn),
+                _ = dyn_tick.tick(), if dyn_nodes.is_some() => {
+                    if let Some(d) = &dyn_nodes {
+                        // tags nobody holds go; a value that arrived before its node was there reaches it now
+                        d.sweep(&nm);
+                        d.reload(false, &mut pending_dyn);
+                    }
+                }
                 _ = stats_tick.tick() => {
                     // the owner may have changed the service level (a standby becomes the active node)
                     let level = self.service_level.load(std::sync::atomic::Ordering::Relaxed);
@@ -605,7 +657,11 @@ impl OpcUaNorth {
                 change = ctx.events.recv() => match change {
                     None => break,
                     Some(Change::Batch(b)) => {
-                        if let Some(vars) = map.get(b.device_name()) {
+                        if let Some(device) = crate::dynamic::DynamicNodes::slot_device(b.device_name()) {
+                            if let Some(d) = &dyn_nodes {
+                                d.nodes_of(device, b.iter(), &mut pending_dyn);
+                            }
+                        } else if let Some(vars) = map.get(b.device_name()) {
                             for (name, tv) in b.iter() {
                                 if let Some(v) = vars.get(name) {
                                     pending.insert(v.node.clone(), (v.data_type, tv.clone()));
@@ -616,6 +672,9 @@ impl OpcUaNorth {
                     Some(Change::Lagged(_)) => {
                         for dev in self.devices.iter() {
                             load(&mut pending, &dev.id, &ctx.store);
+                        }
+                        if let Some(d) = &dyn_nodes {
+                            d.reload(true, &mut pending_dyn);
                         }
                     }
                 },

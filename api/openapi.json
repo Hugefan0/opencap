@@ -1773,6 +1773,66 @@
         "title": "DeviceList",
         "type": "object"
       },
+      "DynamicTagList": {
+        "description": "The dynamic tags of a device (TAG-13): the setting and what is held now.",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "idle_s": {
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "created": {
+                  "type": "string"
+                },
+                "dims": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "dtype": {
+                  "type": "string"
+                },
+                "items": {
+                  "description": "OPC UA monitored items that hold the tag",
+                  "type": "integer"
+                },
+                "key": {
+                  "description": "`<address>@<dtype>`",
+                  "type": "string"
+                },
+                "last_used": {
+                  "type": "string"
+                },
+                "quality": {
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "max": {
+            "type": "integer"
+          }
+        },
+        "title": "DynamicTagList",
+        "type": "object"
+      },
       "DevicePlan": {
         "additionalProperties": true,
         "properties": {},
@@ -11982,6 +12042,76 @@
           }
         },
         "summary": "Device Identity"
+      }
+    },
+    "/api/v1/devices/{device_id}/dynamic-tags": {
+      "get": {
+        "description": "The dynamic tags (TAG-13) that OPC UA clients hold on the device now: tags created at run time from a NodeId `ns=2;s=Channel.Device.<address>[@type]`. Runtime only: they are never in the project, and `/values` does not list them. 404 when the device is not polled or has `dynamic_tags.enabled` off.",
+        "operationId": "device_dynamic_tags_api_v1_devices__device_id__dynamic_tags_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicTagList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device is not polled, or has no dynamic tags"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Device Dynamic Tags"
       }
     },
     "/api/v1/devices/{device_id}/plan": {

@@ -1817,6 +1817,7 @@ fn build_device(
         groups,
         source,
         writes: None,
+        dynamic_tags: None,
     })
 }
 

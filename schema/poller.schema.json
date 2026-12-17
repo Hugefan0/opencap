@@ -1150,6 +1150,12 @@
           "default": null,
           "title": "Certificate"
         },
+        "dynamic_tags_anonymous": {
+          "default": false,
+          "description": "May an anonymous session create or read a dynamic tag? Off: BadUserAccessDenied.",
+          "title": "Dynamic Tags Anonymous",
+          "type": "boolean"
+        },
         "enabled": {
           "default": false,
           "title": "Enabled",
@@ -1534,6 +1540,14 @@
           ],
           "default": null,
           "title": "Primary Host Id"
+        },
+        "replay_rate": {
+          "default": 1000,
+          "title": "Replay Rate",
+          "description": "messages per second the held history is handed to the broker after the births; 0: unlimited (the default is a guess: the right value is what the primary host can consume)",
+          "maximum": 100000,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "title": "SparkplugCfg",
