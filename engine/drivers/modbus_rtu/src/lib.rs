@@ -47,7 +47,8 @@ use opencap_driver_modbus_tcp::{
     CONFIG_EXCEPTIONS,
 };
 use opencap_serial::{
-    endpoint_for, new_owner_id, open_stream, Endpoint, Kind, Lease, LinkPool, LocalEcho, SerialSettings,
+    endpoint_for, new_owner_id, open_stream, Endpoint, FlushBeforeWrite, Kind, Lease, LinkPool, LocalEcho,
+    SerialSettings,
 };
 
 /// Transports a Modbus RTU line can use (RFC 2217 is not offered, as in Python).
@@ -74,6 +75,9 @@ pub struct RtuLine {
     /// end of the last request/reply on the line
     last_io: Option<Instant>,
 }
+
+/// How long the line stays quiet after a timed-out FC43, so a late reply arrives and is flushed.
+const LATE_REPLY_WINDOW: Duration = Duration::from_millis(200);
 
 static LINES: LazyLock<LinkPool<RtuLine>> = LazyLock::new(LinkPool::new);
 
@@ -263,6 +267,8 @@ impl Driver for ModbusRtuDriver {
         let (kind, host, port) = endpoint.key();
         let opener = || async {
             let stream = open_stream(&endpoint, timeout).await?;
+            // late bytes from an earlier request are dropped before each send (#167)
+            let stream = FlushBeforeWrite::new(stream);
             let ctx = if echo && endpoint.kind == Kind::Serial {
                 tokio_modbus::client::rtu::attach_slave(LocalEcho::new(stream), unit)
             } else {
@@ -304,7 +310,9 @@ impl Driver for ModbusRtuDriver {
     }
 
     /// FC43/14 basic device identification. Empty when not connected or the unit does not
-    /// answer; never fails. A timeout here does not close the line (many devices ignore FC43).
+    /// answer; never fails. A timeout here does not close the line (many devices ignore FC43);
+    /// instead the line waits out `LATE_REPLY_WINDOW` and the input is flushed before the next
+    /// request, so a late FC43 reply is never read as the answer to it (#167).
     /// No browse: Modbus has register numbers only, no names or types to list.
     async fn browse(&mut self, _request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
         Err(DriverError::NotImplemented(
@@ -327,6 +335,13 @@ impl Driver for ModbusRtuDriver {
             Ok(Ok(Ok(reply))) => identity_from_objects(reply.device_id_objects),
             Ok(Err(tokio_modbus::Error::Transport(_))) => {
                 io.drop_line();
+                Map::new()
+            }
+            Err(_) => {
+                // a slow device may still answer: give the reply time to arrive; the next
+                // request flushes it (see `flush`) without closing the line
+                tokio::time::sleep(LATE_REPLY_WINDOW).await;
+                line.last_io = Some(Instant::now());
                 Map::new()
             }
             _ => Map::new(),
