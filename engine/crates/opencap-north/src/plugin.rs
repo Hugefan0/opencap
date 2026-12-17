@@ -155,6 +155,11 @@ impl NorthHandle {
         self.task.is_finished()
     }
 
+    /// The id of the task the plugin runs on: another one means the agent was started again.
+    pub fn task_id(&self) -> tokio::task::Id {
+        self.task.id()
+    }
+
     /// Cancel `shutdown` and wait up to `grace` for the plugin to return; abort it after.
     pub async fn stop(mut self, grace: Duration) {
         self.shutdown.cancel();

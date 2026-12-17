@@ -103,7 +103,7 @@ impl Rig {
     fn start(&self) -> NorthHandle {
         let publish = Publish {
             sink: self.broker.clone(),
-            devices: vec![device()],
+            devices: Arc::new(vec![device()]),
             payload: PayloadCfg::default(),
             topic_prefix: "oc".into(),
         };

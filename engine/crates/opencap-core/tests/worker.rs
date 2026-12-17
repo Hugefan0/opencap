@@ -559,9 +559,9 @@ async fn plan_invalid_tags_are_bad_config_from_the_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn scaling_applied_and_scaling_error_is_bad_decode() {
     let mut d = device("S/D", &[("S", "a.0"), ("Z", "a.1"), ("L", "a.2")]);
-    d.tags[0].scale = Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() });
-    d.tags[1].scale = Some(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() });
-    d.tags[2].scale = Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() });
+    d.tags[0].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
+    d.tags[1].scale = Some(Box::new(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() }));
+    d.tags[2].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
     let s = setup(vec![d]);
     {
         let mut sc = s.rig.script("S/D");
@@ -572,6 +572,41 @@ async fn scaling_applied_and_scaling_error_is_bad_decode() {
     assert_eq!(snap["S"].value, Some(Value::Float(50.0)));
     assert_eq!(snap["Z"].quality, Quality::BadDecode);
     assert_eq!(snap["L"].value, Some(Value::List(vec![Value::Float(10.0), Value::Bool(true), Value::Str("x".into())])));
+}
+
+/// The worker finds a tag's scaling and its stale limit by the tag's place among the enabled tags of the store: disabled
+/// tags in front of (and between) the tags that matter must not move either.
+#[tokio::test(flavor = "multi_thread")]
+async fn scaling_and_the_stale_limit_stay_with_their_tag_when_disabled_tags_come_before_it() {
+    let mut d = device(
+        "S/D",
+        &[("OFF1", "a.0"), ("S", "a.1"), ("OFF2", "a.2"), ("Z", "a.3"), ("SLOW", "a.4"), ("FAST", "a.5")],
+    );
+    d.tags[0].enabled = false;
+    d.tags[2].enabled = false;
+    d.tags[1].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
+    d.tags[3].scale = Some(Box::new(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() }));
+    d.tags[4].scan_ms = Some(600_000); // three times this is ten minutes
+    let s = setup(vec![d]);
+    {
+        let mut sc = s.rig.script("S/D");
+        sc.constant.insert("S".into(), Value::Int(5));
+    }
+    let snap = s.workers[0].read_once("S/D").await.unwrap();
+    assert_eq!(
+        snap["S"].value,
+        Some(Value::Float(50.0)),
+        "the scale of S is S's, not that of the tag at its place in the file"
+    );
+    assert_eq!(snap["Z"].quality, Quality::BadDecode);
+    assert!(snap.get("OFF1").is_none() && snap.get("OFF2").is_none(), "disabled tags are not in the store");
+    let w = &s.workers[0];
+    w.start();
+    wait_for("good", 2.0, || s.store.get("S/D", "FAST").unwrap().quality == Quality::Good).await;
+    s.rig.script("S/D").hang = true; // reads stop completing
+    wait_for("FAST stale", 2.0, || s.store.get("S/D", "FAST").unwrap().quality == Quality::Stale).await;
+    assert_eq!(s.store.get("S/D", "SLOW").unwrap().quality, Quality::Good, "SLOW's stale limit is its own");
+    w.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

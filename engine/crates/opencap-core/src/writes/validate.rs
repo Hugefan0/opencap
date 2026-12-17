@@ -306,7 +306,7 @@ mod tests {
 
     fn scaled(kind: ScaleType, negate: bool) -> Tag {
         let mut t = tag(DType::Uint16);
-        t.scale = Some(Scale {
+        t.scale = Some(Box::new(Scale {
             kind,
             raw_lo: 0.0,
             raw_hi: 1000.0,
@@ -316,7 +316,7 @@ mod tests {
             clamp_hi: false,
             negate,
             units: None,
-        });
+        }));
         t
     }
 

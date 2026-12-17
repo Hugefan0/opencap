@@ -202,7 +202,7 @@ fn aliases_get_the_same_value_and_offsets_work() {
 #[test]
 fn no_scaling_is_applied() {
     let tag = Tag {
-        scale: Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }),
+        scale: Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() })),
         ..Tag::new("S", "400001", DType::Uint16)
     };
     let (b, p) = one_block(&[tag], &json!({}));

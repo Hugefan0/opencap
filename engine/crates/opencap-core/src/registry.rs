@@ -25,7 +25,8 @@ impl RateGroupPlan {
 
 #[derive(Debug, Clone)]
 pub struct DevicePlan {
-    pub device: Device,
+    /// The device as it was planned. One allocation, shared with the registry and the runner that polls it.
+    pub device: Arc<Device>,
     pub groups: Vec<RateGroupPlan>,
     /// Set when no plan could be built (e.g. driver not implemented).
     pub error: Option<String>,
@@ -81,8 +82,13 @@ impl DevicePlan {
 }
 
 pub fn plan_device(device: &Device, factory: &DriverFactory) -> DevicePlan {
+    plan_device_shared(Arc::new(device.clone()), factory)
+}
+
+/// [`plan_device`] for a device that is already shared: the plan keeps this allocation instead of a copy.
+pub fn plan_device_shared(device: Arc<Device>, factory: &DriverFactory) -> DevicePlan {
     let mut result = DevicePlan { device: device.clone(), groups: Vec::new(), error: None, pushes: false };
-    let driver = match factory(device) {
+    let driver = match factory(&device) {
         Ok(d) => d,
         Err(e) => {
             result.error = Some(e);
@@ -99,24 +105,24 @@ pub fn plan_device(device: &Device, factory: &DriverFactory) -> DevicePlan {
 
 #[derive(Debug, Clone)]
 pub struct Registry {
-    pub channels: Vec<Channel>,
     /// Key = device id, in config order.
     pub plans: IndexMap<String, Arc<DevicePlan>>,
 }
 
 impl Registry {
-    pub fn build(channels: &[Channel], factory: &DriverFactory) -> Self {
+    /// Plan every device of `channels`. Each device is copied once, into the `Arc` its plan holds.
+    pub fn build<'a>(channels: impl IntoIterator<Item = &'a Channel>, factory: &DriverFactory) -> Self {
         let mut plans = IndexMap::new();
         for channel in channels {
             for device in &channel.devices {
                 plans.insert(device.id.clone(), Arc::new(plan_device(device, factory)));
             }
         }
-        Self { channels: channels.to_vec(), plans }
+        Self { plans }
     }
 
     pub fn device(&self, device_id: &str) -> Option<&Device> {
-        self.plans.get(device_id).map(|p| &p.device)
+        self.plans.get(device_id).map(|p| &*p.device)
     }
 }
 

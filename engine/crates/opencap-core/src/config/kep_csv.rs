@@ -267,7 +267,7 @@ fn row_to_tag(
             return Err(format!("tag {}: unknown Scaling {} (None, Linear, Square Root)", q(&name), q(get("Scaling"))))
         }
     };
-    let mut scale: Option<Scale> = None;
+    let mut scale: Option<Box<Scale>> = None;
     if let Some(kind) = kind {
         let units = get("Eng Units").trim().to_string();
         let d = Scale::default();
@@ -285,7 +285,7 @@ fn row_to_tag(
         if s.raw_hi == s.raw_lo {
             warn(format!("tag {}: scaling Raw High equals Raw Low; every read will be bad_decode", q(&name)));
         }
-        scale = Some(s);
+        scale = Some(Box::new(s));
     }
 
     let description = get("Description").trim().to_string();

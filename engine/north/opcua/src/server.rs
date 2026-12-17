@@ -44,7 +44,8 @@ pub(crate) struct Var {
 
 pub struct OpcUaNorth {
     cfg: OpcUaServerCfg,
-    devices: Vec<Device>,
+    /// The devices the address space is built from, shared with the other agents of the node.
+    devices: std::sync::Arc<Vec<Device>>,
     users: Vec<(String, String)>,
     /// A listener the caller has already bound: the server accepts on it instead of binding the endpoint's
     /// port itself. A caller that picks a free port first and hands it over later (tests did) can lose it
@@ -66,7 +67,7 @@ impl OpcUaNorth {
     /// `env` resolves the user and password variable names (the values are never in a file).
     pub fn new(
         cfg: OpcUaServerCfg,
-        devices: Vec<Device>,
+        devices: impl Into<std::sync::Arc<Vec<Device>>>,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         cfg.validate()?;
@@ -74,7 +75,7 @@ impl OpcUaNorth {
         let status = OpcUaStatus::new(&cfg);
         Ok(Self {
             cfg,
-            devices,
+            devices: devices.into(),
             users,
             listener: Default::default(),
             status,
@@ -413,7 +414,7 @@ impl OpcUaNorth {
         let mut map: HashMap<String, HashMap<String, Var>> = HashMap::new();
         let mut channels = std::collections::HashSet::new();
         let mut sources = Sources::default();
-        for dev in &self.devices {
+        for dev in self.devices.iter() {
             let plan = plan_device(dev);
             for (tag, why) in &plan.skipped {
                 warn!(device = %dev.id, tag = %tag, error = %why, "opcua_server.tag_skipped");
@@ -481,7 +482,7 @@ impl OpcUaNorth {
                 );
             }
         }
-        for dev in &self.devices {
+        for dev in self.devices.iter() {
             load(&mut pending, &dev.id, &ctx.store);
         }
         flush(&mut pending);
@@ -613,7 +614,7 @@ impl OpcUaNorth {
                         }
                     }
                     Some(Change::Lagged(_)) => {
-                        for dev in &self.devices {
+                        for dev in self.devices.iter() {
                             load(&mut pending, &dev.id, &ctx.store);
                         }
                     }

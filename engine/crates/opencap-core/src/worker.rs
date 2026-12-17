@@ -387,10 +387,14 @@ const OVERFLOW_LOG_INTERVAL_S: f64 = 10.0;
 
 struct Runner {
     id: String,
-    device: Device,
+    /// The plan's copy of the device when the plan is of this very device: one allocation for the registry, the plan
+    /// and the runner.
+    device: Arc<Device>,
     plan: Option<Arc<DevicePlan>>,
-    tags: HashMap<String, Tag>,
-    max_age_s: HashMap<String, f64>,
+    /// Where each tag of the store's layout is in `device.tags`: the enabled tags in config order (a name that is
+    /// repeated keeps its first place, as in the layout), so `device.tags[enabled[i]]` is the tag at store index `i`.
+    /// Four bytes a tag, where a map from names to copies of the tags took about 800.
+    enabled: Vec<u32>,
     /// The blocks the driver subscribes to (`Block::subscribed`), per rate group like `RunnerState::groups`.
     sub_blocks: Vec<Vec<BlockRef>>,
     rates_ms: Vec<i64>,
@@ -452,11 +456,17 @@ fn round1(x: f64) -> f64 {
 }
 
 impl Runner {
-    fn new(w: &Shared, device: Device, plan: Option<Arc<DevicePlan>>) -> Self {
-        let tags: HashMap<String, Tag> =
-            device.tags.iter().filter(|t| t.enabled).map(|t| (t.name.clone(), t.clone())).collect();
-        let max_age_s =
-            tags.iter().map(|(n, t)| (n.clone(), STALE_FACTOR * device.effective_rate_ms(t) as f64 / 1000.0)).collect();
+    fn new(w: &Shared, device: Arc<Device>, plan: Option<Arc<DevicePlan>>) -> Self {
+        let enabled: Vec<u32> = {
+            let mut seen: HashSet<&str> = HashSet::new();
+            device
+                .tags
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.enabled && seen.insert(t.name.as_str()))
+                .map(|(i, _)| i as u32)
+                .collect()
+        };
         let usable = plan.as_ref().is_some_and(|p| p.ok());
         let planned: &[crate::registry::RateGroupPlan] = match &plan {
             Some(p) if usable => &p.groups,
@@ -473,7 +483,7 @@ impl Runner {
         let rates_s = rates_ms.iter().map(|r| *r as f64 / 1000.0).collect();
         let push = plan.as_ref().filter(|p| usable && p.uses_push()).map(|_| Push {
             queue: PushQueue::with_clock(
-                w.opts.push_queue.unwrap_or_else(|| queue_capacity(tags.len())),
+                w.opts.push_queue.unwrap_or_else(|| queue_capacity(enabled.len())),
                 w.opts.clock.clone(),
             ),
             drain: StdMutex::new(()),
@@ -502,8 +512,7 @@ impl Runner {
             safety_s: safety_timeout_s(device.timeout_ms),
             device,
             plan,
-            tags,
-            max_age_s,
+            enabled,
             sub_blocks,
             rates_ms,
             push,
@@ -641,11 +650,28 @@ impl Runner {
         &self.registered(w).writer
     }
 
+    /// The configured tag at store index `i`.
+    fn tag_at(&self, i: TagIndex) -> Option<&Tag> {
+        self.device.tags.get(*self.enabled.get(i as usize)? as usize)
+    }
+
+    /// The enabled tag of this name, as the store knows it.
+    fn tag(&self, w: &Shared, name: &str) -> Option<&Tag> {
+        self.tag_at(self.registered(w).writer.index_of(name)?)
+    }
+
     fn registered(&self, w: &Shared) -> &Registered {
         self.writer.get_or_init(|| {
                 let writer = w.store.register(&self.device);
-                let max_age =
-                    self.max_age_s.iter().filter_map(|(n, a)| writer.index_of(n).map(|i| (i, *a))).collect();
+                let max_age = self
+                    .enabled
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &at)| {
+                        let rate_ms = self.device.effective_rate_ms(&self.device.tags[at as usize]);
+                        (i as TagIndex, STALE_FACTOR * rate_ms as f64 / 1000.0)
+                    })
+                    .collect();
                 let invalid = self.plan.as_ref().filter(|p| p.ok()).map(|p| p.invalid()).unwrap_or_default();
                 if !invalid.is_empty() {
                     let bad = TagValue::bad(Quality::BadConfig, None);
@@ -708,7 +734,7 @@ impl Runner {
             }
         };
         for u in items {
-            if !self.tags.contains_key(&u.tag) {
+            if reg.writer.index_of(&u.tag).is_none() {
                 unknown += 1;
                 continue;
             }
@@ -811,7 +837,7 @@ impl Runner {
                     live[g] += 1;
                     live_tags.extend(writer.index_of(name));
                 } else if !st.sub_rejected.contains(name) {
-                    polled.extend(self.tags.get(name));
+                    polled.extend(writer.index_of(name).and_then(|i| self.tag_at(i)));
                 }
             }
             if !polled.is_empty() {
@@ -1164,7 +1190,7 @@ impl Runner {
             return TagValue::bad(quality, tv.source_ts);
         };
         let mut value = value.clone();
-        if let Some(scale) = self.tags.get(name).and_then(|t| t.scale.as_ref()) {
+        if let Some(scale) = self.tag(w, name).and_then(|t| t.scale.as_ref()) {
             match scale_value(scale, &value) {
                 Ok(v) => value = v,
                 Err(e) => {
@@ -1668,7 +1694,14 @@ impl ChannelWorker {
         let runners: IndexMap<String, Arc<Runner>> = channel
             .devices
             .iter()
-            .map(|d| (d.id.clone(), Arc::new(Runner::new(&shared, d.clone(), plans.get(&d.id).cloned()))))
+            .map(|d| {
+                let plan = plans.get(&d.id).cloned();
+                let device = match &plan {
+                    Some(p) if *p.device == *d => p.device.clone(),
+                    _ => Arc::new(d.clone()),
+                };
+                (d.id.clone(), Arc::new(Runner::new(&shared, device, plan)))
+            })
             .collect();
         if channel.enabled {
             for r in runners.values().filter(|r| r.device.enabled) {
@@ -1890,5 +1923,48 @@ async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
                       "device.stats");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DType;
+    use crate::driver::DriverFactory;
+    use crate::registry::Registry;
+
+    fn channel() -> Channel {
+        let tags = vec![Tag::new("A", "a.0", DType::Int32), Tag::new("B", "a.1", DType::Int32)];
+        Channel {
+            name: "S".into(),
+            enabled: true,
+            devices: vec![Device::new("S/D", "S", "D", "fake", "192.0.2.1", 1, tags)],
+        }
+    }
+
+    /// The registry, the plan and the runner of a device are one allocation of it, not three copies (every copy of a
+    /// device costs its tags again); a plan of another device is not the runner's.
+    #[tokio::test]
+    async fn the_runner_uses_the_device_of_its_plan_when_the_plan_is_of_that_device() {
+        let factory: DriverFactory = Arc::new(|_| Err("no driver in this test".into()));
+        let ch = channel();
+        let registry = Registry::build([&ch], &factory);
+        let plan = registry.plans["S/D"].clone();
+        let store = Arc::new(TagStore::new());
+        let worker = ChannelWorker::new(&ch, &registry.plans, store.clone(), factory.clone(), WorkerOptions::default());
+        let runner = &worker.runners["S/D"];
+        assert!(Arc::ptr_eq(&runner.device, &plan.device), "the runner shares the plan's device");
+        assert!(Arc::ptr_eq(&registry.plans["S/D"].device, &plan.device));
+        assert_eq!(*runner.device, ch.devices[0]);
+
+        // a plan made for another device (a stale one): the runner keeps the device it is given
+        let mut other = ch.devices[0].clone();
+        other.tags[0].description = Some("not the same".into());
+        let plans: IndexMap<String, Arc<DevicePlan>> =
+            [("S/D".to_string(), Arc::new(crate::registry::plan_device(&other, &factory)))].into_iter().collect();
+        let worker = ChannelWorker::new(&ch, &plans, store, factory, WorkerOptions::default());
+        let runner = &worker.runners["S/D"];
+        assert!(!Arc::ptr_eq(&runner.device, &plans["S/D"].device));
+        assert_eq!(*runner.device, ch.devices[0]);
     }
 }
