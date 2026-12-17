@@ -285,7 +285,7 @@ read-only **Test** step (UI-05).
 DEV-06 (scan rates), DEV-07/08 (client-driven and demand scan modes, #111), DEV-10 (auto-demotion),
 DEV-15 (timeout and attempts), DEV-16/17 (connect timeout and inter-request delay, #105), DEV-11
 (transport), CH-04 (non-normalized floats), CH-06 (bind address, #106), DEV-18 (alternate host
-paths, #113), DEV-13 (device time zone, #112), TAG-13 (dynamic tags, #118), DEV-12/API-29 (browse
+paths, #113), DEV-13 (device time zone, #112), TAG-13 (dynamic tags, #118, the Edit device dialog), DEV-12/API-29 (browse
 the device for tags, #11), API-16 (driver catalogue, #129), PRJ-05 (validation). DEV-14 (clock
 sync) is out of scope.
 

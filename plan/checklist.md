@@ -144,7 +144,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **TAG-10** Scaling (Adopt · Done · #64; vectors #3 · M2)
 - [ ] **TAG-11** Scaled data type (Adopt · Planned (#115) · #115)
 - [x] **TAG-12** Static (user-defined) tags (Adopt · Done · M1)
-- [ ] **TAG-13** Dynamic tags (Adopt · Planned (#118) · #118 · M5)
+- [x] **TAG-13** Dynamic tags (Adopt · Done (D-650 to D-653) · #118 · M5)
 - [x] **TAG-14** Tag groups in the browse tree (Adapt · Done · — (OPC UA: #74, #50) · M1)
 - [x] **TAG-15** Tag group objects in the API and UI (Adapt · Done · #117)
 - [ ] **TAG-16** Alias map (Defer · Planned (#108) · #108)

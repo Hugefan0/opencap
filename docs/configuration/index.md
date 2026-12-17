@@ -64,6 +64,7 @@ The outbox settings are explained in [Northbound: store-and-forward](../northbou
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opencap-engine check` estimates |
 | `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
 | `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
+| `opcua_server.dynamic_tags_anonymous` | `false` | may an anonymous OPC UA session make or read a dynamic tag (a device's `dynamic_tags`, [OPC UA server](../northbound/opcua-server/index.md#dynamic-tags))? Off: `BadUserAccessDenied`; a user name or certificate session is served. Left out of the file while `false` |
 | `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed
@@ -243,6 +244,7 @@ true.
 
 | Key | Rule |
 |---|---|
+| `dynamic_tags.enabled`, `.max`, `.idle_s` | dynamic tags ([OPC UA server](../northbound/opcua-server/index.md#dynamic-tags)): off by default; `max` 1 to 10000 (default 100) tags at a time; `idle_s` 5 to 3600 (default 60) seconds a tag no client holds is kept. Project v2 only; left out of the file while the device has no block |
 | `writes.enabled`, `writes.identity` | the device switch (default off); with it on, `identity` is the pinned identity object, or `"none"` for a protocol that has none |
 | `write.roles` | at least one of `operator`, `admin` |
 | `write.interfaces` | at least one of `rest`, `opcua_server`, `modbus_server`, `dnp3`, `iec104`, `sparkplug`; must be listed in the node's `writes.interfaces` once the node enables writes |

@@ -448,6 +448,13 @@
           <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="device-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after"><span class="error small" x-show="dvErr('demote_after')" x-text="dvErr('demote_after')"></span></label>
           <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="device-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms"><span class="error small" x-show="dvErr('demote_for_ms')" x-text="dvErr('demote_for_ms')"></span></label>
         </fieldset>
+        <fieldset class="wide dyn-tags" id="dv-dynamic">
+          <legend x-text="t('ws.dyn_title')"></legend>
+          <label class="field check"><span x-text="t('ws.dyn_enable')"></span> <input type="checkbox" name="device-dynamic" x-model="devDlg.f.dynamic"></label>
+          <label class="field" x-show="devDlg.f.dynamic"><span x-text="t('ws.dyn_max')"></span> <input type="text" inputmode="numeric" name="device-dynamic-max" placeholder="100" x-model="devDlg.f.dynamic_max" @input="devDlg.errors.dynamic_max = ''"><span class="error small" x-show="dvErr('dynamic_max')" x-text="dvErr('dynamic_max')"></span></label>
+          <label class="field" x-show="devDlg.f.dynamic"><span x-text="t('ws.dyn_idle')"></span> <input type="text" inputmode="numeric" name="device-dynamic-idle" placeholder="60" x-model="devDlg.f.dynamic_idle_s" @input="devDlg.errors.dynamic_idle_s = ''"><span class="error small" x-show="dvErr('dynamic_idle_s')" x-text="dvErr('dynamic_idle_s')"></span></label>
+          <p class="muted small" x-text="t('ws.dyn_help')"></p>
+        </fieldset>
         <fieldset class="wide drv-settings" x-show="pvFields().length">
           <legend x-text="t('ws.drv_settings')"></legend>
           <div class="drv-grid">

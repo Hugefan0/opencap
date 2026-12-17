@@ -640,6 +640,11 @@ impl Device {
         if !KNOWN_DRIVERS.contains(&self.driver.as_str()) {
             return Err(format!("{}: {}", self.id, driver_name_error(&self.driver)));
         }
+        // dynamic tags (TAG-13, D-650): the ranges. (A derived tag's virtual device has the driver `derived`, which no device of
+        // a project can name, so the feature cannot be on for it.)
+        if let Some(d) = &self.dynamic_tags {
+            d.validate(&self.id)?;
+        }
         crate::device_time::check_param(self.params.get("device_timezone"))
             .map_err(|e| format!("{}: params.device_timezone {e}", self.id))?;
         let mut seen = std::collections::HashSet::new();
@@ -759,19 +764,6 @@ impl DevicesFile {
     }
 }
 
-/// The `dynamic_tags` block of every device (project v2): its ranges, and not on a device that has no driver to plan an
-/// address (a derived tag's virtual device is built by the engine and never sits in a project's channels).
-fn validate_dynamic_tags(channels: &[Channel]) -> Result<(), String> {
-    for dev in channels.iter().flat_map(|c| &c.devices) {
-        let Some(d) = &dev.dynamic_tags else { continue };
-        d.validate(&dev.id)?;
-        if d.enabled && dev.driver == super::derived::DRIVER {
-            return Err(format!("{}: a derived device has no addresses: dynamic_tags cannot be enabled", dev.id));
-        }
-    }
-    Ok(())
-}
-
 fn d_v2() -> i64 {
     2
 }
@@ -822,7 +814,6 @@ impl ProjectV2 {
         }
         validate_channels(&self.channels)?;
         super::grants::validate_grants(&self.channels)?;
-        validate_dynamic_tags(&self.channels)?;
         super::streams::validate_streams(&self.streams)?;
         super::derived::validate_derived(&self.derived)?;
         super::alarms::validate_alarms(&self.alarms)?;
