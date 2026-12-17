@@ -29,6 +29,9 @@ pub struct EventBuffer {
     next_id: u64,
     overflow: bool,
     dropped: u64,
+    /// Events put into the buffer, and events a master confirmed, since the buffer was made.
+    pushed: u64,
+    confirmed: u64,
     /// Events in the buffer per class (index 1 to 3).
     counts: [usize; 4],
 }
@@ -41,6 +44,8 @@ impl EventBuffer {
             next_id: 1,
             overflow: false,
             dropped: 0,
+            pushed: 0,
+            confirmed: 0,
             counts: [0; 4],
         }
     }
@@ -61,6 +66,7 @@ impl EventBuffer {
         self.next_id += 1;
         self.events.push_back(Event { id, point, class, reading, flags, time_ms, selected: false });
         self.counts[usize::from(class)] += 1;
+        self.pushed += 1;
     }
 
     pub fn len(&self) -> usize {
@@ -74,6 +80,16 @@ impl EventBuffer {
     /// Events dropped for lack of room since the buffer was made.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Events put into the buffer since it was made (those later dropped or confirmed included).
+    pub fn pushed(&self) -> u64 {
+        self.pushed
+    }
+
+    /// Events a master confirmed (and so took) since the buffer was made.
+    pub fn confirmed(&self) -> u64 {
+        self.confirmed
     }
 
     /// Whether events were lost and the master has not yet been given a way to catch up.
@@ -122,6 +138,7 @@ impl EventBuffer {
             }
             !gone
         });
+        self.confirmed += (before - self.events.len()) as u64;
         if before != self.events.len() && self.events.is_empty() {
             self.overflow = false;
         }
@@ -158,6 +175,22 @@ mod tests {
         assert!(b.select(|e| e.class == 1, 10).is_empty(), "an event is carried by one response");
         b.confirm(&ids);
         assert_eq!(b.len(), 1);
+    }
+
+    #[test]
+    fn the_totals_count_what_came_in_what_a_master_took_and_what_was_lost() {
+        let mut b = EventBuffer::new(2);
+        for n in 0..3 {
+            push(&mut b, 1, n);
+        }
+        assert_eq!((b.pushed(), b.dropped(), b.len(), b.confirmed()), (3, 1, 2, 0));
+        let ids: Vec<u64> = b.select(|_| true, 10).iter().map(|e| e.id).collect();
+        b.release(&ids);
+        assert_eq!(b.confirmed(), 0, "a released event is offered again, not taken");
+        b.confirm(&ids);
+        assert_eq!((b.pushed(), b.confirmed(), b.len()), (3, 2, 0));
+        b.confirm(&ids);
+        assert_eq!(b.confirmed(), 2, "confirming nothing counts nothing");
     }
 
     #[test]

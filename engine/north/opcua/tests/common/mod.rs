@@ -42,7 +42,7 @@ pub fn device(n: usize) -> Device {
     let mut tags: Vec<Tag> =
         (0..n).map(|i| Tag::new(&format!("G.T{i:04}"), &format!("{}", 40001 + i), DType::Uint16)).collect();
     let mut level = Tag::new("Level", "30001", DType::Uint16);
-    level.scale = Some(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() });
+    level.scale = Some(Box::new(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() }));
     level.description = Some("Tank level".into());
     tags.push(level);
     tags.push(Tag::new("Raw", "30002", DType::Int16));
@@ -68,13 +68,28 @@ pub async fn rig_full(
     env: &dyn Fn(&str) -> Option<String>,
     alarms: Option<Arc<opencap_alarms::Service>>,
 ) -> Rig {
+    rig_with(vec![device(n)], edit, env, alarms, |north| north).await
+}
+
+/// As [`rig_full`] for any devices (a device with a `Level` and a `Raw` tag is given their values), with `configure` applied to
+/// the plugin before it runs.
+pub async fn rig_with(
+    devices: Vec<Device>,
+    edit: impl FnOnce(&mut OpcUaServerCfg),
+    env: &dyn Fn(&str) -> Option<String>,
+    alarms: Option<Arc<opencap_alarms::Service>>,
+    configure: impl FnOnce(OpcUaNorth) -> OpcUaNorth,
+) -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let dev = device(n);
     let store = Arc::new(TagStore::with_options(64, None));
-    let writer = store.register(&dev);
+    let writers: Vec<DeviceWriter> = devices.iter().map(|d| store.register(d)).collect();
     let (level, raw) = (good(Value::Int(500)), good(Value::Int(-4)));
-    assert!(writer.update([("Level", &level), ("Raw", &raw)]));
+    for (w, d) in writers.iter().zip(&devices) {
+        if d.tags.iter().any(|t| t.name == "Level") && d.tags.iter().any(|t| t.name == "Raw") {
+            assert!(w.update([("Level", &level), ("Raw", &raw)]));
+        }
+    }
     let mut cfg = OpcUaServerCfg {
         enabled: true,
         endpoint: format!("opc.tcp://127.0.0.1:{port}/opencap"),
@@ -85,7 +100,7 @@ pub async fn rig_full(
         ..OpcUaServerCfg::default()
     };
     edit(&mut cfg);
-    let mut north = OpcUaNorth::new(cfg, vec![dev], env).unwrap().with_listener(listener);
+    let mut north = configure(OpcUaNorth::new(cfg, devices, env).unwrap().with_listener(listener));
     if let Some(alarms) = alarms {
         north = north.with_alarms(alarms);
     }
@@ -100,7 +115,7 @@ pub async fn rig_full(
         }
     });
     wait_until_acknowledging(port).await;
-    Rig { port, writers: vec![writer], shutdown, task, status }
+    Rig { port, writers, shutdown, task, status }
 }
 
 /// Returns when the server answers a Hello with an Acknowledge. The rig binds its listener before the server task runs, so a

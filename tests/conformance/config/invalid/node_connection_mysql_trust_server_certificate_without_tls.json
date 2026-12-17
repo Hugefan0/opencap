@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "need tls: true",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "erp-db": {
+        "type": "mysql",
+        "host": "mariadb.example",
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "tls": false,
+        "trust_server_certificate": true
+      }
+    }
+  }
+}

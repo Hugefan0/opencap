@@ -233,6 +233,29 @@ carry the same numbers ([system tags](system-tags.md)).
 The Event Log pane lists the engine's recent events, newest first: device connect and state changes, MQTT, reloads and
 errors. Filter by severity. The same list is available from `GET /api/v1/events`.
 
+## North servers
+
+The **North servers** tab shows the servers that SCADA clients connect to, one card each: the
+[Modbus TCP server](northbound/modbus-server.md), the [IEC 60870-5-104 server](northbound/iec104-server.md) and the
+[DNP3 outstation](northbound/dnp3-outstation.md). The [OPC UA server](northbound/opcua-server/index.md) has its own tab and shows
+here as a line.
+
+- **State:** *Listening*, *Not running*, *Off* (not enabled in `node.yaml`), or *Failed to start*. A server that failed shows the
+  reason in red (the port is taken, the settings are refused); the node tries again while it runs, and the error goes when the
+  server listens.
+- **Facts:** the address and port it listens on and since when, the points (mapped, and the map entries that did not resolve,
+  listed with the reason), the connections against the limit, and the addresses the protocol uses.
+- **Connections:** each connected client with its address, since when, requests, refused requests, refused commands and bytes;
+  for IEC 104 whether data transfer is on, for DNP3 the master's link address and the events waiting for it. At most 100 are
+  listed; the count is always complete.
+- **Counters:** requests answered and refused, **commands refused** (every control, command and write a client sends is refused:
+  these servers are read-only), connections accepted and turned away, bytes, and what the protocol counts (Modbus exceptions by
+  code, IEC 104 interrogations and spontaneous ASDUs, DNP3 events buffered, confirmed and lost, refusals by function code).
+
+The page is read-only for every role. The settings of these servers are in `node.yaml` and apply at the next reload; each card links
+to the documentation page of its server. The page reads `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and
+`/api/v1/dnp3-server/status`, and the same numbers are in `/health` and `/metrics`.
+
 ## Other tabs
 
 ![Dashboard](assets/guide/24-dashboard.png)

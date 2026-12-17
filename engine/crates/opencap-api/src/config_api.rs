@@ -824,6 +824,87 @@ async fn preview_derived(Extension(PreviewView(view)): Extension<PreviewView>, b
     .into_response()
 }
 
+fn derived_failure(f: crate::DerivedFailure) -> Response {
+    use crate::DerivedFailure as F;
+    match f {
+        F::NotFound => detail(
+            StatusCode::NOT_FOUND,
+            "no such derived tag in the running configuration (reload after creating it)",
+        ),
+        F::NotATotalizer(why) => detail(StatusCode::CONFLICT, why),
+        F::Invalid(why) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["body", "value"], "msg": why, "type": "value_error"}]})),
+        )
+            .into_response(),
+        F::Audit(why) => {
+            detail(StatusCode::SERVICE_UNAVAILABLE, format!("the audit log cannot be written, nothing was done: {why}"))
+        }
+        F::Persist(why) => detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the total was reset, but the state file could not be written (the next periodic write tries again): {why}"),
+        ),
+    }
+}
+
+/// `POST /api/v1/derived/{id}/reset-total` (admin, audited): put the total of a totalizer back to 0, or to `{"value": n}`, write
+/// the state file at once and show it on the tag. No `If-Match`: the project is not changed, this is an action on the node's own
+/// running state (as a stream's pause is), so it is also allowed on a standby node, whose total is its own. 404 for an id the
+/// running configuration does not have, 409 for a tag that is not a totalizer, 422 for a value that is not a finite number.
+async fn reset_derived_total(
+    Extension(PreviewView(view)): Extension<PreviewView>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let invalid = |loc: Value, msg: &str| {
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"detail": [{"loc": loc, "msg": msg, "type": "value_error"}]})))
+            .into_response()
+    };
+    // no body, or `{}`, is a reset to 0
+    let value = if body.iter().all(u8::is_ascii_whitespace) {
+        0.0
+    } else {
+        let doc = match json_body(&body) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let Some(obj) = doc.as_object() else { return invalid(json!(["body"]), "the body must be a JSON object") };
+        if let Some(k) = obj.keys().find(|k| k.as_str() != "value") {
+            return invalid(json!(["body", k]), "unknown field: the body is empty or {\"value\": number}");
+        }
+        match obj.get("value") {
+            None => 0.0,
+            Some(v) => match v.as_f64().filter(|n| n.is_finite()) {
+                Some(n) => n,
+                None => return invalid(json!(["body", "value"]), "must be a finite number"),
+            },
+        }
+    };
+    let who = stream_actor(principal, caller);
+    let done = tokio::task::spawn_blocking(move || {
+        let target = id.clone();
+        let mut record = |what: &Value| -> Result<(), String> {
+            let entry = opencap_core::config::audit::Change {
+                action: "derived.reset_total".into(),
+                target: target.clone(),
+                detail: Some(what.clone()),
+                ..Default::default()
+            };
+            audit.record(&who, &entry).map(drop).map_err(|e| e.to_string())
+        };
+        view.derived_reset_total(&id, value, &mut record)
+    })
+    .await;
+    match done {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(f)) => derived_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the reset failed: {e}")),
+    }
+}
+
 async fn delete_derived(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
@@ -1271,6 +1352,7 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/derived", get(list_derived).post(create_derived))
         .route("/api/v1/derived/_state", get(derived_state))
         .route("/api/v1/derived/_preview", axum::routing::post(preview_derived))
+        .route("/api/v1/derived/{id}/reset-total", axum::routing::post(reset_derived_total))
         .route("/api/v1/derived/{id}", get(get_derived).put(put_derived).patch(patch_derived).delete(delete_derived))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_status", get(streams_status))

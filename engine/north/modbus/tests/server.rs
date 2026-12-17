@@ -267,3 +267,162 @@ async fn an_idle_connection_is_closed_and_a_stop_closes_the_rest() {
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), open.read(&mut buf)).await.unwrap().unwrap_or(0), 0);
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the listener is gone");
 }
+
+// ---- the status (`GET /api/v1/modbus-server/status`, D-610)
+
+/// Wait until `f` holds (the server updates its status after it has answered, so a read right after a reply may be early).
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let t0 = std::time::Instant::now();
+    while !f() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_status_says_it_listens_which_points_it_serves_and_which_it_could_not_resolve() {
+    let r = rig(|_| {}).await;
+    let v = r.status.snapshot();
+    assert_eq!((v["name"].clone(), v["enabled"].clone()), (serde_json::json!("modbus"), serde_json::json!(true)));
+    until("the server to listen", || r.status.core().running()).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["running"], true);
+    assert_eq!(v["listen"], format!("127.0.0.1:{}", r.port), "the address the socket is bound to");
+    assert!(v["since"].is_string() && v["last_error"].is_null());
+    assert_eq!(v["points"]["mapped"], 5);
+    assert_eq!(v["points"]["unresolved"], 1);
+    assert_eq!(
+        v["points"]["unresolved_list"][0],
+        serde_json::json!({"tag": "SITE.PLC.Gone", "reason": "device SITE.PLC has no tag Gone"})
+    );
+    assert_eq!(v["connections"]["max"], 16);
+    assert_eq!(v["unit_ids"], serde_json::json!([1]));
+    let core = r.status.core().clone();
+    r.stop().await;
+    assert!(!core.running(), "stopped");
+    assert!(core.snapshot(&|_, _| {})["listen"].is_null());
+}
+
+#[tokio::test]
+async fn connections_requests_exceptions_and_refused_commands_are_counted() {
+    let r = rig(|_| {}).await;
+    let mut c = client(r.port, 1).await;
+    assert!(c.read_holding_registers(0, 2).await.unwrap().is_ok());
+    assert!(c.read_coils(7, 1).await.unwrap().is_ok());
+    // a read of a range with no tag: exception 02; an unsupported function: 01 (not a command); two writes: 01 and commands
+    assert_eq!(c.read_holding_registers(500, 1).await.unwrap().unwrap_err(), ExceptionCode::IllegalDataAddress);
+    assert_eq!(c.write_single_register(0, 99).await.unwrap().unwrap_err(), ExceptionCode::IllegalFunction);
+    assert_eq!(c.write_multiple_coils(7, &[false]).await.unwrap().unwrap_err(), ExceptionCode::IllegalFunction);
+    let core = r.status.core().clone();
+    until("five requests", || core.answered() + core.refused() == 5).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["connections"]["current"], 1);
+    assert_eq!(v["connections"]["total"], 1);
+    assert_eq!(v["requests"], serde_json::json!({"answered": 2, "refused": 3, "refused_commands": 2}));
+    assert_eq!(
+        v["exceptions"],
+        serde_json::json!({"total": 3, "by_code": [
+            {"code": 1, "name": "illegal function", "count": 2},
+            {"code": 2, "name": "illegal data address", "count": 1}]})
+    );
+    // the open connection is listed with its peer, its own counters and the bytes: 4 requests of 12 bytes and one of 14
+    // (write multiple coils), answers of 13 (two registers), 10 (one coil) and three exceptions of 9
+    let conn = &v["connections"]["listed"][0];
+    assert!(conn["peer"].as_str().is_some_and(|p| p.starts_with("127.0.0.1:")), "{conn}");
+    assert_eq!(conn["requests"], 5);
+    assert_eq!(
+        (conn["answered"].clone(), conn["refused"].clone(), conn["refused_commands"].clone()),
+        (2.into(), 3.into(), 2.into())
+    );
+    assert_eq!((conn["bytes_in"].clone(), conn["bytes_out"].clone()), (62.into(), 50.into()));
+    assert_eq!(v["bytes"]["in"], conn["bytes_in"]);
+    drop(c);
+    until("the connection to leave the list", || core.connections() == 0).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["connections"]["listed"].as_array().unwrap().len(), 0);
+    assert_eq!(v["connections"]["total"], 1);
+    assert_eq!(v["requests"]["answered"], 2, "the totals outlive the connection");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_unit_the_server_does_not_serve_and_a_frame_that_is_not_modbus_are_counted() {
+    let r = rig(|_| {}).await;
+    let mut c = client(r.port, 7).await;
+    assert_eq!(c.read_holding_registers(0, 1).await.unwrap().unwrap_err(), ExceptionCode::GatewayTargetDevice);
+    let mut s = TcpStream::connect(("127.0.0.1", r.port)).await.unwrap();
+    s.write_all(&[0, 1, 0, 1, 0, 6, 1, 3, 0, 0, 0, 1]).await.unwrap();
+    assert!(closed(&mut s).await);
+    let core = r.status.core().clone();
+    until("the bad frame to be recorded", || core.last_error().is_some()).await;
+    let v = r.status.snapshot();
+    assert_eq!(
+        v["exceptions"]["by_code"],
+        serde_json::json!([{"code": 11, "name": "gateway target device failed to respond", "count": 1}])
+    );
+    assert_eq!(v["malformed_frames"], 1);
+    assert!(v["last_error"].as_str().unwrap().contains("not a Modbus TCP frame"), "{v}");
+    assert!(v["last_error"].as_str().unwrap().starts_with("127.0.0.1:"), "it names the peer: {v}");
+    assert!(v["last_error_at"].is_string());
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_connection_over_the_limit_is_counted_as_turned_away_and_never_as_accepted() {
+    let r = rig(|c| {
+        c.max_connections = 1;
+    })
+    .await;
+    let mut a = client(r.port, 1).await;
+    assert!(a.read_coils(7, 1).await.unwrap().is_ok());
+    let mut second = TcpStream::connect(("127.0.0.1", r.port)).await.unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), second.read(&mut buf)).await.unwrap().unwrap(), 0);
+    let v = r.status.snapshot();
+    assert_eq!((v["connections"]["current"].clone(), v["connections"]["turned_away"].clone()), (1.into(), 1.into()));
+    assert_eq!(v["connections"]["total"], 1, "a connection that was turned away was never accepted");
+    drop(a);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_bind_says_why_and_is_not_running() {
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut cfg = base_cfg();
+    cfg.port = i64::from(port);
+    let north = ModbusNorth::new(cfg, &[device()]).unwrap();
+    let status = north.status();
+    let store = Arc::new(TagStore::with_options(64, None));
+    let st = DeviceStatusReader::new(|_| None);
+    let ctx = NorthContext::new("modbus", store.reader(), st);
+    let err = Box::new(north).run(ctx).await.unwrap_err().to_string();
+    assert!(err.contains("cannot listen") && err.contains(&port.to_string()), "{err}");
+    let v = status.snapshot();
+    assert_eq!(v["running"], false);
+    assert!(v["last_error"].as_str().unwrap().contains(&format!("127.0.0.1:{port}")), "{v}");
+    // "Address already in use" on Unix; Windows says "Only one usage of each socket address ... is normally permitted"
+    let why = v["last_error"].as_str().unwrap().to_lowercase();
+    assert!(why.contains("in use") || why.contains("only one usage"), "{v}");
+    assert_eq!(v["points"]["mapped"], 5, "the map was resolved before the bind failed");
+}
+
+#[tokio::test]
+async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
+    let mut cfg = base_cfg();
+    cfg.enabled = false;
+    cfg.port = 1502;
+    let status = ModbusStatus::new(&cfg);
+    let v = status.snapshot();
+    assert_eq!(
+        (v["enabled"].clone(), v["running"].clone(), v["port"].clone()),
+        (false.into(), false.into(), 1502.into())
+    );
+    assert_eq!(v["requests"], serde_json::json!({"answered": 0, "refused": 0, "refused_commands": 0}));
+    assert_eq!(v["exceptions"], serde_json::json!({"total": 0, "by_code": []}));
+    // a replacement inherits the error of the server it replaces
+    let old = ModbusStatus::new(&cfg);
+    old.set_start_error("cannot listen on 0.0.0.0:1502: Address already in use");
+    status.inherit_error(&old);
+    assert_eq!(status.snapshot()["last_error"], "cannot listen on 0.0.0.0:1502: Address already in use");
+}

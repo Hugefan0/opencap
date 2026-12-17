@@ -1,0 +1,18 @@
+[package]
+name = "webpki-roots"
+# 0.26.x so that `[patch.crates-io]` in the workspace Cargo.toml selects it where mysql_async 0.36 (`^0.26.1`) and the
+# optional use of tokio-tungstenite (`^0.26`) ask for the real crate. It is NOT that crate: see the README.
+version = "0.26.99"
+description = "An empty list of trust anchors under the name of webpki-roots, so that the Mozilla CA list (CDLA-Permissive-2.0, not accepted by ADR-0007) is not compiled into the engine"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+rustls-pki-types = "1"
+
+[lints]
+workspace = true

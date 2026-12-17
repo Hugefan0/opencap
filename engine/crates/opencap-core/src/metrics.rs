@@ -29,6 +29,14 @@ pub struct Metrics {
     /// accepted, dropped by reason, informs acknowledged; D-500). Series appear when the first event is counted.
     pub driver_events: IntCounterVec,
     pub mqtt_published: IntCounter,
+    /// Messages the MQTT drain has handed to the client and not yet had acknowledged, per agent (the window, at most
+    /// `mqtt.max_inflight`). One series per link: `mqtt`, `streams-<connection>`.
+    pub mqtt_inflight: IntGaugeVec,
+    /// Seconds from handing a message to the client to its PUBACK (PUBCOMP for QoS 2), per agent.
+    pub mqtt_ack_seconds: HistogramVec,
+    /// Outbox rows that were in the window when a session ended: the next session sends them again, so this bounds the
+    /// messages the broker may get twice, per agent.
+    pub mqtt_resent: IntCounterVec,
     pub saf_queue: IntGauge,
     pub saf_dropped: IntCounter,
     /// Device loops restarted after a panic (03 section 3.4).
@@ -147,6 +155,25 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     .expect("metric");
     let mqtt_published =
         IntCounter::new("mqtt_published_total", "Messages acknowledged by the broker").expect("metric");
+    let mqtt_inflight = IntGaugeVec::new(
+        Opts::new("mqtt_inflight", "MQTT messages sent and not yet acknowledged by the broker (the drain's window)"),
+        &["agent"],
+    )
+    .expect("metric");
+    let mqtt_ack_seconds = HistogramVec::new(
+        HistogramOpts::new("mqtt_ack_seconds", "Seconds from sending an MQTT message to the broker's acknowledgement")
+            .buckets(vec![0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]),
+        &["agent"],
+    )
+    .expect("metric");
+    let mqtt_resent = IntCounterVec::new(
+        Opts::new(
+            "mqtt_resent_total",
+            "Outbox rows in flight when an MQTT session ended: the next session sends them again",
+        ),
+        &["agent"],
+    )
+    .expect("metric");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
     let saf_dropped =
         IntCounter::new("saf_dropped_total", "Messages dropped from store-and-forward because of the size cap")
@@ -254,6 +281,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     registry.register(Box::new(push_subscribed_tags.clone())).expect("register");
     registry.register(Box::new(driver_events.clone())).expect("register");
     registry.register(Box::new(mqtt_published.clone())).expect("register");
+    registry.register(Box::new(mqtt_inflight.clone())).expect("register");
+    registry.register(Box::new(mqtt_ack_seconds.clone())).expect("register");
+    registry.register(Box::new(mqtt_resent.clone())).expect("register");
     registry.register(Box::new(saf_queue.clone())).expect("register");
     registry.register(Box::new(saf_dropped.clone())).expect("register");
     Metrics {
@@ -268,6 +298,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         push_subscribed_tags,
         driver_events,
         mqtt_published,
+        mqtt_inflight,
+        mqtt_ack_seconds,
+        mqtt_resent,
         saf_queue,
         saf_dropped,
         driver_panics,
@@ -401,6 +434,9 @@ mod tests {
     fn names_match_python() {
         super::METRICS.poll_requests.with_label_values(&["S/D", "ok"]).inc();
         super::METRICS.mqtt_published.inc();
+        super::METRICS.mqtt_inflight.with_label_values(&["mqtt"]).set(3);
+        super::METRICS.mqtt_ack_seconds.with_label_values(&["mqtt"]).observe(0.004);
+        super::METRICS.mqtt_resent.with_label_values(&["mqtt"]).inc_by(0);
         super::METRICS.driver_panics.with_label_values(&["S/D"]).inc();
         super::METRICS.north_lagged.with_label_values(&["mqtt"]).inc_by(0);
         let text = super::render();
@@ -409,6 +445,9 @@ mod tests {
             "driver_panics_total",
             "north_lagged_total",
             "mqtt_published_total",
+            "mqtt_inflight{agent=\"mqtt\"}",
+            "mqtt_ack_seconds_bucket{agent=\"mqtt\"",
+            "mqtt_resent_total{agent=\"mqtt\"}",
             "saf_queue_messages",
             "saf_dropped_total",
         ] {

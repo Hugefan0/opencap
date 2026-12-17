@@ -106,6 +106,12 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends mosquitto
           cargo test --locked -p opencap-engine --test redundancy_mqtt_e2e -- --ignored
+      - name: MQTT outbox drain against Mosquitto at its defaults (order, outage, kill, 3,000 messages a second)
+        env:
+          OPENCAP_E2E_STDERR: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends mosquitto
+          cargo test --locked -p opencap-engine --test mqtt_outbox_e2e -- --ignored --test-threads=1 --nocapture
       - name: systemd unit of the witness (deploy/opencap-witness.service)
         working-directory: .
         run: systemd-analyze verify deploy/opencap-witness.service
@@ -288,7 +294,38 @@ jobs:
           OPENCAP_TEST_MYSQL_START: docker start ${{ job.services.mariadb.id }}
         run: |
           sudo apt-get install -y --no-install-recommends mariadb-client
-          cargo test --locked -p opencap-engine --test streams_mysql_e2e -- --ignored --nocapture
+          cargo test --locked -p opencap-engine --test streams_mysql_e2e a_stream_writes -- --ignored --nocapture
+      # TLS to MariaDB (D-602). A service container cannot be given certificates, so a second server is started here, by hand, as
+      # the runner user: the distribution's `mariadbd` with a throwaway authority and a user the server accepts only over TLS
+      # (tests/scada/mariadb-tls-server.sh, which was run on the machine that wrote it, not on a runner). The package would start a
+      # system server of its own on 3306, where the service container already is, so its start is denied.
+      - name: MariaDB with TLS
+        working-directory: .
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          # the runner image's package index can be older than the archive (a 404 for libdbi-perl failed this step once)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client openssl
+          # the runner's Ubuntu confines the packaged server by its path (an AppArmor profile named for mysqld or mariadbd): it
+          # could not write the data directory the script gives it ("Permission denied" in mariadb-install-db). Say which profiles
+          # there are and unload them; the test server is the throwaway one of tests/scada/mariadb-tls-server.sh.
+          ls /etc/apparmor.d | grep -iE 'mysql|maria' || echo "no mysql or mariadb profile in /etc/apparmor.d"
+          for p in /etc/apparmor.d/*mysqld* /etc/apparmor.d/*mariadb*; do
+            [ -f "$p" ] && { echo "unloading $p"; sudo apparmor_parser -R "$p" || true; }
+          done
+          sudo aa-status 2>/dev/null | grep -iE 'mysql|maria' || echo "no mysql or mariadb profile loaded"
+          sh tests/scada/mariadb-tls-server.sh start "$RUNNER_TEMP/mariadb-tls" 3307
+          . "$RUNNER_TEMP/mariadb-tls/env"
+          cd engine
+          cargo test --locked -p opencap-engine --test streams_mysql_e2e tls_is_verified -- --ignored --nocapture
+          sh ../tests/scada/mariadb-tls-server.sh stop "$RUNNER_TEMP/mariadb-tls"
+      - name: MariaDB with TLS, its log if the step failed
+        if: failure()
+        working-directory: .
+        run: |
+          tail -n 60 "$RUNNER_TEMP/mariadb-tls/run/mariadb.log" || true
+          sudo dmesg 2>/dev/null | grep -iE 'apparmor.*DENIED' | tail -n 8 || true
 
   streams-brokers:
     name: streams Kafka and NATS sinks against real brokers

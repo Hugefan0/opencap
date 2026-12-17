@@ -28,26 +28,29 @@ function project() {
     id: "Sim/S1", channel: "Sim", name: "S1", driver: "simulator", host: "sim", port: 0, scan_ms: 200, min_scan_ms: 200,
     publish: { sub_device_id: "SIM_S1", interval_ms: 500 },
     tags: [{ name: "A", address: "CONST(7)", dtype: "float32" }, { name: "B", address: "CONST(5)", dtype: "float32" },
-           { name: "Status", address: "CONST(13)", dtype: "uint16" }],
+           { name: "Status", address: "CONST(13)", dtype: "uint16" }, { name: "Flow", address: "CONST(36000)", dtype: "float32" }],
   };
   return {
     version: 2, revision: 1, name: "derived-ui", title: "Derived UI", channels: [{ name: "Sim", devices: [dev] }],
     derived: [
       { id: "sum", path: "Derived/Calc/Sum", dtype: "float64", inputs: { a: "Sim/S1/A", b: "Sim/S1/B" }, expression: "a + b" },
       { id: "bit2", path: "Derived/Calc/Bit2", dtype: "bool", inputs: { s: "Sim/S1/Status" }, expression: "bit(s, 2)" },
+      // 36000 an hour is 10 a second: the total moves fast enough to see a reset
+      { id: "total", path: "Derived/Calc/Total", dtype: "float64", kind: "totalizer", inputs: { f: "Sim/S1/Flow" }, rate: "f", per: "hour", trigger: { kind: "interval", every_ms: 200 } },
     ],
   };
 }
 
-const holder = { page: null };
+const holder = { page: null, dir: "" };
 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencap-ui-derived-"));
+  holder.dir = dir;
   fs.mkdirSync(path.join(dir, "cfg"));
   fs.writeFileSync(path.join(dir, "cfg/project.json"), JSON.stringify(project()));
   const port = await freePort();
   fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
-    `instance: ui-derived\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADA}\n`);
+    `instance: ui-derived\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADA}\nderived:\n  persist_interval_s: 3600\n`);
   const child = spawn(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir, env: { ...process.env, UI_ADA: TOKEN }, stdio: "ignore" });
   const base = `http://127.0.0.1:${port}`;
   try {
@@ -89,7 +92,7 @@ async function run(base) {
   check(true, "the tree shows the derived tag Sum with its live value 12");
   await page.click("#tree-list li[data-key=advanced] a.tree-link");
   await page.waitForSelector("#ws-pane-derived tbody tr");
-  check((await page.locator("#ws-pane-derived tbody tr").count()) === 2, "the table lists the two derived tags");
+  check((await page.locator("#ws-pane-derived tbody tr").count()) === 3, "the table lists the three derived tags");
   const row = (await page.locator("#ws-pane-derived tbody tr").first().textContent());
   check(/Derived\/Calc\/(Sum|Bit2)/.test(row), "a row has the path of the tag");
   await shot(page, "derived-tree");
@@ -139,7 +142,7 @@ async function run(base) {
   await page.waitForFunction(() => document.querySelectorAll("#drv-errors li").length === 0, null, { timeout: 15000 });
   await page.click("#drv-save");
   await page.waitForSelector("#drv-dlg", { state: "hidden" });
-  await page.waitForFunction(() => document.querySelectorAll("#ws-pane-derived tbody tr").length === 3);
+  await page.waitForFunction(() => document.querySelectorAll("#ws-pane-derived tbody tr").length === 4);
   check(true, "the saved tag is in the table");
 
   // apply with a reload (the banner), then the tag has a value
@@ -153,8 +156,48 @@ async function run(base) {
   await page.locator("#ws-pane-derived tbody tr", { hasText: "Diff" }).locator(".drv-delete").click();
   await page.waitForSelector("#drv-confirm");
   await page.click("#drv-confirm-yes");
-  await page.waitForFunction(() => document.querySelectorAll("#ws-pane-derived tbody tr").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("#ws-pane-derived tbody tr").length === 3);
   check(true, "deleting asks first and removes the row");
+
+  // the total of a totalizer: only a totalizer's row has Reset; it asks, takes a preset, and the total restarts from there
+  const totalRow = page.locator("#ws-pane-derived tbody tr", { hasText: "Derived/Calc/Total" });
+  const valueOf = async () => Number((await totalRow.locator("td.num").textContent()).trim());
+  check((await page.locator("#ws-pane-derived .drv-reset:visible").count()) === 1, "only the totalizer's row offers Reset total");
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll("#ws-pane-derived tbody tr")].find((x) => /Derived\/Calc\/Total/.test(x.textContent)); return r && Number(r.querySelector("td.num").textContent) >= 30; }, null, { timeout: 40000 });
+  const before = await valueOf();
+  check(before >= 30, "the total has counted up to " + before);
+  await totalRow.locator(".drv-reset").click();
+  await page.waitForSelector("#drv-reset-box");
+  check(/Derived|total|Total/.test(await page.textContent("#drv-reset-box p")), "Reset asks first, with the total it reads now");
+  await shot(page, "derived-reset-ask");
+  // a value that is not a number is refused in the page, nothing is sent
+  await page.fill("#drv-reset-preset", "abc");
+  await page.click("#drv-reset-yes");
+  await page.waitForSelector("#drv-reset-error");
+  check(/number/.test(await page.textContent("#drv-reset-error")), "a preset that is not a number is refused");
+  // empty is 0: the total restarts, and the state file has it at once
+  await page.fill("#drv-reset-preset", "");
+  await page.click("#drv-reset-yes");
+  await page.waitForSelector("#drv-reset-box", { state: "hidden" });
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll("#ws-pane-derived tbody tr")].find((x) => /Derived\/Calc\/Total/.test(x.textContent)); const v = r && Number(r.querySelector("td.num").textContent); return v >= 0 && v < 15; }, null, { timeout: 15000 });
+  const after = await valueOf();
+  check(after < before && after < 15, "after Reset the total restarted: " + before + " -> " + after);
+  const stateFile = path.join(holder.dir, "derived-state.json");
+  const saved = () => JSON.parse(fs.readFileSync(stateFile, "utf8")).totals.total.total;
+  check(saved() === 0, "the state file was written at once, an hour before its next write (" + saved() + ")");
+  // a preset: the total starts from it and counts on
+  await totalRow.locator(".drv-reset").click();
+  await page.fill("#drv-reset-preset", "5000");
+  await page.click("#drv-reset-yes");
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll("#ws-pane-derived tbody tr")].find((x) => /Derived\/Calc\/Total/.test(x.textContent)); const v = r && Number(r.querySelector("td.num").textContent); return v >= 5000 && v < 5030; }, null, { timeout: 15000 });
+  check(true, "a preset of 5000 is shown and counted on from: " + await valueOf());
+  check(saved() === 5000, "and the state file has it (" + saved() + ")");
+  await shot(page, "derived-reset-done");
+  const audit = fs.readFileSync(path.join(holder.dir, "audit.jsonl"), "utf8");
+  check(/derived\.reset_total/.test(audit) && /"ada"/.test(audit), "the audit log has the resets under the admin's name");
+  // the API says the same
+  const vals = await (await fetch(base + "/api/v1/devices/Derived%2FCalc/values", { headers: { Authorization: "Bearer " + TOKEN } })).json();
+  check(vals.Total.value >= 5000, "the API shows the total " + vals.Total.value);
 
   check(problems.length === 0, "no console error or CSP violation: " + problems.join("; "));
   await browser.close();

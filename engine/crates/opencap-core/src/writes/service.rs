@@ -362,7 +362,7 @@ impl WriteService {
         if !device.writes.as_ref().is_some_and(|w| w.enabled) {
             return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {device_id}"));
         }
-        let Some(grant) = tag.write.clone() else {
+        let Some(grant) = tag.write.as_deref().cloned() else {
             return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
         };
         if !grant.interfaces.iter().any(|i| i == "rest") {

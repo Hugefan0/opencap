@@ -27,7 +27,9 @@ use serde_json::{json, Value as Json};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use super::{TotState, TotalStore};
+use opencap_core::config::derived::{DerivedKind, DerivedSpec};
+
+use super::{totalizer_fingerprint, TotState, TotalStore};
 
 /// The version of the file's layout.
 pub const FORMAT: i64 = 1;
@@ -187,6 +189,51 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What [`reset_total`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reset {
+    /// The total before (0 when the totalizer had no state yet).
+    pub previous: f64,
+    /// The total now.
+    pub total: f64,
+}
+
+/// The total the state holds for the totalizer `spec` (0 when it has none yet, or has the total of another definition).
+pub fn current_total(totals: &TotalStore, spec: &DerivedSpec) -> f64 {
+    let g = totals.lock().unwrap_or_else(|e| e.into_inner());
+    g.get(&spec.id).filter(|s| s.fp == totalizer_fingerprint(spec)).map_or(0.0, |s| s.total)
+}
+
+/// Put the total of the totalizer `spec` back to `value` (0 for a reset) in `totals`, the store the running tags and the
+/// state file's writer share (D-601). The next evaluation of the tag starts counting from this moment: the stretch since its last
+/// evaluation is not added to the new total, so the tag shows `value` exactly. A reset input that is high stays high (its next
+/// rising edge, not the level, resets). The state is the one the tag keeps across a reload, so a total set here is kept by
+/// a reload; whether it is also kept across a restart is the writer's: [`Persister::save`] writes it when the totalizer persists.
+///
+/// An error for a tag that is not a totalizer and for a value that is not a finite number (nothing is changed).
+pub fn reset_total(totals: &TotalStore, spec: &DerivedSpec, value: f64) -> Result<Reset, String> {
+    if spec.kind != DerivedKind::Totalizer {
+        return Err(format!("the derived tag {:?} is not a totalizer", spec.id));
+    }
+    if !value.is_finite() {
+        return Err("the new total must be a finite number".into());
+    }
+    let fp = totalizer_fingerprint(spec);
+    let mut g = totals.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.entry(spec.id.clone()).or_default();
+    if s.fp != fp {
+        // no state yet, or the total of another definition (which the next evaluation would drop)
+        *s = TotState { fp, ..Default::default() };
+    }
+    let previous = s.total;
+    s.total = value;
+    s.last_t = None;
+    s.last_rate = None;
+    s.persist = spec.persists();
+    s.from_file = false;
+    Ok(Reset { previous, total: value })
 }
 
 /// Writes the state file of one node.

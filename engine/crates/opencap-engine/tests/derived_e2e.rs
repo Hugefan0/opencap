@@ -368,3 +368,79 @@ fn a_corrupt_state_file_does_not_stop_the_engine() {
     terminate(&mut n);
     assert!(saved_total(&n, "total").is_some(), "and the next write is a good file");
 }
+
+// ------------------------------------------------------------------------------- the reset of a total (D-601)
+
+#[cfg(unix)]
+#[test]
+fn a_reset_total_is_audited_written_at_once_and_continued_by_the_next_start() {
+    let mut n = Node::prepare("derived-reset", restart_project(), false);
+    // an hour between writes: the file can only have the reset because the reset wrote it
+    with_derived_node_settings(&n, "derived:\n  persist_interval_s: 3600\n");
+    n.start();
+    until("a total above 3", || total_of(&n, "Total") >= 3.0 && total_of(&n, "Volatile") >= 3.0);
+    let reset = "/api/v1/derived/total/reset-total";
+
+    // who may, and what is refused
+    assert_eq!(n.http("POST", reset, "vera", None).0, 403, "a viewer cannot");
+    assert_eq!(n.http("POST", reset, "olga", None).0, 403, "an operator cannot");
+    assert_eq!(n.http("POST", "/api/v1/derived/nope/reset-total", "ada", None).0, 404);
+    let (code, body) = n.http("POST", "/api/v1/derived/avg/reset-total", "ada", None);
+    assert_eq!(code, 409, "a window has no total: {body}");
+    let (code, body) = n.http("POST", reset, "ada", Some(&json!({"value": "lots"})));
+    assert_eq!(code, 422, "{body}");
+    assert!(total_of(&n, "Total") < 100.0, "nothing was changed by the refusals");
+    assert!(n.audit_lines().iter().all(|l| l["action"] != "derived.reset_total"), "and nothing recorded");
+
+    // a reset to a value (a meter was swapped), with no If-Match: it is not an edit of the project
+    let before = total_of(&n, "Total");
+    let (code, r) = n.http("POST", reset, "ada", Some(&json!({"value": 1000.0})));
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(
+        (r["id"].clone(), r["value"].clone(), r["persists"].clone(), r["saved"].clone()),
+        (json!("total"), json!(1000.0), json!(true), json!(true))
+    );
+    assert!(r["previous"].as_f64().unwrap() >= 3.0 && r["previous"].as_f64().unwrap() <= before + 3.0, "{r}");
+    // the state file has it before the answer came (the interval is an hour)
+    assert_eq!(saved_total(&n, "total"), Some(1000.0), "written at once");
+    // the tag shows it now and counts on from there at 1 a second
+    until("the tag at the reset total", || {
+        let t = total_of(&n, "Total");
+        (1000.0..1006.0).contains(&t)
+    });
+    until("counting on from the reset total", || {
+        let t = total_of(&n, "Total");
+        t > 1001.0 && t < 1015.0
+    });
+    // the audit log: who, what, the previous total and the new one
+    let rec = n.audit_lines().into_iter().find(|l| l["action"] == "derived.reset_total").expect("recorded");
+    assert_eq!((rec["target"].clone(), rec["who"].clone()), (json!("total"), json!("ada")), "{rec}");
+    assert!(rec.to_string().contains("1000"), "{rec}");
+    assert!(n.audit_verify(), "the chain of the audit log is intact");
+
+    // a total that does not persist is reset in memory and never written
+    let (code, r) = n.http("POST", "/api/v1/derived/volatile/reset-total", "ada", Some(&json!({"value": 77})));
+    assert_eq!((code, r["saved"].clone(), r["persists"].clone()), (200, json!(false), json!(false)), "{r}");
+    assert_eq!(saved_total(&n, "volatile"), None);
+    until("the volatile tag at 77", || (77.0..83.0).contains(&total_of(&n, "Volatile")));
+
+    // a crash right after: the reset total is what the next start continues from, not the total before the reset
+    n.stop(); // SIGKILL: no clean shutdown
+    assert_eq!(saved_total(&n, "total"), Some(1000.0), "the file is the reset total");
+    n.start();
+    until("the tag after the crash", || total_of(&n, "Total").is_finite());
+    let after = total_of(&n, "Total");
+    assert!((1000.0..1015.0).contains(&after), "continues from the reset total, got {after}");
+    let (_, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    assert_eq!(st["persistence"]["restored"], json!(1), "{st}");
+    until("the volatile tag", || total_of(&n, "Volatile").is_finite());
+    assert!(total_of(&n, "Volatile") < 50.0, "a total that does not persist starts again, not at 77");
+
+    // no body: back to zero, written at once
+    let (code, r) = n.http("POST", reset, "ada", None);
+    assert_eq!((code, r["value"].clone()), (200, json!(0.0)), "{r}");
+    assert!(r["previous"].as_f64().unwrap() >= 1000.0, "{r}");
+    assert_eq!(saved_total(&n, "total"), Some(0.0));
+    until("the tag at zero", || total_of(&n, "Total") < 6.0);
+    n.stop();
+}

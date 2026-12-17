@@ -37,6 +37,7 @@ pub mod config_api;
 pub mod events;
 pub mod live;
 pub mod logger_api;
+pub mod north_api;
 pub mod opcua_api;
 pub mod outbox_api;
 pub mod setup;
@@ -119,6 +120,21 @@ impl StreamOp {
             StreamOp::ClearDead => "clear_dead",
         }
     }
+}
+
+/// Why the reset of a totalizer's total (`POST /api/v1/derived/{id}/reset-total`) did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DerivedFailure {
+    /// 404: no such derived tag in the running configuration.
+    NotFound,
+    /// 409: the tag exists and is not a totalizer (only a totalizer has a total).
+    NotATotalizer(String),
+    /// 422: the new total is not a finite number.
+    Invalid(String),
+    /// 503: the audit log could not be written, nothing was done.
+    Audit(String),
+    /// 500: the total was changed, but the state file could not be written (the next periodic write tries again).
+    Persist(String),
 }
 
 /// Why a stream action did not happen.
@@ -215,6 +231,18 @@ pub trait EngineView: Send + Sync + 'static {
     fn derived_state(&self) -> Value {
         json!({"running": false, "problems": [], "tags": []})
     }
+    /// `POST /api/v1/derived/{id}/reset-total`: put the total of the totalizer `id` of the running configuration back to
+    /// `value` (0 for a plain reset), write the state file at once and make the tag show it. `audit` is called with what is about
+    /// to be done (`{id, previous, value}`) before it is done; its `Err` stops the action. The answer is
+    /// `{id, previous, value, persists, saved}`.
+    fn derived_reset_total(
+        &self,
+        _id: &str,
+        _value: f64,
+        _audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, DerivedFailure> {
+        Err(DerivedFailure::NotFound)
+    }
     /// `GET /api/v1/logger/status`: `{"running", "reason"?, "destinations": [...], "groups": [...]}` of the data logger
     /// this engine runs (docs/spec/data-logger.md section 7).
     fn logger_status(&self) -> Value {
@@ -295,6 +323,17 @@ pub trait EngineView: Send + Sync + 'static {
     /// subscriptions, monitored items with their limits, refusals, the limits and the security settings in force).
     fn opcua_server(&self) -> Value {
         json!({"enabled": false, "running": false, "last_error": null})
+    }
+    /// `GET /api/v1/{modbus,iec104,dnp3}-server/status`: the live numbers of one of the read-only socket servers. `name` is
+    /// `modbus`, `iec104` or `dnp3`; `None` for a server this engine does not have. A server that is off answers with its
+    /// settings and zeros, one that failed to start says why in `last_error`.
+    fn north_server_status(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    /// `GET /api/v1/north-servers`: `{items: [{name, enabled, running, port, connections, ...}]}` for the OPC UA server and the
+    /// three socket servers, in that order.
+    fn north_servers(&self) -> Value {
+        json!({"items": []})
     }
     /// `GET /api/v1/opcua-server/certificates`: `{pki_dir, own, trusted, rejected}`; `Err` says why there is no list
     /// (the server is off, or has no PKI folder).
@@ -796,7 +835,8 @@ fn is_project_edit(method: &Method, path: &str) -> bool {
         return true;
     }
     if under("/api/v1/derived") {
-        return !path.ends_with("/_preview");
+        // a preview and the reset of a total (an action on this node's own state file) are not edits of the project
+        return !(path.ends_with("/_preview") || path.ends_with("/reset-total"));
     }
     if under("/api/v1/streams") {
         return !(path.ends_with("/pause")
@@ -1547,6 +1587,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .merge(config_api::routes(config.clone()))
         .merge(alarms_api::routes(config.clone()))
         .merge(logger_api::routes(config.clone()))
+        .merge(north_api::routes())
         .merge(outbox_api::routes())
         .merge(opcua_api::routes(config.clone()));
     #[cfg(feature = "writes")]
@@ -1707,6 +1748,22 @@ mod tests {
                 return Err("device: unknown driver".into());
             }
             Ok(json!({"ok": true, "echo": device["host"]}))
+        }
+        fn derived_reset_total(
+            &self,
+            id: &str,
+            value: f64,
+            audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+        ) -> Result<Value, DerivedFailure> {
+            match id {
+                "total" => {
+                    audit(&json!({"derived": id, "previous": 12.5, "value": value})).map_err(DerivedFailure::Audit)?;
+                    Ok(json!({"id": id, "previous": 12.5, "value": value, "persists": true, "saved": true}))
+                }
+                "calc" => Err(DerivedFailure::NotATotalizer(format!("the derived tag {id:?} is not a totalizer"))),
+                "stuck" => Err(DerivedFailure::Persist("derived-state.json: read-only file system".into())),
+                _ => Err(DerivedFailure::NotFound),
+            }
         }
         fn device_plan(&self, id: &str) -> Option<Value> {
             (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
@@ -2793,6 +2850,122 @@ mod tests {
             send("DELETE", "/api/v1/derived/twice".into(), "adm", Some(rev_now().await), String::new()).await;
         assert_eq!(st, StatusCode::OK);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// D-601: `POST /api/v1/derived/{id}/reset-total` over HTTP: admin only, no `If-Match` (the project is not changed), a body of
+    /// nothing, `{}` or `{"value": n}`, the status of each refusal, and the audit record.
+    #[tokio::test]
+    async fn the_reset_of_a_total_is_an_admin_action_with_an_audit_record_and_its_own_refusals() {
+        let d = std::env::temp_dir().join(format!("opencap-api-reset-total-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let post = |token: &'static str, id: &str, body: Option<&str>| {
+            let a = a.clone();
+            let path = format!("/api/v1/derived/{id}/reset-total");
+            let body = body.map(str::to_string);
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"));
+                let payload = match body {
+                    Some(b) => {
+                        req = req.header("Content-Type", "application/json");
+                        Body::from(b)
+                    }
+                    None => Body::empty(),
+                };
+                let resp = a.oneshot(req.body(payload).unwrap()).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        // a viewer cannot; the audit log has nothing yet
+        assert_eq!(post("view", "total", None).await.0, StatusCode::FORBIDDEN);
+        assert!(!d.join("audit.jsonl").exists() || std::fs::read_to_string(d.join("audit.jsonl")).unwrap().is_empty());
+        // no body, an empty object and a whitespace body are a reset to 0, without an If-Match
+        for body in [None, Some("{}"), Some("  \n")] {
+            let (st, v) = post("adm", "total", body).await;
+            assert_eq!(st, StatusCode::OK, "{body:?}: {v}");
+            assert_eq!(
+                (v["id"].clone(), v["value"].clone(), v["previous"].clone()),
+                (json!("total"), json!(0.0), json!(12.5))
+            );
+        }
+        // a value
+        let (st, v) = post("adm", "total", Some(r#"{"value": 250.5}"#)).await;
+        assert_eq!((st, v["value"].clone(), v["saved"].clone()), (StatusCode::OK, json!(250.5), json!(true)));
+        let (st, v) = post("adm", "total", Some(r#"{"value": -3}"#)).await;
+        assert_eq!((st, v["value"].clone()), (StatusCode::OK, json!(-3.0)), "a negative preset is a number");
+        // the record: who, what, the previous total and the new one
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        let lines: Vec<Value> = audit.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 5, "{audit}");
+        let last = &lines[4];
+        assert_eq!(
+            (last["action"].clone(), last["target"].clone()),
+            (json!("derived.reset_total"), json!("total")),
+            "{last}"
+        );
+        assert!(last.to_string().contains("12.5") && last.to_string().contains("ops"), "{last}");
+        // what is refused, and how
+        for (body, what) in [
+            (r#"{"value": "5"}"#, "a string"),
+            (r#"{"value": null}"#, "null"),
+            (r#"{"value": true}"#, "a bool"),
+            (r#"{"value": 1e999}"#, "an overflow"),
+            (r#"{"total": 5}"#, "another field"),
+            (r#"[1]"#, "an array"),
+            (r#"{"value": "#, "invalid JSON"),
+        ] {
+            let (st, v) = post("adm", "total", Some(body)).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {v}");
+            assert!(v["detail"][0]["loc"].as_array().is_some_and(|l| l[0] == "body"), "{what}: {v}");
+        }
+        assert_eq!(post("adm", "nope", None).await.0, StatusCode::NOT_FOUND);
+        let (st, v) = post("adm", "calc", None).await;
+        assert_eq!(
+            (st, v["detail"].as_str().unwrap_or_default().contains("not a totalizer")),
+            (StatusCode::CONFLICT, true),
+            "{v}"
+        );
+        let (st, v) = post("adm", "stuck", None).await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["detail"].as_str().unwrap().contains("could not be written"), "{v}");
+        // nothing was recorded for any of the refusals
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.lines().count(), 5, "{audit}");
+        // the audit log cannot be written: nothing is done and the answer says so (the record comes first)
+        std::fs::remove_file(d.join("audit.jsonl")).unwrap();
+        std::fs::create_dir(d.join("audit.jsonl")).unwrap();
+        let (st, v) = post("adm", "total", None).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        assert!(v["detail"].as_str().unwrap().contains("nothing was done"), "{v}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The reset of a total acts on this node's own state, so a standby (which copies the project) takes it; every other change
+    /// of a derived tag is a project edit.
+    #[test]
+    fn a_reset_of_a_total_is_not_a_project_edit() {
+        let post = Method::POST;
+        assert!(!is_project_edit(&post, "/api/v1/derived/total/reset-total"));
+        assert!(!is_project_edit(&post, "/api/v1/derived/_preview"));
+        assert!(is_project_edit(&post, "/api/v1/derived"));
+        assert!(is_project_edit(&Method::PUT, "/api/v1/derived/total"));
+        assert!(is_project_edit(&Method::DELETE, "/api/v1/derived/total"));
+        assert!(is_project_edit(&Method::PATCH, "/api/v1/derived/total"));
     }
 
     /// RFC 0006: the streams routes are the one part of a project v2 the API changes.

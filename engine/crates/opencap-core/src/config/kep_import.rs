@@ -1648,7 +1648,7 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             address,
             dtype,
             scan_ms: scan.filter(|s| *s > 0),
-            scale,
+            scale: scale.map(Box::new),
             enabled,
             description: desc,
             write: None,

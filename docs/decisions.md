@@ -6071,6 +6071,466 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
   Ignition or UaExpert.
 
 
+### D-610 North socket servers report their own status: one shared handle, counters of answered, refused and refused commands
+Status: built from the lead's task (the "status API" that D-517, D-530 and D-540 to D-545 listed as not done); owner to confirm at merge.
+
+- **What.** The Modbus TCP server, the IEC 60870-5-104 server and the DNP3 outstation (all north, read-only, off by default) had no status: an
+  operator could not see whether one listens, on which port, who is connected, how many points are mapped, what was answered and refused, or why
+  one failed to start. Each now has a status handle made before the server starts and shared through an `Arc` like `OpcUaStatus`
+  (`ModbusStatus`, `Iec104Status`, `Dnp3Status`); a server that cannot start is still described, with its error. The part all three share is
+  `opencap_north::server_status::ServerStatus` (listening and since, the address the socket is really bound to, the points and the map entries
+  that did not resolve, the connection table, the totals, the last error), and each server adds its own counters. The older public fields
+  (`bind`, `mapped`, `skipped`, `counters`, `refusals`) stay, so the existing tests are unchanged.
+- **Hot path.** Every counter is an atomic (a request costs a few relaxed adds and one Prometheus counter increment); the only lock besides the
+  last error is the table of open connections, taken when a connection opens or closes and when the status is read, and never held across an
+  await. A connection is registered by `ServerStatus::open`, which returns a guard that removes it when dropped, so a task aborted at a stop or a
+  reload leaves nothing behind (the earlier `active` counters were decremented after the loop and would not have been). At most 100 connections
+  and 100 unresolved entries are listed (`MAX_LISTED`); the counts are complete (`connections.current`, `points.unresolved`, `truncated`).
+- **What a request is counted as.** `requests.answered` is a request answered with data; `requests.refused` is one that was refused;
+  `requests.refused_commands` is counted **inside** `refused` (every refused control, command or write is also a refused request, so `answered +
+  refused` is every request) and in its own series, so a SCADA that starts sending writes shows at once. Modbus: an exception response is a
+  refusal, and a write function code (05, 06, 15, 16, 21, 22, 23) is a command; another unsupported function code is refused but is not a command;
+  exceptions are also counted by code. IEC 104: interrogations and reads are answered; a command, set point, clock synchronisation and the like is
+  a refused command (cause 7 with P/N); any other negative answer (unknown station, object, cause or type) is refused and is not a command.
+  DNP3: READ, CONFIRM, DELAY_MEASURE, the clearing of IIN1.7 and the link-layer frames the outstation answers are answered; every request refused
+  with an IIN or a control status is refused, and WRITE, SELECT, OPERATE, DIRECT_OPERATE(_NR), the freezes and the restarts are commands (unsolicited
+  reporting, class assignment, file, application and authentication functions are refused but are not commands); refusals are also counted by
+  function code. IEC 104 adds the STARTDT state per connection, interrogations, spontaneous ASDUs and objects; DNP3 adds the master's link address
+  and the events waiting per connection, and events buffered, confirmed and overflowed (the event buffer now counts what it takes in and what a
+  master confirms).
+- **Errors.** `last_error` and `last_error_at` hold either why the server did not start (a **start error**: the port is taken, the settings are
+  refused; it is cleared when the server listens) or the last thing that went wrong while it ran (a frame that is not the protocol, a link error, a
+  response the master does not read, a failed `accept`; it stays until another replaces it). The node's supervisor makes a new server every time it
+  restarts a failed one, so the new status inherits the start error of the old until it has listened: the page does not flicker between "failed"
+  and "no error".
+- **Not done.** No settings can be changed from the page or the API (they stay in `node.yaml`, as the lead asked); no per-point counters; the
+  system tags (`_System._North.<server>.*`) are not extended to these servers (the system-tag specification lists `modbus_server` and not
+  `iec104_server` or `dnp3_server`, and the conformance vectors would change with it).
+- **Check.** `cargo test -p opencap-north --lib server_status` (7), the status tests of each server (`north/modbus/tests/server.rs`, `north/iec104/tests/status.rs`,
+  `north/dnp3/tests/server.rs`): listening, points and the reason an entry did not resolve, connections listed and removed, every counter above after
+  real traffic with exact byte counts, a connection turned away, a port that is taken, a server that is off.
+
+### D-611 Where the status is read: three routes, one list, `/health`, `/metrics`
+Status: built with D-610; owner to confirm at merge.
+
+- `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and `/api/v1/dnp3-server/status` answer for any authenticated role, as
+  `/api/v1/opcua-server/status` does (`EngineView::north_server_status`; the routes are in `opencap-api/src/north_api.rs` and each has its own literal
+  path, so the drift test against `api/openapi.json` sees it); a write method finds no route (403 for a viewer and an operator, 405 for an admin).
+  `GET /api/v1/north-servers` returns `{items: [...]}` for `opcua`, `modbus`, `iec104` and `dnp3` in that order, each with `name`, `enabled`,
+  `running`, `port`, `connections` (OPC UA: sessions), `points` and `last_error`. A server that is off, or one this node has not started (a standby
+  node starts none), answers with its settings, `running: false` and zeros, not a 404.
+- `/health` gets `north_servers: {opcua, modbus, iec104, dnp3}` with `enabled`, `running` and `connections` (the Health schema in `api/openapi.json` has the
+  new property; the `status` of `/health` is unchanged: a server that failed to start already makes it `degraded` through `north_failed`).
+- `/metrics`, named like the OPC UA ones: `modbus_server_connections`, `iec104_server_connections`, `dnp3_server_connections`; `<kind>_server_points`,
+  `<kind>_server_running`; `<kind>_server_requests_total{result="answered"|"refused"}`, `<kind>_server_refused_commands_total`,
+  `<kind>_server_connections_total`, `<kind>_server_connections_refused_total`, `<kind>_server_bytes_total{direction="in"|"out"}`. The series are registered when the
+  node starts, so a disabled server shows zeros rather than nothing; a restart of a server makes new counters in the same series, which count on from
+  the old ones (they are Prometheus counters), while the status route starts again from zero.
+- **Check.** `engine/crates/opencap-api/tests/north.rs` (roles, 404, the list's order, no write), `openapi_drift.rs`, and the engine end-to-end tests that start a real node:
+  `modbus_server_e2e.rs` (new), `iec104_server_e2e.rs` and `dnp3_e2e.rs` (extended): status after raw-frame traffic, the summary, `/health`, `/metrics`, and a port that
+  is taken (the status says why, and the server runs once the port is free, started by the supervisor).
+
+### D-612 The North servers page: a top-level tab beside OPC UA Server, a card per server, read only
+Status: built with D-610; owner to confirm at merge.
+
+- **Where.** A tab of its own, **North servers**, next to **OPC UA Server** in the top navigation and in the tree (`#/north`), because that is where an operator looks for
+  the OPC UA server's status; the Config tab is the engine's configuration and the Dashboard is the devices. The OPC UA server keeps its page (it has settings and
+  certificates) and shows on the new one as a line with a link. The page is `engine/ui/northservers.js` (a mixin like `opcuaserver.js`), a section of `index.html` and the
+  `north.*` strings of `i18n/en.json`; no inline script or style, no string outside the table.
+- **What.** A card per server: the state (*Listening*, *Not running*, *Off*, *Failed to start*), the start error in red, the address and port, the points (mapped, not resolved, with a
+  table of the entries that did not resolve and why), the connections against the limit, the counters, what the protocol counts by kind (Modbus exceptions by code, DNP3 refusals by function
+  code), the connection table (client, since, requests, refused, commands refused, bytes; IEC 104 adds the data-transfer state and the queue, DNP3 the master address and the event buffer) and a
+  link to the documentation page. The page says that the servers are read-only and that their settings are in `node.yaml`. It polls the three status routes every 2 seconds.
+- **Link.** The documentation link points to the published site (`https://openscada-projects.github.io/opencap/northbound/<page>/`, the `site_url` of `mkdocs.yml`) and opens in a new tab: the
+  UI's own `rich` markup allows only links inside the UI, and the documentation is not served by the engine.
+- **Check.** `tests/ui/north_servers.js` (added to `tests/ui/run_all.sh`), against a real engine with the three servers enabled on a simulator device: the cards, the ports, the unresolved
+  entry, the DNP3 port taken by the test (the card says it failed, in red, with the port and the reason), a raw Modbus read and write, an IEC 104 STARTDT, interrogation and command, a DNP3 link
+  frame, read and write of the time, each moving the connection count and the counters, the port freed and the outstation listening with no error, a viewer reading the page, the pseudo language
+  (every visible string comes from the table) and no console or CSP error. The Rust discipline test `ui_strings.rs` covers the new file.
+
+### D-613 What the status work was and was not tested against
+Status: recorded with D-610.
+
+- **Run here, and passed** (debug builds, one 4-vCPU VM): the unit tests of the shared handle; the status tests of the three servers; the API tests; the engine end-to-end tests above; the browser test
+  `tests/ui/north_servers.js` in Chrome (Playwright), English and the pseudo language.
+- **Not run:** a commercial SCADA client against the new numbers; a load test of the counters (a few atomics per request were chosen for the hot path, not measured); the browser test in CI
+  (`run_all.sh` lists it, the GitHub job has not run it); the page with more than 100 connections (the cap is tested on the handle and the API shape, not in the browser); the page on a standby node (it shows the
+  servers as not running there, which is true, and says nothing about the pair).
+### D-600 OPC UA TranslateBrowsePathsToNodeIds answered from an index of a big folder's children: 13.8 to 15.7 s becomes 78 to 119 ms for 200 paths into 100,000 tags
+Status: built from the lead's task (the one slow service D-580 recorded); owner to confirm at merge. Replaces the "Found, not fixed" of D-580 and bug 10 of `docs/northbound/opcua-server/gaps.md`.
+
+- **What was slow.** The stack's in-memory node manager resolves a path element by walking every forward reference of the node, looking each
+  target up and comparing its browse name (`translate_browse_paths` in async-opcua 0.19, `node_manager/memory/mod.rs`): 61.5 ms an element in
+  a folder of 100,000 tags, measured in isolation. 200 paths `Line0.PLC0.T<n>` took 13.8 to 15.7 s (four runs, 2026-12-17; 12.9 to 13.6 s on
+  2026-12-16). A SCADA that resolves its tag list by path (Ignition, WinCC) does this at connect time.
+- **What was built.** `north/opcua/src/translate.rs`: `IndexedTags` wraps the stack's tag node manager (the pattern `WithConditions` uses for the
+  core one, D-582) and answers `TranslateBrowsePathsToNodeIds` itself; the other 29 services go to the stack's node manager unchanged.
+  `step` is the stack's per-element loop over owned values, with one change: a forward element with a browse name, from a node that has 32 or
+  more forward references, is answered from `Children`, the node's references grouped by the hash of the target's browse name. It is built the
+  first time a path goes through the node (from the address space at that moment, under the read lock the request holds), kept in a table
+  and dropped by `invalidate()`, which `serve` calls after the devices are added and every node management service calls after it runs (the
+  stack refuses those for this node manager; if it ever does not, the index follows). A build that raced with an invalidation is used for its
+  own request and not kept (a generation counter).
+- **Why the answer is the stack's answer** (the requirement: no answer changes). (1) The index is keyed by the hash of the browse name and each
+  candidate is **verified against the node** (it exists and its browse name equals the one asked for), so a collision or a stale entry cannot
+  answer. (2) It holds every forward reference whatever its type, and the element's `ReferenceTypeId` and `IncludeSubtypes` are tested with the
+  stack's own test (`is_subtype_of`, or equality) at lookup time, so a node linked by two types is one target, a type that is not a subtype does
+  not match, and a null type admits everything. (3) The references to a node this manager does not hold, in a namespace it does not own (the
+  `HasTypeDefinition` of a folder to `FolderType`), are kept apart and returned with the name still to be matched, as the stack does, so
+  `Objects/.../G/FolderType` reached by any reference still resolves through the core node manager. (4) A null browse name (the service layer
+  refuses it before the node manager is asked), an inverse element and a node with fewer than 32 references run the stack's loop, copied.
+  (5) The rest of the stack's function (the unmatched-browse-name handshake with the node manager that owns an external node, the depth
+  bookkeeping) is copied line for line. A first design, a `<parent>.<name>` NodeId rule (D-580's suggestion), would have made the answer depend on
+  how this server names nodes; the index does not.
+- **How it is checked.** `tests/translate.rs`: two servers over the same tags, one with the index and one built `without_path_index()` (the
+  stack's own function), asked 49 paths in one call and then one at a time; every status code and every target must be equal, and the
+  answers a SCADA relies on are asserted by value. Unit tests in `translate.rs` compare `step` with and without the index for 17 browse names
+  x 9 reference types x both `IncludeSubtypes` x both directions from each of the 293 nodes of a plant (179,316 questions), for whole paths, for
+  the foreign reference, for a candidate under another name's hash (the table is tampered with), for a node deleted after the index was
+  built, and for `invalidate`. Four mutations were tried and each is caught (a reference-type test that always admits, no verification, the
+  foreign references dropped, no duplicate rule): the unit tests catch all four, the live test the first and the third. The Milo client (Ignition's stack,
+  `tests/milo_client.rs`, D-581) passes against the wrapped manager.
+- **Measured** (4-vCPU Xeon 2.30 GHz VM, rustc 1.97.0, release, 2026-12-17; `tests/scale.rs` `one_flat_device_of_a_hundred_thousand_tags`, 200 paths in
+  one call): the stack's walk **13.8 to 15.7 s** (`OPENCAP_SCALE_PLAIN_TRANSLATE=1`, four runs); the index **78 to 119 ms** (six runs), the build of the
+  folder's index included (72.6 ms in isolation, 695 ns a lookup after it); the index of 100,001 references holds 14.3 MB (143 bytes each); the
+  process at "server up" is unchanged (292 MB), because nothing is built until a path goes through the folder. The default test
+  (`two_hundred_paths_into_a_flat_device_of_ten_thousand_tags_are_fast`, a debug build) takes 200 paths in about 50 ms (8 ms for the next request) against
+  4.5 s for the stack's walk, with a bound of 2 s that a slow runner passes and the walk does not in a debug build; in a release build the walk of 10,000 tags
+  takes 0.5 to 0.6 s (three runs) and the index 42 to 48 ms, so the 2 s bound is a debug-build bound (CI runs `cargo test` in debug) and the
+  100,000 test, bounded at 1.5 s, is the release one.
+- **Not done.** An index of the inverse direction (no node of this address space has thousands of inverse references); an index of the whole
+  address space built at start (the folders that are never asked about cost nothing now); a bound on the memory of the table (it is bounded by the
+  address space: at most one entry per reference of a folder of 32 or more).
+- **Check.** `cargo test -p opencap-north-opcua` (all 17 test binaries, debug, passed 2026-12-17), `cargo test -p opencap-north-opcua --test translate`,
+  `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact one_flat_device_of_a_hundred_thousand_tags` (with and
+  without `OPENCAP_SCALE_PLAIN_TRANSLATE=1`), `cargo test --release -p opencap-north-opcua --lib index_of_100k -- --ignored --nocapture`,
+  `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-north-opcua --test milo_client`; `cargo clippy -p opencap-north-opcua --all-targets -- -D warnings`.
+
+### D-601 A reset action for the persisted totalizer: `POST /api/v1/derived/{id}/reset-total`, admin, audited first, written to the state file at once
+Status: built from the lead's task; owner to confirm at merge. Replaces "Not done: a reset by API or UI; presetting a total" of D-571.
+
+- **What it is.** `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0, or to the `value` of an optional body (`{"value": n}`, any finite
+  number, negative included; no body and `{}` are 0). Admin only (the ordinary rule for a POST), audited as `derived.reset_total` with the previous total and the new one, and
+  the record is written **before** anything is changed (the rule of the outbox and stream actions: if the log cannot be written, 503 and nothing happened). The
+  answer is `{id, previous, value, persists, saved}`. 404 for an id the running configuration does not have (a tag created on disk and not yet
+  reloaded is not there, as for streams), **409** for a tag that is not a totalizer (a permanent property of the tag, so a conflict of the request with
+  the resource, not a malformed request), 422 for a body that is not `{}`/`{"value": number}` (an unknown field is refused, so `{"total": 5}` is not a silent reset to
+  0) or a `value` that is not a finite number, 500 if the total was reset and the state file could not be written. The UI has **Reset total** on a totalizer's row
+  (it asks first, with an optional new total); `openapi.json` documents the route (the drift test passes).
+- **No `If-Match`, and not a project edit.** The other `/api/v1/derived` writes change `project.json` and carry the config revision. A total is not in the project: it is
+  the node's running state, like a stream's pause or an outbox purge, which take no `If-Match` either. So the route is also exempt from the standby refusal (`is_project_edit`):
+  a standby copies the project, not the totals, and each node keeps its own total (D-571), so the operator of a pair resets the node that holds the total he means,
+  and both if he means both. This is stated in the docs; synchronising the totals stays "not done".
+- **Where it is done.** `opencap-streams::derived::state::reset_total(totals, spec, value)` sets the total in the same `TotalStore` the running tags and the state
+  file's writer share, under the fingerprint the tag keeps (an entry that does not exist yet, a restart before the first evaluation, is made; the total of another
+  definition is replaced, as the next evaluation would), keeps `last_reset` (a reset input that is high stays a level), and clears the last evaluation time and
+  rate, so that **the stretch since the last evaluation is not added to the new total and the tag reads exactly the number set**, then counts on. The runtime
+  (`Runtime::derived_reset_total`) looks the spec up in the running configuration, audits, resets, asks the task to evaluate the tag now (`DerivedShared::poke`: a
+  `Notify` and a set of ids, so that a totalizer on `on_change`, which would show the reset only at its next input change, shows it at once) and calls the writer's
+  `Persister::save` (kept in `DerivedRun::persister`): the same atomic write as the periodic one (temporary file, `fsync`, rename, `fsync` of the directory), made
+  before the answer. A total with `persist: false` is reset in memory and `saved` is false.
+- **Tested.** 6 unit tests in `derived/tests.rs` (reset to 0 and to a value and negative; a tag that is not a totalizer or a number changes nothing; no state yet and another
+  definition's state; a reset input held high; the state file has the reset and the next process continues from it, a non-persisting total is not written; the task shows
+  the reset of an `on_change` totalizer at once and counts on), 2 API tests in `opencap-api` (viewer and operator 403, the three empty bodies, a value, a negative value, seven
+  refused bodies, 404, 409, 500, 503 when the audit log is a directory, the 5 audit records, and `is_project_edit`), the engine test
+  `derived_e2e::a_reset_total_is_audited_written_at_once_and_continued_by_the_next_start` against a real engine (an hour between periodic writes, so only the reset can have written the
+  file: it holds exactly 1000.0 before the answer is read, the tag shows and counts on from it, a SIGKILL and a start continue from 1000, a non-persisting total is not in the
+  file and begins again, the audit record names `ada` and the chain verifies, no body goes back to 0), and the browser test `tests/ui/derived.js` (Reset is only on the totalizer's row, asks
+  first, refuses a preset that is not a number, restarts the total from 0 and from 5000, the state file holds 0 and 5000 at once, the audit log, the API), run with Chrome via Playwright.
+- **Not done.** Synchronising a reset (or any total) to the other node of a pair; a reset by schedule (an hourly or daily total that restarts by itself: use the reset input
+  with a derived tag, or a tumbling window); a history of resets beyond the audit log; an undo (the previous total is in the audit record and the answer).
+- **Check.** `cargo test -p opencap-streams -p opencap-api`, `cargo test -p opencap-engine --test derived_e2e`,
+  `PW_CHANNEL=chrome NODE_PATH=/opt/node-tools/node_modules:/usr/local/lib/node_modules_global node tests/ui/derived.js <engine binary> <shots dir>`; clippy on the three crates.
+
+### D-602 TLS for the MySQL and MariaDB stream sink: the operating system's trust store, `ca_file`, `trust_server_certificate`; an empty stand-in for `webpki-roots`
+Status: built from the lead's task; owner to confirm at merge. Replaces "MySQL/MariaDB sink has no TLS" in `docs/known-gaps.md` and "no TLS for now" in `docs/architecture/oss-reuse.md`. `deny.toml` is unchanged.
+
+- **The problem.** `mysql_async` 0.36 (and 0.37, the newest) has two TLS features: `native-tls-tls` and `rustls-tls`. The second depends on `webpki-roots`, the
+  Mozilla list of authorities as data, published under `CDLA-Permissive-2.0`, which ADR-0007 and `engine/deny.toml` do not accept; the library builds its default
+  root store from it. That is why the sink refused `tls: true` (D-561 time). The library has no other way to give its rustls connector a root store than through its `SslOpts`.
+- **What was built.** `tls: true` (the default of a `mysql` connection) now works, with `ca_file` (a PEM file of one or more authorities, or one DER certificate) and
+  `trust_server_certificate`, with the semantics and names of the SQL Server sink: with `ca_file` the server is verified against **only** that file (a private
+  authority replaces the system's, as for PostgreSQL and SQL Server); without it against the **operating system's trust store** read with `rustls-native-certs`
+  (already a dependency, used by the HTTP, Kafka and PostgreSQL connections; certificates rustls cannot parse are left out); the server's **name is checked against
+  `host`**; `trust_server_certificate: true` encrypts and verifies nothing (a test server); the two are refused together and each is refused with `tls: false`, at load, with
+  the SQL Server's messages; `tls: false` still gives plain TCP, on purpose. A server that does not offer TLS makes a `tls: true` connection fail, never fall back.
+  The library is told never to use its own list (`with_disable_built_in_roots(true)`) and is handed the roots as DER (`tls_options` in `streams_mysql.rs`, a pure function:
+  the store is a parameter, so the unit tests do not depend on the machine). One library behaviour found and worked around: it builds its certificate verifier before it
+  looks at `accept_invalid_certs`, and the verifier refuses an empty root store (`NoRootAnchors`), so `trust_server_certificate` failed with every handshake until the
+  connector was given one placeholder authority that signs nothing (`streams_mysql_placeholder_root.der`, EC P-256, its key was not kept).
+- **How the licence gate is met without an exception.** `webpki-roots` is replaced, by `[patch.crates-io]` in `engine/Cargo.toml`, with a workspace crate of that name that is an
+  **empty list** of trust anchors (`engine/vendor/webpki-roots-empty`, version 0.26.99, Apache-2.0, `README.md` says what it is and that it must stay empty). Both
+  registry crates (`webpki-roots` 0.26.11 and its 1.0.12 core, CDLA-Permissive-2.0) leave `Cargo.lock`, so the Mozilla list is neither in the dependency graph nor in
+  the binary, and a dependency that used `TLS_SERVER_ROOTS` for real would trust no server (fail closed). `cargo deny check licenses bans sources` and `cargo deny check
+  advisories` pass with `deny.toml` as it was (run 2026-12-17). New crates in the tree from the feature: `rustls-pemfile` and the connector's `tokio-rustls`/`rustls`
+  that were already there; nothing else.
+- **Alternatives, and why not.** (1) `native-tls-tls`: no licence problem, and the platform's own store, but on Linux it is OpenSSL, which the engine does not link today
+  (a runtime dependency of the binary and of the Docker image's `debian:bookworm-slim`, and an `arm64` cross build in `Dockerfile` that would need OpenSSL for arm64 or
+  a vendored build); not tried here, and the rest of the node is rustls with ring. (2) A `[[licenses.exceptions]]` for `webpki-roots` (as `desktop/deny.toml` has): refused by the
+  task, and the data would be in the binary unused. (3) Patching `mysql_async` itself: a fork of the whole library to carry. (4) A TLS-terminating proxy in the process: the
+  upgrade is inside the MySQL handshake. The cost of the choice: a stand-in crate under another crate's name, documented in four places, to be removed when the library
+  has a rustls feature without `webpki-roots` (the 0.37 line still has none).
+- **Tested.** A **real MariaDB 10.11.14** (installed from Ubuntu 24.04 with `apt-get`, run as an unprivileged process by `tests/scada/mariadb-tls-server.sh`, with a throwaway authority, a
+  server certificate that names only `localhost`, and a user the server accepts only over TLS), against a real `opencap-engine run`:
+  `streams_mysql_e2e::tls_is_verified_against_a_ca_file_or_the_system_and_trusted_only_on_request`, 8 cases, 27.9 s: the default (TLS, system roots) refuses the private authority
+  (`invalid peer certificate: UnknownIssuer` in the connection's status, nothing written); another authority's `ca_file` is refused; the right `ca_file` writes every row, in order, once;
+  the right authority with `127.0.0.1` (a name the certificate does not have) is refused; `trust_server_certificate` writes; a missing `ca_file` is named in the status; `tls: false` is
+  refused by the server ("Access denied": it is what makes the rows above an encrypted channel). The existing outage, kill and refused-row test
+  (`a_stream_writes_every_message_once_...`, `tls: false`) was run against the same server with the script's `stop` and `start` and passed (12 s). Unit tests: 5 in `streams_mysql.rs`
+  (the connection options for each setting, a PEM bundle and a DER file, an empty store, a missing, empty, garbled or key-only `ca_file`), config unit tests, 3 invalid and 1 valid
+  conformance fixtures (`node_connections_sql.json` also drives the schema drift test; `schema/node.schema.json` and `poller.schema.json` list `trust_server_certificate`).
+- **CI.** `.github/workflows/rust-engine.yml`, job `streams-sql-servers`: the existing MariaDB step now runs only the outage test, and a new step installs `mariadb-server`, denies the
+  package its own start (`policy-rc.d`), starts the TLS server with the same script on port 3307 and runs the TLS test. A service container cannot be given certificates, so it is
+  a second server. **Not run on GitHub**: the script and the test were run here, the step's YAML and the runner's packages, `PATH` and AppArmor are assumptions (the `apparmor_parser -R` line
+  is a guess at what a runner needs). The TLS test skips (passes with a message) when `OPENCAP_TEST_MYSQL_TLS_CA` is not set.
+- **Not verified.** MySQL 8 or MariaDB 11 (the CI container of the other MariaDB step is `mariadb:11`; only 10.11.14 was run), a server that requires a client certificate
+  (`REQUIRE X509`; the library supports a client identity, the sink does not offer it), Windows or macOS (the store is the system's through `rustls-native-certs`, as for the other
+  sinks), a TLS 1.2-only server, a certificate chain with an intermediate, an expired certificate, the OS store of a machine with a corporate authority, and a UI field (the
+  connections are in `node.yaml` only; the editor lists them and has no TLS field for any of the SQL sinks).
+- **Check.** `tests/scada/mariadb-tls-server.sh start <dir> 3307`, `. <dir>/env`, `cargo test -p opencap-engine --test streams_mysql_e2e tls -- --ignored --nocapture`;
+  `cargo test -p opencap-core -p opencap-engine --bin opencap-engine streams_mysql`; `cargo deny check licenses bans sources`, `cargo deny check advisories` in `engine/`.
+### D-620 MQTT outbox drain: a sliding window instead of stop-and-wait, so one late PUBACK no longer holds the whole window
+Status: built from the lead's design (an architect's measurement, 2026-12-16); owner to confirm at merge.
+
+- **The problem (measured by the architect).** The drain sent a window of 32 messages (QoS 1), then waited for every PUBACK before the next
+  window. Against Mosquitto at its defaults (`set_tcp_nodelay` false) the last PUBACKs of a window wait in the broker's Nagle buffer for the
+  client's delayed ACK, about 40 ms, so 32 messages took about 44 ms: about 720 messages/s, at 0.4 cores. The same engine reached 8,094
+  msg/s once the stall was removed on the broker side; bare rumqttc with a sliding window of 32 did 35,000 msg/s against the same broker;
+  SQLite was not the limit (a peek and delete of a window about 220,000 msg/s, an insert 27 us).
+- **What.** (1) `TCP_NODELAY` on the client connection (`NetworkOptions::set_tcp_nodelay`; rumqttc 0.25.1 leaves it off), and a note in
+  `docs/northbound/index.md` that `set_tcp_nodelay true` in `mosquitto.conf` removes the stall for any client (Mosquitto 2.0.18 accepts it).
+  (2) A **sliding window** (`Pipe` in `opencap-north/src/mqtt.rs`): up to `mqtt.max_inflight` messages handed to rumqttc and not yet
+  acknowledged; every acknowledgement frees a slot, which is refilled at once from the outbox (`StoreAndForward::peek_after(cursor, n)`:
+  `WHERE id > ? ORDER BY id LIMIT ?`, with the same `paused` and `held` rules as `peek_drain` and the same filter on the degraded memory
+  queue); volatile messages (non-durable streams) take the slots still free after the rows, as before.
+- **Order and deletion.** The window is a deque in send order. `Outgoing::Publish(pkid)` is assigned to the first slot that has no packet id
+  (QoS 0 slots are done at that event; a message refused locally, too large or a topic the client refuses, takes a slot that is done on
+  arrival and has no event); `PubAck(pkid)` or `PubComp(pkid)` marks that slot. Only the **contiguous acknowledged run at the front** leaves
+  the window, and its ids are deleted in ONE `ack()` call per wake-up (the event channel is drained with `try_recv` first, so a burst is one
+  transaction). An acknowledgement that overtakes another waits: the outbox stays a contiguous run of rows, "delete only after the PUBACK, in
+  order" holds. The window counts acknowledged slots that have not left yet, so it never exceeds `max_inflight` and rumqttc's packet ids
+  (1 to `max_inflight`, in turn) never meet a message still in flight (no collision). A refill happens after the deletion, so the rows in
+  the window plus the rows being deleted never exceed `max_inflight`.
+- **Checked in the rumqttc 0.25.1 source** (the design relies on it, as the old code did): `EventLoop::select` returns buffered events first
+  and handles one request per call; `MqttState::outgoing_publish` pushes exactly one `Event::Outgoing(Publish(pkid))` per written publish and
+  `poll` returns it after the flush, so the n-th event belongs to the n-th request written, and `Sent(pkid)` always precedes the `PubAck` of
+  the same id; a packet id is reused only after its acknowledgement was returned. `Outgoing::AwaitAck` (a collision) cannot occur with the
+  window held to `max_inflight`.
+- **Failure.** The session fails ("Operation timed out") when the OLDEST message in flight has waited longer than `ack_timeout_s` (30 s). On a
+  disconnect or an error the acknowledged prefix is deleted first, the whole window is dropped (clean session), and the next session starts
+  from the oldest row that was not deleted, so at-least-once holds and **up to `max_inflight` messages the broker already holds can arrive a
+  second time**: those in flight, and those acknowledged behind a gap. Ids removed from the outbox while in flight (purge, a trim by the size
+  cap) are ignored by `ack()` as before; a purge does not move the cursor back (ids never go back). A stop is noticed with a full window
+  too (it waits on the stop signal as well), gives what is in flight up to two seconds, publishes `offline` and ends; the old drain noticed
+  it only between windows.
+- **The memory queue.** The drain's place is "the id of the last row handed over", which is a memory id (>= 2^60) when messages were sent from
+  the degraded memory queue. At recovery those messages get file ids in the same order; `peek_after` translates a memory-id place through the
+  map of the last recovery (the file id of the last such message at or before it; none: from the start, so nothing that moved is skipped).
+  Without it a drain would have waited for the next session. A file that is replaced (corrupt, moved aside) restarts its ids at 1, so a place
+  from the old file would skip rows until the next session: this is as unchanged as the old drain's hazard with a window in flight (it
+  could ack a new row by an old id) and is not handled here.
+- **Check.** `cargo test -p opencap-north`: the library's 56 unit tests (`Pipe` 9, `peek_after` 5 among them) and 16 against the fake broker
+  (D-622); the engine `mqtt_outbox_e2e` (D-622).
+
+### D-621 `mqtt.max_inflight`, the stream MQTT connections, and the three metrics
+Status: built from the lead's design; owner to confirm at merge.
+
+- **Setting.** `mqtt.max_inflight`, an integer from 1 to 1024, default 64 (`MqttCfg`, serde default, `MqttCfg::validate()`: "max_inflight 0
+  must be between 1 and 1024"). It replaces `LinkOptions.window` (32): it is passed to rumqttc's `set_inflight` and sets the request channel's
+  size (`max_inflight + 8`, so handing a message over never waits). Throughput is at most `max_inflight` / round trip time (64 over a 50 ms
+  link: about 1,280 msg/s). 64 is below **AWS IoT Core's limit of 100 unacknowledged QoS 1 messages per connection**; a broker that allows
+  fewer needs a smaller value. `schema/node.schema.json` and `schema/poller.schema.json` (hand-edited, sorted keys, `minimum` 1, `maximum`
+  1024), `tests/conformance/config` (`poller_full.json` sets 100; `poller_mqtt_max_inflight_zero.json` and `_too_large.json` are refused),
+  `docs/configuration/index.md`, `docs/northbound/index.md` ("How fast it drains"), `config/poller.yaml`. `schema_drift`, `config_conformance`
+  and the model's own test pass. The schemas forbid unknown keys, so a reader of `node.yaml` built from the schema of before this change (the Python reference
+  engine is not in this tree and was not checked) would refuse a file that sets `max_inflight`.
+- **Stream MQTT connections** (RFC 0006) use the same `MqttLink`, so they get the sliding window with the default of 64. They do not have
+  the key: their connection type (`ConnectionCfg::Mqtt`) is not `MqttCfg`, and a new field there touches the editor, the connection schema and
+  every fixture for a value that needs no tuning on a LAN broker. If a stream connection to a far broker needs one, it is a field on that
+  connection type, and `LinkMetrics`/`max_inflight()` already take the value from the config the link is built with.
+- **Metrics** (`/metrics`, next to `mqtt_published_total`; labelled `agent`, the outbox's name: `mqtt`, `streams-<connection>`):
+  `mqtt_inflight` (gauge: messages handed to the client and not acknowledged), `mqtt_ack_seconds` (histogram, 0.5 ms to 30 s: from handing a
+  message over to its PUBACK, so the round trip plus any wait), `mqtt_resent_total` (counter: outbox rows in the window when a session ended;
+  the next session sends them again, so it bounds the messages the broker may get twice). Listed in `docs/api/index.md` and
+  `docs/northbound/index.md`. `opencap-north` now depends on `prometheus` (already in the workspace).
+
+### D-622 Tests for the window: a fake MQTT broker, and a real Mosquitto at its defaults; what they found
+Status: built from the lead's design; owner to confirm at merge.
+
+- **A fake broker for tests** (`opencap-testkit/src/mqtt.rs`, `FakeBroker`; its own MQTT 3.1.1 parser and framing, nothing shared with
+  rumqttc): answers CONNECT, PINGREQ and QoS 0 and 1 publishes and records every message in order (`Received`: index, connection, topic,
+  payload, QoS, retain, DUP, packet id). The test decides the PUBACKs: immediately, delayed (each by the same time), or **withheld**, and then
+  sent one by one in any order (`ack(&[3, 1, 2])`, `ack_all`, `unacked`); the connection can be cut now (`cut`, nothing more is written) or
+  after the k-th message (`cut_after`: the acknowledgements due before it are written, it and what follows are not); `refuse(true)` closes
+  every new connection at once (a broker that is down).
+- **`opencap-north/tests/mqtt_inflight.rs`, 16 tests through the real `MqttLink`:** the window caps at `max_inflight` and one acknowledgement
+  frees exactly one slot (and `mqtt_inflight` and `mqtt_ack_seconds` say so); a partial acknowledgement deletes exactly the acknowledged
+  prefix; acknowledgements out of order do not delete past a gap, and the next ones delete the run up to the next gap; a cut with messages in
+  flight keeps the rows, the next session resends from the oldest row not deleted (including a row acknowledged behind a gap), and
+  `mqtt_resent_total` counts the window; a pause lets what is in flight finish and sends nothing more while a slot is free, and a resume
+  continues; a purge and a trim in the middle of a window neither panic nor lose what comes later (the trimmed rows are not sent, the rest
+  once and in order); the oldest message that waits longer than `ack_timeout_s` ends the session although the younger ones were acknowledged,
+  and acknowledgements in time never do; the rate stays at or under `max_inflight` / round trip and not far under it (16 over 25 ms: at most
+  640/s); volatile messages fill the slots after the rows; a QoS 0 row needs no acknowledgement but is deleted only behind the rows before
+  it; a message the client refuses (a wildcard topic, over the packet limit) is deleted in its turn and blocks nothing; `online` goes first and
+  `offline` last, and a stop with a full window ends by itself in under five seconds and keeps the rows; a broker outage in the middle gives
+  every row in order with at most `max_inflight` repeats. Stable over 8 runs with 4 cores and 3 runs pinned to one core (`taskset -c 0`).
+- **`opencap-engine/tests/mqtt_outbox_e2e.rs`, a real `opencap-engine run` and a real Mosquitto 2.0.18 with Nagle on** (the private-copy-of-the-
+  binary start of `redundancy_mqtt_e2e`; `#[ignore]` like it, skips with a message when there is no `mosquitto`): 20,000 rows `e2e/seq` are
+  put in the outbox before the engine starts (a node with no device, so nothing else is in it), and a subscriber that is not the engine says
+  what arrived. ORDER and THROUGHPUT: the first arrivals strictly increase and are complete, none twice, the outbox ends empty, and the drain
+  runs at 3,000 messages/s or more. OUTAGE: Mosquitto is stopped in the middle (SIGTERM) and started again: every number arrives, the first
+  arrivals stay in order, and at most `max_inflight` rows arrive again. KILL: the engine is killed with SIGKILL three times in the middle:
+  the same, at most `max_inflight` per kill, the outbox empty at the end. `.github/workflows/rust-engine.yml` runs it next to the broker-as-
+  witness step.
+- **Why the broker is stopped with SIGTERM.** A Mosquitto killed with SIGKILL loses what it had acknowledged and not yet handed to the
+  subscriber, whatever the engine does (its contract ends at the PUBACK), so "every sequence number arrives" cannot be checked exactly
+  that way. With SIGTERM, `persistence true` and a persistent subscriber session (QoS 1) the queue is written and comes back. The broker's
+  queue limit is raised (`max_queued_messages 1000000`) for the same reason; nothing else is changed from the defaults. The engine sees the
+  same thing in both cases: the connection closes while messages are in flight.
+- **Found by the tests (and fixed).** (1) `a stop with messages in flight`: the drain waited on the new-message signal only while a slot was
+  free, so a stop was not noticed with a full window until the 30 s timeout; it now waits on the stop signal as well. (2) One OUTAGE run in
+  the first five lost 763 consecutive rows, with the engine's outbox empty: **the broker lost them**: Mosquitto started as root drops to its
+  own user, which could not write to the test's persistence directory ("Error: Permission denied" in its log), so its queue was not saved at
+  SIGTERM. The directory is now world-writable; 33 OUTAGE runs since (25 of them in a loop) lost nothing. (3) `redundancy_mqtt_e2e` (not changed)
+  failed in 3 of the 8 runs made here: its own `Command::spawn` of the private copy of mosquitto got "Text file busy" (two tests copy and
+  start in parallel threads), the first failure's message was not read; it passed in the others. The new test retries that start and runs one
+  test at a time inside its file.
+- **Not asserted:** that the old drain fails the 3,000 messages/s check on the same test: the old engine was not run against it (the key
+  `max_inflight` is refused by it); the architect's 720/s and `docs/stress-test.md`'s 722/s are the evidence for the old rate.
+
+### D-623 Measured, not verified, and what is left (the MQTT drain)
+Status: measurements of 2026-12-17 on the 4 vCPU Xeon machine of `docs/stress-test.md`; owner to confirm at merge.
+
+- **Stress ladder** (`tests/stress/stress.py <engine> --kind sim --tags-per-device 100 --warm 10 --sample 20 --keep-going`, the release
+  build, Mosquitto 2.0.18 on the same machine, other builds running at the same time: load average 4 to 6 on 4 cores). **100,000 tags**
+  (1,000 devices): 997 MQTT msg/s, outbox growth 0, no step broke; before (2026-12-16): 722 msg/s and 5,536 growth in 20 s, "MQTT behind".
+  200,000 (2,000 devices): 1,986 msg/s, growth 0. 300,000 (3,000): 2,979 msg/s, growth 0, 1.05 cores, 3.35 GB. 400,000 (4,000): published
+  4,100 msg/s while the backlog fell by 2,600, but polling had fallen behind (3,425 of 4,000 cycles/s, 63,762 overruns). 500,000 (5,000):
+  polling 1,987 of 5,000 cycles/s and the outbox grew by 23,477 in 20 s at 3,845 msg/s published. `docs/stress-test.md` has the tables, the
+  summary row ("at least 4,100 messages per second, before about 720") and "What to do with this". Which of the engine, Mosquitto and the
+  shared machine limits the drain above 4,100 msg/s was not investigated.
+- **The e2e drain** (debug engine, 100-byte rows, loopback, Mosquitto with Nagle on, 20,000 rows): 21,000 to 62,000 messages/s over 15 runs,
+  against the 3,000 the test demands. Repeats: three kills 108 to 192 (of at most 192), an outage 0 to 46 (of at most 64).
+- **NOT verified.** The `.github/workflows/rust-engine.yml` step was not run (no runner here); its Mosquitto is the runner's, and a runner
+  that runs the job as root would hit the same persistence permission the test now avoids. Brokers other than Mosquitto 2.0.18 and the fake
+  one (EMQX, HiveMQ, AWS IoT Core, Azure IoT Hub, a broker that acknowledges out of order); a broker at the end of a real WAN (the round trip
+  time was simulated with delayed acknowledgements of 25 and 30 ms); TLS and QoS 2 through the window (the code treats PUBCOMP as the
+  acknowledgement, as before; no test sends QoS 2); `max_inflight` above 64 against a real broker; the release engine against the e2e
+  test; Windows (the e2e is `#![cfg(unix)]`, the fake-broker tests are not). The old engine was not run again: the "before" numbers are
+  those of D-620.
+- **Left.** (1) The **Sparkplug drain** (`north/sparkplug/src/node.rs`, `drain`: batches of 100, one `publish` per message, the batch deleted
+  after the last) was not changed and not measured; it does not use `MqttLink`, and neither `TCP_NODELAY` nor a window applies to it. The
+  Sparkplug session numbers messages (`seq`), so a pipelined version needs its own design. (2) A stream connection has no `max_inflight` of
+  its own (D-621). (3) The outbox ids restart when a corrupt file is replaced; a drain place from the old file is then wrong until the next
+  session (D-620). (4) The Python reference engine, if it still reads `node.yaml`, does not know `mqtt.max_inflight`.
+### D-630 Memory per tag: 11.9 KB to about 2.2 KB; where it went (a heap profile) and the guard that keeps it there
+Status: built from the lead's measured design (the memory row of `docs/stress-test.md`); owner to confirm at merge. D-631 to D-633 are the steps.
+
+- **Measured before.** `tests/stress/stress.py --kind sim --tags-per-device 1000 --steps 100000` on this commit's parent
+  (`b53e247`, release): 1,160 MB, **11.9 KB of RSS per tag**, the same for 100 or 1,000 devices and with MQTT off. That is live heap, not
+  a leak. A `valgrind --tool=massif` run of the same binary at 10,000 tags (10 devices of 1,000, `--time-unit=B`) gave 90.9 MB of
+  useful heap in steady state (peak 98.0 MB): 44.5 MB (49 %) were the five north-agent fingerprints (`json!({.. "devices": devices})`
+  in `restart_sparkplug`, `restart_opcua`, `restart_modbus`, `restart_iec104`, `restart_dnp3`: each a `serde_json::Value` tree of every
+  tag, 8.9 MB each, kept **even while the agent is off**), about 25 MB copies of the `Tag` struct (360 bytes each) in six places (the
+  loaded project, `Registry.channels`, `DevicePlan.device`, `Runner.device`, the clones the publisher and the alarms were handed), 7.9 MB
+  `Runner.tags` (a `HashMap<String, Tag>`), 2.1 MB `channel_cfg` strings, 4.5 MB the simulator driver's plan, 1.3 MB the tag store.
+- **What was done, one commit each, release binary measured after each** (RSS KB per tag; the run-to-run spread of one binary is about
+  0.1 to 0.2, and 0.4 for D; each figure is every run that was made):
+
+  | Step | What | KB per tag |
+  |---|---|---|
+  | before | `b53e247` | 11.92, 11.88, 11.88 |
+  | A (D-630) | fingerprints share one cached device set | 5.93, 5.88, 5.89 |
+  | B (D-631) | `Runner` finds tags by store index | 4.97, 4.93, 4.93 |
+  | C (D-631) | one `Arc<Device>` for registry, plan, runner | 4.14, 4.10, 4.10 |
+  | D (D-631) | publisher, alarms, OPC UA keep the poller's `Arc` | 3.72, 3.28, 3.68 |
+  | E (D-632) | `Tag.scale` and `Tag.write` boxed | 2.23, 2.41, 2.37, 2.38 |
+  | F (D-633) | `channel_cfg` is a SHA-256 digest | 2.28, 2.28, 2.24, 2.07 |
+
+  After (`4f7e2fa`'s binary): massif at 10,000 tags **13.3 MB** of steady heap (peak 16.4 MB) against 90.9 (98.0), so 1.33 KB of live heap
+  a tag. RSS at 1,000, 10,000 and 100,000 tags is 32, 52 and 222 MB: **a fixed 33 MB and about 1.9 KB per tag** (the rest of the gap to
+  the heap is what glibc keeps from the start-up peak). A Modbus TCP ladder step (100 devices of 500 float32 tags, 50,000 tags, the
+  script's own slave) went from 12.62 and 12.63 to 3.20 and 3.22 KB per tag, no tag served bad.
+- **A, the fingerprints (the big one).** `Poller::publish_devices()` is now cached: it compares the set it would hand out, device by
+  device on borrowed data (no clone), with the one it handed out last and returns the same `Arc<Vec<Device>>` when they are equal; a
+  changed set is cloned once. A fingerprint is `Fingerprint { settings: Value, devices: Arc<Vec<Device>> }`, equal when the settings
+  are and the `Arc`s are the same allocation or `Device == Device`. **A hash of the serialized devices was not used**, although a
+  prototype of it measured the same: a hash of bytes restarts an agent when only the key order of a `params` map changed, and the
+  `Value` equality it replaces does not (`serde_json` is built with `preserve_order`, so the maps keep their order but compare without
+  it). The behaviour is the old one: an agent restarts exactly when its settings or the device set changed. An agent that is off
+  holds the shared `Arc`, no copy. `NorthHandle::task_id()` (new) lets a test tell a restarted agent from a kept one.
+- **The guard.** `stress.py --max-kb-per-tag N` marks a step broken when its RSS per tag is above N (off by default; the script now exits
+  1 when a step broke). `tests/stress/memory_guard.sh <engine> [limit]` is the quick form: 50,000 simulator tags, about 30 s, limit 4.5
+  KB (2.4 to 2.6 measured, 12.2 before). It needs a release build and mosquitto, so **CI was left alone**; the command is for whoever
+  changes `Tag`, `Device` or the agents. A unit test also fails if a `Tag` grows past 144 bytes (D-632).
+- **Tests.** `runtime::tests` (three, over a poller with Sparkplug, OPC UA, Modbus, IEC 104 and DNP3 all on): a reload that changes
+  nothing starts no agent again (task ids equal) and a `params` map in another key order is no change; every fingerprint, the cache and
+  the publisher/OPC UA server hold one allocation (`Arc::ptr_eq`, strong count); a tag description or a param value restarts all
+  five, exactly as before; an agent that is off holds the shared set and starts nothing. Making `Fingerprint::eq` ignore the devices
+  fails the second one.
+- **Not done, and where the rest is** (massif at 10,000 tags, 13.5 MB): the simulator driver's plan 4.5 MB (a `HashMap<String,
+  (SimAddress, DType)>` and a `Vec<Num>`: the simulator only, a stress tool, 450 bytes a tag; a real driver's plan was not profiled
+  separately); three copies of the tags, 4.1 MB (the loaded project, the shared `Arc<Device>` of registry, plan and runner, the published
+  set: one more could go if a channel held `Vec<Arc<Device>>`, which changes the config model's public type); the tag store 1.5 MB. Memory
+  held after start-up and not live (the load builds a `Value` tree of the whole project, `activate` clones the channels twice) was
+  tried: borrowing the channels in `apply_channels` and in the start-up count changed nothing measurable (2.28 against 2.27) and was
+  dropped. `malloc_trim` or `MALLOC_ARENA_MAX` after start was not tried. A reload plans every device again and the runners of an
+  unchanged channel keep the old plan, so two equal copies of a device exist until the next reload (as before this change).
+- **Check.** `cargo test -p opencap-core -p opencap-engine -p opencap-north -p opencap-alarms -p opencap-north-opcua
+  -p opencap-driver-opcua-client -p opencap-api -p opencap-datalogger -p opencap-north-sparkplug -p opencap-streams
+  -p opencap-driver-modbus-tcp -p opencap-driver-simulator -p opencap-driver-ab-logix -p opencap-driver-bacnet-ip -p opencap-driver-enip
+  -p opencap-driver-ab-pccc -p opencap-driver-ab-df1 -p opencap-driver-ads -p opencap-drivers`: 1,652 passed, 0 failed, 21 ignored (the
+  ignored ones were ignored before); `cargo clippy ... --all-targets -- -D warnings` on core, engine, north, alarms, north-opcua, api,
+  datalogger, modbus-tcp; `cargo check --all-targets` on every crate that builds a `Tag`; the browser tests `project_view wizards
+  tag_groups import_merge opcua_server alarms derived datalogger streams tag_types_arrays outbox redundancy browse_dialogs` (Chrome;
+  `north_servers` is not in this tree's `run_all.sh`). 2026-12-17, one 4-vCPU VM; the numbers are of that machine.
+
+### D-631 One allocation of a device: the registry, the plan, the runner and the north agents share it
+Status: step B, C and D of D-630; owner to confirm at merge.
+
+- **B.** `Runner` kept a `HashMap<String, Tag>` (a clone of every enabled tag, 790 bytes a tag) and a `HashMap<String, f64>` of stale
+  limits. It keeps `enabled: Vec<u32>`, the position in `device.tags` of each store index (the enabled tags in config order, a repeated
+  name keeping its first place as the store's layout does), and finds a tag by `writer.index_of(name)`, the store's own name index. The
+  stale limits are worked out when the device registers. A test puts disabled tags in front of a scaled tag, a tag that fails its
+  scaling and a tag with a ten-minute scan rate, and checks each still gets its own scale and its own stale limit.
+- **C.** `DevicePlan.device` is an `Arc<Device>`. `plan_device(&Device, ..)` is as it was (one copy into a new `Arc`);
+  `plan_device_shared(Arc<Device>, ..)` keeps the allocation it is given. `Registry::build` takes any iterator of `&Channel`, copies each
+  device once into the `Arc` of its plan, and `Registry.channels`, which nothing read, is gone. `ChannelWorker::new` gives the runner
+  the plan's `Arc` when `*plan.device == *device` (compared, not assumed: a stale plan is not trusted); a unit test checks both cases.
+  `DevicePlan.device` changed type: its users in `registry.rs`, `check.rs` and `runtime.rs` needed one line each; the drivers do not
+  read it.
+- **D.** `Publisher::new`, `OpcUaNorth::new` take `impl Into<Arc<Vec<Device>>>` (a `Vec` still works), `opencap_alarms::Publish.devices`
+  is an `Arc<Vec<Device>>`. The publisher keeps the `Arc` when every device is enabled and filters a copy otherwise. The Modbus, IEC 104,
+  DNP3 and Sparkplug builders already took `&[Device]` and keep nothing.
+- **Risk.** The runner no longer has its own `Tag` map, so `finish()` (every value of every cycle) finds the scale through the store's
+  layout instead: the same one hash lookup, plus an index. CPU in the 100,000-tag run was 0.25 cores before and 0.18 to 0.23 after (one run each, a noisy figure).
+
+### D-632 `Tag.scale` and `Tag.write` are boxed: a `Tag` is 136 bytes, not 360
+Status: step E of D-630; owner to confirm at merge.
+
+- A node holds three copies of every tag (D-630) and most tags have no scaling and no write grant, yet the two options sat inline
+  (`Option<Scale>` 64 bytes, `Option<TagWrite>` 176: 360 bytes in all, 136 boxed). `scale: Option<Box<Scale>>` and `write: Option<Box<TagWrite>>`:
+  serde is transparent for `Box`, so the project files, the API and the schema are the same (a unit test round-trips both and checks the
+  JSON). About 30 construction sites, nearly all tests, changed to `Box::new`; the drivers that read `tag.scale.as_ref()` compile
+  unchanged. `WriteFrame.scale` stays an `Option<Scale>` (copied out with `as_deref().cloned()`), so the drivers' write path is untouched.
+- **`array` was left a `Vec`.** Boxing it as well would save 16 more bytes a tag (about 50 a tag over three copies, 1.5 %) and change a
+  dozen more places that build `Tag { array: Some(vec![..]) }`; not worth it. A test fails if a `Tag` grows past 144 bytes, so the next
+  field has to be thought about.
+- Measured: 3.72 (3.28 to 3.72) to 2.23 to 2.41 KB per tag, more than the three copies explain, because the smaller allocations also
+  fragment less.
+
+### D-633 `channel_cfg` is a digest; what a reload still compares
+Status: step F of D-630; owner to confirm at merge.
+
+- `RtState.channel_cfg` held the JSON text of every channel (about 200 bytes a tag) so that a reload could leave a worker alone when its
+  channel's text was the same. It now holds the SHA-256 of that text, computed while the channel is serialized (`serde_json::to_writer`
+  into the hasher: no `String` of megabytes). Equality is exactly the old equality of strings, up to a 2^-256 accident: the same text
+  has the same digest, so a reload that changes nothing keeps every worker; **any change of the text restarts the worker, including the
+  key order of a `params` map** (the north agents of D-630 do not restart on that, the workers did and still do: the text is what a
+  worker is compared by). A unit test checks the digest against `Sha256::digest(serde_json::to_string(channel))` and that a changed
+  description, scan rate or `enabled` is another digest; the runtime tests read `unchanged` and `restarted` in the reload's answer.
+- Measured: 2.41 to 2.28 KB per tag (the run to run spread is as large as the step: 2.07 to 2.28 over six runs).
 ### D-593 Owner answers of 2026-12-17: no modems, no KEPServerEX Configuration API shim, no OPC AE; dynamic tags yes
 
 The owner answered the four questions the issue triage of 2026-12-17 put on the board, in chat to the lead:

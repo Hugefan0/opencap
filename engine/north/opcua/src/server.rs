@@ -25,6 +25,7 @@ use crate::conditions::{self, Conditions, Sources, WithConditionsBuilder};
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
+use crate::translate::IndexedTags;
 use crate::values::{default_array, default_variant, shaped_value, unece_unit_id};
 
 /// Largest array in a request (a Read, CreateMonitoredItems or TranslateBrowsePaths of many nodes).
@@ -34,7 +35,7 @@ const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Where a tag's variable lives.
 #[derive(Debug, Clone)]
-struct Var {
+pub(crate) struct Var {
     node: NodeId,
     data_type: DataTypeId,
     /// the shape of an array tag (D-471)
@@ -43,7 +44,8 @@ struct Var {
 
 pub struct OpcUaNorth {
     cfg: OpcUaServerCfg,
-    devices: Vec<Device>,
+    /// The devices the address space is built from, shared with the other agents of the node.
+    devices: std::sync::Arc<Vec<Device>>,
     users: Vec<(String, String)>,
     /// A listener the caller has already bound: the server accepts on it instead of binding the endpoint's
     /// port itself. A caller that picks a free port first and hands it over later (tests did) can lose it
@@ -57,13 +59,15 @@ pub struct OpcUaNorth {
     alarms: Option<std::sync::Arc<opencap_alarms::Service>>,
     /// The retained conditions; the core node manager's method calls answer from them.
     conditions: std::sync::Arc<Conditions>,
+    /// TranslateBrowsePathsToNodeIds answered from an index of the children of a big folder (D-600)
+    path_index: bool,
 }
 
 impl OpcUaNorth {
     /// `env` resolves the user and password variable names (the values are never in a file).
     pub fn new(
         cfg: OpcUaServerCfg,
-        devices: Vec<Device>,
+        devices: impl Into<std::sync::Arc<Vec<Device>>>,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         cfg.validate()?;
@@ -71,14 +75,23 @@ impl OpcUaNorth {
         let status = OpcUaStatus::new(&cfg);
         Ok(Self {
             cfg,
-            devices,
+            devices: devices.into(),
             users,
             listener: Default::default(),
             status,
             service_level: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(255)),
             alarms: None,
             conditions: Conditions::new(),
+            path_index: true,
         })
+    }
+
+    /// Leave TranslateBrowsePathsToNodeIds to the stack's own walk over every child of a folder (D-600): slow in a folder of
+    /// thousands of tags, and the reference the tests compare the indexed answer with. Not for use on a node.
+    #[doc(hidden)]
+    pub fn without_path_index(mut self) -> Self {
+        self.path_index = false;
+        self
     }
 
     /// Serve the alarms of the node to OPC UA clients as Alarms and Conditions events (`docs/northbound/opcua-server`):
@@ -169,6 +182,7 @@ impl OpcUaNorth {
                 "opencap",
                 self.status.clone(),
                 usize::try_from(cfg.max_monitored_items).unwrap_or(usize::MAX),
+                self.path_index,
             ))
             .token(token);
         {
@@ -249,8 +263,21 @@ fn add_device(
     channels: &mut std::collections::HashSet<String>,
     events: bool,
 ) -> HashMap<String, Var> {
+    add_device_nodes(&mut nm.address_space().write(), ns, plan, channel, dev, channels, events)
+}
+
+/// The nodes of one device in `sp`: its channel folder (once), the device folder, the tag group folders and a variable per
+/// tag with its properties.
+pub(crate) fn add_device_nodes(
+    sp: &mut opcua::server::address_space::AddressSpace,
+    ns: u16,
+    plan: &DevicePlan,
+    channel: &str,
+    dev: &Device,
+    channels: &mut std::collections::HashSet<String>,
+    events: bool,
+) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
-    let mut sp = nm.address_space().write();
     let objects = NodeId::from(ObjectId::ObjectsFolder);
     if channels.insert(channel.to_string()) {
         sp.add_folder(&NodeId::new(ns, channel.to_string()), QualifiedName::new(ns, channel), channel, &objects);
@@ -267,7 +294,7 @@ fn add_device(
     if events {
         folder = folder.event_notifier(opcua::nodes::EventNotifier::SUBSCRIBE_TO_EVENTS);
     }
-    folder.insert(&mut *sp);
+    folder.insert(sp);
     for f in &plan.folders {
         let (id, parent) = (NodeId::new(ns, f.path.clone()), NodeId::new(ns, f.parent.clone()));
         match &f.description {
@@ -281,7 +308,7 @@ fn add_device(
                 .is_folder()
                 .description(d.as_str())
                 .organized_by(parent)
-                .insert(&mut *sp);
+                .insert(sp);
             }
             None => {
                 sp.add_folder(&id, QualifiedName::new(ns, f.name.as_str()), f.name.as_str(), &parent);
@@ -308,8 +335,8 @@ fn add_device(
             // an array tag (D-471): ValueRank is the number of dimensions, ArrayDimensions their lengths
             b = b.value_rank(dims.len() as i32).array_dimensions(dims).value(default_array(v.data_type, dims));
         }
-        b.insert(&mut *sp);
-        add_properties(&mut sp, ns, &id, v);
+        b.insert(sp);
+        add_properties(sp, ns, &id, v);
         vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type, dims: v.dims.clone() });
     }
     vars
@@ -366,10 +393,11 @@ impl OpcUaNorth {
     async fn serve(&self, ctx: &mut NorthContext, status: &OpcUaStatus) -> Result<(), NorthError> {
         let token = ctx.shutdown.child_token();
         let (server, handle) = self.build(token.clone()).map_err(NorthError::Config)?;
-        let nm = handle
+        let tags = handle
             .node_managers()
-            .get_of_type::<TagNodeManager>()
+            .get_of_type::<IndexedTags>()
             .ok_or_else(|| NorthError::Other("opcua: the tag node manager is missing".into()))?;
+        let nm = tags.tags().clone();
         let ns = handle
             .get_namespace_index(&self.cfg.namespace_uri)
             .ok_or_else(|| NorthError::Other("opcua: the tag namespace was not registered".into()))?;
@@ -386,7 +414,7 @@ impl OpcUaNorth {
         let mut map: HashMap<String, HashMap<String, Var>> = HashMap::new();
         let mut channels = std::collections::HashSet::new();
         let mut sources = Sources::default();
-        for dev in &self.devices {
+        for dev in self.devices.iter() {
             let plan = plan_device(dev);
             for (tag, why) in &plan.skipped {
                 warn!(device = %dev.id, tag = %tag, error = %why, "opcua_server.tag_skipped");
@@ -399,6 +427,8 @@ impl OpcUaNorth {
         }
         sources.namespace = ns;
         self.conditions.set_sources(sources);
+        // the tree is built: what the path index may hold of it (nothing yet, nobody is connected) is forgotten all the same
+        tags.invalidate();
 
         let given = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
         status.set_running(true);
@@ -452,7 +482,7 @@ impl OpcUaNorth {
                 );
             }
         }
-        for dev in &self.devices {
+        for dev in self.devices.iter() {
             load(&mut pending, &dev.id, &ctx.store);
         }
         flush(&mut pending);
@@ -584,7 +614,7 @@ impl OpcUaNorth {
                         }
                     }
                     Some(Change::Lagged(_)) => {
-                        for dev in &self.devices {
+                        for dev in self.devices.iter() {
                             load(&mut pending, &dev.id, &ctx.store);
                         }
                     }

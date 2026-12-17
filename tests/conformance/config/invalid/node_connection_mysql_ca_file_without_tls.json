@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "ca_file",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "erp-db": {
+        "type": "mysql",
+        "host": "mariadb.example",
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "tls": false,
+        "ca_file": "/etc/opencap/plant-ca.pem"
+      }
+    }
+  }
+}

@@ -206,7 +206,7 @@ impl WriteFrame {
             address: tag.address.clone(),
             dtype: tag.dtype,
             raw,
-            scale: tag.scale.clone(),
+            scale: tag.scale.as_deref().cloned(),
         }
     }
 

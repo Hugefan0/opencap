@@ -136,7 +136,8 @@ impl Default for PublisherOptions {
 /// The MQTT north plugin. Run it with `plugin::spawn(Box::new(publisher.clone()), ctx)`;
 /// the `Arc` stays usable for counters.
 pub struct Publisher {
-    devices: Vec<Device>,
+    /// The enabled devices, shared with whoever else serves the same set (the poller hands every agent one allocation).
+    devices: Arc<Vec<Device>>,
     sink: Arc<dyn Sink>,
     cfg: PayloadCfg,
     opts: PublisherOptions,
@@ -161,13 +162,19 @@ impl NorthPlugin for Arc<Publisher> {
 
 impl Publisher {
     pub fn new(
-        devices: Vec<Device>,
+        devices: impl Into<Arc<Vec<Device>>>,
         sink: Arc<dyn Sink>,
         cfg: PayloadCfg,
         opts: PublisherOptions,
         topic_prefix: &str,
     ) -> Arc<Self> {
-        let devices: Vec<Device> = devices.into_iter().filter(|d| d.enabled).collect();
+        let devices: Arc<Vec<Device>> = devices.into();
+        // the set the poller hands out holds enabled devices only (derived ones aside): then it is kept as it is
+        let devices = if devices.iter().all(|d| d.enabled) {
+            devices
+        } else {
+            Arc::new(devices.iter().filter(|d| d.enabled).cloned().collect())
+        };
         let data_topic = devices
             .iter()
             .map(|d| (d.id.clone(), d.publish.topic.clone().unwrap_or_else(|| default_topic(d, topic_prefix))))
@@ -312,7 +319,7 @@ impl Publisher {
         let refresh = Duration::from_secs_f64(self.opts.status_refresh_s);
         loop {
             let now = Instant::now();
-            for dev in &self.devices {
+            for dev in self.devices.iter() {
                 let Some(status) = status_of.get(&dev.id) else {
                     debug!(device = %dev.id, "status_unavailable");
                     continue;
@@ -420,6 +427,39 @@ mod tests {
         let ctx = NorthContext::new(agent, store.reader(), status);
         let handle = spawn(Box::new(publisher.clone()), ctx);
         Rig { store, writer, sink, publisher, handle }
+    }
+
+    #[test]
+    fn the_publisher_keeps_the_device_set_it_is_given_and_only_filters_it_when_it_must() {
+        let sink: Arc<dyn Sink> = Arc::new(FakeSink::default());
+        let make = |set: &Arc<Vec<Device>>| {
+            Publisher::new(set.clone(), sink.clone(), PayloadCfg::default(), PublisherOptions::default(), "opencap")
+        };
+        // every device enabled: the publisher holds the caller's allocation, not a copy of every tag
+        let set = Arc::new(vec![dev(PublishMode::Interval, 0.0)]);
+        assert!(Arc::ptr_eq(&make(&set).devices, &set));
+        // a disabled device is not published: the publisher holds a filtered copy and the caller's set is untouched
+        let mut off = dev(PublishMode::Interval, 0.0);
+        off.id = "S/OFF".into();
+        off.name = "OFF".into();
+        off.enabled = false;
+        let mixed = Arc::new(vec![dev(PublishMode::Interval, 0.0), off]);
+        let p = make(&mixed);
+        assert_eq!(p.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["S/D"]);
+        assert_eq!(mixed.len(), 2);
+        // an owned list still works
+        assert_eq!(
+            Publisher::new(
+                vec![dev(PublishMode::Interval, 0.0)],
+                sink,
+                PayloadCfg::default(),
+                PublisherOptions::default(),
+                "x"
+            )
+            .devices
+            .len(),
+            1
+        );
     }
 
     #[test]

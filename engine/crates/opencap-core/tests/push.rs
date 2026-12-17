@@ -423,7 +423,7 @@ async fn every_pushed_value_reaches_the_bus_in_order_with_its_own_timestamp_and_
     d.scan_ms = 5000; // nothing of this arrives because a scan came round
     let scale: Scale =
         serde_json::from_value(serde_json::json!({"raw_lo": 0, "raw_hi": 100, "eng_lo": 1, "eng_hi": 51})).unwrap();
-    d.tags[0].scale = Some(scale);
+    d.tags[0].scale = Some(Box::new(scale));
     let rig = Rig::new(vec![d]);
     let w = started(&rig, "S/Ord", opts()).await;
     let mut rx = rig.store.subscribe("test");

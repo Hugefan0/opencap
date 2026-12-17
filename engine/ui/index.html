@@ -12,6 +12,7 @@
 <script src="alarms.js" defer></script>
 <script src="datalogger.js" defer></script>
 <script src="opcuaserver.js" defer></script>
+<script src="northservers.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -26,6 +27,7 @@
     <a href="#/alarms" :aria-current="active('alarms') ? 'page' : null" x-text="t('alarms.nav')"></a>
     <a href="#/logger" :aria-current="active('logger') ? 'page' : null" x-text="t('logger.nav')"></a>
     <a href="#/opcua" :aria-current="active('opcua') ? 'page' : null" x-text="t('opcua.nav')"></a>
+    <a href="#/north" :aria-current="active('north') ? 'page' : null" x-text="t('north.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
@@ -279,6 +281,12 @@
           <p x-text="drvAskText()"></p>
           <div class="buttons"><button type="button" class="danger" id="drv-confirm-yes" :disabled="drv.busy" @click="drvDelete()" x-text="t('derived.delete')"></button> <button type="button" @click="drvCancelAsk()" x-text="t('ws.cancel')"></button></div>
         </div>
+        <div class="error-box" id="drv-reset-box" x-show="drv.resetAsk">
+          <p x-text="drvResetText()"></p>
+          <label class="field"><span x-text="t('derived.reset_value')"></span> <input type="text" inputmode="decimal" id="drv-reset-preset" name="drv-reset-preset" autocomplete="off" x-model="drv.resetValue" @keydown.enter.prevent="drvReset()"></label>
+          <p class="error small" id="drv-reset-error" x-show="drv.resetError" x-text="drv.resetError"></p>
+          <div class="buttons"><button type="button" class="danger" id="drv-reset-yes" :disabled="drv.busy" @click="drvReset()" x-text="t('derived.reset_yes')"></button> <button type="button" id="drv-reset-no" @click="drvCancelReset()" x-text="t('ws.cancel')"></button></div>
+        </div>
         <table class="grid" id="ws-pane-derived" x-show="isPane('advanced') &amp;&amp; drvRows().length">
           <thead><tr><th class="c-ico"></th><th x-text="t('common.name')"></th><th x-text="t('derived.col_kind')"></th><th x-text="t('derived.col_expression')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th x-text="t('derived.col_error')"></th><th></th></tr></thead>
           <tbody>
@@ -291,7 +299,7 @@
                 <td class="num" x-text="d.value"></td>
                 <td><span :class="qualityClass(d.quality)" x-text="d.quality"></span></td>
                 <td class="error small" x-text="d.error"></td>
-                <td class="nowrap"><button type="button" class="drv-edit" @click.stop="drvEdit(d.id)" x-text="t(drvMay() ? 'derived.edit' : 'derived.view')"></button> <button type="button" class="danger drv-delete" x-show="drvMay()" @click.stop="drvAsk(d.id)" x-text="t('derived.delete')"></button></td>
+                <td class="nowrap"><button type="button" class="drv-edit" @click.stop="drvEdit(d.id)" x-text="t(drvMay() ? 'derived.edit' : 'derived.view')"></button> <button type="button" class="drv-reset" x-show="drvMay() &amp;&amp; d.total" @click.stop="drvAskReset(d.id)" x-text="t('derived.reset_total')"></button> <button type="button" class="danger drv-delete" x-show="drvMay()" @click.stop="drvAsk(d.id)" x-text="t('derived.delete')"></button></td>
               </tr>
             </template>
           </tbody>
@@ -2364,6 +2372,66 @@
         </template></tbody>
       </table>
     </div>
+  </div>
+</section>
+</template>
+
+<!-- ============================================================ north servers (docs/northbound/) -->
+<template x-if="view('north')">
+<section x-data="northView" id="view-north">
+  <div class="toolbar">
+    <h1 x-text="t('north.title')"></h1>
+  </div>
+  <p class="muted small" id="north-note" x-rich="rich('north.intro')"></p>
+  <p class="error" role="alert" id="north-error" x-show="error" x-text="error"></p>
+  <p class="muted" id="north-none" x-show="nsNone()" x-text="t('north.none')"></p>
+
+  <template x-for="c in nsCards()" :key="c.id">
+    <div class="card north-card" :id="'north-' + c.id" :data-server="c.id">
+      <div class="toolbar">
+        <h3><span x-text="c.title"></span> <span class="n-state" :class="c.stateClass" x-text="c.stateText"></span></h3>
+        <a class="n-docs" :href="c.docs" target="_blank" rel="noopener" x-text="t('north.docs')"></a>
+      </div>
+      <div class="error-box n-failed" role="alert" x-show="c.failed">
+        <strong x-text="t('north.failed_title')"></strong> <span class="n-error" x-text="c.error"></span>
+        <span class="muted small" x-text="c.errorAt"></span>
+      </div>
+      <p class="muted small n-note" x-show="c.note"><span x-text="t('north.last_error')"></span> <span class="n-note-text" x-text="c.note"></span> <span x-text="c.noteAt"></span></p>
+      <table class="kv compact n-facts"><tbody>
+        <template x-for="f in c.facts" :key="f.id"><tr :data-id="f.id"><th x-text="f.label"></th><td class="n-value" x-text="f.value"></td></tr></template>
+      </tbody></table>
+      <div class="al-bar n-counters"><template x-for="k in c.counters" :key="k.id"><span class="al-count" :data-id="k.id"><span x-text="k.label"></span> <strong class="n-count" x-text="k.value"></strong></span></template></div>
+      <div class="al-bar n-extras" x-show="c.extras.length"><template x-for="k in c.extras" :key="k.id"><span class="al-count" :data-id="k.id"><span x-text="k.label"></span> <strong class="n-count" x-text="k.value"></strong></span></template></div>
+
+      <div x-show="c.unresolved.length" class="n-unresolved">
+        <h3 x-text="t('north.unresolved_title')"></h3>
+        <p class="muted small" x-text="t('north.unresolved_note')"></p>
+        <div class="table-wrap"><table class="grid">
+          <thead><tr><th x-text="t('north.col_tag')"></th><th x-text="t('north.col_reason')"></th></tr></thead>
+          <tbody><template x-for="u in c.unresolved" :key="u.id"><tr :data-tag="u.tag"><td x-text="u.tag"></td><td x-text="u.reason"></td></tr></template></tbody>
+        </table></div>
+        <p class="muted small" x-show="c.unresolvedMore" x-text="t('north.unresolved_more', {n: c.unresolvedMore})"></p>
+      </div>
+
+      <h3 x-text="t('north.conn_title')"></h3>
+      <p class="muted n-no-connections" x-show="c.noConnections" x-text="t('north.conn_none')"></p>
+      <div class="table-wrap" x-show="!c.noConnections">
+        <table class="grid n-connections">
+          <thead><tr><template x-for="col in c.columns" :key="col.id"><th :class="col.cls" x-text="col.label"></th></template></tr></thead>
+          <tbody><template x-for="r in c.rows" :key="r.id"><tr :data-peer="r.peer"><template x-for="cell in r.cells" :key="cell.id"><td :class="cell.cls" :data-id="cell.id" x-text="cell.text"></td></template></tr></template></tbody>
+        </table>
+      </div>
+      <p class="muted small n-truncated" x-show="c.truncated" x-text="c.truncatedText"></p>
+
+    </div>
+  </template>
+
+  <div class="card north-card" id="north-opcua" x-show="nsHasOpcua()">
+    <div class="toolbar">
+      <h3><span x-text="t('opcua.nav')"></span> <span class="n-state" :class="nsOpcuaClass()" x-text="nsOpcuaState()"></span></h3>
+      <a class="n-page" href="#/opcua" x-text="t('north.opcua_page')"></a>
+    </div>
+    <p class="muted small"><span x-text="t('north.opcua_port')"></span> <span class="n-port" x-text="nsOpcuaPort()"></span> · <span x-text="t('north.opcua_sessions')"></span> <span class="n-clients" x-text="nsOpcuaClients()"></span></p>
   </div>
 </section>
 </template>

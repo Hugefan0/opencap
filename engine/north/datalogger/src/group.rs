@@ -685,7 +685,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn channels() -> Vec<Channel> {
-        let scaled = Tag { scale: Some(Scale::default()), ..Tag::new("SCALED", "e", DType::Int16) };
+        let scaled = Tag { scale: Some(Box::new(Scale::default())), ..Tag::new("SCALED", "e", DType::Int16) };
         let tags = vec![
             Tag::new("LEVEL", "a", DType::Float32),
             Tag::new("RUN", "b", DType::Bool),

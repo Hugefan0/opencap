@@ -338,6 +338,12 @@ fn fingerprint_of(spec: &DerivedSpec, paths: &[String]) -> String {
     }
 }
 
+/// What the total of the totalizer `spec` is a total of (the rate input's path and its unit): the key under which its state is
+/// kept (see [`TotState`]); a reset of the total ([`state::reset_total`]) writes under the same key.
+pub fn totalizer_fingerprint(spec: &DerivedSpec) -> String {
+    fingerprint_of(spec, &[])
+}
+
 fn per_name(p: Per) -> &'static str {
     match p {
         Per::Second => "second",
@@ -718,6 +724,28 @@ pub struct DerivedShared {
     pub problems: Arc<Mutex<Vec<BuildProblem>>>,
     /// The state file of the persisted totalizers (D-571).
     pub persistence: Arc<Mutex<state::PersistStatus>>,
+    /// Asks the running task to evaluate a tag now (after its total was reset, D-601).
+    pub poke: Arc<Poke>,
+}
+
+/// Tags the API asks the task to evaluate at once, instead of at their next interval or input change.
+#[derive(Default)]
+pub struct Poke {
+    ids: Mutex<BTreeSet<String>>,
+    wake: tokio::sync::Notify,
+}
+
+impl Poke {
+    /// Ask for tag `id` to be evaluated (a request made while no task runs is evaluated by the next one, which evaluates every
+    /// tag when it starts).
+    pub fn tag(&self, id: &str) {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        self.wake.notify_one();
+    }
+
+    fn take(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.ids.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 /// The virtual devices of the derived tags and their writers.
@@ -732,6 +760,7 @@ pub struct DerivedTask {
     readers: HashMap<String, Vec<usize>>,
     last: Vec<Option<TagValue>>,
     due: Vec<Option<DateTime<Utc>>>,
+    poke: Arc<Poke>,
 }
 
 impl DerivedTask {
@@ -776,7 +805,8 @@ impl DerivedTask {
             *sh.problems.lock().unwrap_or_else(|e| e.into_inner()) = set.problems().to_vec();
         }
         let n = set.len();
-        DerivedTask { set, store, clock, writers, place, readers, last: vec![None; n], due: vec![None; n] }
+        let poke = shared.map(|s| s.poke.clone()).unwrap_or_default();
+        DerivedTask { set, store, clock, writers, place, readers, last: vec![None; n], due: vec![None; n], poke }
     }
 
     pub fn problems(&self) -> &[BuildProblem] {
@@ -834,6 +864,7 @@ impl DerivedTask {
     /// is due. Changes that arrive together are evaluated once.
     pub async fn run(mut self, shutdown: CancellationToken) {
         let mut rx = self.store.subscribe("derived");
+        let poke = self.poke.clone();
         let all: BTreeSet<usize> = (0..self.set.len()).collect();
         let start = (self.clock)();
         self.pass(all, start).await;
@@ -860,6 +891,14 @@ impl DerivedTask {
                     }
                     None => break,
                 },
+                () = poke.wake.notified() => {
+                    // a total was reset: its tag shows the new value now, not at its next interval
+                    for id in poke.take() {
+                        if let Some(i) = self.set.tags.iter().position(|t| t.spec.id == id) {
+                            dirty.insert(i);
+                        }
+                    }
+                }
                 () = tokio::time::sleep(wait) => {}
             }
             let now = (self.clock)();

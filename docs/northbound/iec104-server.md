@@ -124,7 +124,36 @@ node (a device with `host` and `port` of this server and a tag `1.1001`).
 
 The server logs `iec104_server_started` (with the number of mapped and skipped points and of stations), each connection
 (`iec104_server_data_transfer`, `iec104_server_disconnected` with the reason) and `iec104_server_stopped` (connections, interrogations, refused
-commands, spontaneous objects, dropped changes). There is no status page or API yet.
+commands, spontaneous objects, dropped changes).
+
+## Status
+
+The node says whether the server listens, what it serves, which masters are connected and what it has done, and why it is not
+listening when it is not. The settings stay in `node.yaml`; nothing here changes them.
+
+- **Web UI:** the [North servers](../web-ui.md#north-servers) page has a card for the server: listening or not (a failure to start
+  in red, with the reason), the address and port, the points and the map entries that did not resolve, each master with its
+  STARTDT state, the counters.
+- **API:** `GET /api/v1/iec104-server/status` (any token), and `GET /api/v1/north-servers` for this server and the three others in one list.
+- **`/health`:** `north_servers.iec104`. **`/metrics`:** `iec104_server_connections`, `iec104_server_points`, `iec104_server_running`,
+  `iec104_server_requests_total{result="answered"|"refused"}`, `iec104_server_refused_commands_total`,
+  `iec104_server_connections_total`, `iec104_server_connections_refused_total` and `iec104_server_bytes_total{direction}`.
+
+The answer has the fields every north server has (`running`, `listen`, `since`, `last_error`, `points`, `connections`, `requests`,
+`bytes`; they are described on the [Modbus page](modbus-server.md#status)) and these:
+
+| Field | Meaning |
+|---|---|
+| `connections.listed[].started` | data transfer is on for this master (STARTDT confirmed, not stopped since). `queued`: ASDUs waiting for the window of the master to open. |
+| `data_transfer_started` | masters with data transfer on. |
+| `requests.answered` | general interrogations, counter interrogations and reads. |
+| `requests.refused` | requests answered with a negative confirmation or an error cause: every command, a request for a station or an object the server does not have, a cause it does not know, a type it does not know. |
+| `requests.refused_commands` | of the refused, the commands, set points, clock synchronisations and the like (every control-direction ASDU in the table above). Each is also logged with the peer and the type. |
+| `interrogations`, `reads` | `general` and `counter` interrogations answered, reads answered. |
+| `spontaneous` | `asdus` and `objects` sent with cause 3, and `dropped`: changes thrown away because a master could not take them (queue full, or too slow to follow). |
+| `asdus` | `in` received, `out` sent in I frames. `negative_confirmations`, `unknown_types`, `link_errors` count what they say; the last error names the master whose link failed. |
+
+The counters start at zero when the server starts, and again at every reload that changes the server or the devices.
 
 ## Limits and not yet
 

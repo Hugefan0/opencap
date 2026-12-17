@@ -390,6 +390,7 @@
             "ca_file": {
               "anyOf": [
                 {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
@@ -443,6 +444,10 @@
               "maxLength": 128,
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string"
+            },
+            "trust_server_certificate": {
+              "default": false,
+              "type": "boolean"
             }
           },
           "required": [
@@ -1043,6 +1048,14 @@
         "keepalive_s": {
           "default": 30,
           "title": "Keepalive S",
+          "type": "integer"
+        },
+        "max_inflight": {
+          "default": 64,
+          "description": "QoS 1 publishes the outbox drain keeps in flight (sent, not yet acknowledged). The drain's rate is at most max_inflight / round trip time.",
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Max Inflight",
           "type": "integer"
         },
         "password_env": {

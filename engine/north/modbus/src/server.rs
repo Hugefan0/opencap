@@ -20,9 +20,11 @@ use tracing::{debug, error, info, warn};
 use opencap_core::config::modbus_server::ModbusServerCfg;
 use opencap_core::config::Device;
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
+use opencap_north::server_status::{unresolved_of, ConnGuard, ServerStatus};
+use serde_json::{json, Value as Json};
 
 use crate::map::Tables;
-use crate::pdu::{exception, Handler, TagSource, GATEWAY_TARGET_FAILED};
+use crate::pdu::{exception, exception_name, is_write_function, Handler, TagSource, GATEWAY_TARGET_FAILED};
 
 /// The longest PDU of the specification plus the unit id.
 const MAX_FRAME_LEN: usize = 254;
@@ -35,8 +37,26 @@ pub struct Counters {
     pub requests: AtomicU64,
     pub exceptions: AtomicU64,
     pub active: AtomicU64,
+    /// Frames that were not Modbus TCP (a protocol id other than 0, an impossible length): the connection was closed.
+    pub malformed: AtomicU64,
+    /// Exception responses by code (index = code, 0x0F and above together).
+    exception_codes: [AtomicU64; 16],
 }
 
+impl Counters {
+    fn exception(&self, code: u8) {
+        self.exceptions.fetch_add(1, Ordering::Relaxed);
+        self.exception_codes[usize::from(code).min(15)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Exception responses sent with `code` (every code of 0x0F and above is counted under 0x0F).
+    pub fn exceptions_with(&self, code: u8) -> u64 {
+        self.exception_codes[usize::from(code).min(15)].load(Ordering::Relaxed)
+    }
+}
+
+/// What the running Modbus server reports (`GET /api/v1/modbus-server/status`, `/metrics`, `/health`). The handle is made
+/// before the server starts and outlives it: a server that could not start is still described, with its error.
 #[derive(Debug, Clone)]
 pub struct ModbusStatus {
     pub bind: String,
@@ -44,6 +64,54 @@ pub struct ModbusStatus {
     /// Map entries whose tag the project does not have (`<channel>.<device>.<tag>`).
     pub skipped: Vec<String>,
     pub counters: Arc<Counters>,
+    /// The unit ids answered (empty: every id).
+    pub unit_ids: Vec<i64>,
+    core: ServerStatus,
+}
+
+impl ModbusStatus {
+    /// A server that is not running (yet): the settings and zeros.
+    pub fn new(cfg: &ModbusServerCfg) -> Self {
+        Self {
+            bind: format!("{}:{}", cfg.bind, cfg.port),
+            mapped: 0,
+            skipped: Vec::new(),
+            counters: Arc::new(Counters::default()),
+            unit_ids: cfg.unit_ids.clone(),
+            core: ServerStatus::new(crate::KIND, cfg.enabled, &cfg.bind, cfg.port, cfg.max_connections),
+        }
+    }
+
+    /// The part every north server shares: listening, connections, requests, points, last error.
+    pub fn core(&self) -> &ServerStatus {
+        &self.core
+    }
+
+    /// Record why the server is not serving (a start that failed). The error goes when the server listens.
+    pub fn set_start_error(&self, error: impl Into<String>) {
+        self.core.set_start_error(error);
+    }
+
+    /// Show the error of the server this one replaces until it has an error of its own.
+    pub fn inherit_error(&self, old: &ModbusStatus) {
+        self.core.inherit_error(&old.core);
+    }
+
+    /// `GET /api/v1/modbus-server/status`.
+    pub fn snapshot(&self) -> Json {
+        let mut v = self.core.snapshot(&|_, _| {});
+        let c = &self.counters;
+        let by_code: Vec<Json> = (1u8..=15)
+            .filter_map(|code| {
+                let n = c.exceptions_with(code);
+                (n > 0).then(|| json!({"code": code, "name": exception_name(code), "count": n}))
+            })
+            .collect();
+        v["exceptions"] = json!({"total": c.exceptions.load(Ordering::Relaxed), "by_code": by_code});
+        v["malformed_frames"] = json!(c.malformed.load(Ordering::Relaxed));
+        v["unit_ids"] = json!(self.unit_ids);
+        v
+    }
 }
 
 pub struct ModbusNorth {
@@ -63,12 +131,9 @@ impl ModbusNorth {
         for tag in &skipped {
             warn!(tag = %tag, "modbus_server_tag_not_in_project");
         }
-        let status = ModbusStatus {
-            bind: format!("{}:{}", cfg.bind, cfg.port),
-            mapped: tables.len(),
-            skipped,
-            counters: Arc::new(Counters::default()),
-        };
+        let status = ModbusStatus::new(&cfg);
+        status.core.set_points(tables.len(), unresolved_of(devices, &skipped));
+        let status = ModbusStatus { mapped: tables.len(), skipped, ..status };
         let handler = Arc::new(Handler { tables, on_bad_quality: cfg.on_bad_quality, fill_gaps: cfg.fill_gaps });
         Ok(Self { cfg, handler, status, listener: None })
     }
@@ -97,11 +162,18 @@ impl NorthPlugin for ModbusNorth {
         drop(events);
         let listener = match listener {
             Some(l) => l,
-            None => TcpListener::bind((cfg.bind.as_str(), cfg.port as u16))
-                .await
-                .map_err(|e| NorthError::Other(format!("modbus_server: cannot listen on {}: {e}", status.bind)))?,
+            None => match TcpListener::bind((cfg.bind.as_str(), cfg.port as u16)).await {
+                Ok(l) => l,
+                Err(e) => {
+                    let why = format!("cannot listen on {}: {e}", status.bind);
+                    status.core.set_start_error(why.clone());
+                    status.core.set_stopped();
+                    return Err(NorthError::Other(format!("modbus_server: {why}")));
+                }
+            },
         };
         let local = listener.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| status.bind.clone());
+        status.core.set_listening(&local);
         info!(bind = %local, mapped = status.mapped, skipped = status.skipped.len(), "modbus_server_started");
         let src: Arc<dyn TagSource> = Arc::new(store);
         let allowed: Vec<IpAddr> = cfg.allowed_clients.iter().filter_map(|c| c.parse().ok()).collect();
@@ -119,17 +191,20 @@ impl NorthPlugin for ModbusNorth {
                         Ok(a) => a,
                         Err(e) => {
                             error!(error = %e, "modbus_server_accept_failed");
+                            status.core.set_error(format!("accept failed: {e}"));
                             tokio::time::sleep(Duration::from_millis(100)).await;
                             continue;
                         }
                     };
                     if !allowed.is_empty() && !allowed.contains(&peer.ip()) {
                         counters.refused.fetch_add(1, Ordering::Relaxed);
+                        status.core.turn_away();
                         debug!(peer = %peer, "modbus_server_client_not_allowed");
                         continue;
                     }
                     let Ok(permit) = slots.clone().try_acquire_owned() else {
                         counters.refused.fetch_add(1, Ordering::Relaxed);
+                        status.core.turn_away();
                         warn!(peer = %peer, max = cfg.max_connections, "modbus_server_too_many_connections");
                         continue;
                     };
@@ -137,9 +212,15 @@ impl NorthPlugin for ModbusNorth {
                     counters.active.fetch_add(1, Ordering::Relaxed);
                     let (handler, src, units, counters, token) =
                         (handler.clone(), src.clone(), units.clone(), counters.clone(), shutdown.child_token());
+                    // the guard goes with the task: a connection that is aborted at a stop is removed all the same
+                    let conn = status.core.open(peer);
+                    let core = status.core.clone();
                     tasks.spawn(async move {
-                        serve_connection(stream, peer, &handler, src.as_ref(), &units, idle, &counters, token).await;
+                        if let Some(why) = serve_connection(stream, peer, &handler, src.as_ref(), &units, idle, &counters, &conn, token).await {
+                            core.set_error(format!("{peer}: {why}"));
+                        }
                         counters.active.fetch_sub(1, Ordering::Relaxed);
+                        drop(conn);
                         drop(permit);
                     });
                 }
@@ -147,6 +228,7 @@ impl NorthPlugin for ModbusNorth {
         }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        status.core.set_stopped();
         info!(
             connections = counters.connections.load(Ordering::Relaxed),
             requests = counters.requests.load(Ordering::Relaxed),
@@ -157,6 +239,8 @@ impl NorthPlugin for ModbusNorth {
     }
 }
 
+/// One connection; returns what to record as the server's last error, if the connection ended with one (a frame that is
+/// not Modbus TCP). A client that closes, an idle timeout and a stop are not errors.
 #[allow(clippy::too_many_arguments)]
 async fn serve_connection(
     mut stream: TcpStream,
@@ -166,8 +250,9 @@ async fn serve_connection(
     units: &[u8],
     idle: Option<Duration>,
     counters: &Counters,
+    conn: &ConnGuard,
     stop: CancellationToken,
-) {
+) -> Option<String> {
     let _ = stream.set_nodelay(true);
     debug!(peer = %peer, "modbus_server_connected");
     let mut header = [0u8; 7];
@@ -183,22 +268,33 @@ async fn serve_connection(
             stream.read_exact(&mut body).await
         };
         let outcome = tokio::select! {
-            _ = stop.cancelled() => return,
+            _ = stop.cancelled() => return None,
             r = async { match idle { Some(d) => tokio::time::timeout(d, read).await.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into())), None => read.await } } => r,
         };
         if let Err(e) = outcome {
             debug!(peer = %peer, reason = %e, "modbus_server_disconnected");
-            return;
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                counters.malformed.fetch_add(1, Ordering::Relaxed);
+                conn.ignored();
+                return Some("not a Modbus TCP frame (protocol id or length), connection closed".into());
+            }
+            return None;
         }
         counters.requests.fetch_add(1, Ordering::Relaxed);
+        conn.bytes_in(7 + body.len());
         let unit = header[6];
+        let function = body.first().copied().unwrap_or(0);
         let response = if units.is_empty() || units.contains(&unit) {
             handler.respond(src, &body)
         } else {
-            exception(body.first().copied().unwrap_or(0), GATEWAY_TARGET_FAILED)
+            exception(function, GATEWAY_TARGET_FAILED)
         };
         if response.first().is_some_and(|f| f & 0x80 != 0) {
-            counters.exceptions.fetch_add(1, Ordering::Relaxed);
+            counters.exception(response.get(1).copied().unwrap_or(0));
+            // refused: an exception answers it; a write function is also counted as a command that was refused
+            conn.refused(is_write_function(function));
+        } else {
+            conn.answered();
         }
         let mut frame = Vec::with_capacity(7 + response.len());
         frame.extend_from_slice(&header[0..4]);
@@ -206,7 +302,8 @@ async fn serve_connection(
         frame.push(unit);
         frame.extend_from_slice(&response);
         if stream.write_all(&frame).await.is_err() {
-            return;
+            return None;
         }
+        conn.bytes_out(frame.len());
     }
 }

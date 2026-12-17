@@ -37,8 +37,8 @@ pub type Clock = Arc<dyn Fn() -> Now + Send + Sync>;
 pub struct Publish {
     /// The MQTT link (its outbox keeps the messages while the broker is away).
     pub sink: Arc<dyn Sink>,
-    /// The devices as the node publishes them (derived virtual devices included).
-    pub devices: Vec<Device>,
+    /// The devices as the node publishes them (derived virtual devices included), shared with the other agents.
+    pub devices: std::sync::Arc<Vec<Device>>,
     pub payload: PayloadCfg,
     pub topic_prefix: String,
 }

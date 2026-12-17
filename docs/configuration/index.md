@@ -40,6 +40,7 @@ Every key is optional; a missing file means all defaults. `opencap-engine init` 
 | `mqtt.username` / `password_env` | `null` / `OPENCAP_MQTT_PASSWORD` | user, and the **name** of the env var with the password |
 | `mqtt.client_id` | `null` | `null` = `instance` |
 | `mqtt.qos` / `keepalive_s` | `1` / `30` | |
+| `mqtt.max_inflight` | `64` | QoS 1 messages the outbox drain keeps sent and unacknowledged at once, 1 to 1024. The drain's rate is at most `max_inflight` / round trip time (64 over a 50 ms link: about 1,280 messages a second). A broker or cloud service may allow fewer: AWS IoT Core allows 100 unacknowledged QoS 1 messages per connection ([how it drains](../northbound/index.md#how-fast-it-drains)) |
 | `mqtt.topic_prefix` | `opencap` | first level(s) of every derived topic, e.g. `acme/plant-1` ([topics](../northbound/index.md)) |
 | `saf.path` | `data/saf.sqlite` | outbox file, relative to the working directory |
 | `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |

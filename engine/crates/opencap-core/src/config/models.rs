@@ -313,15 +313,17 @@ pub struct Tag {
     pub dtype: DType,
     #[serde(default)]
     pub scan_ms: Option<i64>,
+    /// Boxed, like `write`: most tags have neither, and a tag is the thing there are a million of (the two options
+    /// inline made it 360 bytes, boxed it is 136). The file format is the same. `array` stays a `Vec` (24 bytes inline).
     #[serde(default)]
-    pub scale: Option<Scale>,
+    pub scale: Option<Box<Scale>>,
     #[serde(default = "d_true")]
     pub enabled: bool,
     #[serde(default)]
     pub description: Option<String>,
     /// The write grant (project v2 only, RFC 0002 §4): absent = read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write: Option<super::grants::TagWrite>,
+    pub write: Option<Box<super::grants::TagWrite>>,
     /// Array shape (D-471): `[n]` or `[rows, cols]` elements of `dtype`; absent = a single value, or the shape an
     /// address suffix gives (`400001[4]`). Ask [`super::arrays::tag_dims`], not this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +787,13 @@ fn d_qos() -> i64 {
 fn d_keepalive() -> i64 {
     30
 }
+/// `mqtt.max_inflight` default: QoS 1 publishes the drain keeps unacknowledged at once. Below AWS IoT Core's limit of 100.
+pub const DEFAULT_MQTT_MAX_INFLIGHT: i64 = 64;
+/// `mqtt.max_inflight` range.
+pub const MQTT_MAX_INFLIGHT_RANGE: std::ops::RangeInclusive<i64> = 1..=1024;
+fn d_max_inflight() -> i64 {
+    DEFAULT_MQTT_MAX_INFLIGHT
+}
 /// `poller.yaml` `mqtt.topic_prefix` default.
 pub const DEFAULT_TOPIC_PREFIX: &str = "opencap";
 fn d_topic_prefix() -> String {
@@ -812,6 +821,11 @@ pub struct MqttCfg {
     pub qos: i64,
     #[serde(default = "d_keepalive")]
     pub keepalive_s: i64,
+    /// How many QoS 1 (or 2) publishes the outbox drain keeps in flight, sent and not yet acknowledged by the broker.
+    /// The drain sends at most this many ahead of the acknowledgements, so its rate is at most `max_inflight` / round
+    /// trip time. 1 to 1024; a broker or a cloud service may allow fewer (AWS IoT Core: 100 per connection).
+    #[serde(default = "d_max_inflight")]
+    pub max_inflight: i64,
     /// First level(s) of every topic opencap derives (D-028): `<prefix>/<channel>/<device>/data|status`
     /// and the LWT `<prefix>/poller/<instance>/status`. Used verbatim (not slugged).
     #[serde(default = "d_topic_prefix")]
@@ -821,6 +835,14 @@ pub struct MqttCfg {
 impl MqttCfg {
     /// pydantic's `_check_topic_prefix` validator, same messages.
     pub fn validate(&self) -> Result<(), String> {
+        if !MQTT_MAX_INFLIGHT_RANGE.contains(&self.max_inflight) {
+            return Err(format!(
+                "max_inflight {} must be between {} and {}",
+                self.max_inflight,
+                MQTT_MAX_INFLIGHT_RANGE.start(),
+                MQTT_MAX_INFLIGHT_RANGE.end()
+            ));
+        }
         let v = &self.topic_prefix;
         let r = crate::pyfmt::py_repr_str(v);
         if v.trim().is_empty() {
@@ -1590,6 +1612,31 @@ mod tests {
         assert_eq!(p.mqtt.topic_prefix, "opencap");
     }
 
+    /// Every copy of a device holds a `Tag` per tag (the loaded project, the plan, the published set): the size of one
+    /// is what a node of a million tags pays, three times over. `scale` and `write` are boxed for that (D-632); this
+    /// fails when a field is added to `Tag` that makes it grow again, so that whoever does so thinks of the million.
+    #[test]
+    fn a_tag_is_small_and_the_boxed_fields_are_the_same_json() {
+        assert!(std::mem::size_of::<Tag>() <= 144, "a Tag is {} bytes", std::mem::size_of::<Tag>());
+        let json = serde_json::json!({
+            "name": "T", "address": "400001", "dtype": "float32",
+            "scale": {"type": "linear", "raw_lo": 0.0, "raw_hi": 10.0, "eng_lo": 0.0, "eng_hi": 100.0,
+                      "clamp_lo": false, "clamp_hi": false, "negate": false, "units": "%"},
+            "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0.0, "max": 100.0, "max_per_minute": 6,
+                      "confirm": "none"}
+        });
+        let t: Tag = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(t.scale.as_ref().unwrap().eng_hi, 100.0);
+        assert_eq!(t.write.as_ref().unwrap().max, Some(100.0));
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["scale"]["eng_hi"], 100.0);
+        assert_eq!(back["write"]["roles"], serde_json::json!(["operator"]));
+        assert_eq!(serde_json::from_value::<Tag>(back).unwrap(), t);
+        // absent stays absent (the write grant is left out of the file, the scale is null as it always was)
+        let plain = serde_json::to_value(Tag::new("P", "1", DType::Int16)).unwrap();
+        assert!(plain.get("write").is_none() && plain["scale"].is_null());
+    }
+
     #[test]
     fn an_array_tag_is_part_of_the_tag_model_and_checked_at_load() {
         // D-471: the field round-trips and is left out of a single value's JSON
@@ -1629,6 +1676,22 @@ mod tests {
             cfg("a//b").validate().unwrap_err(),
             "topic_prefix 'a//b' must not start or end with '/' or contain '//'"
         );
+    }
+
+    #[test]
+    fn max_inflight_defaults_to_64_and_stays_between_1_and_1024() {
+        assert_eq!(MqttCfg::default().max_inflight, 64);
+        let cfg = |n: i64| MqttCfg { max_inflight: n, ..Default::default() };
+        for ok in [1, 32, 64, 100, 1024] {
+            assert!(cfg(ok).validate().is_ok(), "{ok}");
+        }
+        for bad in [-1, 0, 1025, 65535] {
+            let e = cfg(bad).validate().unwrap_err();
+            assert_eq!(e, format!("max_inflight {bad} must be between 1 and 1024"));
+        }
+        let parsed: MqttCfg = serde_json::from_value(serde_json::json!({"max_inflight": 100})).unwrap();
+        assert_eq!(parsed.max_inflight, 100);
+        assert!(serde_json::from_value::<MqttCfg>(serde_json::json!({"max_inflight": "many"})).is_err());
     }
 
     #[test]

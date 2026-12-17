@@ -172,8 +172,37 @@ feature, its sources name nothing that could write to the tag store, and a test 
 - **Secure Authentication, TLS, serial lines and UDP.** TCP only. Restrict who can connect with `allowed_clients` and a
   firewall, or run it on loopback behind a tunnel.
 - **Broadcast** requests (destination 0xFFFC to 0xFFFF) are dropped without an answer.
-- No status page or API yet; the outstation logs `dnp3_server_started` (with the number of mapped and skipped tags) and
-  `dnp3_server_stopped` (connections, requests, refusals, events dropped).
+- The settings are read from `node.yaml` only; the status page and API show what the outstation does and change nothing. It also
+  logs `dnp3_server_started` (with the number of mapped and skipped tags) and `dnp3_server_stopped` (connections, requests,
+  refusals, events dropped).
+
+## Status
+
+The node says whether the outstation listens, what it serves, which masters are connected and what it has done, and why it is
+not listening when it is not. The settings stay in `node.yaml`; nothing here changes them.
+
+- **Web UI:** the [North servers](../web-ui.md#north-servers) page has a card for the outstation: listening or not (a failure to start
+  in red, with the reason), the address and port, the points and the map entries that did not resolve, each master with its link
+  address and the events waiting for it, the counters, the refusals by function code.
+- **API:** `GET /api/v1/dnp3-server/status` (any token), and `GET /api/v1/north-servers` for this server and the three others in one list.
+- **`/health`:** `north_servers.dnp3`. **`/metrics`:** `dnp3_server_connections`, `dnp3_server_points`, `dnp3_server_running`,
+  `dnp3_server_requests_total{result="answered"|"refused"}`, `dnp3_server_refused_commands_total`,
+  `dnp3_server_connections_total`, `dnp3_server_connections_refused_total` and `dnp3_server_bytes_total{direction}`.
+
+The answer has the fields every north server has (`running`, `listen`, `since`, `last_error`, `points`, `connections`, `requests`,
+`bytes`; they are described on the [Modbus page](modbus-server.md#status)) and these:
+
+| Field | Meaning |
+|---|---|
+| `connections.listed[].master` | the master's link address, once it has sent a frame (`null` before). `event_buffer`: events waiting in this connection's buffer. |
+| `requests.answered` | READs, CONFIRMs, DELAY_MEASURE, the clearing of IIN1.7, and the link-layer frames the outstation answers (reset link states, request link status, test link states: `link_replies`). |
+| `requests.refused` | every request refused with an IIN or a control status (table above), including the ones that get no response. `refused_by_function` counts them by function code. |
+| `requests.refused_commands` | of the refused, WRITE, SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR, the freezes and the restarts. Unsolicited reporting, class assignment, file, application and authentication functions are refused too, but are not commands. |
+| `events` | `buffered`: events put into the buffers of the connections; `confirmed`: events a master confirmed and so took; `overflowed`: events dropped because a class of a buffer was full (the master is told with IIN2.3); `buffer_size`: events kept per class. |
+| `reads`, `confirms`, `confirm_timeouts` | READs and CONFIRMs handled; responses abandoned because the master did not confirm them in time (their events go back into the buffer). |
+| `frames_dropped`, `ignored_fragments` | link frames for another station or from a master that is not listed, and fragments that were not requests. |
+
+The counters start at zero when the server starts, and again at every reload that changes the server or the devices.
 
 ## Check it
 

@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 opencap-core.workspace = true
+prometheus.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
@@ -29,6 +30,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
+opencap-testkit = { path = "../opencap-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

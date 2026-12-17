@@ -2477,6 +2477,14 @@
               "type": "string"
             },
             "title": "Saf Problem Agents"
+          },
+          "north_servers": {
+            "type": "object",
+            "title": "North Servers",
+            "description": "the OPC UA, Modbus, IEC 104 and DNP3 servers: enabled, listening, clients connected (details: `GET /api/v1/north-servers`)",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NorthServerHealth"
+            }
           }
         },
         "required": [
@@ -5666,6 +5674,50 @@
           }
         }
       },
+      "DerivedResetTotalRequest": {
+        "title": "DerivedResetTotalRequest",
+        "type": "object",
+        "description": "Optional. No body, or `{}`, is a reset to 0.",
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "number",
+            "description": "the total to set (a finite number; negative is allowed)"
+          }
+        }
+      },
+      "DerivedResetTotal": {
+        "title": "DerivedResetTotal",
+        "type": "object",
+        "required": [
+          "id",
+          "previous",
+          "value",
+          "persists",
+          "saved"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "previous": {
+            "type": "number",
+            "description": "the total before (0 when the totalizer had none yet)"
+          },
+          "value": {
+            "type": "number",
+            "description": "the total now"
+          },
+          "persists": {
+            "type": "boolean",
+            "description": "the totalizer keeps its total across restarts (`persist` is not false)"
+          },
+          "saved": {
+            "type": "boolean",
+            "description": "the state file was written (or already had it) before this answer; false for a totalizer that does not persist"
+          }
+        }
+      },
       "AlarmSpec": {
         "additionalProperties": false,
         "title": "AlarmSpec",
@@ -7410,6 +7462,414 @@
         "required": [
           "start"
         ]
+      },
+      "NorthServerStatus": {
+        "type": "object",
+        "title": "NorthServerStatus",
+        "description": "What every read-only socket server reports. `connections.listed` holds at most `connections.listed_max` (100) open connections, oldest first, `connections.current` is the complete count; `points.unresolved_list` is capped the same way, `points.unresolved` is the count. `requests.refused` includes `requests.refused_commands`.",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "enabled",
+          "running",
+          "port",
+          "connections",
+          "requests",
+          "points"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "modbus",
+              "iec104",
+              "dnp3"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": "boolean",
+            "description": "listening"
+          },
+          "bind": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "listen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the address the socket is bound to, while it listens"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "why the server did not start (until it listens), or the last thing that went wrong while it ran"
+          },
+          "last_error_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "points": {
+            "type": "object",
+            "properties": {
+              "mapped": {
+                "type": "integer"
+              },
+              "unresolved": {
+                "type": "integer"
+              },
+              "unresolved_list": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "connections": {
+            "type": "object",
+            "properties": {
+              "current": {
+                "type": "integer"
+              },
+              "max": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "turned_away": {
+                "type": "integer"
+              },
+              "listed": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "peer": {
+                      "type": "string"
+                    },
+                    "since": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "requests": {
+                      "type": "integer"
+                    },
+                    "answered": {
+                      "type": "integer"
+                    },
+                    "refused": {
+                      "type": "integer"
+                    },
+                    "refused_commands": {
+                      "type": "integer"
+                    },
+                    "bytes_in": {
+                      "type": "integer"
+                    },
+                    "bytes_out": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "listed_max": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            }
+          },
+          "requests": {
+            "type": "object",
+            "properties": {
+              "answered": {
+                "type": "integer"
+              },
+              "refused": {
+                "type": "integer"
+              },
+              "refused_commands": {
+                "type": "integer"
+              }
+            }
+          },
+          "bytes": {
+            "type": "object",
+            "properties": {
+              "in": {
+                "type": "integer"
+              },
+              "out": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ModbusServerStatus": {
+        "title": "ModbusServerStatus",
+        "description": "The Modbus TCP server's live numbers: the shared ones, and `exceptions` ({total, by_code: [{code, name, count}]}), `malformed_frames` and `unit_ids`.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NorthServerStatus"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "exceptions": {
+                "type": "object"
+              },
+              "malformed_frames": {
+                "type": "integer"
+              },
+              "unit_ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Iec104ServerStatus": {
+        "title": "Iec104ServerStatus",
+        "description": "The IEC 104 server's live numbers: the shared ones (each connection also has `started`, the STARTDT state, and `queued`), and `common_address`, `data_transfer_started`, `interrogations` ({general, counter}), `reads`, `spontaneous` ({asdus, objects, dropped}), `asdus` ({in, out}), `negative_confirmations`, `unknown_types`, `link_errors`.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NorthServerStatus"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "common_address": {
+                "type": "integer"
+              },
+              "data_transfer_started": {
+                "type": "integer"
+              },
+              "interrogations": {
+                "type": "object"
+              },
+              "reads": {
+                "type": "integer"
+              },
+              "spontaneous": {
+                "type": "object"
+              },
+              "asdus": {
+                "type": "object"
+              },
+              "negative_confirmations": {
+                "type": "integer"
+              },
+              "unknown_types": {
+                "type": "integer"
+              },
+              "link_errors": {
+                "type": "integer"
+              }
+            }
+          }
+        ]
+      },
+      "Dnp3ServerStatus": {
+        "title": "Dnp3ServerStatus",
+        "description": "The DNP3 outstation's live numbers: the shared ones (each connection also has `master`, the master's link address once it has sent a frame, and `event_buffer`, the events waiting), and `outstation_address`, `master_addresses`, `events` ({buffered, confirmed, overflowed, buffer_size}), `reads`, `confirms`, `confirm_timeouts`, `link_replies`, `frames_dropped`, `ignored_fragments`, `refused_by_function` ([{code, name, count}]).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NorthServerStatus"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "outstation_address": {
+                "type": "integer"
+              },
+              "master_addresses": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "events": {
+                "type": "object"
+              },
+              "reads": {
+                "type": "integer"
+              },
+              "confirms": {
+                "type": "integer"
+              },
+              "confirm_timeouts": {
+                "type": "integer"
+              },
+              "link_replies": {
+                "type": "integer"
+              },
+              "frames_dropped": {
+                "type": "integer"
+              },
+              "ignored_fragments": {
+                "type": "integer"
+              },
+              "refused_by_function": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "NorthServerSummary": {
+        "type": "object",
+        "title": "NorthServerSummary",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "enabled",
+          "running",
+          "port",
+          "connections"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "opcua",
+              "modbus",
+              "iec104",
+              "dnp3"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connections": {
+            "type": "integer",
+            "description": "clients connected (OPC UA: sessions)"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NorthServerList": {
+        "type": "object",
+        "title": "NorthServerList",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NorthServerSummary"
+            }
+          }
+        }
+      },
+      "NorthServerHealth": {
+        "type": "object",
+        "title": "NorthServerHealth",
+        "additionalProperties": true,
+        "required": [
+          "enabled",
+          "running",
+          "connections"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "connections": {
+            "type": "integer"
+          }
+        }
       }
     }
   },
@@ -17172,6 +17632,115 @@
         }
       }
     },
+    "/api/v1/derived/{derived_id}/reset-total": {
+      "post": {
+        "operationId": "reset_derived_total_api_v1_derived__derived_id__reset_total_post",
+        "summary": "Reset The Total Of A Totalizer",
+        "description": "Admin, audited (`derived.reset_total`, with the previous total and the new one in the record, written before anything is changed). Puts the total of a totalizer back to 0, or to `value` when the body has one (a meter that was swapped), writes the state file of the persisted totals at once (the atomic write of the periodic one) and makes the tag show the new total now. The totalizer counts on from this moment: what flowed since its last evaluation is not added. The body is optional (none or `{}` is a reset to 0). No `If-Match`: the project is not changed, this acts on the node's own running state, as a stream's pause does, so it is also allowed on a standby node (its total is its own; totals are not synchronised between the two nodes of a pair). The totalizer must be in the running configuration (reload after creating it); a disabled one is reset too.",
+        "parameters": [
+          {
+            "name": "derived_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DerivedResetTotalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivedResetTotal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such derived tag in the running configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the derived tag is not a totalizer (only a totalizer has a total)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the body is not a JSON object with at most `value`, or `value` is not a finite number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the total was reset but the state file could not be written (the next periodic write tries again)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the audit log cannot be written: nothing was done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/alarms": {
       "get": {
         "operationId": "list_alarms_api_v1_alarms_get",
@@ -19179,6 +19748,122 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OpcUaServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modbus-server/status": {
+      "get": {
+        "operationId": "modbus_server_status_api_v1_modbus_server_status_get",
+        "summary": "Modbus Server Status",
+        "description": "The Modbus TCP server (north, read-only): listening or why not, port, points and the map entries that did not resolve, connections, requests answered and refused (the writes refused on their own as `refused_commands`), exceptions by code, bytes, the last error. Any token. Also `modbus_server_connections`, `modbus_server_points`, `modbus_server_running`, `modbus_server_requests_total{result}`, `modbus_server_refused_commands_total`, `modbus_server_bytes_total{direction}`, `modbus_server_connections_total` and `modbus_server_connections_refused_total` in `/metrics`. The settings are in node.yaml (`modbus_server`).",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModbusServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/iec104-server/status": {
+      "get": {
+        "operationId": "iec104_server_status_api_v1_iec104_server_status_get",
+        "summary": "Iec104 Server Status",
+        "description": "The IEC 60870-5-104 server (north, read-only): listening or why not, port, points and the map entries that did not resolve, connections with their STARTDT state, requests answered and refused (every command refused on its own as `refused_commands`), interrogations, spontaneous ASDUs, bytes, the last error. Any token. Also `iec104_server_*` in `/metrics`, named as the Modbus ones. The settings are in node.yaml (`iec104_server`).",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Iec104ServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dnp3-server/status": {
+      "get": {
+        "operationId": "dnp3_server_status_api_v1_dnp3_server_status_get",
+        "summary": "Dnp3 Server Status",
+        "description": "The DNP3 outstation (north, read-only): listening or why not, port, points and the map entries that did not resolve, connections with the master address and the event buffer depth, requests answered and refused (controls, writes, freezes and restarts refused on their own as `refused_commands`, refusals by function code), events buffered, confirmed and overflowed, bytes, the last error. Any token. Also `dnp3_server_*` in `/metrics`, named as the Modbus ones. The settings are in node.yaml (`dnp3_server`).",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dnp3ServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/north-servers": {
+      "get": {
+        "operationId": "north_servers_api_v1_north_servers_get",
+        "summary": "North Servers",
+        "description": "The servers the node offers to SCADA clients, in one list: the OPC UA server and the Modbus TCP, IEC 60870-5-104 and DNP3 servers, each with `name`, `enabled`, `running`, `port` and `connections` (OPC UA: sessions). Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NorthServerList"
                 }
               }
             }
