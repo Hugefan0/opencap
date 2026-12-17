@@ -304,6 +304,8 @@ jobs:
         run: |
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
+          # the runner image's package index can be older than the archive (a 404 for libdbi-perl failed this step once)
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client openssl
           # an AppArmor profile of mariadbd, where there is one, would keep it out of the runner's directories
           sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mariadbd 2>/dev/null || true
