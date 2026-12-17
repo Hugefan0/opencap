@@ -84,10 +84,34 @@ impl PartialEq for Fingerprint {
 /// A north agent that restarts when its fingerprint changes: what it was started from, and the running agent.
 type Agent = tokio::sync::Mutex<(Option<Fingerprint>, Option<NorthHandle>)>;
 
+/// What a channel was started from, as a digest of its serialized form: a reload leaves a worker running when its
+/// channel hashes to the same value. The serialized text used to be kept (about 200 bytes a tag); two different
+/// texts have the same SHA-256 only by a 2^-256 accident, and equal texts always do.
+type ChannelDigest = [u8; 32];
+
+fn channel_digest(channel: &Channel) -> ChannelDigest {
+    use sha2::{Digest, Sha256};
+    struct Hash(Sha256);
+    impl std::io::Write for Hash {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // streamed: the text of a channel of 100,000 tags is megabytes, and is not needed as a whole
+    let mut hash = Hash(Sha256::new());
+    serde_json::to_writer(&mut hash, channel).expect("channel serializes");
+    hash.0.finalize().into()
+}
+
 struct RtState {
     registry: Registry,
     workers: IndexMap<String, Arc<ChannelWorker>>,
-    channel_cfg: HashMap<String, String>,
+    channel_cfg: HashMap<String, ChannelDigest>,
 }
 
 /// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker, or the drain of an HTTP
@@ -828,8 +852,8 @@ impl Poller {
     fn apply_channels(&self, channels: &[Channel]) -> Value {
         let wanted: IndexMap<String, Channel> =
             self.selected(channels).into_iter().map(|c| (c.name.clone(), c)).collect();
-        let new_cfg: HashMap<String, String> =
-            wanted.iter().map(|(n, c)| (n.clone(), serde_json::to_string(c).expect("channel serializes"))).collect();
+        let new_cfg: HashMap<String, ChannelDigest> =
+            wanted.iter().map(|(n, c)| (n.clone(), channel_digest(c))).collect();
         let (mut started, mut restarted, mut stopped, mut unchanged) = (vec![], vec![], vec![], vec![]);
         let stats_interval_s = rlock(&self.loaded).poller.stats_interval_s;
         let mut st = wlock(&self.state);
@@ -3109,10 +3133,10 @@ mod tests {
             Self { dir, poller }
         }
 
-        /// Edit the project on disk and reload it.
-        async fn edit(&self, description: &str, params: Value) {
+        /// Edit the project on disk and reload it: what the reload says it did with the channels.
+        async fn edit(&self, description: &str, params: Value) -> Value {
             std::fs::write(self.dir.join("config/project.json"), rig_project(description, params).to_string()).unwrap();
-            self.poller.reload().await.expect("reload");
+            self.poller.reload().await.expect("reload")
         }
 
         /// Which task each agent runs on (`None`: no agent runs) and the device set its fingerprint holds.
@@ -3163,15 +3187,22 @@ mod tests {
         assert!(Arc::strong_count(&set) >= 9, "{} holders of the device set", Arc::strong_count(&set));
 
         // the same files: nothing restarts, and the set is still the one allocation
-        rig.poller.reload().await.expect("reload");
+        let said = rig.poller.reload().await.expect("reload");
+        assert_eq!(
+            (&said["unchanged"], &said["restarted"]),
+            (&json!(["Sim"]), &json!([])),
+            "the channel is kept: {said}"
+        );
         let again = rig.agents().await;
         assert_eq!(tasks(&again), tasks(&before), "no agent was restarted by a reload that changed nothing");
         assert!(Arc::ptr_eq(&rig.poller.publish_devices(), &set));
 
         // the keys of a `params` map in another order are no change (the models compare maps, not their bytes)
-        rig.edit("a", json!({"b": 2, "a": 1})).await;
+        let said = rig.edit("a", json!({"b": 2, "a": 1})).await;
         let reordered = rig.agents().await;
         assert_eq!(tasks(&reordered), tasks(&before), "another key order is no change");
+        // ... but the channel's worker sees the file's own text, as it always did, and is started again
+        assert_eq!(said["restarted"], json!(["Sim"]), "{said}");
         assert!(Arc::ptr_eq(&rig.poller.publish_devices(), &set));
         rig.finish().await;
     }
@@ -3183,7 +3214,8 @@ mod tests {
         let old_set = rig.poller.publish_devices();
 
         // a tag description is in the set the agents were started from: all five restart, on the new set
-        rig.edit("a changed description", json!({"a": 1, "b": 2})).await;
+        let said = rig.edit("a changed description", json!({"a": 1, "b": 2})).await;
+        assert_eq!(said["restarted"], json!(["Sim"]), "the changed channel is restarted: {said}");
         let after = rig.agents().await;
         let new_set = rig.poller.publish_devices();
         assert!(!Arc::ptr_eq(&new_set, &old_set) && *new_set != *old_set, "the set changed");
@@ -3218,5 +3250,27 @@ mod tests {
             assert!(Arc::ptr_eq(held.as_ref().unwrap(), &new_set));
         }
         rig.finish().await;
+    }
+    #[test]
+    fn a_channel_is_told_from_another_by_the_digest_of_the_text_it_serializes_to() {
+        use sha2::{Digest, Sha256};
+        let project: opencap_core::config::Device =
+            serde_json::from_value(rig_project("a", json!({"a": 1, "b": 2}))["channels"][0]["devices"][0].clone())
+                .unwrap();
+        let channel = Channel { name: "Sim".into(), enabled: true, devices: vec![project] };
+        // exactly the SHA-256 of the text the channel used to be kept as: the same bytes, the same equality
+        let text = serde_json::to_string(&channel).unwrap();
+        assert_eq!(channel_digest(&channel).as_slice(), Sha256::digest(text.as_bytes()).as_slice());
+        // equal channels, equal digests; any change of the text is another digest
+        assert_eq!(channel_digest(&channel), channel_digest(&channel.clone()));
+        let mut edited = channel.clone();
+        edited.devices[0].tags[0].description = Some("changed".into());
+        assert_ne!(channel_digest(&edited), channel_digest(&channel));
+        let mut edited = channel.clone();
+        edited.devices[0].scan_ms += 1;
+        assert_ne!(channel_digest(&edited), channel_digest(&channel));
+        let mut edited = channel.clone();
+        edited.enabled = false;
+        assert_ne!(channel_digest(&edited), channel_digest(&channel));
     }
 }
