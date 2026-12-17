@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use rumqttc::{
-    AsyncClient, ClientError, Event, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport,
+    AsyncClient, ClientError, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport,
 };
 use tokio::sync::mpsc::{self, error::TryRecvError};
 use tokio::sync::Notify;
@@ -78,6 +78,20 @@ pub fn client_options(cfg: &MqttCfg, client_id: &str) -> Result<MqttOptions, Str
         mo.set_transport(Transport::Tls(tls));
     }
     Ok(mo)
+}
+
+/// Network options every opencap MQTT connection uses: `TCP_NODELAY`, and a connect timeout in seconds when given.
+///
+/// rumqttc leaves Nagle's algorithm on. Against a broker that does the same (Mosquitto's default) the last PUBACKs of a
+/// burst wait for the client's delayed ACK, about 40 ms, and a stop-and-wait drain then sends one window per 40 ms; a
+/// stream of small QoS 0 packets is held back the same way. Small packets go out at once instead.
+pub fn set_nodelay(el: &mut EventLoop, connect_timeout_s: Option<f64>) {
+    let mut net = el.network_options();
+    if let Some(t) = connect_timeout_s {
+        net.set_connection_timeout(t.ceil().max(1.0) as u64);
+    }
+    net.set_tcp_nodelay(true);
+    el.set_network_options(net);
 }
 
 /// Reject topics a broker would refuse; such a row would block the outbox forever.
@@ -436,13 +450,7 @@ impl MqttLink {
         let mo = self.mqtt_options()?;
         // the request channel holds the slots not yet written, and a few more: handing a message over never waits
         let (client, mut el) = AsyncClient::new(mo, self.max_inflight() + 8);
-        let mut net = el.network_options();
-        net.set_connection_timeout(self.opts.connect_timeout_s.ceil().max(1.0) as u64);
-        // rumqttc leaves Nagle's algorithm on. Against a broker that does the same (Mosquitto's default) the last
-        // PUBACKs of a burst wait for the client's delayed ACK, about 40 ms, and a stop-and-wait drain then sends
-        // one window per 40 ms. Small packets go out at once instead.
-        net.set_tcp_nodelay(true);
-        el.set_network_options(net);
+        set_nodelay(&mut el, Some(self.opts.connect_timeout_s));
         let connect_timeout = Duration::from_secs_f64(self.opts.connect_timeout_s + 1.0);
         let connack = tokio::time::timeout(connect_timeout, async {
             loop {

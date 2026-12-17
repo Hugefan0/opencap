@@ -26,7 +26,7 @@ use opencap_core::health::State;
 use opencap_core::metrics::METRICS;
 use opencap_core::store::{Change, Snapshot};
 use opencap_core::value::{Quality, TagValue, Value};
-use opencap_north::mqtt::client_options;
+use opencap_north::mqtt::{client_options, set_nodelay};
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin, Outbox};
 use prometheus::{IntCounterVec, Opts};
 use rumqttc::{AsyncClient, Event, EventLoop, LastWill, Packet, QoS};
@@ -299,6 +299,7 @@ impl Runner {
         let will = encode_payload(&ndeath(now_ms(), bd_seq));
         mo.set_last_will(LastWill::new(self.cfg.node_topic(MessageType::NDeath), will, QoS::AtLeastOnce, false));
         let (client, mut el) = AsyncClient::new(mo, 256);
+        set_nodelay(&mut el, None);
         let connack = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match el.poll().await {

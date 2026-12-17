@@ -6612,3 +6612,20 @@ Recorded in `plan/checklist.md`, the plan feature files 02, 06, 07, 08 and 10, a
   `opencap check`). A warning, not an error, so existing projects keep loading; unset and false are silent.
 - The `ab_pccc`, `ab_df1` and driver-parameter docs, the driver catalogue and the ROADMAP row said the check rejected such blocks;
   they now say it has no effect. Revisit only if a read-only raw-PCCC path is added.
+
+### D-640 The Sparkplug outbox drain deleted rows before they were written (measured), and what replaces it
+Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
+
+- **Finding (measured, release engine, a Mosquitto at its defaults).** `drain` in `engine/north/sparkplug/src/node.rs` handed up to 100 rows to
+  rumqttc's request channel (`client.publish(..).await` returns when a row is queued, not written) and deleted them (`ack`) at once. After a
+  25 s broker outage 62,000 historical rows were handed over and deleted in under 0.5 s (above 100,000 messages/s). A default Mosquitto
+  (`max_queued_messages 1000`) then dropped 53 % (33,000 rows) after the engine had deleted them; with `max_queued_messages 0` all arrived,
+  no `seq` gap, births before data. Rows queued in a session that was lost were deleted too (up to about 356).
+- **Also found.** The drain runs inside the `select!` loop, so STATE, NCMD and `Lost` wait for it. The pump (`mpsc(256)`) blocked when more than
+  256 incoming publishes arrived during a drain, which stops `el.poll` and so the request channel: a possible deadlock. `TCP_NODELAY` was not
+  set on this connection.
+- **Why not a PUBACK window.** DDATA stays QoS 0 (payload-sparkplug.md §1, §8.3); there are no acknowledgements to wait for.
+- **Decision.** An incremental, rate-limited replay on the shared `Pipe` (D-641) that deletes a row only after rumqttc reported it written
+  (`Outgoing::Publish`), as the contiguous written prefix. What a QoS 0 write cannot tell (the broker read it or not) stays lost; it is far fewer
+  rows than before (the window, 256, at most, instead of the whole outbox).
+- `TCP_NODELAY` is set on the Sparkplug connection through `opencap_north::mqtt::set_nodelay`, the helper the main link now uses too.
