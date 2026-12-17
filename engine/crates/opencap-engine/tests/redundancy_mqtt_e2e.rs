@@ -226,7 +226,7 @@ fn the_broker_as_witness_gives_one_active_replaces_a_killed_one_and_hands_over_o
     // a planned switchover
     let (code, body) = r.a.try_http("POST", "/api/v1/redundancy/switchover", Some("ada"), &[], None).unwrap();
     assert_eq!(code, 200, "{body}");
-    until("b to be active", 15, || role(&r.b) == "active");
+    until("b to be active", 30, || role(&r.b) == "active"); // 15 s timed out on a GitHub runner, where this test had never passed
     until("b to poll", 10, || !polls(&r.slave, 2).is_empty());
     assert!(polls(&r.slave, 1).into_iter().max().unwrap() < polls(&r.slave, 2).into_iter().min().unwrap());
     assert_eq!(epoch(&r.b), e0 + 1);

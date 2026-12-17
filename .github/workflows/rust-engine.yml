@@ -101,6 +101,8 @@ jobs:
           sudo install -m 0755 engine/target/debug/opencap-engine /usr/local/bin/opencap-engine
           systemd-analyze verify deploy/opencapd.service
       - name: Redundancy with the broker as witness (RFC 0003, mosquitto)
+        env:
+          OPENCAP_E2E_STDERR: "1"      # both nodes' logs in this step's output: a timeout here used to say only "timed out"
         run: |
           sudo apt-get install -y --no-install-recommends mosquitto
           cargo test --locked -p opencap-engine --test redundancy_mqtt_e2e -- --ignored
