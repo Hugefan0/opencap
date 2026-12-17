@@ -609,8 +609,12 @@ mod tests {
             .map(|i| {
                 let mut t = Tag::new(&format!("T{i:03}"), "40001", DType::Uint16);
                 if i % 7 == 0 {
-                    t.scale =
-                        Some(Scale { raw_hi: 100.0, eng_hi: 10.0, units: Some("bar".into()), ..Scale::default() });
+                    t.scale = Some(Box::new(Scale {
+                        raw_hi: 100.0,
+                        eng_hi: 10.0,
+                        units: Some("bar".into()),
+                        ..Scale::default()
+                    }));
                 }
                 t
             })
