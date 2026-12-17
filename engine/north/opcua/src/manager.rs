@@ -226,6 +226,7 @@ pub fn tag_node_manager(
     status: OpcUaStatus,
     max_items: usize,
     path_index: bool,
+    dynamic: Option<crate::dynamic::DynamicConfig>,
 ) -> impl NodeManagerBuilder {
     IndexedTagsBuilder {
         inner: Box::new(InMemoryNodeManagerBuilder::new(Builder {
@@ -235,6 +236,7 @@ pub fn tag_node_manager(
             max_items,
         })),
         indexed: path_index,
+        dynamic,
     }
 }
 

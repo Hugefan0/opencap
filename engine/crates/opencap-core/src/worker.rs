@@ -75,12 +75,13 @@ use crate::driver::{
     BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory, SubscribeGroup, SubscribeRequest,
     Subscribed,
 };
+use crate::dynamic::DynamicTags;
 use crate::health::{Backoff, DeviceHealth, HealthEvent, HealthStatus, State};
 use crate::metrics::{device_counts, observe_cycle, DeviceCounts, METRICS};
 use crate::push::{queue_capacity, PushQueue, PushUpdate};
 use crate::registry::DevicePlan;
 use crate::scheduler::{DeviceSchedule, START_JITTER};
-use crate::store::{DeviceWriter, Snapshot, TagIndex, TagStore};
+use crate::store::{DeviceWriter, Snapshot, TagIndex, TagLayout, TagStore};
 use crate::value::{mono, now_utc, Quality, TagValue, Value};
 
 pub const SAFETY_FACTOR: f64 = 1.25;
@@ -136,6 +137,10 @@ pub struct WorkerOptions {
     /// Updates a device's push queue holds (D-460); `None` = `push::queue_capacity` of its tag count (four
     /// per tag, at least 1024).
     pub push_queue: Option<usize>,
+    /// The dynamic tags of the node (TAG-13, D-650): a device with `dynamic_tags.enabled` that the registry knows polls the
+    /// tags its OPC UA clients asked for, in a schedule slot and a store slot of their own. `None`: no device does, and every
+    /// device runs exactly the code it ran before the feature existed.
+    pub dynamic: Option<Arc<DynamicTags>>,
 }
 
 impl Default for WorkerOptions {
@@ -150,6 +155,7 @@ impl Default for WorkerOptions {
             on_cycle: None,
             clock: None,
             push_queue: None,
+            dynamic: None,
         }
     }
 }
@@ -346,6 +352,8 @@ struct RunnerState {
     sub_rejected: HashSet<String>,
     /// What the device refused the last time, so the same refusal is logged once and not at every reconnect.
     last_refused: Option<BTreeMap<String, String>>,
+    /// The blocks of the dynamic tags (always empty without `Runner::dynamic`).
+    dyn_blocks: Vec<BlockRef>,
 }
 
 /// An established subscription.
@@ -409,6 +417,8 @@ struct Runner {
     unsupported: StdMutex<Option<String>>,
     stats: StdMutex<CycleStats>,
     wake: Notify,
+    /// The device's dynamic tags (TAG-13): `None` unless the device has them on and the node has a registry.
+    dynamic: Option<DynRun>,
     /// Has a poll loop (set by `start()`); cleared if the device stops being polled.
     polled: AtomicBool,
     /// One poll cycle finished, whatever its outcome (readiness, D-075).
@@ -444,6 +454,34 @@ impl Registered {
     fn expire(&self, now: DateTime<Utc>) {
         let read_at = lock(&self.read_at);
         self.writer.expire_indexed(now, &self.max_age, (!read_at.is_empty()).then_some(read_at.as_slice()));
+    }
+}
+
+/// Where a cycle's values go: the device's own slot, or the slot of its dynamic tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sink {
+    Device,
+    Dynamic,
+}
+
+/// The dynamic tags of a device (TAG-13, D-650): one more schedule slot, one more store slot, one more list of blocks.
+struct DynRun {
+    reg: Arc<DynamicTags>,
+    /// Woken by the registry when the wanted set changes.
+    notify: Arc<Notify>,
+    /// The index of the schedule slot: after the configured rate groups.
+    slot: usize,
+    /// The device's scan rate: the dynamic tags are read at it (`scan_ms`, at least `min_scan_ms`).
+    rate_s: f64,
+    /// The store slot's writer and stale limits; replaced when the set changes.
+    registered: StdMutex<Option<Arc<Registered>>>,
+    /// The version of the wanted set the blocks and the slot were planned from.
+    seen: AtomicU64,
+}
+
+impl DynRun {
+    fn registered(&self) -> Option<Arc<Registered>> {
+        lock(&self.registered).clone()
     }
 }
 
@@ -505,7 +543,18 @@ impl Runner {
             sub: None,
             sub_rejected: HashSet::new(),
             last_refused: None,
+            dyn_blocks: Vec::new(),
         };
+        let dynamic = w.opts.dynamic.as_ref().filter(|_| device.dynamic_enabled()).and_then(|reg| {
+            Some(DynRun {
+                reg: reg.clone(),
+                notify: reg.follow(&device.id)?,
+                slot: rates_ms.len(),
+                rate_s: DynamicTags::rate_ms(&device) as f64 / 1000.0,
+                registered: StdMutex::new(None),
+                seen: AtomicU64::new(0),
+            })
+        });
         let counts = device_counts(&device.id);
         let runner = Self {
             id: device.id.clone(),
@@ -538,6 +587,7 @@ impl Runner {
             unsupported: StdMutex::new(None),
             stats: StdMutex::new(CycleStats::default()),
             wake: Notify::new(),
+            dynamic,
             state: Mutex::new(state),
         };
         // initial snapshot (not_polled_reason for devices that never run)
@@ -568,7 +618,10 @@ impl Runner {
         if let Some(b) = self.broken() {
             return Some(b);
         }
-        if st.groups.iter().all(|g| g.is_empty()) && self.sub_blocks.iter().all(|g| g.is_empty()) {
+        if st.groups.iter().all(|g| g.is_empty())
+            && self.sub_blocks.iter().all(|g| g.is_empty())
+            && self.dynamic.is_none()
+        {
             return Some("no readable blocks".into());
         }
         None
@@ -687,6 +740,7 @@ impl Runner {
         for blocks in st.groups.iter_mut() {
             blocks.retain(|b| !Arc::ptr_eq(b, block));
         }
+        st.dyn_blocks.retain(|b| !Arc::ptr_eq(b, block));
         if st.fallback.iter().flatten().any(|b| Arc::ptr_eq(b, block)) {
             // a fallback block is planned again at every subscribe: remember its tags instead
             st.sub_rejected.extend(block.tags().iter().cloned());
@@ -1165,11 +1219,12 @@ impl Runner {
         w: &Shared,
         block: &BlockRef,
         result: &HashMap<String, TagValue>,
+        sink: Sink,
     ) -> IndexMap<String, TagValue> {
         let mut out = IndexMap::new();
         let mut fallback_ts: Option<DateTime<Utc>> = None;
         for name in block.tags() {
-            out.insert(name.clone(), self.finish(w, name, result.get(name), &mut fallback_ts));
+            out.insert(name.clone(), self.finish_to(w, name, result.get(name), &mut fallback_ts, sink));
         }
         out
     }
@@ -1184,13 +1239,27 @@ impl Runner {
         tv: Option<&TagValue>,
         fallback_ts: &mut Option<DateTime<Utc>>,
     ) -> TagValue {
+        self.finish_to(w, name, tv, fallback_ts, Sink::Device)
+    }
+
+    /// [`finish`](Self::finish) for a value that goes to `sink`: a dynamic tag is never scaled, whatever a configured tag of
+    /// the same name says.
+    fn finish_to(
+        &self,
+        w: &Shared,
+        name: &str,
+        tv: Option<&TagValue>,
+        fallback_ts: &mut Option<DateTime<Utc>>,
+        sink: Sink,
+    ) -> TagValue {
         let Some(tv) = tv else { return TagValue::bad(Quality::BadDecode, None) };
         let Some(value) = tv.value.as_ref().filter(|_| tv.quality == Quality::Good) else {
             let quality = if tv.quality == Quality::Good { Quality::BadDecode } else { tv.quality };
             return TagValue::bad(quality, tv.source_ts);
         };
         let mut value = value.clone();
-        if let Some(scale) = self.tag(w, name).and_then(|t| t.scale.as_ref()) {
+        let tag = if sink == Sink::Device { self.tag(w, name) } else { None };
+        if let Some(scale) = tag.and_then(|t| t.scale.as_ref()) {
             match scale_value(scale, &value) {
                 Ok(v) => value = v,
                 Err(e) => {
@@ -1208,6 +1277,7 @@ impl Runner {
     /// `group` is the rate group whose period this cycle is (the poll loop); `None` for a cycle outside the
     /// schedule (`read_once`). With a group, a device that uses the push path first has its connection and
     /// subscription looked after, and the group's subscribed tags take part in the outcome.
+    #[allow(clippy::too_many_arguments)]
     async fn cycle(
         &self,
         st: &mut RunnerState,
@@ -1216,6 +1286,7 @@ impl Runner {
         group: Option<usize>,
         probe: bool,
         mut force_connect: bool,
+        sink: Sink,
     ) -> Result<Outcome, Unsupported> {
         let mut values: IndexMap<String, TagValue> = IndexMap::new();
         let mut any_ok = false;
@@ -1246,7 +1317,7 @@ impl Runner {
             match res.kind {
                 Kind::Ok => {
                     any_ok = true;
-                    values.extend(self.postprocess(w, block, &res.values));
+                    values.extend(self.postprocess(w, block, &res.values, sink));
                 }
                 Kind::BadConfig => {
                     Self::disable_block(st, block);
@@ -1296,12 +1367,23 @@ impl Runner {
         // what the driver pushed until now goes first: it is older than what this cycle read
         self.drain_pushes(w);
         if !values.is_empty() {
-            let registered = self.registered(w);
-            if self.push.is_some() || st.driver.as_ref().is_some_and(|d| d.stale_by_read_time()) {
-                // before the update, so that expiry never sees the new value without its read time
-                registered.note_read(&values, w.clock());
+            // a dynamic cycle writes the slot of the dynamic tags (nothing is written when the set changed meanwhile and
+            // the slot is gone: the next cycle is of the new set)
+            let held; // keeps the dynamic slot's registration alive while it is written
+            let registered: Option<&Registered> = match sink {
+                Sink::Device => Some(self.registered(w)),
+                Sink::Dynamic => {
+                    held = self.dynamic.as_ref().and_then(DynRun::registered);
+                    held.as_deref()
+                }
+            };
+            if let Some(registered) = registered {
+                if self.push.is_some() || st.driver.as_ref().is_some_and(|d| d.stale_by_read_time()) {
+                    // before the update, so that expiry never sees the new value without its read time
+                    registered.note_read(&values, w.clock());
+                }
+                registered.writer.update(&values);
             }
-            registered.writer.update(&values);
         }
         let now = mono();
         let (outcome, event) = if any_ok {
@@ -1354,14 +1436,72 @@ impl Runner {
     // --- loops --------------------------------------------------------------------
 
     async fn sleep(&self, delay: f64) {
+        // a change of the dynamic tags wakes the loop too: a tag a client just asked for is read now
+        let dynamic = async {
+            match &self.dynamic {
+                Some(d) => d.notify.notified().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = self.wake.notified() => {}
+            _ = dynamic => {}
             _ = tokio::time::sleep(Duration::from_secs_f64(delay.max(0.0))) => {}
         }
     }
 
+    // --- dynamic tags (TAG-13, D-650) -----------------------------------------------
+
+    /// Plan the dynamic tags again when the wanted set moved: a store slot with the keys as its layout (values carry over by
+    /// name), and the driver's blocks for them, planned alone (pure, no wire). Under the state lock, so a cycle never sees
+    /// half of it. `Ok(true)`: the set changed and the slot is due now.
+    fn dyn_replan(&self, st: &mut RunnerState, w: &Shared) -> Result<bool, Unsupported> {
+        let Some(dynamic) = &self.dynamic else { return Ok(false) };
+        let (version, specs) = dynamic.reg.snapshot(&self.id);
+        if version == dynamic.seen.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if specs.is_empty() && dynamic.registered().is_none() {
+            // nothing wanted and no slot yet: the slot appears with the first tag
+            dynamic.seen.store(version, Ordering::SeqCst);
+            return Ok(false);
+        }
+        let layout = TagLayout::new(crate::dynamic::slot_name(&self.id), specs.iter().map(|s| s.key.clone()));
+        let writer = w.store.register_layout(layout);
+        let tags: Vec<Tag> = specs.iter().map(|s| s.tag()).collect();
+        let refs: Vec<&Tag> = tags.iter().collect();
+        let plan =
+            if refs.is_empty() { crate::driver::Plan::default() } else { self.ensure_driver(st, w)?.plan(&refs) };
+        if !plan.invalid.is_empty() {
+            // the registry only holds what the planner accepted: this is a planner that changed its mind (the device was
+            // edited); the tags are marked and never go on the wire
+            let bad = TagValue::bad(Quality::BadConfig, None);
+            writer.update(plan.invalid.keys().map(|n| (n, &bad)));
+        }
+        st.dyn_blocks = plan.blocks;
+        let rate_s = dynamic.rate_s;
+        let max_age =
+            writer.layout().names().enumerate().map(|(i, _)| (i as TagIndex, STALE_FACTOR * rate_s)).collect();
+        // when each tag was last read, by name, from the registration this one replaces
+        let carried: Vec<Option<DateTime<Utc>>> = match dynamic.registered() {
+            Some(old) => {
+                let old_at = lock(&old.read_at);
+                writer
+                    .layout()
+                    .names()
+                    .map(|n| old.writer.index_of(n).and_then(|i| old_at.get(i as usize).copied().flatten()))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        *lock(&dynamic.registered) = Some(Arc::new(Registered { writer, max_age, read_at: StdMutex::new(carried) }));
+        dynamic.seen.store(version, Ordering::SeqCst);
+        debug!(channel = %w.channel, device = %self.id, tags = specs.len(), blocks = st.dyn_blocks.len(), "device.dynamic_planned");
+        Ok(true)
+    }
+
     async fn poll_loop(self: Arc<Self>, w: Arc<Shared>) {
-        let rates: Vec<(usize, f64)> = {
+        let mut rates: Vec<(usize, f64)> = {
             let st = self.state.lock().await;
             self.rates_s
                 .iter()
@@ -1370,6 +1510,13 @@ impl Runner {
                 .map(|(i, r)| (i, *r))
                 .collect()
         };
+        if let Some(d) = &self.dynamic {
+            // a device with nothing configured has no first cycle to wait for (readiness, D-075)
+            if rates.is_empty() {
+                self.first_cycle_done.store(true, Ordering::SeqCst);
+            }
+            rates.push((d.slot, d.rate_s));
+        }
         let mut sched = {
             let mut rng = lock(&w.rng);
             DeviceSchedule::new(&rates, mono(), w.opts.start_jitter, &mut *rng)
@@ -1405,6 +1552,15 @@ impl Runner {
 
     async fn poll_step(&self, w: &Shared, sched: &mut DeviceSchedule) -> Result<(), Unsupported> {
         let now = mono();
+        if let Some(d) = &self.dynamic {
+            // the set of dynamic tags moved: plan it, and read it now
+            if d.reg.version(&self.id) != d.seen.load(Ordering::SeqCst) {
+                let mut st = self.state.lock().await;
+                if self.dyn_replan(&mut st, w)? {
+                    sched.set_due(d.slot, now);
+                }
+            }
+        }
         let slot = sched.due().expect("schedule not empty");
         let mut wait = slot.next_due - now;
         // Seconds until the driver wants its subscription serviced (D-492); only while it is connected, not
@@ -1429,7 +1585,7 @@ impl Runner {
         // A due service call goes before a scan, except right after one: the two alternate, so a driver that
         // keeps asking for the wire cannot starve the scans, and a scan that overruns cannot starve a renewal.
         if service_in.is_some_and(|s| s <= 0.0) && !(wait <= 0.0 && served_last) {
-            return self.service_step(w, slot.index).await;
+            return self.service_step(w, self.group_of(slot.index)).await;
         }
         if let Some(s) = service_in {
             wait = wait.min(s.max(0.0));
@@ -1440,8 +1596,9 @@ impl Runner {
                 // Nothing is read and the schedule is not touched; a reconnect that fails marks the tags.
                 let mut st = self.state.lock().await;
                 if st.health.state != State::Demoted {
-                    let group = (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(slot.index);
-                    self.cycle(&mut st, w, &[], Some(group), false, false).await?;
+                    let group =
+                        (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(self.group_of(slot.index));
+                    self.cycle(&mut st, w, &[], Some(group), false, false, Sink::Device).await?;
                     drop(st);
                     w.notify(&self.id);
                     return Ok(());
@@ -1463,9 +1620,13 @@ impl Runner {
             sub.served_last = false;
         }
         let probe = st.health.state == State::Demoted;
-        let blocks = Self::cycle_blocks(&st, slot.index);
+        let dynamic_slot = self.dynamic.as_ref().is_some_and(|d| d.slot == slot.index);
+        let blocks = if dynamic_slot { st.dyn_blocks.clone() } else { Self::cycle_blocks(&st, slot.index) };
         let started = mono();
-        self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false).await?;
+        if dynamic_slot {
+            return self.dynamic_cycle(st, w, sched, &slot, blocks, probe, started).await;
+        }
+        self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false, Sink::Device).await?;
         let ended = mono();
         let cycle_ms = round1((ended - started) * 1000.0);
         st.cycle_ms = Some(cycle_ms);
@@ -1479,6 +1640,54 @@ impl Runner {
         }
         if self.group_idle(&st, slot.index) {
             sched.remove(slot.index);
+        }
+        self.refresh_status(&st, w);
+        drop(st);
+        w.notify(&self.id);
+        Ok(())
+    }
+
+    /// The rate group whose subscription a schedule slot looks after: the slot's own, and for the slot of the dynamic tags
+    /// (which has none) the first group that has one.
+    fn group_of(&self, slot: usize) -> usize {
+        match &self.dynamic {
+            Some(d) if d.slot == slot => (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(slot),
+            _ => slot,
+        }
+    }
+
+    /// The cycle of the dynamic tags' slot: read their blocks and write the dynamic store slot. It is a cycle of the device
+    /// like any other for its health (a failed read counts, a good one clears), and none for its statistics: the device's
+    /// own cycle time, cycle count and readiness are those of its configured tags.
+    #[allow(clippy::too_many_arguments)]
+    async fn dynamic_cycle(
+        &self,
+        mut st: tokio::sync::MutexGuard<'_, RunnerState>,
+        w: &Shared,
+        sched: &mut DeviceSchedule,
+        slot: &crate::scheduler::GroupSlot,
+        blocks: Vec<BlockRef>,
+        probe: bool,
+        started: f64,
+    ) -> Result<(), Unsupported> {
+        if blocks.is_empty() {
+            // nothing to read: the next look is one period on
+            sched.complete(slot.index, started, started);
+            return Ok(());
+        }
+        self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false, Sink::Dynamic).await?;
+        if let Some(d) = &self.dynamic {
+            // the slot was registered again by another writer (the old worker of a channel that restarted, for a moment): take
+            // it back at the next step, so no value of this device is written to a retired slot for long
+            if d.registered().is_some_and(|r| !r.writer.is_current()) {
+                d.seen.store(0, Ordering::SeqCst);
+            }
+        }
+        let ended = mono();
+        if sched.complete(slot.index, started, ended) {
+            self.counts.overruns.inc();
+            debug!(channel = %w.channel, device = %self.id, rate_ms = (slot.rate_s * 1000.0).round(),
+                   cycle_ms = round1((ended - started) * 1000.0), "device.dynamic_overrun");
         }
         self.refresh_status(&st, w);
         drop(st);
@@ -1534,7 +1743,7 @@ impl Runner {
             info!(channel = %w.channel, device = %self.id, reason = %reason, "device.subscription_lost");
             self.drop_conn(&mut st, w, &reason).await;
             // look after it now: one reconnect attempt, inside the backoff; a failure marks the tags
-            self.cycle(&mut st, w, &[], Some(group), false, false).await?;
+            self.cycle(&mut st, w, &[], Some(group), false, false, Sink::Device).await?;
         }
         self.refresh_status(&st, w);
         drop(st);
@@ -1550,7 +1759,7 @@ impl Runner {
             // loop, or one that is not connected): otherwise their values are already in the store.
             let subscribed = if st.sub.is_some() { &st.fallback } else { &self.sub_blocks };
             let blocks: Vec<BlockRef> = st.groups.iter().chain(subscribed.iter()).flatten().cloned().collect();
-            if let Err(Unsupported(reason)) = self.cycle(&mut st, w, &blocks, None, false, true).await {
+            if let Err(Unsupported(reason)) = self.cycle(&mut st, w, &blocks, None, false, true, Sink::Device).await {
                 self.mark_unsupported(&mut st, w, reason.clone());
                 return Err(ReadOnceError::Unusable(format!("{}: {reason}", self.id)));
             }
@@ -1896,7 +2105,10 @@ impl ChannelWorker {
 /// Mark good tags stale when their group has not been read for 3 x its rate, and log the
 /// periodic `device.stats` line.
 async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
-    let fastest = runners.iter().flat_map(|r| r.rates_s.iter().copied()).fold(f64::INFINITY, f64::min);
+    let fastest = runners
+        .iter()
+        .flat_map(|r| r.rates_s.iter().copied().chain(r.dynamic.as_ref().map(|d| d.rate_s)))
+        .fold(f64::INFINITY, f64::min);
     let fastest = if fastest.is_finite() { fastest } else { 1.0 };
     let tick = (fastest / 2.0).clamp(0.02, 1.0);
     let mut next_stats = mono() + w.opts.stats_interval_s;
@@ -1906,6 +2118,9 @@ async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
         for r in &runners {
             if let Some(reg) = r.writer.get() {
                 r.refresh_subscribed(reg, now);
+                reg.expire(now);
+            }
+            if let Some(reg) = r.dynamic.as_ref().and_then(DynRun::registered) {
                 reg.expire(now);
             }
         }

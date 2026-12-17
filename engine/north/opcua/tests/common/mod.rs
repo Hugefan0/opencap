@@ -3,6 +3,8 @@
 //! check is `tests/scada/asyncua_smoke.py`, which runs the asyncua client against the same server).
 #![allow(dead_code)]
 
+pub mod dynamic_rig;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +29,8 @@ pub struct Rig {
     pub shutdown: CancellationToken,
     pub task: tokio::task::JoinHandle<()>,
     pub status: OpcUaStatus,
+    /// The store the plugin reads: tests that act as the channel worker register the slots themselves.
+    pub store: Arc<TagStore>,
 }
 
 impl Rig {
@@ -115,7 +119,7 @@ pub async fn rig_with(
         }
     });
     wait_until_acknowledging(port).await;
-    Rig { port, writers, shutdown, task, status }
+    Rig { port, writers, shutdown, task, status, store }
 }
 
 /// Returns when the server answers a Hello with an Acknowledge. The rig binds its listener before the server task runs, so a
@@ -165,6 +169,14 @@ pub async fn connect(port: u16) -> (Arc<Session>, tokio::task::JoinHandle<Status
 
 /// As [`connect`], `Err(status)` with the status code the server refused the session with.
 pub async fn try_connect(port: u16) -> Result<(Arc<Session>, tokio::task::JoinHandle<StatusCode>), StatusCode> {
+    try_connect_as(port, IdentityToken::Anonymous).await
+}
+
+/// As [`try_connect`] with the given identity (a user name and password, for example).
+pub async fn try_connect_as(
+    port: u16,
+    identity: IdentityToken,
+) -> Result<(Arc<Session>, tokio::task::JoinHandle<StatusCode>), StatusCode> {
     let mut client = ClientBuilder::new()
         .application_name("t")
         .application_uri("urn:t")
@@ -179,7 +191,7 @@ pub async fn try_connect(port: u16) -> Result<(Arc<Session>, tokio::task::JoinHa
         .unwrap();
     let u = url(port);
     let (session, event_loop) = client
-        .connect_to_matching_endpoint((u.as_str(), "None", MessageSecurityMode::None), IdentityToken::Anonymous)
+        .connect_to_matching_endpoint((u.as_str(), "None", MessageSecurityMode::None), identity)
         .await
         .map_err(|e| e.status())?;
     let mut handle = event_loop.spawn();

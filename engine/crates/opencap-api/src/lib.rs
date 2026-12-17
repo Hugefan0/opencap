@@ -395,6 +395,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_plan(&self, _device_id: &str) -> Option<Value> {
         None
     }
+    /// `GET /api/v1/devices/{id}/dynamic-tags` (TAG-13, D-650): the dynamic tags OPC UA clients hold on the device now,
+    /// `{"enabled", "max", "idle_s", "count", "items": [...]}`; `None` = the device has the feature off (or is not polled).
+    fn device_dynamic_tags(&self, _device_id: &str) -> Option<Value> {
+        None
+    }
     /// `GET /api/v1/devices/{id}/identity`: `{"connected", "identity"}` over the device's
     /// open connection (never opens one). `Err(UnknownDevice)` = not polled.
     async fn device_identity(&self, _device_id: &str) -> Result<Value, ReadOnceError> {
@@ -1280,6 +1285,15 @@ async fn v1_device_get(
         return match st.view.device_plan(id) {
             Some(v) => Json(v).into_response(),
             None => detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id))),
+        };
+    }
+    if let Some(id) = path.strip_suffix("/dynamic-tags") {
+        return match st.view.device_dynamic_tags(id) {
+            Some(v) => Json(v).into_response(),
+            None => detail(
+                StatusCode::NOT_FOUND,
+                format!("device {} is not polled or has no dynamic tags (dynamic_tags.enabled)", py_repr(id)),
+            ),
         };
     }
     if let Some(id) = path.strip_suffix("/browse") {

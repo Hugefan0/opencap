@@ -6683,3 +6683,105 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
   take): half of the old loss, because only the rows the connection has not written yet are held back by TCP, but it is not zero.
 - **Not measured:** other brokers (HiveMQ, EMQX, a cloud broker), a real Sparkplug host (Ignition), TLS, a WAN link, a slower host. Whether
   1000 a second is right for any of them is unknown, which is why it is a setting.
+### D-650 Dynamic tags (TAG-13, #118): a typed `dynamic_tags` field on the device, not a driver param
+
+Status: built; owner to confirm at merge. Follows D-593 (the owner said yes, off by default).
+
+- **What.** An OPC UA client that reads or monitors `ns=2;s=Channel.Device.<address>[@type]`, a NodeId that is not in the address
+  space, of a device that has the feature on, gets a value: the server asks the driver's planner (pure, no I/O) whether it reads the
+  address, makes a read-only variable that nothing browses to, and the device's channel polls it in blocks of its own at the
+  device's scan rate. The tags are memory only: never in `project.json`, never in `/values`, gone after a restart.
+- **A typed field, not a param.** Plan 06 said "device param `dynamic_tags` / `dynamic_tags_max`". It is
+  `dynamic_tags: {enabled: false, max: 100 (1..10000), idle_s: 60 (5..3600)}` on the device, like `writes`: a driver param is the
+  driver's own, this is the engine's; the range checks, the schema (`$defs/DynamicTags` of `schema/project.schema.json`, v2 only,
+  refused in a v1 `devices.json`), the API and the dialog can all say what it is. `deny_unknown_fields`; left out of the file
+  while a device has no block, so an existing project is byte for byte what it was. The node switch is
+  `opcua_server.dynamic_tags_anonymous` (default `false`, left out of the file while false; in `node.yaml` only, like `anonymous`,
+  and not editable through the API, D-399): without it an anonymous session gets `BadUserAccessDenied`.
+- **Where.** The engine's registry (`opencap-core/src/dynamic.rs`: the grammar, the per-device cap, the planner as validator, the
+  60 s negative cache of 256 keys, the idle sweep) and the worker (`worker.rs`: one more schedule slot at `max(scan_ms,
+  min_scan_ms)`, one more list of blocks, one more store slot `_System/dynamic:<device id>`, woken by the registry, behind
+  `Runner::dynamic`, which is `None` for a device without the feature: that path is the code it was, and a test compares the wire
+  and the store of the two). The OPC UA side (`engine/north/opcua/src/dynamic.rs`, called from the `IndexedTags` wrapper of D-600).
+- **Engine rules kept.** One request on the wire per channel, demotion, the fence of a pair (a fenced node connects to nothing),
+  backoff, health: a dynamic read is a read of the device like any other for them, and not one for its cycle statistics or its
+  readiness. A dynamic tag is never scaled, and goes stale after three periods like any tag. `DeviceSchedule::set_due` makes a
+  tag a client just asked for due now instead of at the end of the period. A device with the feature on and no configured tags is
+  polled (it is ready at once).
+- **Refused.** The feature on a device whose driver is not one a project can name (a derived tag's virtual device) needs no code:
+  the driver list refuses it. `dynamic-tags` joins `API_DEVICE_NAMES` (a device of that name could not be told from the route).
+
+### D-651 Dynamic tags: the NodeId, the answers, the lifetime; where the build differs from the design
+
+Status: built with D-650.
+
+- **The NodeId.** `Channel.Device.` is matched against the published devices that have the feature on (project v2 forbids `.` and `/`
+  in channel and device names; the longest prefix wins if one ever does). The rest is 1 to 256 characters without a control
+  character; if its first `.`-segment starts with `_` it is never an address (`_System`, `_Statistics`). The text after the last `@`
+  is a type only if it is an opencap dtype or a KEPServerEX name in any case (`Boolean` Char `Byte` `Short` `Word` `Long` `DWord`
+  `LLong` `QWord` `Float` `Double` `String` `BCD` `LBCD` `Date`); otherwise it belongs to the address (an `opcua_client` address can
+  contain `@`). The address goes to the planner unchanged and an array is the driver's own suffix. The key in the store is
+  `<address>@<dtype>`: two spellings are two nodes and one engine tag.
+- **Default types.** Only Modbus (`modbus_tcp`, `modbus_rtu`: `0xxxxx` and `1xxxxx` bool, `3xxxxx` and `4xxxxx` uint16, `.b` bool,
+  `.nnnH` string) and the simulator (float64) say a type by their address. S7, Logix, PCCC, ADS, OPC UA, BACnet, SNMP, DNP3, IEC 104 and
+  EtherNet/IP need `@type`: `DB1.DBD0` is a float or a double word, `N7:0` an integer or a bit, and a wrong guess reads wrong
+  numbers. (Not read: MELSEC and FINS, where `D100` and `M100` do imply a width; left for a later change that reads those address
+  modules.)
+- **Answers.** Off, unknown or disabled device, unparseable or reserved: `BadNodeIdUnknown` (as today). The planner refuses the
+  address, or there is no default type: `BadNodeIdInvalid`. The cap: `BadResourceUnavailable`. Anonymous and not allowed:
+  `BadUserAccessDenied`, also for a tag that exists. A Write: `BadNotWritable` for an existing tag and for an address of a device with
+  the feature on that is not there yet: a write never makes a tag. A browse path never finds one.
+- **The first Read** polls the store every 20 ms for the first value and returns at the deadline min(5 s, `timeout_ms` x (`retries` +
+  1) + 1 s) with `BadWaitingForInitialData`; a closed gate (the device demoted, or this node not holding its lease) does not wait. A
+  monitored item starts at `BadWaitingForInitialData` and gets the value on the server's next flush; a first value that arrived
+  before its node existed is delivered by the one-second sweep. A client whose request timeout is below the wait times out; the
+  next Read finds the tag.
+- **Lifetime.** A tag is released when it has no monitored item and has not been read for `idle_s` (a sweep every second; a closed
+  session releases its items); the registry is emptied when the OPC UA server starts and when it stops; a channel restart
+  keeps the wanted set and plans it again; removing a device, or switching the feature off, drops its tags and its store slot.
+- **Where the build differs from the design.** (1) No `pending` map: resolving a NodeId is the planner (microseconds, no I/O)
+  under the node set's own lock, so concurrent creators of one NodeId cannot make two tags and nothing is awaited; the 20-session
+  test shows one tag. (2) `acquire` is called once per NodeId of a request, not once per device per request (same reason).
+  (3) The wanted set lives in the registry and the idle clock too (`DynamicTags::sweep`), not in the OPC UA server's node set: the API
+  shows `last_used` and `items` from it. (4) The list of nodes a Write refuses is not made by creating them: `BadNotWritable` is
+  answered for an address that parses, so a write cannot allocate a tag. (5) A derived device needs no check of its own (D-650).
+  (6) `GET /dynamic-tags` returns `enabled`, `max`, `idle_s`, `count` and `items`.
+
+### D-652 Dynamic tags: what is not verified about KEPServerEX
+
+Status: recorded with D-650. Nothing below was run against a KEPServerEX; the design follows its manual (p. 103 to 104) and this
+project's own choices, and the docs say so.
+
+- The exact `@type` names KEPServerEX accepts and its case rules (the table of D-651 is the manual's data type names plus ours).
+- That it uses the driver's default type when the suffix is missing, and which driver has one.
+- That its **OPC UA** interface (not only DDE and OPC DA) serves dynamic tags.
+- That it has no per-device cap and whether it has a per-user permission switch (ours: `max` and `dynamic_tags_anonymous`).
+- What its first read answers while the value is not there yet (ours: a wait of up to 5 s, then `BadWaitingForInitialData`).
+- When it removes a tag (ours: `idle_s` after the last use, no item) and that a configured tag wins over a dynamic one (ours does).
+- That a SCADA that browses KEPServerEX will not see the tags (ours does not list them).
+
+### D-653 Dynamic tags: how it was tested, what was not, the risks
+
+Status: recorded with D-650.
+
+- **Run:** `opencap-core` unit tests of the grammar, the registry and `set_due`, and `tests/worker.rs` with a counting fake driver
+  (a tag added while the device runs is read within one cycle and lands only in its slot; the configured path is unchanged with the
+  feature off, on without a registry, and on with nobody asking; a rejected block is `bad_config`; removal stops reads; a fenced
+  node sends nothing and a demoted device is probed; a channel restart restores the set; never scaled, stale after three periods;
+  a device with only dynamic tags is polled and ready); `engine/north/opcua/tests/dynamic.rs` (the async-opcua client: off by default,
+  Read, spellings of the type, configured wins, reserved names, not browsable, no browse path, subscription, cap, invalid, write,
+  anonymous and a user, idle drop and re-creation, 20 sessions one tag, arrays, the wait and the closed gate, the registry emptied at
+  stop), Milo and open62541 (`milo_client.rs`, `open62541_client.rs`: read, subscribe, write refused, a device with the feature off
+  unknown, `BadNodeIdInvalid` seen by Milo); `opencap-engine/tests/dynamic_tags_e2e.rs` (an engine, a Modbus slave behind a
+  counting proxy, the simulator, an OPC UA session: the value is the register; the cap; `/dynamic-tags` lists and `/values` does not;
+  a write request is `write.unknown_tag` and no write frame reaches the slave; zero requests reach a device with the feature off;
+  `project.json` has the same SHA-256 after use and after a reload; the idle tags go); `tests/ui/dynamic_tags.js` (the dialog,
+  English and pseudo language).
+- **Not tested:** an engine pair (a standby node creates tags and sends nothing: covered by the fence test of the worker, not with
+  two engines), a real PLC, Ignition or WinCC, drivers other than Modbus TCP and the simulator on the wire (the planner of each is
+  the one `plan()` calls; `opcua_client` and BACnet, whose configured tags are subscribed, have their dynamic tags polled, which the
+  driver trait allows, untried), thousands of dynamic tags (the cap is at most 10,000 a device; the sweep and the node set are linear
+  in them).
+- **Risks.** A bad address merged into a block rejects the whole block (the other dynamic tags in it become `bad_config` until the
+  set changes); on Logix a mistyped path is a valid symbolic read until the device rejects it; the Read wait can exceed a short
+  client timeout. All are bounded by `max` and end as `bad_config` or as the client's next Read.

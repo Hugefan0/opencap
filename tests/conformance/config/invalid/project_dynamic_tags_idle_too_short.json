@@ -1,0 +1,35 @@
+{
+  "document": "project",
+  "expected_error": "dynamic_tags.idle_s must be between 5 and 3600",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "SPEED",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ],
+            "dynamic_tags": {
+              "enabled": true,
+              "idle_s": 4
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -9,6 +9,7 @@ pub mod config;
 pub mod device_time;
 pub mod driver;
 pub mod dtypes;
+pub mod dynamic;
 pub mod eventlog;
 pub mod health;
 pub mod metrics;

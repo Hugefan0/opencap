@@ -85,6 +85,56 @@ becomes writable through the write path of RFC 0002 (a tag's `write` grant), not
 does not serve OPC UA yet; until it does, no setting can make a tag writable from an OPC UA client (D-401). A refused login
 is counted and logged as `opcua_server.login_refused` with the user name's source, never a password.
 
+## Dynamic tags
+
+A device with `dynamic_tags.enabled` (an Edit device checkbox, **Dynamic tags (OPC UA)**; [off by default](../../configuration/index.md))
+serves a NodeId the project does not hold: a client that reads or monitors
+
+```
+ns=2;s=<Channel>.<Device>.<address>[@<type>]      e.g.  ns=2;s=Plant.PLC1.400005   ns=2;s=Plant.PLC1.DB1.DBD0@Float
+```
+
+gets the address read from that device, as if it were a tag. The server asks the driver's own planner whether it reads the
+address (nothing is sent to the device for that), makes the variable, and the device's channel polls it at the device's scan rate in
+blocks of its own, next to the configured tags, on the same connection and under the same wire rules (one request at a time,
+demotion, a standby node sends nothing).
+
+- **The NodeId.** The text after `Channel.Device.` is the address as the driver reads it (`400005`, `N7:0`,
+  `Program:Main.Tank[3]`, `SINE(0,100,10000)`), unchanged, with an optional `@type`: an opencap dtype (`int16`, `float32`, ...) or a
+  KEPServerEX name (`Boolean`, `Char`, `Byte`, `Short`, `Word`, `Long`, `DWord`, `LLong`, `QWord`, `Float`, `Double`, `String`, `BCD`,
+  `LBCD`, `Date`), in any case. A text after the last `@` that is not one of these is part of the address. Without `@type` the
+  default is the one the address says: Modbus `0xxxxx` and `1xxxxx` are `bool`, `3xxxxx` and `4xxxxx` are `uint16` (`.b` a bit,
+  `.nnnH` a string), and the simulator is `float64`; **every other driver needs `@type`** (`BadNodeIdInvalid`, "add @Type"). An
+  array is the driver's own suffix (`400010[4]`). Two spellings of one address and type are two nodes and one tag. A configured
+  tag, folder or property of that NodeId always wins, and a first segment that begins with `_` is never an address.
+- **Answers.** Feature off, unknown device, or a text that cannot be an address: `BadNodeIdUnknown`, as before. The planner refuses
+  the address (or the driver has no default type): `BadNodeIdInvalid`, remembered for 60 s. The device is at its `max`:
+  `BadResourceUnavailable` (one event log line when the cap is first reached; a tag that is there is still served). An anonymous
+  session while `opcua_server.dynamic_tags_anonymous` is off: `BadUserAccessDenied`. A Write: `BadNotWritable`, and a write never
+  makes a tag. The value's own status is the usual one (`BadWaitingForInitialData`, then the quality of the read).
+- **The first Read waits** for the first value, up to the device's request budget (`timeout_ms` x (`retries` + 1) + 1 s, at most 5 s); a
+  client whose own request timeout is shorter gets a timeout and finds the value on its next Read. It does not wait for a device that is demoted or on a
+  node that does not hold its lease. A monitored item starts at `BadWaitingForInitialData` and gets the value as a data change.
+- **Not browsable, not saved.** `Browse` does not list the node and `TranslateBrowsePaths` never finds it; no request but a Read or
+  CreateMonitoredItems makes one. The tags are in memory: nothing is written to `project.json`, `GET /api/v1/devices/{id}/values`
+  does not list them (`GET /api/v1/devices/{id}/dynamic-tags` does), the REST write path refuses their keys (`unknown_tag`), and
+  after a restart there are none. A reload that restarts this server drops every session and with it every dynamic tag; the
+  clients make them again when they reconnect. A restart of the channel alone keeps them.
+- **Dropped when unused.** A tag with no monitored item left and no Read for `idle_s` is deleted with its node (checked every
+  second); the next Read makes it again. A session that closes releases its items.
+- **Counted.** `opcua_dynamic_tags` and `opcua_dynamic_refused_total{reason}` (`anonymous`, `cap`, `invalid`) on `/metrics`, and on the
+  status page and in `GET /api/v1/opcua-server/status`. The log has `opcua_server.dynamic_tag_added`, `..._removed` and
+  `..._refused` (once per 10 s per device).
+
+**Know before you turn it on.** The cap (`max`) is what bounds the load a client can put on a PLC: every tag is a read at the
+device's scan rate until it is dropped. A tag is planned alone and merged with its neighbours, so one address the device rejects
+turns that block, and the dynamic tags in it, `bad_config` (the configured tags are not touched). On Logix, where any symbolic
+name is a valid address, a mistyped name is read until the device rejects it. What KEPServerEX does for the same NodeIds is **not
+verified** here: the `@type` names and their case rules, that it applies the driver's default type, that its OPC UA interface (not
+only DDE) serves dynamic tags, that it has no per-device cap and no permission switch, what its first read answers, when it drops
+a tag, and that a configured tag wins over a dynamic one are taken from its manual and from the design, not from a running
+KEPServerEX (D-652).
+
 ## Browse options
 
 `EURange` (a `Range` of `eng_lo` and `eng_hi`) and `EngineeringUnits` (an `EUInformation` with the UNECE Recommendation 20

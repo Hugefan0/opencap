@@ -50,11 +50,12 @@ use opcua::server::node_manager::{
 };
 use opcua::server::CreateMonitoredItem;
 use opcua::types::{
-    BrowseDirection, ExpandedNodeId, MonitoringMode, NodeId, QualifiedName, ReadAnnotationDataDetails,
+    AttributeId, BrowseDirection, ExpandedNodeId, MonitoringMode, NodeId, QualifiedName, ReadAnnotationDataDetails,
     ReadAtTimeDetails, ReadEventDetails, ReadProcessedDetails, ReadRawModifiedDetails, RelativePathElement, StatusCode,
     TimestampsToReturn,
 };
 
+use crate::dynamic::{DynamicConfig, DynamicNodes, Held, Judged};
 use crate::manager::TagNodeManager;
 
 /// A node with fewer forward references than this is walked as the stack does: a scan of that many references costs about
@@ -309,11 +310,18 @@ pub struct IndexedTags {
     index: ChildIndex,
     /// `false`: the stack's own translation (for comparing the two)
     indexed: bool,
+    /// Dynamic tags (TAG-13): `None` when no device has them, and every service is then the stack's own
+    dynamic: Option<Arc<DynamicNodes>>,
 }
 
 impl IndexedTags {
-    fn new(tags: Arc<TagNodeManager>, indexed: bool) -> Self {
-        Self { tags, index: ChildIndex::default(), indexed }
+    fn new(tags: Arc<TagNodeManager>, indexed: bool, dynamic: Option<Arc<DynamicNodes>>) -> Self {
+        Self { tags, index: ChildIndex::default(), indexed, dynamic }
+    }
+
+    /// The dynamic nodes of this server (`None`: no device has dynamic tags).
+    pub fn dynamic(&self) -> Option<&Arc<DynamicNodes>> {
+        self.dynamic.as_ref()
     }
 
     /// The tag node manager of the stack that this one wraps.
@@ -337,6 +345,8 @@ pub struct IndexedTagsBuilder {
     pub inner: Box<dyn NodeManagerBuilder>,
     /// `false`: leave the translation to the stack
     pub indexed: bool,
+    /// Dynamic tags (TAG-13, D-650): given when at least one device has them on
+    pub dynamic: Option<DynamicConfig>,
 }
 
 impl NodeManagerBuilder for IndexedTagsBuilder {
@@ -346,7 +356,7 @@ impl NodeManagerBuilder for IndexedTagsBuilder {
             .into_any_arc()
             .downcast::<TagNodeManager>()
             .unwrap_or_else(|_| unreachable!("the tag node manager builder builds a TagNodeManager"));
-        Arc::new(IndexedTags::new(tags, self.indexed))
+        Arc::new(IndexedTags::new(tags, self.indexed, self.dynamic.map(DynamicNodes::new)))
     }
 }
 
@@ -387,7 +397,34 @@ impl NodeManager for IndexedTags {
         timestamps_to_return: TimestampsToReturn,
         nodes_to_read: &mut [&mut ReadNode],
     ) -> Result<(), StatusCode> {
-        self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await
+        let Some(dynamic) = &self.dynamic else {
+            return self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await;
+        };
+        // dynamic tags: make the nodes the request names, wait for the first value of a Value read of a new one, then let the
+        // stack read as it always does
+        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
+        let mut waits: Vec<Held> = Vec::new();
+        for (i, n) in nodes_to_read.iter().enumerate() {
+            match dynamic.ensure(&self.tags, &context.token, context.session_id, &n.node().node_id) {
+                Judged::NotDynamic => {}
+                Judged::Refused(code) => refused.push((i, code)),
+                Judged::Node(held) => {
+                    if n.node().attribute_id == AttributeId::Value && !waits.contains(&held) {
+                        waits.push(held);
+                    }
+                }
+            }
+        }
+        // concurrently: the waits of one request overlap, they do not add up
+        futures_util::future::join_all(waits.iter().map(|h| dynamic.wait_first(h))).await;
+        for held in &waits {
+            dynamic.deliver(&self.tags, &context.subscriptions, held);
+        }
+        let done = self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await;
+        for (i, code) in refused {
+            nodes_to_read[i].set_error(code);
+        }
+        done
     }
 
     async fn history_read_raw_modified(
@@ -441,7 +478,17 @@ impl NodeManager for IndexedTags {
     }
 
     async fn write(&self, context: &RequestContext, nodes_to_write: &mut [&mut WriteNode]) -> Result<(), StatusCode> {
-        self.tags.write(context, nodes_to_write).await
+        let done = self.tags.write(context, nodes_to_write).await;
+        if let Some(dynamic) = &self.dynamic {
+            // a write never makes a dynamic tag, and one that is not there yet is as read only as one that is
+            for n in nodes_to_write.iter_mut() {
+                if n.status() == StatusCode::BadNodeIdUnknown && dynamic.is_write_target(&self.tags, &n.value().node_id)
+                {
+                    n.set_status(StatusCode::BadNotWritable);
+                }
+            }
+        }
+        done
     }
 
     async fn history_update(
@@ -489,7 +536,32 @@ impl NodeManager for IndexedTags {
         context: &RequestContext,
         items: &mut [&mut CreateMonitoredItem],
     ) -> Result<(), StatusCode> {
-        self.tags.create_monitored_items(context, items).await
+        let Some(dynamic) = &self.dynamic else { return self.tags.create_monitored_items(context, items).await };
+        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
+        let mut held: Vec<(usize, Held)> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            match dynamic.ensure(&self.tags, &context.token, context.session_id, &item.item_to_monitor().node_id) {
+                Judged::NotDynamic => {}
+                Judged::Refused(code) => refused.push((i, code)),
+                Judged::Node(h) => held.push((i, h)),
+            }
+        }
+        // a tag that has a value already starts the item with it; the others start at "waiting for initial data" and the
+        // server's loop delivers the first value as a change
+        for (_, h) in &held {
+            dynamic.deliver(&self.tags, &context.subscriptions, h);
+        }
+        let done = self.tags.create_monitored_items(context, items).await;
+        for (i, code) in refused {
+            items[i].set_status(code);
+        }
+        let accepted: Vec<_> = held
+            .into_iter()
+            .filter(|(i, _)| items[*i].status_code().is_good())
+            .map(|(i, h)| (items[i].handle(), h.node))
+            .collect();
+        dynamic.items_added(&accepted);
+        done
     }
 
     async fn modify_monitored_items(&self, context: &RequestContext, items: &[&MonitoredItemUpdateRef]) {
@@ -501,6 +573,9 @@ impl NodeManager for IndexedTags {
     }
 
     async fn delete_monitored_items(&self, context: &RequestContext, items: &[&MonitoredItemRef]) {
+        if let Some(dynamic) = &self.dynamic {
+            dynamic.items_removed(items.iter().map(|i| i.handle()));
+        }
         self.tags.delete_monitored_items(context, items).await
     }
 
