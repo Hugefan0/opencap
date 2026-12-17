@@ -6629,3 +6629,30 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
   (`Outgoing::Publish`), as the contiguous written prefix. What a QoS 0 write cannot tell (the broker read it or not) stays lost; it is far fewer
   rows than before (the window, 256, at most, instead of the whole outbox).
 - `TCP_NODELAY` is set on the Sparkplug connection through `opencap_north::mqtt::set_nodelay`, the helper the main link now uses too.
+
+### D-641 The replay: the outbox is handed over incrementally and deleted as it is written
+Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
+
+- `Pipe`, `Slot` and `LinkEvent` of the MQTT link (D-620) moved unchanged, with their nine tests, to `opencap_north::pipe`; both drains use them.
+  A QoS 0 slot is done at rumqttc's `Outgoing::Publish`. The Sparkplug pump forwards those events (an unbounded channel, so the event loop never
+  waits for the node) and every publish of the session (births, DDATA, DDEATH; not the QoS 1 NDEATH) takes a slot with id -1, because the n-th
+  event belongs to the n-th message handed over.
+- The replay runs inside the node's `select!` loop, never as a loop of awaits: each wake-up (an event, the 10 ms replay clock while there is
+  something to replay, the one-second tick) hands over at most the free room of the window (256, the request channel), no more than the rate
+  allows (D-642), with `peek_after(cursor, n)`; then it deletes the contiguous written prefix with one `ack` per wake-up.
+- Rows are handed over only when `born` is set and after the births were queued (rumqttc writes in hand-over order). The `seq` is taken at
+  hand-over from the one session counter that DBIRTH, live DDATA and DDEATH use, so wire order equals seq order. At a rebirth during a replay the
+  slots already handed over keep their old seq and are written before the new NBIRTH; the replay continues after the new DBIRTHs.
+- On a lost session the queued written events are processed first and the written prefix deleted; unwritten slots are dropped and stay in the
+  outbox; the next session has a new bdSeq, NBIRTH, DBIRTHs and replays from the first undeleted row with new seq values. Rows written to the
+  socket and never read by the broker are lost (inherent to QoS 0), at most one window instead of the outbox. NDEATH stays the Will plus a
+  graceful QoS 1 publish; a stop or a STATE offline leaves the unwritten rows in the outbox. A pause, purge or trim during a replay: `ack`
+  ignores unknown ids and `peek_after` obeys the pause.
+- The pump no longer waits for the node: incoming publishes go through `try_send` into a 4,096 slot channel (more are dropped with a warning
+  `sparkplug.incoming_dropped`), and a publish that finds no room in the request channel for 10 s ends the session. This removes the deadlock
+  of D-640.
+- **Behaviour change to review:** live DDATA can now interleave with history on the wire (`is_historical` tells them apart). Before, the
+  history went strictly first.
+- Metrics: `mqtt_inflight{agent="sparkplug"}` (rows handed over and not yet written), `mqtt_resent_total{agent="sparkplug"}` (rows unwritten
+  when a session ended: sent again by the next); `mqtt_ack_seconds` is not used (no acknowledgement at QoS 0);
+  `sparkplug_messages_total{type="historical"}` stays.
