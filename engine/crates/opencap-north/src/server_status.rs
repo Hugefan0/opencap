@@ -192,7 +192,8 @@ struct Core {
     running: AtomicBool,
     listen: Mutex<Option<String>>,
     since: Mutex<Option<DateTime<Utc>>>,
-    last_error: Mutex<Option<(String, DateTime<Utc>)>>,
+    /// The message, when, and whether it is why the server did not start (it is cleared when the server listens).
+    last_error: Mutex<Option<(String, DateTime<Utc>, bool)>>,
     mapped: AtomicU64,
     unresolved: Mutex<(u64, Vec<Unresolved>)>,
     conns: Mutex<BTreeMap<u64, ConnEntry>>,
@@ -303,7 +304,7 @@ impl ServerStatus {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        lock(&self.0.last_error).as_ref().map(|(e, _)| e.clone())
+        lock(&self.0.last_error).as_ref().map(|(e, _, _)| e.clone())
     }
 
     /// The points the map put on the air and the entries that did not resolve.
@@ -322,6 +323,11 @@ impl ServerStatus {
         *lock(&self.0.since) = Some(Utc::now());
         self.0.running.store(true, Relaxed);
         self.0.metrics.running.set(1);
+        // the reason the server did not start (this one's or the one it replaced) is over; a runtime error stays
+        let mut last = lock(&self.0.last_error);
+        if last.as_ref().is_some_and(|(_, _, start)| *start) {
+            *last = None;
+        }
     }
 
     /// The server does not listen any more (it ended, or it never started). Its connections are gone with its tasks.
@@ -332,9 +338,16 @@ impl ServerStatus {
         self.0.metrics.connections.set(i64::try_from(self.connections()).unwrap_or(i64::MAX));
     }
 
-    /// Record an error: why the server did not start, or the last thing that went wrong while it ran.
+    /// Record the last thing that went wrong while the server ran (a client that sent a frame that is not the protocol, a
+    /// link that failed). It stays until another error replaces it.
     pub fn set_error(&self, error: impl Into<String>) {
-        *lock(&self.0.last_error) = Some((error.into(), Utc::now()));
+        *lock(&self.0.last_error) = Some((error.into(), Utc::now(), false));
+    }
+
+    /// Record why the server did not start (the port is taken, the settings are refused). The error goes when the server
+    /// listens, so a server whose port was freed and that was restarted shows no error.
+    pub fn set_start_error(&self, error: impl Into<String>) {
+        *lock(&self.0.last_error) = Some((error.into(), Utc::now(), true));
     }
 
     /// A server that replaces one that failed shows that one's error until it has listened itself: the supervisor makes a
@@ -403,8 +416,8 @@ impl ServerStatus {
             "port": c.port,
             "listen": lock(&c.listen).clone(),
             "since": lock(&c.since).filter(|_| self.running()).map(iso_utc),
-            "last_error": last.as_ref().map(|(e, _)| e.clone()),
-            "last_error_at": last.as_ref().map(|(_, t)| iso_utc(*t)),
+            "last_error": last.as_ref().map(|(e, _, _)| e.clone()),
+            "last_error_at": last.as_ref().map(|(_, t, _)| iso_utc(*t)),
             "points": {
                 "mapped": c.mapped.load(Relaxed),
                 "unresolved": unresolved_count,
@@ -526,7 +539,7 @@ mod tests {
     #[test]
     fn listening_and_stopping_and_an_error_that_is_inherited_until_the_new_server_has_its_own() {
         let s = status("modbus");
-        s.set_error("cannot listen on 127.0.0.1:1502: Address already in use");
+        s.set_start_error("cannot listen on 127.0.0.1:1502: Address already in use");
         assert!(!s.running());
         let v = s.snapshot(&|_, _| {});
         assert_eq!(v["last_error"], "cannot listen on 127.0.0.1:1502: Address already in use");
@@ -541,12 +554,17 @@ mod tests {
         let v = next.snapshot(&|_, _| {});
         assert_eq!(v["listen"], "127.0.0.1:1502");
         assert!(v["since"].is_string());
+        assert!(v["last_error"].is_null(), "a server that listens has no start error: {v}");
+        // an error of the running server is not a start error: it stays
+        next.set_error("127.0.0.1:5: not a Modbus TCP frame");
+        next.set_listening("127.0.0.1:1502");
+        assert_eq!(next.last_error().as_deref(), Some("127.0.0.1:5: not a Modbus TCP frame"));
         next.set_stopped();
         assert!(!next.running());
         assert!(next.snapshot(&|_, _| {})["since"].is_null());
         // a server that has its own error keeps it
         let third = status("modbus");
-        third.set_error("own");
+        third.set_start_error("own");
         third.inherit_error(&s);
         assert_eq!(third.last_error().as_deref(), Some("own"));
     }

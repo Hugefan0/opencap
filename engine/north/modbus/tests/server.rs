@@ -411,7 +411,7 @@ async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
     assert_eq!(v["exceptions"], serde_json::json!({"total": 0, "by_code": []}));
     // a replacement inherits the error of the server it replaces
     let old = ModbusStatus::new(&cfg);
-    old.set_error("cannot listen on 0.0.0.0:1502: Address already in use");
+    old.set_start_error("cannot listen on 0.0.0.0:1502: Address already in use");
     status.inherit_error(&old);
     assert_eq!(status.snapshot()["last_error"], "cannot listen on 0.0.0.0:1502: Address already in use");
 }

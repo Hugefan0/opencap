@@ -126,9 +126,9 @@ impl Dnp3Status {
         &self.core
     }
 
-    /// Record why the server is not serving (a start that failed).
-    pub fn set_error(&self, error: impl Into<String>) {
-        self.core.set_error(error);
+    /// Record why the server is not serving (a start that failed). The error goes when the server listens.
+    pub fn set_start_error(&self, error: impl Into<String>) {
+        self.core.set_start_error(error);
     }
 
     /// Show the error of the server this one replaces until it has an error of its own.
@@ -236,7 +236,7 @@ impl NorthPlugin for Dnp3North {
                 Ok(l) => l,
                 Err(e) => {
                     let why = format!("cannot listen on {}: {e}", status.bind);
-                    status.core.set_error(why.clone());
+                    status.core.set_start_error(why.clone());
                     status.core.set_stopped();
                     return Err(NorthError::Other(format!("dnp3_server: {why}")));
                 }
