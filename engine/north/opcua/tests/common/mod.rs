@@ -3,6 +3,8 @@
 //! check is `tests/scada/asyncua_smoke.py`, which runs the asyncua client against the same server).
 #![allow(dead_code)]
 
+pub mod dynamic_rig;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

@@ -29,6 +29,7 @@ use opencap_core::value::Value;
 const USER: &str = "scada";
 const PASSWORD: &str = "s3cret-for-milo";
 const BAD_NODE_ID_UNKNOWN: &str = "0x80340000";
+const BAD_NODE_ID_INVALID: &str = "0x80330000";
 const BAD_NOT_WRITABLE: &str = "0x803B0000";
 const BAD_NO_MATCH: &str = "0x806F0000";
 
@@ -315,6 +316,67 @@ async fn milo_connects_browses_reads_subscribes_and_is_refused_writes() {
     for d in [cpki, stranger, spki] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// Dynamic tags (TAG-13, D-650) through Milo, the stack of Ignition's OPC UA connection: a NodeId the project does not hold is
+/// read, subscribed to and refused a write; the same NodeId on a device that has the feature off is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn milo_reads_and_subscribes_to_a_dynamic_tag_and_is_refused_a_write() {
+    let Some(m) = milo() else { return };
+    let c = common::dynamic_rig::ctx(common::dynamic_rig::on(10, 60)).await;
+    let port = c.rig.port;
+    let plain = Login::Plain;
+    // read: the value of the address in its default type and in a type of the NodeId; the other device has no such node
+    let nodes = list_file(
+        "dyn-read",
+        &["ns=2;s=SITE.PLC.40005", "ns=2;s=SITE.PLC.40006@Short", "ns=2;s=SITE.OFF.40005", "ns=2;s=SITE.PLC.nonsense"],
+    );
+    let r = run(&m, port, "read", &plain, &[("nodes", nodes)]).await;
+    let n = r["nodes"].as_array().unwrap();
+    assert_eq!(n[0]["status"], "0x00000000", "{}", n[0]);
+    assert_eq!(n[0]["value"].as_i64(), Some(5), "{}", n[0]);
+    assert_eq!(datatype(&n[0]), "i=5", "UInt16: {}", n[0]);
+    assert_eq!(n[1]["value"].as_i64(), Some(6), "{}", n[1]);
+    assert_eq!(datatype(&n[1]), "i=4", "Int16: {}", n[1]);
+    for item in n.iter().take(2) {
+        assert_eq!(item["accessLevel"].as_u64(), Some(1), "CurrentRead only: {item}");
+        assert_eq!(item["userAccessLevel"].as_u64(), Some(1), "CurrentRead only: {item}");
+    }
+    assert_eq!(n[2]["status"], BAD_NODE_ID_UNKNOWN, "a device with the feature off: {}", n[2]);
+    assert_eq!(
+        n[3]["status"], BAD_NODE_ID_INVALID,
+        "an address the driver does not plan is BadNodeIdInvalid: {}",
+        n[3]
+    );
+    assert_eq!(c.reg.count(), 2);
+
+    // subscribe: the first value arrives and a later change is notified
+    let bump = c.bump.clone();
+    let ticker = tokio::spawn(async move {
+        for i in 1..=300i64 {
+            bump.store(i, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let nodes = list_file("dyn-sub", &["ns=2;s=SITE.PLC.40010"]);
+    let r = run(&m, port, "subscribe", &plain, &[("nodes", nodes), ("timeout", "25".into())]).await;
+    ticker.abort();
+    assert_eq!(r["created_ok"], 1, "{r}");
+    assert_eq!(r["initial"], 1, "{r}");
+    assert_eq!(r["changed"], 1, "the value was seen to change: {r}");
+
+    // a write: BadNotWritable, the tag made by an earlier read or not
+    for node in ["ns=2;s=SITE.PLC.40005", "ns=2;s=SITE.PLC.40099x"] {
+        let r = run(&m, port, "write", &plain, &[("node", node.into())]).await;
+        if node.ends_with("40005") {
+            assert_eq!(r["status"], BAD_NOT_WRITABLE, "{r}");
+            assert_eq!(r["service_fault"], false, "{r}");
+            assert_ne!(r["after"].as_i64(), Some(7), "the write must not reach the value: {r}");
+        } else {
+            assert_ne!(r["status"], "0x00000000", "{r}");
+        }
+    }
+    c.stop().await;
 }
 
 /// The `events` scenario: the client signals `ready` once it has subscribed and refreshed; `during` runs then (the test
