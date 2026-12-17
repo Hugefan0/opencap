@@ -311,8 +311,15 @@ Two kinds of derived tag keep state over time:
   is written to `derived-state.json` (next to the outbox) every 10 seconds and when the engine stops cleanly. After a
   crash it continues from the last write, so **at most 10 seconds of counting are lost** (`derived.persist_interval_s` in
   `node.yaml`); the time the engine was not running is never counted. Untick *Keep the total across restarts* for a
-  total that starts at 0 each time. To reset a total, drive its reset input. If the state file cannot be read it is moved
+  total that starts at 0 each time. If the state file cannot be read it is moved
   aside to `derived-state.json.corrupt` and the totals start at 0; the Derived state page of the API says so.
+  **To reset a total**, click **Reset total** on its row in the Derived Tags table (administrators only): it asks first and
+  takes an optional new total (empty means 0; type a number to make the total read what a swapped meter reads). The total is
+  written to the state file at once, so a crash right after does not bring the old total back, and the audit log records who
+  did it with the total before and after. The same action is `POST /api/v1/derived/{id}/reset-total` (`{}` or
+  `{"value": 250.5}`). It changes only this node's running state, not the project, so it needs no reload; on a pair of nodes
+  reset both, because each keeps its own total. A reset input (a tag the PLC or another derived tag drives) still resets
+  the total on its rising edge.
 
 ## 5. Test store-and-forward (broker outage)
 

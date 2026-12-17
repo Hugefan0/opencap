@@ -96,7 +96,8 @@
     }
 
     return {
-      drv: { loaded: false, list: [], revision: "", values: {}, state: { running: false, problems: [], tags: [] }, error: "", ask: "", busy: false },
+      drv: { loaded: false, list: [], revision: "", values: {}, state: { running: false, problems: [], tags: [] }, error: "", ask: "", busy: false,
+             resetAsk: "", resetValue: "", resetError: "" },
       dd: { open: false, mode: "", orig: "", f: blank(), inputs: [], errors: {}, general: [], busy: false, problems: [], frameReady: false,
             pv: { busy: false, data: null, note: "" }, pick: { device: "", tag: "", name: "", tags: [], loading: false } },
       drvDtypes: DTYPES,
@@ -157,7 +158,7 @@
           var v = self.drv.values[s.path], err = self.drvProblem(s.id) || self.drvLastError(s.id);
           return { id: s.id, path: s.path, kind: tr("derived.kind_" + (s.kind || "expression")), engine: self.drvEngine(s.id), dtype: s.dtype,
                    value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", text: s.kind === "script" ? tr("derived.script_label") : (s.expression || (s.kind === "totalizer" ? tr("derived.totalizer_of", { rate: s.inputs[s.rate] || "" }) : (s.kind === "window" ? tr("derived.window_of", { agg: tr("derived.agg_" + s.aggregate), input: Object.keys(s.inputs).map(function (k) { return s.inputs[k]; })[0] || "", secs: String((s.window_ms || 0) / 1000) }) : ""))),
-                   error: err, enabled: s.enabled !== false, href: "#/tree/advanced/" + enc(s.id) };
+                   error: err, enabled: s.enabled !== false, total: s.kind === "totalizer", href: "#/tree/advanced/" + enc(s.id) };
         });
       },
       drvEmptyText: function () {
@@ -316,7 +317,34 @@
           self.dd.errors = r.fields; self.dd.general = r.general;
         });
       },
-      drvAsk: function (id) { this.drv.ask = id; },
+      // ---- reset the total of a totalizer: POST /api/v1/derived/{id}/reset-total ({} is 0, {"value": n} a preset)
+      drvAskReset: function (id) { this.drv.ask = ""; this.drv.resetAsk = id; this.drv.resetValue = ""; this.drv.resetError = ""; },
+      drvCancelReset: function () { this.drv.resetAsk = ""; this.drv.resetError = ""; },
+      drvResetText: function () {
+        var id = this.drv.resetAsk, s = this.drv.list.filter(function (x) { return x.id === id; })[0], v = s ? this.drv.values[s.path] : null;
+        return tr("derived.reset_confirm", { id: id, value: v ? this.fmt(v.value) : "—" });
+      },
+      drvReset: function () {
+        var self = this, id = this.drv.resetAsk, raw = String(this.drv.resetValue).trim(), opts = {};
+        if (!id) return;
+        this.drv.resetError = "";
+        if (raw !== "") {
+          if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw) || !isFinite(Number(raw))) { this.drv.resetError = tr("derived.reset_bad_value"); return; }
+          opts.body = { value: Number(raw) };
+        }
+        this.drv.busy = true;
+        call("POST", "/api/v1/derived/" + enc(id) + "/reset-total", opts).then(function (r) {
+          self.drv.busy = false; self.drv.resetAsk = "";
+          ui.shellFlash(tr("derived.reset_done", { id: id, value: self.fmt(r.value), previous: self.fmt(r.previous) }), "ok");
+          self.drvLoad();
+        }).catch(function (e) {
+          self.drv.busy = false;
+          var d = e.data && typeof e.data.detail === "string" ? e.data.detail : "";
+          self.drv.resetError = e.status === 404 ? tr("derived.reset_not_running", { id: id }) : e.status === 409 ? tr("derived.reset_not_total", { id: id })
+            : e.status === 422 ? tr("derived.reset_bad_value") : d || e.message;
+        });
+      },
+      drvAsk: function (id) { this.drv.resetAsk = ""; this.drv.ask = id; },
       drvCancelAsk: function () { this.drv.ask = ""; },
       drvAskText: function () { return tr("derived.confirm_delete", { id: this.drv.ask }); },
       drvDelete: function () {

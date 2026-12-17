@@ -868,6 +868,176 @@ async fn a_reload_in_the_same_process_keeps_the_total_with_or_without_persistenc
     }
 }
 
+// ------------------------------------------------------------------------------------------- resetting a total (D-601)
+
+use super::state::{reset_total, Reset};
+
+#[tokio::test]
+async fn a_reset_puts_the_total_back_and_counting_goes_on_from_there() {
+    let st = DerivedState::default();
+    let sp = tot_spec(json!({"reset": "rst"}));
+    let set = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st.clone());
+    for t in 0..=5 {
+        total_after(&set, t, 3600.0, false).await;
+    }
+    assert!((total_after(&set, 6, 3600.0, false).await - 6.0).abs() < 1e-9);
+    // to zero: the total is what it was, the old total is reported
+    let r = reset_total(&st.totals, &sp, 0.0).unwrap();
+    assert_eq!(r, Reset { previous: 6.0, total: 0.0 });
+    // the stretch between the last evaluation and the reset is not counted into the new total: it shows exactly 0 ...
+    assert_eq!(total_after(&set, 7, 3600.0, false).await, 0.0);
+    // ... and counts 1 a second from there
+    assert!((total_after(&set, 8, 3600.0, false).await - 1.0).abs() < 1e-9);
+    assert!((total_after(&set, 10, 3600.0, false).await - 3.0).abs() < 1e-9);
+    // to a value: a meter was swapped, the total is made to read what the new one reads
+    let r = reset_total(&st.totals, &sp, 1234.5).unwrap();
+    assert_eq!(r, Reset { previous: 3.0, total: 1234.5 });
+    assert_eq!(total_after(&set, 11, 3600.0, false).await, 1234.5);
+    assert!((total_after(&set, 12, 3600.0, false).await - 1235.5).abs() < 1e-9);
+    // a negative preset is a number like any other
+    reset_total(&st.totals, &sp, -2.0).unwrap();
+    assert_eq!(total_after(&set, 13, 3600.0, false).await, -2.0);
+}
+
+#[tokio::test]
+async fn a_reset_changes_nothing_for_what_is_not_a_totalizer_or_not_a_number() {
+    let st = DerivedState::default();
+    let sp = tot_spec(json!({}));
+    let set = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    total_after(&set, 4, 3600.0, false).await;
+    let expr = expr_spec("sum", "float64", &[("a", "P/D/a")], "a");
+    let e = reset_total(&st.totals, &expr, 0.0).unwrap_err();
+    assert!(e.contains("not a totalizer"), "{e}");
+    assert!(st.totals.lock().unwrap().get("sum").is_none(), "no state is made for it");
+    let win = spec(json!({"id": "w", "path": "D/C/w", "dtype": "float64", "kind": "window", "inputs": {"a": "P/D/a"},
+                          "aggregate": "avg", "window_ms": 60000}));
+    assert!(reset_total(&st.totals, &win, 0.0).unwrap_err().contains("not a totalizer"));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let e = reset_total(&st.totals, &sp, bad).unwrap_err();
+        assert!(e.contains("finite"), "{e}");
+    }
+    // the total is as it was
+    assert!((total_after(&set, 5, 3600.0, false).await - 5.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_reset_of_a_total_that_has_no_state_yet_or_another_definitions_is_kept_by_the_next_evaluation() {
+    // never evaluated (a restart, a tag just enabled): the reset makes the state, with the fingerprint the tag would
+    let st = DerivedState::default();
+    let sp = tot_spec(json!({}));
+    let set = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st.clone());
+    let r = reset_total(&st.totals, &sp, 42.0).unwrap();
+    assert_eq!(r, Reset { previous: 0.0, total: 42.0 });
+    assert_eq!(total_after(&set, 0, 3600.0, false).await, 42.0, "the first evaluation keeps it");
+    assert!((total_after(&set, 2, 3600.0, false).await - 44.0).abs() < 1e-9);
+    // the state of another definition (the unit of the rate changed): the old total counted something else, so it is
+    // not reported as the previous one and the new definition starts from the value
+    let per_second = tot_spec(json!({"per": "second"}));
+    let r = reset_total(&st.totals, &per_second, 7.0).unwrap();
+    assert_eq!(r.previous, 0.0);
+    let set2 = DerivedSet::build(std::slice::from_ref(&per_second), &float, &ScriptLimits::default(), st.clone());
+    assert_eq!(total_after(&set2, 3, 1.0, false).await, 7.0);
+}
+
+#[tokio::test]
+async fn a_reset_input_that_is_high_stays_a_level_not_an_edge() {
+    let st = DerivedState::default();
+    let sp = tot_spec(json!({"reset": "rst"}));
+    let set = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st.clone());
+    total_after(&set, 0, 3600.0, false).await;
+    total_after(&set, 3, 3600.0, true).await; // the rising edge: 0, then the second counts
+    reset_total(&st.totals, &sp, 100.0).unwrap();
+    // the input is still high: that is not a new edge, the preset stays
+    assert_eq!(total_after(&set, 4, 3600.0, true).await, 100.0);
+    assert!((total_after(&set, 5, 3600.0, true).await - 101.0).abs() < 1e-9);
+    // a fall and a rise is a reset as before
+    total_after(&set, 6, 3600.0, false).await;
+    assert!((total_after(&set, 7, 3600.0, true).await - 1.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_reset_total_is_what_the_next_start_continues_from_and_a_total_that_does_not_persist_is_not_written() {
+    let dir = tmp_dir("reset");
+    let file = dir.join("derived-state.json");
+    let st = DerivedState::default();
+    let sp = tot_spec(json!({}));
+    let set = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st.clone());
+    for t in 0..=5 {
+        total_after(&set, t, 3600.0, false).await;
+    }
+    let (p, _) = persister(&file, &st);
+    assert!(p.save(secs(5)).unwrap());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"total\": 5.0"));
+    // the reset is written at once by the writer (its content differs from what was last written)
+    reset_total(&st.totals, &sp, 0.0).unwrap();
+    assert!(p.save(secs(6)).unwrap(), "a reset is a change the writer writes");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"total\": 0.0"), "{text}");
+    // the same reset again changes nothing: nothing is written
+    reset_total(&st.totals, &sp, 0.0).unwrap();
+    assert!(!p.save(secs(7)).unwrap());
+    // and the next process continues from the reset total, not from 5
+    let st2 = DerivedState::default();
+    assert_eq!(load_into(&file, &st2.totals).restored, 1);
+    let set2 = DerivedSet::build(std::slice::from_ref(&sp), &float, &ScriptLimits::default(), st2);
+    assert_eq!(total_after(&set2, 100, 3600.0, false).await, 0.0);
+    assert!((total_after(&set2, 101, 3600.0, false).await - 1.0).abs() < 1e-9);
+    // a total that says persist: false is reset in memory and never reaches the file
+    let st3 = DerivedState::default();
+    let volatile = tot_spec(json!({"persist": false}));
+    let set3 = DerivedSet::build(std::slice::from_ref(&volatile), &float, &ScriptLimits::default(), st3.clone());
+    total_after(&set3, 0, 3600.0, false).await;
+    reset_total(&st3.totals, &volatile, 9.0).unwrap();
+    assert_eq!(total_after(&set3, 1, 3600.0, false).await, 9.0);
+    let (p3, _) = persister(&dir.join("volatile.json"), &st3);
+    p3.save(secs(2)).unwrap();
+    assert!(!std::fs::read_to_string(dir.join("volatile.json")).unwrap().contains("\"tot\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_task_shows_a_reset_total_at_once_whatever_its_trigger() {
+    let w = World::new();
+    w.set("a", 3600.0);
+    // a totalizer that is evaluated only when its input changes: without a poke a reset would not show until the input moved
+    let sp =
+        spec(json!({"id": "tot", "path": "D/C/tot", "dtype": "float64", "kind": "totalizer", "inputs": {"a": "P/D/a"},
+                         "rate": "a", "per": "hour", "trigger": {"kind": "on_change"}}));
+    let state = DerivedState::default();
+    let shared = DerivedShared::default();
+    let task = DerivedTask::new(
+        w.store.clone(),
+        std::slice::from_ref(&sp),
+        &float,
+        &ScriptLimits::default(),
+        state.clone(),
+        w.clock(),
+        Some(&shared),
+    );
+    let stop = CancellationToken::new();
+    let h = tokio::spawn(task.run(stop.clone()));
+    until("the first pass", || w.get("D/C", "tot").quality == Quality::Good).await;
+    // five seconds of a rate of 1 a second
+    w.now.fetch_add(5000, Ordering::Relaxed);
+    w.set("a", 3600.5);
+    until(
+        "a total of about 5",
+        || matches!(w.get("D/C", "tot").value, Some(Value::Float(f)) if (f - 5.0).abs() < 0.01),
+    )
+    .await;
+    let r = reset_total(&state.totals, &sp, 0.0).unwrap();
+    assert!((r.previous - 5.0).abs() < 0.01, "{r:?}");
+    shared.poke.tag("tot");
+    until("the tag to show the reset", || w.get("D/C", "tot").value == Some(Value::Float(0.0))).await;
+    // and it counts on from the reset when the input next changes
+    w.now.fetch_add(10_000, Ordering::Relaxed);
+    w.set("a", 3600.0);
+    until("counting on", || matches!(w.get("D/C", "tot").value, Some(Value::Float(f)) if f > 9.9 && f < 10.2)).await;
+    stop.cancel();
+    h.await.unwrap();
+}
+
 // ------------------------------------------------------------------------------------------- the task, live
 
 use opencap_core::config::{Device, Tag as CfgTag};

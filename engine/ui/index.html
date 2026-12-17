@@ -279,6 +279,12 @@
           <p x-text="drvAskText()"></p>
           <div class="buttons"><button type="button" class="danger" id="drv-confirm-yes" :disabled="drv.busy" @click="drvDelete()" x-text="t('derived.delete')"></button> <button type="button" @click="drvCancelAsk()" x-text="t('ws.cancel')"></button></div>
         </div>
+        <div class="error-box" id="drv-reset-box" x-show="drv.resetAsk">
+          <p x-text="drvResetText()"></p>
+          <label class="field"><span x-text="t('derived.reset_value')"></span> <input type="text" inputmode="decimal" id="drv-reset-preset" name="drv-reset-preset" autocomplete="off" x-model="drv.resetValue" @keydown.enter.prevent="drvReset()"></label>
+          <p class="error small" id="drv-reset-error" x-show="drv.resetError" x-text="drv.resetError"></p>
+          <div class="buttons"><button type="button" class="danger" id="drv-reset-yes" :disabled="drv.busy" @click="drvReset()" x-text="t('derived.reset_yes')"></button> <button type="button" id="drv-reset-no" @click="drvCancelReset()" x-text="t('ws.cancel')"></button></div>
+        </div>
         <table class="grid" id="ws-pane-derived" x-show="isPane('advanced') &amp;&amp; drvRows().length">
           <thead><tr><th class="c-ico"></th><th x-text="t('common.name')"></th><th x-text="t('derived.col_kind')"></th><th x-text="t('derived.col_expression')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th x-text="t('derived.col_error')"></th><th></th></tr></thead>
           <tbody>
@@ -291,7 +297,7 @@
                 <td class="num" x-text="d.value"></td>
                 <td><span :class="qualityClass(d.quality)" x-text="d.quality"></span></td>
                 <td class="error small" x-text="d.error"></td>
-                <td class="nowrap"><button type="button" class="drv-edit" @click.stop="drvEdit(d.id)" x-text="t(drvMay() ? 'derived.edit' : 'derived.view')"></button> <button type="button" class="danger drv-delete" x-show="drvMay()" @click.stop="drvAsk(d.id)" x-text="t('derived.delete')"></button></td>
+                <td class="nowrap"><button type="button" class="drv-edit" @click.stop="drvEdit(d.id)" x-text="t(drvMay() ? 'derived.edit' : 'derived.view')"></button> <button type="button" class="drv-reset" x-show="drvMay() &amp;&amp; d.total" @click.stop="drvAskReset(d.id)" x-text="t('derived.reset_total')"></button> <button type="button" class="danger drv-delete" x-show="drvMay()" @click.stop="drvAsk(d.id)" x-text="t('derived.delete')"></button></td>
               </tr>
             </template>
           </tbody>

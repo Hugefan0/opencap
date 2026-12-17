@@ -6120,3 +6120,39 @@ Status: built from the lead's task (the one slow service D-580 recorded); owner 
   `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact one_flat_device_of_a_hundred_thousand_tags` (with and
   without `OPENCAP_SCALE_PLAIN_TRANSLATE=1`), `cargo test --release -p opencap-north-opcua --lib index_of_100k -- --ignored --nocapture`,
   `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-north-opcua --test milo_client`; `cargo clippy -p opencap-north-opcua --all-targets -- -D warnings`.
+
+### D-601 A reset action for the persisted totalizer: `POST /api/v1/derived/{id}/reset-total`, admin, audited first, written to the state file at once
+Status: built from the lead's task; owner to confirm at merge. Replaces "Not done: a reset by API or UI; presetting a total" of D-571.
+
+- **What it is.** `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0, or to the `value` of an optional body (`{"value": n}`, any finite
+  number, negative included; no body and `{}` are 0). Admin only (the ordinary rule for a POST), audited as `derived.reset_total` with the previous total and the new one, and
+  the record is written **before** anything is changed (the rule of the outbox and stream actions: if the log cannot be written, 503 and nothing happened). The
+  answer is `{id, previous, value, persists, saved}`. 404 for an id the running configuration does not have (a tag created on disk and not yet
+  reloaded is not there, as for streams), **409** for a tag that is not a totalizer (a permanent property of the tag, so a conflict of the request with
+  the resource, not a malformed request), 422 for a body that is not `{}`/`{"value": number}` (an unknown field is refused, so `{"total": 5}` is not a silent reset to
+  0) or a `value` that is not a finite number, 500 if the total was reset and the state file could not be written. The UI has **Reset total** on a totalizer's row
+  (it asks first, with an optional new total); `openapi.json` documents the route (the drift test passes).
+- **No `If-Match`, and not a project edit.** The other `/api/v1/derived` writes change `project.json` and carry the config revision. A total is not in the project: it is
+  the node's running state, like a stream's pause or an outbox purge, which take no `If-Match` either. So the route is also exempt from the standby refusal (`is_project_edit`):
+  a standby copies the project, not the totals, and each node keeps its own total (D-571), so the operator of a pair resets the node that holds the total he means,
+  and both if he means both. This is stated in the docs; synchronising the totals stays "not done".
+- **Where it is done.** `opencap-streams::derived::state::reset_total(totals, spec, value)` sets the total in the same `TotalStore` the running tags and the state
+  file's writer share, under the fingerprint the tag keeps (an entry that does not exist yet, a restart before the first evaluation, is made; the total of another
+  definition is replaced, as the next evaluation would), keeps `last_reset` (a reset input that is high stays a level), and clears the last evaluation time and
+  rate, so that **the stretch since the last evaluation is not added to the new total and the tag reads exactly the number set**, then counts on. The runtime
+  (`Runtime::derived_reset_total`) looks the spec up in the running configuration, audits, resets, asks the task to evaluate the tag now (`DerivedShared::poke`: a
+  `Notify` and a set of ids, so that a totalizer on `on_change`, which would show the reset only at its next input change, shows it at once) and calls the writer's
+  `Persister::save` (kept in `DerivedRun::persister`): the same atomic write as the periodic one (temporary file, `fsync`, rename, `fsync` of the directory), made
+  before the answer. A total with `persist: false` is reset in memory and `saved` is false.
+- **Tested.** 6 unit tests in `derived/tests.rs` (reset to 0 and to a value and negative; a tag that is not a totalizer or a number changes nothing; no state yet and another
+  definition's state; a reset input held high; the state file has the reset and the next process continues from it, a non-persisting total is not written; the task shows
+  the reset of an `on_change` totalizer at once and counts on), 2 API tests in `opencap-api` (viewer and operator 403, the three empty bodies, a value, a negative value, seven
+  refused bodies, 404, 409, 500, 503 when the audit log is a directory, the 5 audit records, and `is_project_edit`), the engine test
+  `derived_e2e::a_reset_total_is_audited_written_at_once_and_continued_by_the_next_start` against a real engine (an hour between periodic writes, so only the reset can have written the
+  file: it holds exactly 1000.0 before the answer is read, the tag shows and counts on from it, a SIGKILL and a start continue from 1000, a non-persisting total is not in the
+  file and begins again, the audit record names `ada` and the chain verifies, no body goes back to 0), and the browser test `tests/ui/derived.js` (Reset is only on the totalizer's row, asks
+  first, refuses a preset that is not a number, restarts the total from 0 and from 5000, the state file holds 0 and 5000 at once, the audit log, the API), run with Chrome via Playwright.
+- **Not done.** Synchronising a reset (or any total) to the other node of a pair; a reset by schedule (an hourly or daily total that restarts by itself: use the reset input
+  with a derived tag, or a tumbling window); a history of resets beyond the audit log; an undo (the previous total is in the audit record and the answer).
+- **Check.** `cargo test -p opencap-streams -p opencap-api`, `cargo test -p opencap-engine --test derived_e2e`,
+  `PW_CHANNEL=chrome NODE_PATH=/opt/node-tools/node_modules:/usr/local/lib/node_modules_global node tests/ui/derived.js <engine binary> <shots dir>`; clippy on the three crates.
