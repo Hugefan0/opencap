@@ -1676,6 +1676,13 @@ impl Runner {
             return Ok(());
         }
         self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false, Sink::Dynamic).await?;
+        if let Some(d) = &self.dynamic {
+            // the slot was registered again by another writer (the old worker of a channel that restarted, for a moment): take
+            // it back at the next step, so no value of this device is written to a retired slot for long
+            if d.registered().is_some_and(|r| !r.writer.is_current()) {
+                d.seen.store(0, Ordering::SeqCst);
+            }
+        }
         let ended = mono();
         if sched.complete(slot.index, started, ended) {
             self.counts.overruns.inc();
