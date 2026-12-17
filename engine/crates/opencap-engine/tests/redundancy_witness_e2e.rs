@@ -394,6 +394,9 @@ fn with_give_back_auto_the_primary_gets_the_duty_back_after_it_has_stood_by_for_
     until("a to be active again", 60, || role(&p.a) == "active");
     assert!(returned.elapsed() >= Duration::from_secs(29), "{:?}", returned.elapsed());
     until("b to stand by", 20, || role(&p.b) == "standby");
+    // a is active as soon as it holds the lease; its workers poll a moment later (longer on a busy machine: this assertion
+    // failed in CI and in a full local run, and passed alone)
+    until("a to poll again", 20, || polls(&p.slave, 1).iter().any(|t| *t > returned));
     let first_a_again = polls(&p.slave, 1).into_iter().filter(|t| *t > returned).min().expect("a polls again");
     let last_b = polls(&p.slave, 2).into_iter().max().unwrap();
     assert!(last_b < first_a_again, "b stopped before a started");
