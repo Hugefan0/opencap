@@ -53,7 +53,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libssl-dev
       - name: open62541 build cache
         # the library only (the tag and commit are in build.sh, so the key changes with the pin)
-        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/scada/open62541-client/.deps
           key: open62541-${{ runner.os }}-${{ hashFiles('tests/scada/open62541-server/build.sh', 'tests/scada/open62541-client/build.sh') }}
@@ -85,7 +85,7 @@ jobs:
           mvn -v
       - name: Maven repository cache
         # Milo 0.6.16 and its dependencies (the versions are in the pom, so the key changes with them)
-        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
           key: maven-${{ runner.os }}-${{ hashFiles('tests/scada/milo-client/pom.xml') }}
