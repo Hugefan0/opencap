@@ -58,6 +58,21 @@ All of them need a restart.
 
 ### How fast it drains
 
+The outbox is drained in order, with a **sliding window**: opencap keeps up to `mqtt.max_inflight` QoS 1 messages sent
+and not yet acknowledged (default 64, 1 to 1024) and sends the next one as soon as a slot frees up, without waiting for
+the rest of a batch. The broker's acknowledgements are matched to the rows in the order the messages were sent; a row is
+deleted only when it **and every row before it** has been acknowledged, so an acknowledgement that comes out of order
+waits for the ones before it, and the outbox is always a contiguous run of rows.
+
+The rate is therefore at most `max_inflight` / round trip time: 64 in flight over a 5 ms link allows about 12,800
+messages a second, over a 50 ms link about 1,280, over a 200 ms satellite link 320. Raise `mqtt.max_inflight` for a
+long link, or lower it where the broker allows fewer unacknowledged messages: **AWS IoT Core allows 100 unacknowledged
+QoS 1 messages per connection**, so keep it at or below 100 there.
+
+If the connection breaks, or the broker does not acknowledge the oldest message within 30 seconds, the session ends and
+the next one starts again from the oldest row that was not deleted. Up to `max_inflight` messages the broker had
+already received can therefore arrive a second time (QoS 1 is at least once).
+
 opencap sets `TCP_NODELAY` on its connection to the broker, so its own small publishes are not held back by Nagle's
 algorithm while an earlier packet waits for the broker's delayed ACK. **Mosquitto** does not set it on its sockets by
 default: the last PUBACKs of a burst can then wait about 40 ms for the client's delayed ACK, which caps any client that

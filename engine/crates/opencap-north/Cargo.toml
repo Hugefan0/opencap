@@ -29,6 +29,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
+opencap-testkit = { path = "../opencap-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
