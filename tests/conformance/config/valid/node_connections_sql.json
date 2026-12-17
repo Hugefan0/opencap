@@ -1,0 +1,56 @@
+{
+  "document": "node",
+  "data": {
+    "connections": {
+      "reports": {
+        "type": "postgres",
+        "host": "192.0.2.40",
+        "database": "plant",
+        "user_env": "REPORTS_USER",
+        "password_env": "REPORTS_PASSWORD",
+        "ca_file": "/etc/opencap/pg-ca.pem"
+      },
+      "erp-db": {
+        "type": "mysql",
+        "host": "mariadb.example",
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "password_env": "ERP_DB_PASSWORD"
+      },
+      "erp-db-private-ca": {
+        "type": "mysql",
+        "host": "mariadb.plant.local",
+        "port": 3307,
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "password_env": "ERP_DB_PASSWORD",
+        "tls": true,
+        "ca_file": "/etc/opencap/plant-ca.pem",
+        "statement_timeout_ms": 20000
+      },
+      "erp-db-test": {
+        "type": "mysql",
+        "host": "192.0.2.41",
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "tls": true,
+        "trust_server_certificate": true
+      },
+      "erp-db-closed-net": {
+        "type": "mysql",
+        "host": "10.0.0.5",
+        "database": "plant",
+        "user_env": "ERP_DB_USER",
+        "tls": false
+      },
+      "mes": {
+        "type": "sqlserver",
+        "host": "mes.example",
+        "database": "plant",
+        "user_env": "MES_USER",
+        "password_env": "MES_PASSWORD",
+        "trust_server_certificate": true
+      }
+    }
+  }
+}

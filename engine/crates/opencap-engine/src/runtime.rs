@@ -56,6 +56,8 @@ struct DerivedRun {
     persist: tokio::sync::Mutex<Option<PersistRun>>,
     /// The state file was read (once, when the first totalizer that persists is built).
     state_read: std::sync::atomic::AtomicBool,
+    /// The writer of the state file while one runs, for the write a reset of a total asks for at once (D-601).
+    persister: StdMutex<Option<Arc<opencap_streams::derived::state::Persister>>>,
 }
 
 struct PersistRun {
@@ -946,6 +948,7 @@ impl Poller {
             }
             // not wanted any more, or another file or interval: write what there is and stop
             if let Some(run) = cur.take() {
+                *lock(&self.derived.persister) = None;
                 run.stop.cancel();
                 let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
             }
@@ -975,13 +978,16 @@ impl Poller {
             st.running = true;
         }
         let stop = tokio_util::sync::CancellationToken::new();
-        let task = tokio::spawn(Arc::new(persister).run(interval, stop.clone()));
+        let persister = Arc::new(persister);
+        *lock(&self.derived.persister) = Some(persister.clone());
+        let task = tokio::spawn(persister.run(interval, stop.clone()));
         *cur = Some(PersistRun { path, interval, stop, task });
     }
 
     /// Write the totals one last time and stop the writer.
     async fn stop_derived_persistence(&self) {
         if let Some(run) = self.derived.persist.lock().await.take() {
+            *lock(&self.derived.persister) = None;
             run.stop.cancel();
             let _ = tokio::time::timeout(NORTH_STOP_GRACE, run.task).await;
             lock(&self.derived.shared.persistence).running = false;
@@ -2362,6 +2368,52 @@ impl EngineView for Poller {
         tags.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         json!({"running": running, "problems": problems, "tags": tags,
                "persistence": lock(&self.derived.shared.persistence).to_json()})
+    }
+
+    fn derived_reset_total(
+        &self,
+        id: &str,
+        value: f64,
+        audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, opencap_api::DerivedFailure> {
+        use opencap_api::DerivedFailure as Fail;
+        use opencap_core::config::derived::DerivedKind;
+        use opencap_streams::derived::state;
+        // the running configuration decides what exists (a tag created on disk and not reloaded yet is not here)
+        let spec = rlock(&self.loaded).derived.iter().find(|s| s.id == id).cloned().ok_or(Fail::NotFound)?;
+        if spec.kind != DerivedKind::Totalizer {
+            return Err(Fail::NotATotalizer(format!(
+                "the derived tag {id:?} is not a totalizer, so it has no total to reset"
+            )));
+        }
+        if !value.is_finite() {
+            return Err(Fail::Invalid("must be a finite number".into()));
+        }
+        let totals = &self.derived.state.totals;
+        let previous = state::current_total(totals, &spec);
+        // the record is written first: if it cannot be, nothing is changed
+        audit(&json!({"derived": id, "action": "reset_total", "previous": previous, "value": value, "persists": spec.persists()}))
+            .map_err(Fail::Audit)?;
+        let done = state::reset_total(totals, &spec, value).map_err(Fail::Invalid)?;
+        // the tag shows the new total now, not at its next evaluation
+        self.derived.shared.poke.tag(id);
+        // and the state file has it before the answer: a crash a moment later must not bring the old total back
+        let saved = if spec.persists() {
+            let persister = lock(&self.derived.persister).clone();
+            match persister {
+                Some(p) => match p.save(chrono::Utc::now()) {
+                    Ok(_) => true,
+                    Err(e) => return Err(Fail::Persist(format!("{}: {e}", p.path().display()))),
+                },
+                None => false,
+            }
+        } else {
+            false
+        };
+        info!(derived = %id, previous = done.previous, value = done.total, saved, "derived.total_reset");
+        Ok(
+            json!({"id": id, "previous": done.previous, "value": done.total, "persists": spec.persists(), "saved": saved}),
+        )
     }
 
     fn device_detail(&self, device_id: &str) -> Option<Value> {

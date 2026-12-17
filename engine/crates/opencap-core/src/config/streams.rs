@@ -528,11 +528,17 @@ pub enum ConnectionCfg {
         user_env: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password_env: Option<String>,
-        /// TLS with certificate checks (the default).
+        /// TLS with certificate checks (the default); `false` only for a database on the same machine or a closed network.
         #[serde(default = "d_true")]
         tls: bool,
+        /// A PEM or DER file of the authority that signed the server's certificate; the operating system's trust store is
+        /// used without it (D-602).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ca_file: Option<String>,
+        /// Accept any certificate the server shows (a self-signed one): the connection is encrypted but the server is not
+        /// verified. A test server; never a plant.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trust_server_certificate: bool,
         #[serde(default = "d_pg_timeout")]
         statement_timeout_ms: i64,
     },
@@ -812,14 +818,6 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
         if !is_slug(name, 40) {
             return Err(format!("connections.{name}: the name must be a slug of 1 to 40 characters [a-z0-9-]"));
         }
-        // the MySQL client of this build has no TLS: its rustls support bundles a CA list (webpki-roots, CDLA-Permissive-2.0)
-        // that the licence gate (ADR-0007) has not accepted. The password would travel in the clear (it is hashed in the
-        // handshake, the data is not protected): the operator says so on purpose
-        if let ConnectionCfg::Mysql { tls: true, .. } = c {
-            return Err(format!(
-                "connections.{name}.tls: TLS to MySQL is not built into this version (a licence decision is open, see docs/configuration/streams.md); set tls: false for a database on the same machine or a closed network, or reach it through a TLS tunnel"
-            ));
-        }
         match c {
             ConnectionCfg::Mqtt { host, port, username, password_env, client_id, .. } => {
                 if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
@@ -887,6 +885,17 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                 trust_server_certificate,
                 statement_timeout_ms,
                 tls,
+            }
+            | ConnectionCfg::Mysql {
+                host,
+                port,
+                database,
+                user_env,
+                password_env,
+                ca_file,
+                trust_server_certificate,
+                statement_timeout_ms,
+                tls,
             } => {
                 if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
                     return Err(format!(
@@ -905,6 +914,11 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                     ));
                 }
                 env_name(name, "password_env", password_env.as_deref())?;
+                if matches!(c, ConnectionCfg::Mysql { .. })
+                    && ca_file.as_deref().is_some_and(|f| f.is_empty() || f.contains('\0'))
+                {
+                    return Err(format!("connections.{name}.ca_file: must be a file path"));
+                }
                 if (ca_file.is_some() || *trust_server_certificate) && !*tls {
                     return Err(format!("connections.{name}: ca_file and trust_server_certificate need tls: true"));
                 }
@@ -916,17 +930,6 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                 range(&format!("connections.{name}.statement_timeout_ms"), *statement_timeout_ms, 100, 600_000)?;
             }
             ConnectionCfg::Postgres {
-                host,
-                port,
-                database,
-                user_env,
-                password_env,
-                ca_file,
-                statement_timeout_ms,
-                tls,
-                ..
-            }
-            | ConnectionCfg::Mysql {
                 host,
                 port,
                 database,
@@ -1761,16 +1764,29 @@ mod tests {
         bad["trust_server_certificate"] = true.into();
         assert!(conn(bad).unwrap_err().contains("choose one"));
         assert!(sink("SELECT 1", &[]).accepts("sqlserver"));
+        // MySQL and MariaDB (D-602): the same knobs as SQL Server, the same rules
         let my = serde_json::json!({"type": "mysql", "host": "db", "database": "plant", "user_env": "MY_USER"});
-        assert!(
-            conn(my.clone()).unwrap_err().contains("TLS to MySQL is not built"),
-            "the default is TLS, which this build lacks"
-        );
+        assert!(conn(my.clone()).is_ok(), "TLS is the default, and it is built");
+        let mut with_ca = my.clone();
+        with_ca["ca_file"] = "/etc/ca.pem".into();
+        assert!(conn(with_ca.clone()).is_ok());
+        let mut trusting = my.clone();
+        trusting["trust_server_certificate"] = true.into();
+        assert!(conn(trusting.clone()).is_ok());
+        let mut both = with_ca.clone();
+        both["trust_server_certificate"] = true.into();
+        assert!(conn(both).unwrap_err().contains("choose one"));
+        let mut empty = my.clone();
+        empty["ca_file"] = "".into();
+        assert!(conn(empty).unwrap_err().contains("must be a file path"));
         let mut plain = my;
         plain["tls"] = false.into();
-        assert!(conn(plain.clone()).is_ok());
+        assert!(conn(plain.clone()).is_ok(), "tls: false is still allowed, on purpose");
         plain["ca_file"] = "/ca.pem".into();
-        assert!(conn(plain).unwrap_err().contains("ca_file"));
+        assert!(conn(plain.clone()).unwrap_err().contains("need tls"));
+        plain.as_object_mut().unwrap().remove("ca_file");
+        plain["trust_server_certificate"] = true.into();
+        assert!(conn(plain).unwrap_err().contains("need tls"));
         assert!(sink("SELECT 1", &[]).accepts("postgres") && sink("SELECT 1", &[]).accepts("mysql"));
         assert!(!sink("SELECT 1", &[]).accepts("http"));
         let mut bad = ok;

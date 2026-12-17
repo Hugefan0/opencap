@@ -1,6 +1,6 @@
 # Derived tags (the KEPServerEX Advanced Tags equivalent)
 
-Status: draft v1 (D-260), extended with the `window` kind (D-570) and persisted totalizers (D-571). Engine:
+Status: draft v1 (D-260), extended with the `window` kind (D-570), persisted totalizers (D-571) and the reset of a total (D-601). Engine:
 `opencap-streams::derived` (RFC 0006 §9.4). Vectors: `tests/conformance/derived/`.
 
 A **derived tag** is a tag whose value is computed from other tags of the same node. It exists in the tag store only: it is
@@ -142,9 +142,24 @@ setting `derived.state_file` moves it):
   logged once; the totals go on in memory.
 - **A tag the project no longer has** (deleted, or its kind changed) is forgotten, so the file does not keep a total for
   ever. A disabled totalizer keeps its total. `persist: false` starts at 0 at every restart, as before D-571.
-- **Not done:** a reset by API or in the UI (the `reset` input is the reset, and it is a tag the PLC or a derived tag
-  can drive); presetting a total to a value; synchronising totals between the two nodes of a redundant pair (the standby
-  has its own file, written while it is active); counting increments of a counter instead of integrating a rate.
+- **A reset by the operator (D-601).** `POST /api/v1/derived/{id}/reset-total` (admin only, audited) puts the total back to
+  0, or to the number of an optional `{"value": n}` body (a meter was swapped: the total is made to read what the new one
+  reads). It acts on the node's running state, not on the project, so it needs **no `If-Match`**, writes no
+  `project.json`, and is accepted by a standby node too (whose total is its own: reset both nodes of a pair). The record
+  `derived.reset_total` is written to the audit log **first**, with the previous total and the new one (if it cannot be
+  written, 503 and nothing is changed); then the total is set and the state file is written **at once** with the atomic
+  write above (a crash a moment later brings back the reset total, not the old one; the answer says `saved`); the tag
+  evaluates immediately and shows the new total whatever its trigger. The totalizer counts on from that moment: what
+  flowed since its last evaluation is not added to the new total, so the tag reads exactly the number set. The reset input
+  is the other way to reset and is unchanged; a reset input that is high stays a level, not a new edge. A total that does
+  not persist (`persist: false`) is reset in memory and `saved` is false. A disabled totalizer is reset as well (its state
+  is kept). Answers: 404 for an id the running configuration does not have (reload after creating a tag), 409 for a tag that
+  is not a totalizer, 422 for a body that is not an object with at most `value`, or a `value` that is not a finite number,
+  500 if the total was reset but the state file could not be written (the next periodic write tries again). The web UI has
+  **Reset total** on the row of a totalizer in the Derived Tags table: it asks first and takes an optional new total.
+- **Not done:** synchronising totals between the two nodes of a redundant pair (the standby has its own file, written
+  while it is active, and a reset is made on the node that receives it); counting increments of a counter instead of
+  integrating a rate.
 
 ### 2.5 Time windows
 
@@ -283,9 +298,8 @@ importer (`import-kep`, see `docs/import/index.md`) and anything it does not rec
 | scaling | `scale()` | adopted |
 | Link Tag (copies a value to another tag, a PLC register included) | none | **out of scope**: it writes to devices (ADR-0008) |
 
-Deferred: a **history** of window samples that survives a restart (a window starts empty after a restart); a reset of a
-totalizer by API or UI; the synchronisation of totals between the two nodes of a redundant pair; counting the increments of
-a counter. None of them blocks the use of a tag as an input of a stream or of an alarm.
+Deferred: a **history** of window samples that survives a restart (a window starts empty after a restart); the
+synchronisation of totals between the two nodes of a redundant pair; counting the increments of a counter. None of them blocks the use of a tag as an input of a stream or of an alarm.
 
 ## 9. API and project file
 
@@ -304,7 +318,7 @@ The project's `derived` list (a node without derived tags has no `derived` key):
 routes (admin, `If-Match`: 428 and 412, one audited atomic write, 422 with a `loc`). `GET /api/v1/derived/_state` tells what the engine runs: for each tag the evaluation path (`plain`, `script` or
 `totalizer`), `evaluations`, `errors` and `last_error`, and the tags it could not build (`problems`). The readings are the
 values of the virtual device (`GET /api/v1/devices/Derived%2FCalc/values`). `GET /api/v1/derived/_state` also has a `persistence` block (`running`, `file`, `interval_s`, `restored` totals read at start,
-`last_saved`, `last_error`, `problem`). `POST /api/v1/derived/_preview` evaluates a
+`last_saved`, `last_error`, `problem`). `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0 or to `{"value": n}` (admin, audited, no `If-Match`: section 2.4). `POST /api/v1/derived/_preview` evaluates a
 draft against the live inputs and stores nothing (a window shows its first sample: it has no history yet); writes check that an expression compiles (a syntax error or an unknown
 name is a 422 with line and column). 
 

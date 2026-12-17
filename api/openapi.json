@@ -5674,6 +5674,50 @@
           }
         }
       },
+      "DerivedResetTotalRequest": {
+        "title": "DerivedResetTotalRequest",
+        "type": "object",
+        "description": "Optional. No body, or `{}`, is a reset to 0.",
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "number",
+            "description": "the total to set (a finite number; negative is allowed)"
+          }
+        }
+      },
+      "DerivedResetTotal": {
+        "title": "DerivedResetTotal",
+        "type": "object",
+        "required": [
+          "id",
+          "previous",
+          "value",
+          "persists",
+          "saved"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "previous": {
+            "type": "number",
+            "description": "the total before (0 when the totalizer had none yet)"
+          },
+          "value": {
+            "type": "number",
+            "description": "the total now"
+          },
+          "persists": {
+            "type": "boolean",
+            "description": "the totalizer keeps its total across restarts (`persist` is not false)"
+          },
+          "saved": {
+            "type": "boolean",
+            "description": "the state file was written (or already had it) before this answer; false for a totalizer that does not persist"
+          }
+        }
+      },
       "AlarmSpec": {
         "additionalProperties": false,
         "title": "AlarmSpec",
@@ -17577,6 +17621,115 @@
           },
           "428": {
             "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/derived/{derived_id}/reset-total": {
+      "post": {
+        "operationId": "reset_derived_total_api_v1_derived__derived_id__reset_total_post",
+        "summary": "Reset The Total Of A Totalizer",
+        "description": "Admin, audited (`derived.reset_total`, with the previous total and the new one in the record, written before anything is changed). Puts the total of a totalizer back to 0, or to `value` when the body has one (a meter that was swapped), writes the state file of the persisted totals at once (the atomic write of the periodic one) and makes the tag show the new total now. The totalizer counts on from this moment: what flowed since its last evaluation is not added. The body is optional (none or `{}` is a reset to 0). No `If-Match`: the project is not changed, this acts on the node's own running state, as a stream's pause does, so it is also allowed on a standby node (its total is its own; totals are not synchronised between the two nodes of a pair). The totalizer must be in the running configuration (reload after creating it); a disabled one is reset too.",
+        "parameters": [
+          {
+            "name": "derived_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DerivedResetTotalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivedResetTotal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an admin token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such derived tag in the running configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the derived tag is not a totalizer (only a totalizer has a total)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the body is not a JSON object with at most `value`, or `value` is not a finite number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "the total was reset but the state file could not be written (the next periodic write tries again)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the audit log cannot be written: nothing was done",
             "content": {
               "application/json": {
                 "schema": {

@@ -20,6 +20,7 @@ use opcua::sync::RwLock;
 use opcua::types::{AttributeId, DataEncoding, DataValue, NodeId, NumericRange, StatusCode, TimestampsToReturn};
 
 use crate::status::OpcUaStatus;
+use crate::translate::IndexedTagsBuilder;
 
 /// Puts `values` in the address space and tells the monitored items. The stack's own `set_values` samples a value for
 /// each item with the item's IndexRange, and the item then applies the range again, so a slice of an array was sliced
@@ -100,7 +101,8 @@ pub fn next_look(nm: &TagNodeManager) -> Option<Instant> {
     nm.inner().next_due()
 }
 
-/// The node manager type `handle.node_managers().get_of_type::<TagNodeManager>()` finds.
+/// The tag node manager of the stack, which [`crate::translate::IndexedTags`] wraps (`handle.node_managers()
+/// .get_of_type::<IndexedTags>()` finds the wrapper, `.tags()` this).
 pub type TagNodeManager = InMemoryNodeManager<TagNodes>;
 
 pub struct TagNodes {
@@ -215,14 +217,25 @@ impl opcua::server::node_manager::memory::InMemoryNodeManagerImplBuilder for Bui
     }
 }
 
-/// The builder for the server: `max_items` is the server-wide cap over every session.
+/// The builder for the server: `max_items` is the server-wide cap over every session; `path_index` answers
+/// TranslateBrowsePathsToNodeIds from an index of the children of a big folder instead of the stack's walk over all of
+/// them (D-600, [`crate::translate`]).
 pub fn tag_node_manager(
     namespace: NamespaceMetadata,
     name: &str,
     status: OpcUaStatus,
     max_items: usize,
+    path_index: bool,
 ) -> impl NodeManagerBuilder {
-    InMemoryNodeManagerBuilder::new(Builder { namespace, name: name.to_string(), status, max_items })
+    IndexedTagsBuilder {
+        inner: Box::new(InMemoryNodeManagerBuilder::new(Builder {
+            namespace,
+            name: name.to_string(),
+            status,
+            max_items,
+        })),
+        indexed: path_index,
+    }
 }
 
 #[async_trait]

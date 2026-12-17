@@ -53,8 +53,8 @@ Measured with `engine/north/opcua/tests/scale.rs` (4 vCPU Xeon 2.3 GHz, release 
 built in about 0.4 s and served with all values 0.5 s after the start; a client browses the whole tree in 0.4 to 0.6 s (paged, with
 continuation points), reads 10,000 nodes in 15 ms and subscribes to all 100,000 tags with a change on every tag every 2 s at
 58,000 notifications a second (a 99th-percentile delay of 1.1 to 1.3 s on a 1 s interval); memory is 1.9 KB a node (278 MB with the 69 MB
-tag store). The full table, what it does not show, and the one slow case (TranslateBrowsePaths into a folder of 100,000 tags) are
-in [gaps.md](gaps.md).
+tag store). The full table, what it does not show, and the one case that was slow (TranslateBrowsePaths of 200 paths into a folder of
+100,000 tags took 13 to 15 s and takes about 0.1 s since D-600) are in [gaps.md](gaps.md).
 
 ## Alarms and Conditions (read-only)
 

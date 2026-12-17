@@ -16,6 +16,7 @@ members = [
     "crates/opencap-testkit",         # test tools: a Modbus slave and a counting TCP proxy (RFC 0002, dev-dependency only)
     "drivers/*",                      # one crate per driver (#67): see README "How to add a driver crate"
     "north/*",                        # one crate per north protocol (Sparkplug B: #51)
+    "vendor/webpki-roots-empty",      # an empty trust-anchor list under the name webpki-roots (D-602), see [patch.crates-io]
 ]
 
 [workspace.package]
@@ -87,6 +88,12 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
 unicode-normalization = "0.1"
+
+# D-602: `mysql_async`'s only rustls feature depends on `webpki-roots` (the Mozilla CA list, CDLA-Permissive-2.0, which
+# ADR-0007 and deny.toml do not accept). The engine never uses that list (the MySQL sink gives the TLS connector the operating
+# system's trust store or the connection's `ca_file`), so the crate is replaced by an empty list. See vendor/webpki-roots-empty.
+[patch.crates-io]
+webpki-roots = { path = "vendor/webpki-roots-empty" }
 
 [profile.release]
 lto = "thin"

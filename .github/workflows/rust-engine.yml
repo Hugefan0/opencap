@@ -288,7 +288,28 @@ jobs:
           OPENCAP_TEST_MYSQL_START: docker start ${{ job.services.mariadb.id }}
         run: |
           sudo apt-get install -y --no-install-recommends mariadb-client
-          cargo test --locked -p opencap-engine --test streams_mysql_e2e -- --ignored --nocapture
+          cargo test --locked -p opencap-engine --test streams_mysql_e2e a_stream_writes -- --ignored --nocapture
+      # TLS to MariaDB (D-602). A service container cannot be given certificates, so a second server is started here, by hand, as
+      # the runner user: the distribution's `mariadbd` with a throwaway authority and a user the server accepts only over TLS
+      # (tests/scada/mariadb-tls-server.sh, which was run on the machine that wrote it, not on a runner). The package would start a
+      # system server of its own on 3306, where the service container already is, so its start is denied.
+      - name: MariaDB with TLS
+        working-directory: .
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client openssl
+          # an AppArmor profile of mariadbd, where there is one, would keep it out of the runner's directories
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mariadbd 2>/dev/null || true
+          sh tests/scada/mariadb-tls-server.sh start "$RUNNER_TEMP/mariadb-tls" 3307
+          . "$RUNNER_TEMP/mariadb-tls/env"
+          cd engine
+          cargo test --locked -p opencap-engine --test streams_mysql_e2e tls_is_verified -- --ignored --nocapture
+          sh ../tests/scada/mariadb-tls-server.sh stop "$RUNNER_TEMP/mariadb-tls"
+      - name: MariaDB with TLS, its log if the step failed
+        if: failure()
+        working-directory: .
+        run: tail -n 60 "$RUNNER_TEMP/mariadb-tls/run/mariadb.log" || true
 
   streams-brokers:
     name: streams Kafka and NATS sinks against real brokers

@@ -65,7 +65,7 @@ streams:
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file |
 | `kafka` | `topic` (template), `key` (template, optional) | `brokers` (`host` or `host:port`), `tls`, `ca_file`, `sasl` `none`, `plain`, `scram_sha_256` or `scram_sha_512` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 10 000) | produces one record per message with `acks=all`, to the partition of the key's hash (see below) |
 | `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
-| `sql` | `statement` (one SQL statement), `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too; `tls: false` only, see below) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
+| `sql` | `statement` (one SQL statement), `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `mysql` and `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
 message stays at the head of its connection's outbox and is tried again with the backoff of `delivery.retry`, so a wrong
@@ -104,11 +104,20 @@ certificate checks is on unless `tls: false`, and a statement is one statement (
   database's message, and the stream goes on.
 - **At least once.** After a crash between the commit and the outbox delete a batch is run again. Put `_key` in a unique column with
   `ON CONFLICT (key) DO NOTHING` to make it exactly once; the key is the same at every retry.
-- **MySQL and MariaDB: no TLS yet.** The client library's TLS support bundles a list of certificate authorities under a licence
-  (`CDLA-Permissive-2.0`, `webpki-roots`) that the project's licence gate (ADR-0007, `engine/deny.toml`) has not accepted, so this
-  build talks to MySQL in plain TCP. A MySQL connection must say `tls: false` on purpose (the load refuses the default and tells you
-  why): use it for a database on the same machine or a closed network, or reach the database through a TLS tunnel. The password
-  is not sent in the clear (the handshake hashes it); the rows are not encrypted. PostgreSQL and SQL Server have TLS.
+- **MySQL and MariaDB: TLS** (`tls: true`, the default; D-602). The connection is upgraded to TLS in the MySQL handshake (rustls with
+  ring, like every other connection of the node) and the server's certificate is verified **and its name is checked against `host`**.
+  The authorities are the **operating system's trust store** (the certificate store of Windows and macOS, `/etc/ssl/certs` on Linux) or, with
+  `ca_file` (a PEM file, possibly with several authorities, or one DER certificate), **only** those in the file: a private authority
+  replaces the system's, as for PostgreSQL and SQL Server. `trust_server_certificate: true` encrypts without verifying anything
+  (a server with a self-signed certificate that is a test server, never a plant); it cannot be combined with `ca_file`, and neither
+  works with `tls: false`. `tls: false` is plain TCP (the password is hashed in the handshake, the rows are not encrypted): use it
+  on purpose for a database on the same machine or a closed network. A server that does not offer TLS refuses a `tls: true`
+  connection instead of falling back to plain TCP. A refused certificate is the reason the stream shows while its messages wait
+  (`invalid peer certificate: UnknownIssuer`, or `certificate not valid for name "127.0.0.1"; certificate is only valid for DnsName("localhost")` when the name in `host` is not one the certificate has); a `ca_file` that is missing or holds no certificate is named in it.
+  The library's own list of authorities (`webpki-roots`, a licence the project does not accept) is not part of the build: an
+  empty crate of that name replaces it (`engine/vendor/webpki-roots-empty`, D-602). Client certificates (a user that requires
+  `X509`) are not supported. Tested against MariaDB 10.11 (`streams_mysql_e2e`, `tests/scada/mariadb-tls-server.sh`); MySQL 8 was
+  not tried.
 - **MySQL and MariaDB** work the same way with `?` as the placeholder, `SAVEPOINT`s inside a transaction per batch, and
   `INSERT ... ON DUPLICATE KEY UPDATE k = k` (or `INSERT IGNORE`) for exactly once. A duplicate key (1062), a NOT NULL (1048),
   a value out of range, truncated or too long (1264, 1265, 1292, 1366, 1406), a foreign key (1451, 1452) and a CHECK (3819, 4025)

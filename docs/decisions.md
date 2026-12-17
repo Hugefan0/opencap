@@ -6156,3 +6156,136 @@ Status: recorded with D-610.
 - **Not run:** a commercial SCADA client against the new numbers; a load test of the counters (a few atomics per request were chosen for the hot path, not measured); the browser test in CI
   (`run_all.sh` lists it, the GitHub job has not run it); the page with more than 100 connections (the cap is tested on the handle and the API shape, not in the browser); the page on a standby node (it shows the
   servers as not running there, which is true, and says nothing about the pair).
+### D-600 OPC UA TranslateBrowsePathsToNodeIds answered from an index of a big folder's children: 13.8 to 15.7 s becomes 78 to 119 ms for 200 paths into 100,000 tags
+Status: built from the lead's task (the one slow service D-580 recorded); owner to confirm at merge. Replaces the "Found, not fixed" of D-580 and bug 10 of `docs/northbound/opcua-server/gaps.md`.
+
+- **What was slow.** The stack's in-memory node manager resolves a path element by walking every forward reference of the node, looking each
+  target up and comparing its browse name (`translate_browse_paths` in async-opcua 0.19, `node_manager/memory/mod.rs`): 61.5 ms an element in
+  a folder of 100,000 tags, measured in isolation. 200 paths `Line0.PLC0.T<n>` took 13.8 to 15.7 s (four runs, 2026-12-17; 12.9 to 13.6 s on
+  2026-12-16). A SCADA that resolves its tag list by path (Ignition, WinCC) does this at connect time.
+- **What was built.** `north/opcua/src/translate.rs`: `IndexedTags` wraps the stack's tag node manager (the pattern `WithConditions` uses for the
+  core one, D-582) and answers `TranslateBrowsePathsToNodeIds` itself; the other 29 services go to the stack's node manager unchanged.
+  `step` is the stack's per-element loop over owned values, with one change: a forward element with a browse name, from a node that has 32 or
+  more forward references, is answered from `Children`, the node's references grouped by the hash of the target's browse name. It is built the
+  first time a path goes through the node (from the address space at that moment, under the read lock the request holds), kept in a table
+  and dropped by `invalidate()`, which `serve` calls after the devices are added and every node management service calls after it runs (the
+  stack refuses those for this node manager; if it ever does not, the index follows). A build that raced with an invalidation is used for its
+  own request and not kept (a generation counter).
+- **Why the answer is the stack's answer** (the requirement: no answer changes). (1) The index is keyed by the hash of the browse name and each
+  candidate is **verified against the node** (it exists and its browse name equals the one asked for), so a collision or a stale entry cannot
+  answer. (2) It holds every forward reference whatever its type, and the element's `ReferenceTypeId` and `IncludeSubtypes` are tested with the
+  stack's own test (`is_subtype_of`, or equality) at lookup time, so a node linked by two types is one target, a type that is not a subtype does
+  not match, and a null type admits everything. (3) The references to a node this manager does not hold, in a namespace it does not own (the
+  `HasTypeDefinition` of a folder to `FolderType`), are kept apart and returned with the name still to be matched, as the stack does, so
+  `Objects/.../G/FolderType` reached by any reference still resolves through the core node manager. (4) A null browse name (the service layer
+  refuses it before the node manager is asked), an inverse element and a node with fewer than 32 references run the stack's loop, copied.
+  (5) The rest of the stack's function (the unmatched-browse-name handshake with the node manager that owns an external node, the depth
+  bookkeeping) is copied line for line. A first design, a `<parent>.<name>` NodeId rule (D-580's suggestion), would have made the answer depend on
+  how this server names nodes; the index does not.
+- **How it is checked.** `tests/translate.rs`: two servers over the same tags, one with the index and one built `without_path_index()` (the
+  stack's own function), asked 49 paths in one call and then one at a time; every status code and every target must be equal, and the
+  answers a SCADA relies on are asserted by value. Unit tests in `translate.rs` compare `step` with and without the index for 17 browse names
+  x 9 reference types x both `IncludeSubtypes` x both directions from each of the 293 nodes of a plant (179,316 questions), for whole paths, for
+  the foreign reference, for a candidate under another name's hash (the table is tampered with), for a node deleted after the index was
+  built, and for `invalidate`. Four mutations were tried and each is caught (a reference-type test that always admits, no verification, the
+  foreign references dropped, no duplicate rule): the unit tests catch all four, the live test the first and the third. The Milo client (Ignition's stack,
+  `tests/milo_client.rs`, D-581) passes against the wrapped manager.
+- **Measured** (4-vCPU Xeon 2.30 GHz VM, rustc 1.97.0, release, 2026-12-17; `tests/scale.rs` `one_flat_device_of_a_hundred_thousand_tags`, 200 paths in
+  one call): the stack's walk **13.8 to 15.7 s** (`OPENCAP_SCALE_PLAIN_TRANSLATE=1`, four runs); the index **78 to 119 ms** (six runs), the build of the
+  folder's index included (72.6 ms in isolation, 695 ns a lookup after it); the index of 100,001 references holds 14.3 MB (143 bytes each); the
+  process at "server up" is unchanged (292 MB), because nothing is built until a path goes through the folder. The default test
+  (`two_hundred_paths_into_a_flat_device_of_ten_thousand_tags_are_fast`, a debug build) takes 200 paths in about 50 ms (8 ms for the next request) against
+  4.5 s for the stack's walk, with a bound of 2 s that a slow runner passes and the walk does not in a debug build; in a release build the walk of 10,000 tags
+  takes 0.5 to 0.6 s (three runs) and the index 42 to 48 ms, so the 2 s bound is a debug-build bound (CI runs `cargo test` in debug) and the
+  100,000 test, bounded at 1.5 s, is the release one.
+- **Not done.** An index of the inverse direction (no node of this address space has thousands of inverse references); an index of the whole
+  address space built at start (the folders that are never asked about cost nothing now); a bound on the memory of the table (it is bounded by the
+  address space: at most one entry per reference of a folder of 32 or more).
+- **Check.** `cargo test -p opencap-north-opcua` (all 17 test binaries, debug, passed 2026-12-17), `cargo test -p opencap-north-opcua --test translate`,
+  `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact one_flat_device_of_a_hundred_thousand_tags` (with and
+  without `OPENCAP_SCALE_PLAIN_TRANSLATE=1`), `cargo test --release -p opencap-north-opcua --lib index_of_100k -- --ignored --nocapture`,
+  `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-north-opcua --test milo_client`; `cargo clippy -p opencap-north-opcua --all-targets -- -D warnings`.
+
+### D-601 A reset action for the persisted totalizer: `POST /api/v1/derived/{id}/reset-total`, admin, audited first, written to the state file at once
+Status: built from the lead's task; owner to confirm at merge. Replaces "Not done: a reset by API or UI; presetting a total" of D-571.
+
+- **What it is.** `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0, or to the `value` of an optional body (`{"value": n}`, any finite
+  number, negative included; no body and `{}` are 0). Admin only (the ordinary rule for a POST), audited as `derived.reset_total` with the previous total and the new one, and
+  the record is written **before** anything is changed (the rule of the outbox and stream actions: if the log cannot be written, 503 and nothing happened). The
+  answer is `{id, previous, value, persists, saved}`. 404 for an id the running configuration does not have (a tag created on disk and not yet
+  reloaded is not there, as for streams), **409** for a tag that is not a totalizer (a permanent property of the tag, so a conflict of the request with
+  the resource, not a malformed request), 422 for a body that is not `{}`/`{"value": number}` (an unknown field is refused, so `{"total": 5}` is not a silent reset to
+  0) or a `value` that is not a finite number, 500 if the total was reset and the state file could not be written. The UI has **Reset total** on a totalizer's row
+  (it asks first, with an optional new total); `openapi.json` documents the route (the drift test passes).
+- **No `If-Match`, and not a project edit.** The other `/api/v1/derived` writes change `project.json` and carry the config revision. A total is not in the project: it is
+  the node's running state, like a stream's pause or an outbox purge, which take no `If-Match` either. So the route is also exempt from the standby refusal (`is_project_edit`):
+  a standby copies the project, not the totals, and each node keeps its own total (D-571), so the operator of a pair resets the node that holds the total he means,
+  and both if he means both. This is stated in the docs; synchronising the totals stays "not done".
+- **Where it is done.** `opencap-streams::derived::state::reset_total(totals, spec, value)` sets the total in the same `TotalStore` the running tags and the state
+  file's writer share, under the fingerprint the tag keeps (an entry that does not exist yet, a restart before the first evaluation, is made; the total of another
+  definition is replaced, as the next evaluation would), keeps `last_reset` (a reset input that is high stays a level), and clears the last evaluation time and
+  rate, so that **the stretch since the last evaluation is not added to the new total and the tag reads exactly the number set**, then counts on. The runtime
+  (`Runtime::derived_reset_total`) looks the spec up in the running configuration, audits, resets, asks the task to evaluate the tag now (`DerivedShared::poke`: a
+  `Notify` and a set of ids, so that a totalizer on `on_change`, which would show the reset only at its next input change, shows it at once) and calls the writer's
+  `Persister::save` (kept in `DerivedRun::persister`): the same atomic write as the periodic one (temporary file, `fsync`, rename, `fsync` of the directory), made
+  before the answer. A total with `persist: false` is reset in memory and `saved` is false.
+- **Tested.** 6 unit tests in `derived/tests.rs` (reset to 0 and to a value and negative; a tag that is not a totalizer or a number changes nothing; no state yet and another
+  definition's state; a reset input held high; the state file has the reset and the next process continues from it, a non-persisting total is not written; the task shows
+  the reset of an `on_change` totalizer at once and counts on), 2 API tests in `opencap-api` (viewer and operator 403, the three empty bodies, a value, a negative value, seven
+  refused bodies, 404, 409, 500, 503 when the audit log is a directory, the 5 audit records, and `is_project_edit`), the engine test
+  `derived_e2e::a_reset_total_is_audited_written_at_once_and_continued_by_the_next_start` against a real engine (an hour between periodic writes, so only the reset can have written the
+  file: it holds exactly 1000.0 before the answer is read, the tag shows and counts on from it, a SIGKILL and a start continue from 1000, a non-persisting total is not in the
+  file and begins again, the audit record names `ada` and the chain verifies, no body goes back to 0), and the browser test `tests/ui/derived.js` (Reset is only on the totalizer's row, asks
+  first, refuses a preset that is not a number, restarts the total from 0 and from 5000, the state file holds 0 and 5000 at once, the audit log, the API), run with Chrome via Playwright.
+- **Not done.** Synchronising a reset (or any total) to the other node of a pair; a reset by schedule (an hourly or daily total that restarts by itself: use the reset input
+  with a derived tag, or a tumbling window); a history of resets beyond the audit log; an undo (the previous total is in the audit record and the answer).
+- **Check.** `cargo test -p opencap-streams -p opencap-api`, `cargo test -p opencap-engine --test derived_e2e`,
+  `PW_CHANNEL=chrome NODE_PATH=/opt/node-tools/node_modules:/usr/local/lib/node_modules_global node tests/ui/derived.js <engine binary> <shots dir>`; clippy on the three crates.
+
+### D-602 TLS for the MySQL and MariaDB stream sink: the operating system's trust store, `ca_file`, `trust_server_certificate`; an empty stand-in for `webpki-roots`
+Status: built from the lead's task; owner to confirm at merge. Replaces "MySQL/MariaDB sink has no TLS" in `docs/known-gaps.md` and "no TLS for now" in `docs/architecture/oss-reuse.md`. `deny.toml` is unchanged.
+
+- **The problem.** `mysql_async` 0.36 (and 0.37, the newest) has two TLS features: `native-tls-tls` and `rustls-tls`. The second depends on `webpki-roots`, the
+  Mozilla list of authorities as data, published under `CDLA-Permissive-2.0`, which ADR-0007 and `engine/deny.toml` do not accept; the library builds its default
+  root store from it. That is why the sink refused `tls: true` (D-561 time). The library has no other way to give its rustls connector a root store than through its `SslOpts`.
+- **What was built.** `tls: true` (the default of a `mysql` connection) now works, with `ca_file` (a PEM file of one or more authorities, or one DER certificate) and
+  `trust_server_certificate`, with the semantics and names of the SQL Server sink: with `ca_file` the server is verified against **only** that file (a private
+  authority replaces the system's, as for PostgreSQL and SQL Server); without it against the **operating system's trust store** read with `rustls-native-certs`
+  (already a dependency, used by the HTTP, Kafka and PostgreSQL connections; certificates rustls cannot parse are left out); the server's **name is checked against
+  `host`**; `trust_server_certificate: true` encrypts and verifies nothing (a test server); the two are refused together and each is refused with `tls: false`, at load, with
+  the SQL Server's messages; `tls: false` still gives plain TCP, on purpose. A server that does not offer TLS makes a `tls: true` connection fail, never fall back.
+  The library is told never to use its own list (`with_disable_built_in_roots(true)`) and is handed the roots as DER (`tls_options` in `streams_mysql.rs`, a pure function:
+  the store is a parameter, so the unit tests do not depend on the machine). One library behaviour found and worked around: it builds its certificate verifier before it
+  looks at `accept_invalid_certs`, and the verifier refuses an empty root store (`NoRootAnchors`), so `trust_server_certificate` failed with every handshake until the
+  connector was given one placeholder authority that signs nothing (`streams_mysql_placeholder_root.der`, EC P-256, its key was not kept).
+- **How the licence gate is met without an exception.** `webpki-roots` is replaced, by `[patch.crates-io]` in `engine/Cargo.toml`, with a workspace crate of that name that is an
+  **empty list** of trust anchors (`engine/vendor/webpki-roots-empty`, version 0.26.99, Apache-2.0, `README.md` says what it is and that it must stay empty). Both
+  registry crates (`webpki-roots` 0.26.11 and its 1.0.12 core, CDLA-Permissive-2.0) leave `Cargo.lock`, so the Mozilla list is neither in the dependency graph nor in
+  the binary, and a dependency that used `TLS_SERVER_ROOTS` for real would trust no server (fail closed). `cargo deny check licenses bans sources` and `cargo deny check
+  advisories` pass with `deny.toml` as it was (run 2026-12-17). New crates in the tree from the feature: `rustls-pemfile` and the connector's `tokio-rustls`/`rustls`
+  that were already there; nothing else.
+- **Alternatives, and why not.** (1) `native-tls-tls`: no licence problem, and the platform's own store, but on Linux it is OpenSSL, which the engine does not link today
+  (a runtime dependency of the binary and of the Docker image's `debian:bookworm-slim`, and an `arm64` cross build in `Dockerfile` that would need OpenSSL for arm64 or
+  a vendored build); not tried here, and the rest of the node is rustls with ring. (2) A `[[licenses.exceptions]]` for `webpki-roots` (as `desktop/deny.toml` has): refused by the
+  task, and the data would be in the binary unused. (3) Patching `mysql_async` itself: a fork of the whole library to carry. (4) A TLS-terminating proxy in the process: the
+  upgrade is inside the MySQL handshake. The cost of the choice: a stand-in crate under another crate's name, documented in four places, to be removed when the library
+  has a rustls feature without `webpki-roots` (the 0.37 line still has none).
+- **Tested.** A **real MariaDB 10.11.14** (installed from Ubuntu 24.04 with `apt-get`, run as an unprivileged process by `tests/scada/mariadb-tls-server.sh`, with a throwaway authority, a
+  server certificate that names only `localhost`, and a user the server accepts only over TLS), against a real `opencap-engine run`:
+  `streams_mysql_e2e::tls_is_verified_against_a_ca_file_or_the_system_and_trusted_only_on_request`, 8 cases, 27.9 s: the default (TLS, system roots) refuses the private authority
+  (`invalid peer certificate: UnknownIssuer` in the connection's status, nothing written); another authority's `ca_file` is refused; the right `ca_file` writes every row, in order, once;
+  the right authority with `127.0.0.1` (a name the certificate does not have) is refused; `trust_server_certificate` writes; a missing `ca_file` is named in the status; `tls: false` is
+  refused by the server ("Access denied": it is what makes the rows above an encrypted channel). The existing outage, kill and refused-row test
+  (`a_stream_writes_every_message_once_...`, `tls: false`) was run against the same server with the script's `stop` and `start` and passed (12 s). Unit tests: 5 in `streams_mysql.rs`
+  (the connection options for each setting, a PEM bundle and a DER file, an empty store, a missing, empty, garbled or key-only `ca_file`), config unit tests, 3 invalid and 1 valid
+  conformance fixtures (`node_connections_sql.json` also drives the schema drift test; `schema/node.schema.json` and `poller.schema.json` list `trust_server_certificate`).
+- **CI.** `.github/workflows/rust-engine.yml`, job `streams-sql-servers`: the existing MariaDB step now runs only the outage test, and a new step installs `mariadb-server`, denies the
+  package its own start (`policy-rc.d`), starts the TLS server with the same script on port 3307 and runs the TLS test. A service container cannot be given certificates, so it is
+  a second server. **Not run on GitHub**: the script and the test were run here, the step's YAML and the runner's packages, `PATH` and AppArmor are assumptions (the `apparmor_parser -R` line
+  is a guess at what a runner needs). The TLS test skips (passes with a message) when `OPENCAP_TEST_MYSQL_TLS_CA` is not set.
+- **Not verified.** MySQL 8 or MariaDB 11 (the CI container of the other MariaDB step is `mariadb:11`; only 10.11.14 was run), a server that requires a client certificate
+  (`REQUIRE X509`; the library supports a client identity, the sink does not offer it), Windows or macOS (the store is the system's through `rustls-native-certs`, as for the other
+  sinks), a TLS 1.2-only server, a certificate chain with an intermediate, an expired certificate, the OS store of a machine with a corporate authority, and a UI field (the
+  connections are in `node.yaml` only; the editor lists them and has no TLS field for any of the SQL sinks).
+- **Check.** `tests/scada/mariadb-tls-server.sh start <dir> 3307`, `. <dir>/env`, `cargo test -p opencap-engine --test streams_mysql_e2e tls -- --ignored --nocapture`;
+  `cargo test -p opencap-core -p opencap-engine --bin opencap-engine streams_mysql`; `cargo deny check licenses bans sources`, `cargo deny check advisories` in `engine/`.
