@@ -190,7 +190,11 @@ fn a_server_whose_port_is_taken_says_why_and_runs_when_the_port_is_free() {
     let st = status(&n);
     assert_eq!((st["enabled"].clone(), st["running"].clone()), (json!(true), json!(false)));
     let why = st["last_error"].as_str().unwrap();
-    assert!(why.contains(&format!("127.0.0.1:{port}")) && why.to_lowercase().contains("in use"), "{why}");
+    assert!(
+        why.contains(&format!("127.0.0.1:{port}"))
+            && (why.to_lowercase().contains("in use") || why.to_lowercase().contains("only one usage")),
+        "{why}"
+    );
     assert!(st["last_error_at"].is_string());
     // the same on the summary and on /health (the node says the server failed)
     let (_, list) = n.http("GET", "/api/v1/north-servers", "vera", None);

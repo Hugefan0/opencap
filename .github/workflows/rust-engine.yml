@@ -307,8 +307,14 @@ jobs:
           # the runner image's package index can be older than the archive (a 404 for libdbi-perl failed this step once)
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client openssl
-          # an AppArmor profile of mariadbd, where there is one, would keep it out of the runner's directories
-          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mariadbd 2>/dev/null || true
+          # the runner's Ubuntu confines the packaged server by its path (an AppArmor profile named for mysqld or mariadbd): it
+          # could not write the data directory the script gives it ("Permission denied" in mariadb-install-db). Say which profiles
+          # there are and unload them; the test server is the throwaway one of tests/scada/mariadb-tls-server.sh.
+          ls /etc/apparmor.d | grep -iE 'mysql|maria' || echo "no mysql or mariadb profile in /etc/apparmor.d"
+          for p in /etc/apparmor.d/*mysqld* /etc/apparmor.d/*mariadb*; do
+            [ -f "$p" ] && { echo "unloading $p"; sudo apparmor_parser -R "$p" || true; }
+          done
+          sudo aa-status 2>/dev/null | grep -iE 'mysql|maria' || echo "no mysql or mariadb profile loaded"
           sh tests/scada/mariadb-tls-server.sh start "$RUNNER_TEMP/mariadb-tls" 3307
           . "$RUNNER_TEMP/mariadb-tls/env"
           cd engine
@@ -317,7 +323,9 @@ jobs:
       - name: MariaDB with TLS, its log if the step failed
         if: failure()
         working-directory: .
-        run: tail -n 60 "$RUNNER_TEMP/mariadb-tls/run/mariadb.log" || true
+        run: |
+          tail -n 60 "$RUNNER_TEMP/mariadb-tls/run/mariadb.log" || true
+          sudo dmesg 2>/dev/null | grep -iE 'apparmor.*DENIED' | tail -n 8 || true
 
   streams-brokers:
     name: streams Kafka and NATS sinks against real brokers

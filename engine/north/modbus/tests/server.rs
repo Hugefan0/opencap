@@ -401,7 +401,9 @@ async fn a_server_that_cannot_bind_says_why_and_is_not_running() {
     let v = status.snapshot();
     assert_eq!(v["running"], false);
     assert!(v["last_error"].as_str().unwrap().contains(&format!("127.0.0.1:{port}")), "{v}");
-    assert!(v["last_error"].as_str().unwrap().to_lowercase().contains("in use"), "{v}");
+    // "Address already in use" on Unix; Windows says "Only one usage of each socket address ... is normally permitted"
+    let why = v["last_error"].as_str().unwrap().to_lowercase();
+    assert!(why.contains("in use") || why.contains("only one usage"), "{v}");
     assert_eq!(v["points"]["mapped"], 5, "the map was resolved before the bind failed");
 }
 
