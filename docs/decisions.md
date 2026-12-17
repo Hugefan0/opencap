@@ -6070,3 +6070,139 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
   clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
   Ignition or UaExpert.
 
+
+### D-620 MQTT outbox drain: a sliding window instead of stop-and-wait, so one late PUBACK no longer holds the whole window
+Status: built from the lead's design (an architect's measurement, 2026-12-16); owner to confirm at merge.
+
+- **The problem (measured by the architect).** The drain sent a window of 32 messages (QoS 1), then waited for every PUBACK before the next
+  window. Against Mosquitto at its defaults (`set_tcp_nodelay` false) the last PUBACKs of a window wait in the broker's Nagle buffer for the
+  client's delayed ACK, about 40 ms, so 32 messages took about 44 ms: about 720 messages/s, at 0.4 cores. The same engine reached 8,094
+  msg/s once the stall was removed on the broker side; bare rumqttc with a sliding window of 32 did 35,000 msg/s against the same broker;
+  SQLite was not the limit (a peek and delete of a window about 220,000 msg/s, an insert 27 us).
+- **What.** (1) `TCP_NODELAY` on the client connection (`NetworkOptions::set_tcp_nodelay`; rumqttc 0.25.1 leaves it off), and a note in
+  `docs/northbound/index.md` that `set_tcp_nodelay true` in `mosquitto.conf` removes the stall for any client (Mosquitto 2.0.18 accepts it).
+  (2) A **sliding window** (`Pipe` in `opencap-north/src/mqtt.rs`): up to `mqtt.max_inflight` messages handed to rumqttc and not yet
+  acknowledged; every acknowledgement frees a slot, which is refilled at once from the outbox (`StoreAndForward::peek_after(cursor, n)`:
+  `WHERE id > ? ORDER BY id LIMIT ?`, with the same `paused` and `held` rules as `peek_drain` and the same filter on the degraded memory
+  queue); volatile messages (non-durable streams) take the slots still free after the rows, as before.
+- **Order and deletion.** The window is a deque in send order. `Outgoing::Publish(pkid)` is assigned to the first slot that has no packet id
+  (QoS 0 slots are done at that event; a message refused locally, too large or a topic the client refuses, takes a slot that is done on
+  arrival and has no event); `PubAck(pkid)` or `PubComp(pkid)` marks that slot. Only the **contiguous acknowledged run at the front** leaves
+  the window, and its ids are deleted in ONE `ack()` call per wake-up (the event channel is drained with `try_recv` first, so a burst is one
+  transaction). An acknowledgement that overtakes another waits: the outbox stays a contiguous run of rows, "delete only after the PUBACK, in
+  order" holds. The window counts acknowledged slots that have not left yet, so it never exceeds `max_inflight` and rumqttc's packet ids
+  (1 to `max_inflight`, in turn) never meet a message still in flight (no collision). A refill happens after the deletion, so the rows in
+  the window plus the rows being deleted never exceed `max_inflight`.
+- **Checked in the rumqttc 0.25.1 source** (the design relies on it, as the old code did): `EventLoop::select` returns buffered events first
+  and handles one request per call; `MqttState::outgoing_publish` pushes exactly one `Event::Outgoing(Publish(pkid))` per written publish and
+  `poll` returns it after the flush, so the n-th event belongs to the n-th request written, and `Sent(pkid)` always precedes the `PubAck` of
+  the same id; a packet id is reused only after its acknowledgement was returned. `Outgoing::AwaitAck` (a collision) cannot occur with the
+  window held to `max_inflight`.
+- **Failure.** The session fails ("Operation timed out") when the OLDEST message in flight has waited longer than `ack_timeout_s` (30 s). On a
+  disconnect or an error the acknowledged prefix is deleted first, the whole window is dropped (clean session), and the next session starts
+  from the oldest row that was not deleted, so at-least-once holds and **up to `max_inflight` messages the broker already holds can arrive a
+  second time**: those in flight, and those acknowledged behind a gap. Ids removed from the outbox while in flight (purge, a trim by the size
+  cap) are ignored by `ack()` as before; a purge does not move the cursor back (ids never go back). A stop is noticed with a full window
+  too (it waits on the stop signal as well), gives what is in flight up to two seconds, publishes `offline` and ends; the old drain noticed
+  it only between windows.
+- **The memory queue.** The drain's place is "the id of the last row handed over", which is a memory id (>= 2^60) when messages were sent from
+  the degraded memory queue. At recovery those messages get file ids in the same order; `peek_after` translates a memory-id place through the
+  map of the last recovery (the file id of the last such message at or before it; none: from the start, so nothing that moved is skipped).
+  Without it a drain would have waited for the next session. A file that is replaced (corrupt, moved aside) restarts its ids at 1, so a place
+  from the old file would skip rows until the next session: this is as unchanged as the old drain's hazard with a window in flight (it
+  could ack a new row by an old id) and is not handled here.
+- **Check.** `cargo test -p opencap-north`: the library's 56 unit tests (`Pipe` 9, `peek_after` 5 among them) and 16 against the fake broker
+  (D-622); the engine `mqtt_outbox_e2e` (D-622).
+
+### D-621 `mqtt.max_inflight`, the stream MQTT connections, and the three metrics
+Status: built from the lead's design; owner to confirm at merge.
+
+- **Setting.** `mqtt.max_inflight`, an integer from 1 to 1024, default 64 (`MqttCfg`, serde default, `MqttCfg::validate()`: "max_inflight 0
+  must be between 1 and 1024"). It replaces `LinkOptions.window` (32): it is passed to rumqttc's `set_inflight` and sets the request channel's
+  size (`max_inflight + 8`, so handing a message over never waits). Throughput is at most `max_inflight` / round trip time (64 over a 50 ms
+  link: about 1,280 msg/s). 64 is below **AWS IoT Core's limit of 100 unacknowledged QoS 1 messages per connection**; a broker that allows
+  fewer needs a smaller value. `schema/node.schema.json` and `schema/poller.schema.json` (hand-edited, sorted keys, `minimum` 1, `maximum`
+  1024), `tests/conformance/config` (`poller_full.json` sets 100; `poller_mqtt_max_inflight_zero.json` and `_too_large.json` are refused),
+  `docs/configuration/index.md`, `docs/northbound/index.md` ("How fast it drains"), `config/poller.yaml`. `schema_drift`, `config_conformance`
+  and the model's own test pass. The schemas forbid unknown keys, so a reader of `node.yaml` built from the schema of before this change (the Python reference
+  engine is not in this tree and was not checked) would refuse a file that sets `max_inflight`.
+- **Stream MQTT connections** (RFC 0006) use the same `MqttLink`, so they get the sliding window with the default of 64. They do not have
+  the key: their connection type (`ConnectionCfg::Mqtt`) is not `MqttCfg`, and a new field there touches the editor, the connection schema and
+  every fixture for a value that needs no tuning on a LAN broker. If a stream connection to a far broker needs one, it is a field on that
+  connection type, and `LinkMetrics`/`max_inflight()` already take the value from the config the link is built with.
+- **Metrics** (`/metrics`, next to `mqtt_published_total`; labelled `agent`, the outbox's name: `mqtt`, `streams-<connection>`):
+  `mqtt_inflight` (gauge: messages handed to the client and not acknowledged), `mqtt_ack_seconds` (histogram, 0.5 ms to 30 s: from handing a
+  message over to its PUBACK, so the round trip plus any wait), `mqtt_resent_total` (counter: outbox rows in the window when a session ended;
+  the next session sends them again, so it bounds the messages the broker may get twice). Listed in `docs/api/index.md` and
+  `docs/northbound/index.md`. `opencap-north` now depends on `prometheus` (already in the workspace).
+
+### D-622 Tests for the window: a fake MQTT broker, and a real Mosquitto at its defaults; what they found
+Status: built from the lead's design; owner to confirm at merge.
+
+- **A fake broker for tests** (`opencap-testkit/src/mqtt.rs`, `FakeBroker`; its own MQTT 3.1.1 parser and framing, nothing shared with
+  rumqttc): answers CONNECT, PINGREQ and QoS 0 and 1 publishes and records every message in order (`Received`: index, connection, topic,
+  payload, QoS, retain, DUP, packet id). The test decides the PUBACKs: immediately, delayed (each by the same time), or **withheld**, and then
+  sent one by one in any order (`ack(&[3, 1, 2])`, `ack_all`, `unacked`); the connection can be cut now (`cut`, nothing more is written) or
+  after the k-th message (`cut_after`: the acknowledgements due before it are written, it and what follows are not); `refuse(true)` closes
+  every new connection at once (a broker that is down).
+- **`opencap-north/tests/mqtt_inflight.rs`, 16 tests through the real `MqttLink`:** the window caps at `max_inflight` and one acknowledgement
+  frees exactly one slot (and `mqtt_inflight` and `mqtt_ack_seconds` say so); a partial acknowledgement deletes exactly the acknowledged
+  prefix; acknowledgements out of order do not delete past a gap, and the next ones delete the run up to the next gap; a cut with messages in
+  flight keeps the rows, the next session resends from the oldest row not deleted (including a row acknowledged behind a gap), and
+  `mqtt_resent_total` counts the window; a pause lets what is in flight finish and sends nothing more while a slot is free, and a resume
+  continues; a purge and a trim in the middle of a window neither panic nor lose what comes later (the trimmed rows are not sent, the rest
+  once and in order); the oldest message that waits longer than `ack_timeout_s` ends the session although the younger ones were acknowledged,
+  and acknowledgements in time never do; the rate stays at or under `max_inflight` / round trip and not far under it (16 over 25 ms: at most
+  640/s); volatile messages fill the slots after the rows; a QoS 0 row needs no acknowledgement but is deleted only behind the rows before
+  it; a message the client refuses (a wildcard topic, over the packet limit) is deleted in its turn and blocks nothing; `online` goes first and
+  `offline` last, and a stop with a full window ends by itself in under five seconds and keeps the rows; a broker outage in the middle gives
+  every row in order with at most `max_inflight` repeats. Stable over 8 runs with 4 cores and 3 runs pinned to one core (`taskset -c 0`).
+- **`opencap-engine/tests/mqtt_outbox_e2e.rs`, a real `opencap-engine run` and a real Mosquitto 2.0.18 with Nagle on** (the private-copy-of-the-
+  binary start of `redundancy_mqtt_e2e`; `#[ignore]` like it, skips with a message when there is no `mosquitto`): 20,000 rows `e2e/seq` are
+  put in the outbox before the engine starts (a node with no device, so nothing else is in it), and a subscriber that is not the engine says
+  what arrived. ORDER and THROUGHPUT: the first arrivals strictly increase and are complete, none twice, the outbox ends empty, and the drain
+  runs at 3,000 messages/s or more. OUTAGE: Mosquitto is stopped in the middle (SIGTERM) and started again: every number arrives, the first
+  arrivals stay in order, and at most `max_inflight` rows arrive again. KILL: the engine is killed with SIGKILL three times in the middle:
+  the same, at most `max_inflight` per kill, the outbox empty at the end. `.github/workflows/rust-engine.yml` runs it next to the broker-as-
+  witness step.
+- **Why the broker is stopped with SIGTERM.** A Mosquitto killed with SIGKILL loses what it had acknowledged and not yet handed to the
+  subscriber, whatever the engine does (its contract ends at the PUBACK), so "every sequence number arrives" cannot be checked exactly
+  that way. With SIGTERM, `persistence true` and a persistent subscriber session (QoS 1) the queue is written and comes back. The broker's
+  queue limit is raised (`max_queued_messages 1000000`) for the same reason; nothing else is changed from the defaults. The engine sees the
+  same thing in both cases: the connection closes while messages are in flight.
+- **Found by the tests (and fixed).** (1) `a stop with messages in flight`: the drain waited on the new-message signal only while a slot was
+  free, so a stop was not noticed with a full window until the 30 s timeout; it now waits on the stop signal as well. (2) One OUTAGE run in
+  the first five lost 763 consecutive rows, with the engine's outbox empty: **the broker lost them**: Mosquitto started as root drops to its
+  own user, which could not write to the test's persistence directory ("Error: Permission denied" in its log), so its queue was not saved at
+  SIGTERM. The directory is now world-writable; 33 OUTAGE runs since (25 of them in a loop) lost nothing. (3) `redundancy_mqtt_e2e` (not changed)
+  failed in 3 of the 8 runs made here: its own `Command::spawn` of the private copy of mosquitto got "Text file busy" (two tests copy and
+  start in parallel threads), the first failure's message was not read; it passed in the others. The new test retries that start and runs one
+  test at a time inside its file.
+- **Not asserted:** that the old drain fails the 3,000 messages/s check on the same test: the old engine was not run against it (the key
+  `max_inflight` is refused by it); the architect's 720/s and `docs/stress-test.md`'s 722/s are the evidence for the old rate.
+
+### D-623 Measured, not verified, and what is left (the MQTT drain)
+Status: measurements of 2026-12-17 on the 4 vCPU Xeon machine of `docs/stress-test.md`; owner to confirm at merge.
+
+- **Stress ladder** (`tests/stress/stress.py <engine> --kind sim --tags-per-device 100 --warm 10 --sample 20 --keep-going`, the release
+  build, Mosquitto 2.0.18 on the same machine, other builds running at the same time: load average 4 to 6 on 4 cores). **100,000 tags**
+  (1,000 devices): 997 MQTT msg/s, outbox growth 0, no step broke; before (2026-12-16): 722 msg/s and 5,536 growth in 20 s, "MQTT behind".
+  200,000 (2,000 devices): 1,986 msg/s, growth 0. 300,000 (3,000): 2,979 msg/s, growth 0, 1.05 cores, 3.35 GB. 400,000 (4,000): published
+  4,100 msg/s while the backlog fell by 2,600, but polling had fallen behind (3,425 of 4,000 cycles/s, 63,762 overruns). 500,000 (5,000):
+  polling 1,987 of 5,000 cycles/s and the outbox grew by 23,477 in 20 s at 3,845 msg/s published. `docs/stress-test.md` has the tables, the
+  summary row ("at least 4,100 messages per second, before about 720") and "What to do with this". Which of the engine, Mosquitto and the
+  shared machine limits the drain above 4,100 msg/s was not investigated.
+- **The e2e drain** (debug engine, 100-byte rows, loopback, Mosquitto with Nagle on, 20,000 rows): 21,000 to 62,000 messages/s over 15 runs,
+  against the 3,000 the test demands. Repeats: three kills 108 to 192 (of at most 192), an outage 0 to 46 (of at most 64).
+- **NOT verified.** The `.github/workflows/rust-engine.yml` step was not run (no runner here); its Mosquitto is the runner's, and a runner
+  that runs the job as root would hit the same persistence permission the test now avoids. Brokers other than Mosquitto 2.0.18 and the fake
+  one (EMQX, HiveMQ, AWS IoT Core, Azure IoT Hub, a broker that acknowledges out of order); a broker at the end of a real WAN (the round trip
+  time was simulated with delayed acknowledgements of 25 and 30 ms); TLS and QoS 2 through the window (the code treats PUBCOMP as the
+  acknowledgement, as before; no test sends QoS 2); `max_inflight` above 64 against a real broker; the release engine against the e2e
+  test; Windows (the e2e is `#![cfg(unix)]`, the fake-broker tests are not). The old engine was not run again: the "before" numbers are
+  those of D-620.
+- **Left.** (1) The **Sparkplug drain** (`north/sparkplug/src/node.rs`, `drain`: batches of 100, one `publish` per message, the batch deleted
+  after the last) was not changed and not measured; it does not use `MqttLink`, and neither `TCP_NODELAY` nor a window applies to it. The
+  Sparkplug session numbers messages (`seq`), so a pipelined version needs its own design. (2) A stream connection has no `max_inflight` of
+  its own (D-621). (3) The outbox ids restart when a corrupt file is replaced; a drain place from the old file is then wrong until the next
+  session (D-620). (4) The Python reference engine, if it still reads `node.yaml`, does not know `mqtt.max_inflight`.

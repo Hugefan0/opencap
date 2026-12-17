@@ -9,6 +9,11 @@ Each step writes a project, starts the engine with MQTT publishing on, waits for
 then measures 20 s. A step is marked **broken** when the engine dies, does not get ready, misses its scan period (overruns),
 serves tags that are not good quality, falls behind on MQTT publishing (the outbox grows) or needs more RAM than the limit set.
 
+**MQTT publishing was measured again on 2026-12-17**, after the drain was changed from a stop-and-wait window to a sliding
+window (D-620): the same machine type (4 vCPU Xeon 2.3 GHz, Mosquitto 2.0.18 as the script configures it: queue limits off and `set_tcp_nodelay` not set, so Nagle's algorithm is on), the release build,
+`--tags-per-device 100`. Other builds were running on the machine during these steps (load average 4 to 6 on 4 cores), so
+the numbers are lower bounds. The rows measured on 2026-12-16 that were not repeated are marked in the tables.
+
 ```bash
 python3 tests/stress/stress.py <opencap-engine> --kind sim --tags-per-device 1000 --steps 100000,250000,500000,1000000
 python3 tests/stress/stress.py <opencap-engine> --kind modbus --tags-per-device 500 --steps 25000,100000,250000
@@ -18,7 +23,7 @@ python3 tests/stress/stress.py <opencap-engine> --kind modbus --tags-per-device 
 
 | Limit | Where | What happens |
 |---|---|---|
-| **MQTT publishing** | about **720 messages per second** through the store-and-forward outbox (QoS 1, in-order, a window of 32) | The outbox grows without bound while polling is fine. With 100 tags per device and a 1 s publish interval this is **about 700 devices**; with 1000 tags per device the polling limit comes first. CPU was only 0.4 cores, so it is not CPU-bound. |
+| **MQTT publishing** | **at least 4,100 messages per second** through the store-and-forward outbox (QoS 1, in order, a sliding window of `mqtt.max_inflight` = 64, Mosquitto without `set_tcp_nodelay` on the same machine). Until 2026-12-16 it was **about 720** (stop-and-wait windows of 32) | At 100 tags per device and a 1 s publish interval it kept up with 3,000 devices (2,979 messages/s, no growth of the outbox). At 400,000 tags (4,000 devices) it published 4,100 messages/s and the backlog fell, but polling had already fallen behind; at 500,000 tags (5,000 devices) the outbox grew by 23,477 messages in 20 s while it published 3,845 messages/s. Which of the engine, Mosquitto and the shared machine is the limit there was not investigated. Over a link with a round trip time `T` the rate is at most `max_inflight` / `T`. |
 | **Polling, simulator, 1 s scan** | **500,000 tags works**, 1,000,000 does not | At 1,000,000 tags (1000 devices of 1000) 16,189 scans overran in 20 s, the p99 cycle was 2 s and the engine used 11 GB of RAM. |
 | **Polling, 100 ms scan** | 100,000 tags works, **250,000 does not** | 1,185 of 2,500 cycles per second were completed. |
 | **One device with many tags** | 250,000 tags on one device works, **500,000 do not** (3 overruns, p99 2 s) | The API's value list of such a device takes 0.8 s at 250,000 and 1.5 s at 500,000 tags. |
@@ -29,9 +34,18 @@ python3 tests/stress/stress.py <opencap-engine> --kind modbus --tags-per-device 
 
 | Tags | Devices | Ready | CPU (cores) | RAM | Poll cycles/s (expected) | p99 cycle | MQTT msgs/s | Outbox growth in 20 s | Result |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 25,000 | 250 | 0.5 s | 0.12 | 315 MB | 250 (250) | 0.05 s | 248 | 30 | ok |
-| 50,000 | 500 | 0.7 s | 0.22 | 604 MB | 500 (500) | 0.05 s | 498 | 30 | ok |
-| 100,000 | 1,000 | 1.7 s | 0.41 | 1,139 MB | 1,011 (1,000) | 0.1 s | 722 | **5,536** | **MQTT behind** |
+| 25,000 (2026-12-16) | 250 | 0.5 s | 0.12 | 315 MB | 250 (250) | 0.05 s | 248 | 30 | ok |
+| 50,000 (2026-12-16) | 500 | 0.7 s | 0.22 | 604 MB | 500 (500) | 0.05 s | 498 | 30 | ok |
+| 100,000 | 1,000 | 2.3 s | 0.35 | 1,182 MB | 997 (1,000) | 0.25 s | 997 | 0 | ok (2026-12-16 with the old drain: 722 messages/s and **5,536** growth, **MQTT behind**) |
+| 200,000 | 2,000 | 5.9 s | 0.71 | 2,328 MB | 2,007 (2,000) | 0.5 s | 1,986 | 0 | ok |
+| 300,000 | 3,000 | 6.9 s | 1.05 | 3,354 MB | 2,979 (3,000) | 0.5 s | 2,979 | 0 | ok |
+| 400,000 | 4,000 | 7.4 s | 1.39 | 4,564 MB | **3,425** (4,000) | **2.0 s** | 4,100 | -2,600 (backlog draining) | **63,762 overruns** (polling) |
+| 500,000 | 5,000 | 12.9 s | 1.34 | 6,156 MB | **1,987** (5,000) | **5.0 s** | 3,845 | **23,477** | **overruns, MQTT behind** |
+
+The 100,000-tag step is the one of 2026-12-16 repeated with the same command
+(`stress.py <engine> --kind sim --tags-per-device 100 --steps 100000 --warm 10 --sample 20 --keep-going`); the 200,000 to 500,000
+steps (`--max-rss-mb 8000` for the last two) are new. The last two rows break on polling first: the engine's cycles fall behind
+before the outbox does, and at 500,000 tags both.
 
 ## Simulator driver, 1 s scan, 1,000 tags per device
 
@@ -85,6 +99,9 @@ the device list and 84 ms for the project at that size.
 ## What to do with this
 
 - Plan **about 12 KB of RAM per tag** and keep below half of the machine's RAM.
-- For more than about 700 devices publishing every second, **publish fewer, larger messages** (more tags per device, a longer
-  `interval_ms`) or use several nodes: the outbox's throughput is the first limit you reach.
+- The MQTT outbox is no longer the first limit on this machine: it drained 3,000 devices publishing every second without a
+  backlog. Its rate is at most `mqtt.max_inflight` / round trip time, so over a WAN or a satellite link raise
+  `max_inflight` (AWS IoT Core allows 100 unacknowledged QoS 1 messages per connection) or **publish fewer, larger messages**
+  (more tags per device, a longer `interval_ms`); `mqtt_inflight` at `max_inflight` while the backlog does not fall says the
+  window is the limit. A Mosquitto that you run yourself should have `set_tcp_nodelay true` in `mosquitto.conf`.
 - Measure on your own hardware with the script above before you size a production node. The numbers here carry no promise.
