@@ -11,7 +11,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub struct FlushBeforeWrite<T> {
     inner: T,
-    /// true once a write started and until it is fully accepted (drain once per request frame)
+    /// true from the first write of a request frame until the frame is flushed: the input is drained
+    /// once per frame, not before every partial write (with local echo on, a drain between two parts
+    /// of one frame would discard the echo of the first part)
     flushed: bool,
 }
 
@@ -41,15 +43,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for FlushBeforeWrite<T> {
             }
             this.flushed = true;
         }
-        let res = Pin::new(&mut this.inner).poll_write(cx, buf);
-        if matches!(res, Poll::Ready(_)) {
-            this.flushed = false;
-        }
-        res
+        Pin::new(&mut this.inner).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let res = Pin::new(&mut self.inner).poll_flush(cx);
+        if res.is_ready() {
+            // the frame is out: the next write starts a new request and drains again
+            self.flushed = false;
+        }
+        res
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -75,5 +78,26 @@ mod tests {
         let mut sent = [0u8; 3];
         peer.read_exact(&mut sent).await.unwrap();
         assert_eq!(&sent, b"req");
+    }
+
+    #[tokio::test]
+    async fn bytes_that_arrive_between_two_parts_of_one_frame_are_kept() {
+        let (ours, mut peer) = tokio::io::duplex(256);
+        let mut line = FlushBeforeWrite::new(ours);
+        line.write_all(b"re").await.unwrap();
+        peer.write_all(b"echo").await.unwrap(); // e.g. the echo of the first part
+        line.write_all(b"q").await.unwrap();
+        line.flush().await.unwrap();
+        let mut got = [0u8; 4];
+        line.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"echo");
+        // after the flush, the next frame drains again
+        peer.write_all(b"late").await.unwrap();
+        line.write_all(b"next").await.unwrap();
+        line.flush().await.unwrap();
+        peer.write_all(b"ok").await.unwrap();
+        let mut got = [0u8; 2];
+        line.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"ok");
     }
 }
