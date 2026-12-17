@@ -615,3 +615,175 @@ async fn an_idle_connection_is_closed_even_while_the_store_changes_and_a_stop_cl
     assert!(closed(&mut open).await);
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the listener is gone");
 }
+
+// ---- the status (`GET /api/v1/dnp3-server/status`, D-610)
+
+/// Wait until `f` holds: the server updates its status after it has answered, so a read right after a reply may be early.
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let t0 = std::time::Instant::now();
+    while !f() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_status_says_it_listens_which_points_it_serves_and_which_it_could_not_resolve() {
+    let r = rig(|_| {}).await;
+    until("the server to listen", || r.status.core().running()).await;
+    let v = r.status.snapshot();
+    assert_eq!((v["name"].clone(), v["running"].clone()), (serde_json::json!("dnp3"), serde_json::json!(true)));
+    assert_eq!(v["listen"], format!("127.0.0.1:{}", r.port));
+    assert_eq!((v["outstation_address"].clone(), v["master_addresses"].clone()), (10.into(), serde_json::json!([1, 2])));
+    assert_eq!(v["points"]["mapped"], 5);
+    assert_eq!(v["points"]["unresolved"], 1);
+    assert_eq!(
+        v["points"]["unresolved_list"][0],
+        serde_json::json!({"tag": "SITE.PLC.Gone", "reason": "device SITE.PLC has no tag Gone"})
+    );
+    let core = r.status.core().clone();
+    r.stop().await;
+    assert!(!core.running());
+}
+
+#[tokio::test]
+async fn a_master_is_listed_with_its_address_and_a_link_frame_and_a_read_are_answered_requests() {
+    let r = rig(|_| {}).await;
+    let mut m = Master::connect(r.port).await;
+    let core = r.status.core().clone();
+    until("the connection", || core.connections() == 1).await;
+    // not heard from yet: the master's address is not known
+    assert!(r.status.snapshot()["connections"]["listed"][0]["master"].is_null());
+    // a link frame (request link status) and an integrity poll
+    m.send_frame(0xC9, OUTSTATION, vec![]).await;
+    assert_eq!(m.frame().await.unwrap().control, 0x0B);
+    let _ = m.read(2, "3C 02 06 3C 03 06 3C 04 06 3C 01 06").await;
+    until("the poll to be counted", || core.answered() == 2).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["requests"], serde_json::json!({"answered": 2, "refused": 0, "refused_commands": 0}));
+    assert_eq!((v["link_replies"].clone(), v["reads"].clone()), (1.into(), 1.into()));
+    let conn = &v["connections"]["listed"][0];
+    assert!(conn["peer"].as_str().is_some_and(|p| p.starts_with("127.0.0.1:")), "{conn}");
+    assert_eq!(conn["master"], MASTER);
+    assert_eq!(conn["requests"], 2);
+    assert!(conn["bytes_in"].as_u64().unwrap() > 0 && conn["bytes_out"].as_u64().unwrap() > 0, "{conn}");
+    assert_eq!(v["bytes"]["in"], conn["bytes_in"]);
+    assert_eq!(v["connections"]["max"], 4, "the default limit of connections");
+    drop(m);
+    until("the connection to leave", || core.connections() == 0).await;
+    let v = r.status.snapshot();
+    assert_eq!((v["connections"]["total"].clone(), v["requests"]["answered"].clone()), (1.into(), 2.into()));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn controls_writes_and_restarts_are_refused_and_counted_as_commands_other_refusals_are_not() {
+    let r = rig(|_| {}).await;
+    let mut m = Master::connect(r.port).await;
+    m.send(&hex("C0 02 50 01 00 07 07 00")).await; // clear the restart bit: a write that is allowed
+    let _ = m.response().await;
+    let core = r.status.core().clone();
+    // commands: write of the time, select, operate, direct operate, direct operate without response, a freeze, a cold restart
+    for code in [
+        function::WRITE,
+        function::SELECT,
+        function::OPERATE,
+        function::DIRECT_OPERATE,
+        function::DIRECT_OPERATE_NR,
+        function::IMMED_FREEZE,
+        function::COLD_RESTART,
+    ] {
+        m.send(&request_of(code)).await;
+        if !function::is_no_response(code) {
+            let _ = m.app().await;
+        }
+    }
+    // not commands: unsolicited reporting and the assignment of a class
+    for code in [function::ENABLE_UNSOLICITED, function::ASSIGN_CLASS] {
+        m.send(&request_of(code)).await;
+        let _ = m.app().await;
+    }
+    until("nine requests", || core.answered() + core.refused() == 10).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["requests"], serde_json::json!({"answered": 1, "refused": 9, "refused_commands": 7}));
+    let by_function = v["refused_by_function"].as_array().unwrap();
+    assert_eq!(by_function.len(), 9);
+    assert!(by_function.iter().all(|f| f["count"] == 1));
+    let direct = by_function.iter().find(|f| f["code"] == function::DIRECT_OPERATE_NR).unwrap();
+    assert!(direct["name"].as_str().unwrap().to_lowercase().contains("direct"), "{direct}");
+    let conn = &v["connections"]["listed"][0];
+    assert_eq!((conn["refused"].clone(), conn["refused_commands"].clone()), (9.into(), 7.into()));
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn events_are_counted_as_buffered_confirmed_and_overflowed_and_the_buffer_depth_is_per_connection() {
+    let r = rig(|c| c.event_buffer_size = 3).await;
+    let mut m = Master::connect(r.port).await;
+    m.read(0, "3C 01 06").await;
+    let core = r.status.core().clone();
+    // five changes of a class 1 point into a buffer of three: two are dropped
+    for n in 0..5 {
+        r.set("Run", Value::Bool(n % 2 == 1));
+    }
+    until("the events", || r.status.counters.events_buffered.load(Ordering::Relaxed) == 5).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["events"], serde_json::json!({"buffered": 5, "confirmed": 0, "overflowed": 2, "buffer_size": 3}));
+    until("the depth", || r.status.snapshot()["connections"]["listed"][0]["event_buffer"] == 3).await;
+    // the master takes the class 1 events and confirms them
+    let resp = m.read(1, "3C 02 06").await;
+    assert_eq!(resp.measurements.len(), 3);
+    m.confirm(1).await;
+    until("the confirm", || r.status.counters.events_confirmed.load(Ordering::Relaxed) == 3).await;
+    let v = r.status.snapshot();
+    assert_eq!(v["events"]["confirmed"], 3);
+    assert_eq!(v["connections"]["listed"][0]["event_buffer"], 0);
+    assert_eq!(v["confirms"], 1);
+    drop(m);
+    until("the connection to leave", || core.connections() == 0).await;
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_connection_over_the_limit_is_turned_away_and_never_accepted() {
+    let r = rig(|c| c.max_connections = 1).await;
+    let mut first = Master::connect(r.port).await;
+    assert_eq!(first.read(0, "3C 01 06").await.seq, 0);
+    let mut second = TcpStream::connect(("127.0.0.1", r.port)).await.unwrap();
+    assert!(closed(&mut second).await);
+    let v = r.status.snapshot();
+    assert_eq!((v["connections"]["current"].clone(), v["connections"]["turned_away"].clone()), (1.into(), 1.into()));
+    assert_eq!(v["connections"]["total"], 1);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_bind_says_why_and_is_not_running() {
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut cfg = base_cfg();
+    cfg.port = i64::from(port);
+    let north = Dnp3North::new(cfg, &[device()]).unwrap();
+    let status = north.status();
+    let store = Arc::new(TagStore::with_options(64, None));
+    let st = DeviceStatusReader::new(|_| None);
+    let ctx = NorthContext::new("dnp3", store.reader(), st);
+    let err = Box::new(north).run(ctx).await.unwrap_err().to_string();
+    assert!(err.contains("cannot listen"), "{err}");
+    let v = status.snapshot();
+    assert_eq!(v["running"], false);
+    assert!(v["last_error"].as_str().unwrap().contains(&format!("127.0.0.1:{port}")), "{v}");
+    assert_eq!(v["points"]["mapped"], 5);
+}
+
+#[tokio::test]
+async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
+    let mut cfg = base_cfg();
+    cfg.enabled = false;
+    cfg.port = 20001;
+    let v = Dnp3Status::new(&cfg).snapshot();
+    assert_eq!((v["enabled"].clone(), v["running"].clone(), v["port"].clone()), (false.into(), false.into(), 20001.into()));
+    assert_eq!(v["requests"], serde_json::json!({"answered": 0, "refused": 0, "refused_commands": 0}));
+    assert_eq!(v["events"]["buffered"], 0);
+    assert_eq!(v["refused_by_function"], serde_json::json!([]));
+}

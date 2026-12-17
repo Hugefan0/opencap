@@ -179,6 +179,11 @@ impl Session {
         (self.events.len(), self.events.dropped())
     }
 
+    /// Events put into the buffer, confirmed by the master and dropped for lack of room, since the connection started.
+    pub fn event_totals(&self) -> (u64, u64, u64) {
+        (self.events.pushed(), self.events.confirmed(), self.events.dropped())
+    }
+
     /// Whether IIN1.7 is still set.
     pub fn restart_flag(&self) -> bool {
         self.restart
