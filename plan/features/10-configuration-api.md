@@ -551,7 +551,7 @@ poll mechanism (p. 219–220).
 
 ### API-34 KEPServerEX Configuration API compatibility layer (manual p. 176–177, 197–205)
 - **What:** clients and scripts written for `/config/v1/...` with `common.*` / `servermain.*` property names.
-- **Decision:** Defer: a translating shim (KEPServerEX paths and property names onto `/api/v1`) would ease
+- **Decision:** Out of scope (owner, 2026-12-17, D-593, #141: no site scripts against the KEPServerEX Configuration API). Earlier: Defer: a translating shim (KEPServerEX paths and property names onto `/api/v1`) would ease
   migration of existing scripts, but only if sites use such scripts. Waits for the owner's answer (open
   questions).
 - **Status:** Not started
@@ -622,5 +622,5 @@ poll mechanism (p. 219–220).
 | API-31 | Reinitialise the runtime (reload) | Adapt | Done | #63 | M1 |
 | API-32 | Response codes | Adapt | Done | #63 | M1 |
 | API-33 | Device demand poll (read-once) | Adapt | Done | #63, #84 | M1 |
-| API-34 | KEPServerEX Configuration API compatibility layer | Defer | Planned (#141) | #141 | — |
+| API-34 | KEPServerEX Configuration API compatibility layer | Out of scope | Out of scope | #141 | — |
 | API-35 | Configuration API in the Rust engine | Adopt | Planned (#140) | #140 | M3 |

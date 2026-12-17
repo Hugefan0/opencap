@@ -130,6 +130,7 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 | KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents | More KEPServerEX import coverage row |
 | Device map and overrides editable in the web UI | [docs/roadmap.md](docs/roadmap.md), Web UI |
 | Output streams: copy a built-in preset into a stream; inbound sources; JS shapes `persist` and script files | Output streams row, [known gaps](docs/known-gaps.md) |
+| Dynamic tags: an OPC UA client addresses a device directly, off by default | owner decision D-593; #118 |
 | OPC DA client driver (Windows) | its row above; builds on the bridge's COM layer |
 | arm64 deb/rpm packages | Linux installers row |
 | Mutual TLS on the redundancy peer link; OPC UA `ServerUriArray` | Redundancy row, [known gaps](docs/known-gaps.md) |
