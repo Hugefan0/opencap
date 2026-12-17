@@ -845,3 +845,271 @@ async fn a_block_that_fails_inside_a_batch_is_retried_alone_and_the_rest_stay_go
     }
     w.stop().await;
 }
+
+// --- dynamic tags (TAG-13, D-650) -----------------------------------------------------------------------------------
+
+use opencap_core::config::DynamicTagsCfg;
+use opencap_core::dynamic::{slot_name, DynamicTags};
+
+fn dyn_device(id: &str, tags: &[(&str, &str)]) -> Device {
+    let mut d = device(id, tags);
+    d.dynamic_tags = Some(DynamicTagsCfg { enabled: true, max: 10, idle_s: 60 });
+    d
+}
+
+/// The workers of `devices` with a registry that knows them (configured before the workers exist, as the runtime does).
+fn setup_dynamic(devices: Vec<Device>, mut o: WorkerOptions) -> (Setup, Arc<DynamicTags>) {
+    let rig = Rig::new(&devices);
+    let factory = rig.factory();
+    let reg = DynamicTags::new(factory.clone());
+    reg.configure(devices.iter().cloned().map(Arc::new));
+    o.dynamic = Some(reg.clone());
+    let store = Arc::new(TagStore::new());
+    let mut channels: IndexMap<String, Vec<Device>> = IndexMap::new();
+    for d in devices {
+        channels.entry(d.channel.clone()).or_default().push(d);
+    }
+    let workers = channels
+        .into_iter()
+        .map(|(name, devs)| {
+            let plans: IndexMap<String, Arc<DevicePlan>> =
+                devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
+            let ch = Channel { name, enabled: true, devices: devs };
+            ChannelWorker::new(&ch, &plans, store.clone(), factory.clone(), o.clone())
+        })
+        .collect();
+    (Setup { rig, store, workers }, reg)
+}
+
+fn dyn_value(s: &Setup, device: &str, key: &str) -> Option<TagValue> {
+    s.store.get(&slot_name(device), key)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dynamic_tag_added_while_the_device_runs_is_read_within_a_cycle_and_lands_only_in_its_own_slot() {
+    let mut d = dyn_device("S/D", &[("X", "a.0")]);
+    d.scan_ms = 400; // a slow device: only the wake-up can make the new tag arrive soon
+    d.min_scan_ms = 400;
+    let (s, reg) = setup_dynamic(vec![d], opts());
+    let w = &s.workers[0];
+    w.start();
+    wait_for("the configured tag", 3.0, || s.store.get("S/D", "X").is_some_and(|t| t.quality == Quality::Good)).await;
+    let before = s.store.snapshot("S/D");
+    let t0 = mono();
+    let got = reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    assert_eq!(got.key, "d.1@int32");
+    wait_for("the dynamic tag", 3.0, || dyn_value(&s, "S/D", &got.key).is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert!(mono() - t0 < 0.3, "read after {:.3} s, not at the end of the 0.4 s period", mono() - t0);
+    // the device's own slot has the layout it had, and nothing of the dynamic tag
+    let after = s.store.snapshot("S/D");
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
+    assert!(after.get("d.1@int32").is_none());
+    assert_eq!(s.store.layout(&slot_name("S/D")).unwrap().names().collect::<Vec<_>>(), vec!["d.1@int32"]);
+    // a second tag of the same block shares the read; the first keeps its value series
+    reg.acquire("S/D", "d.2", Some(DType::Int32)).unwrap();
+    wait_for("the second tag", 3.0, || dyn_value(&s, "S/D", "d.2@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert!(dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good));
+    // the dynamic cycles do not touch the device's cycle time or its configured reads
+    let sc = s.rig.script("S/D");
+    assert!(sc.reads_of("d") >= 2 && sc.reads_of("a") >= 1);
+    drop(sc);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_with_only_dynamic_tags_is_polled_and_ready() {
+    let (s, reg) = setup_dynamic(vec![dyn_device("S/D", &[])], opts());
+    let w = &s.workers[0];
+    assert_eq!(w.device_status("S/D").unwrap().last_error, None, "a device with the feature is polled with no tags");
+    w.start();
+    // ready: nothing to wait for
+    wait_for("readiness", 2.0, || !w.awaiting_first_cycle("S/D")).await;
+    assert_eq!(
+        s.rig.script("S/D").connect_attempts.len(),
+        0,
+        "nothing is asked of the device while nobody asks for a tag"
+    );
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    wait_for("the dynamic tag", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert_eq!(w.health("S/D").unwrap().state, State::Ok);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_feature_the_configured_path_is_what_it_was() {
+    // the same device three ways: no registry at all; a registry that does not know it (the feature off); the feature on
+    // with nobody asking. Same requests on the wire, same values in the store.
+    let make = |dynamic: bool| {
+        let mut d = device("S/D", &[("X", "a.0"), ("Y", "b.0")]);
+        d.dynamic_tags = Some(DynamicTagsCfg { enabled: dynamic, max: 10, idle_s: 60 });
+        d
+    };
+    let run = |s: Setup| async move {
+        let w = s.workers[0].clone();
+        for _ in 0..4 {
+            w.read_once("S/D").await.unwrap();
+        }
+        w.start();
+        wait_for("cycles", 3.0, || s.rig.script("S/D").good_reads.get("a").copied().unwrap_or(0) >= 6).await;
+        w.stop().await;
+        let reads: std::collections::BTreeSet<String> = s.rig.script("S/D").reads.iter().cloned().collect();
+        let layout: Vec<String> = s.store.snapshot("S/D").keys().map(str::to_string).collect();
+        let slots = s.store.devices();
+        (reads, layout, slots)
+    };
+    let plain = {
+        let mut d = device("S/D", &[("X", "a.0"), ("Y", "b.0")]);
+        d.dynamic_tags = None;
+        run(setup(vec![d])).await
+    };
+    // the node has a registry but the feature is off for the device
+    let off = {
+        let (s, reg) = setup_dynamic(vec![make(false)], opts());
+        assert!(!reg.is_enabled("S/D"));
+        run(s).await
+    };
+    // the device says on and the node has no registry
+    let no_registry = run(setup(vec![make(true)])).await;
+    // on, and nobody has asked
+    let idle = {
+        let (s, _reg) = setup_dynamic(vec![make(true)], opts());
+        run(s).await
+    };
+    assert_eq!(plain.0, ["a", "b"].map(String::from).into_iter().collect());
+    for other in [off, no_registry, idle] {
+        assert_eq!(other.0, plain.0, "the same blocks on the wire");
+        assert_eq!(other.1, plain.1, "the same layout");
+        assert_eq!(other.2, plain.2, "the same slots in the store: no dynamic slot appears");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dynamic_block_the_device_rejects_is_bad_config_and_the_configured_tags_go_on() {
+    let (s, reg) = setup_dynamic(vec![dyn_device("S/D", &[("X", "a.0")])], opts());
+    s.rig.script("S/D").config_error_blocks.insert("d".into());
+    let w = &s.workers[0];
+    w.start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    wait_for("bad_config", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::BadConfig))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(s.rig.script("S/D").reads_of("d"), 1, "a rejected block is not read again");
+    assert!(s.store.get("S/D", "X").is_some_and(|t| t.quality == Quality::Good));
+    assert_eq!(w.health("S/D").unwrap().state, State::Ok, "a rejected address is not a failing device");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_the_planner_marks_invalid_never_goes_on_the_wire() {
+    // the fake planner refuses '!': the registry would not have taken it, so the set is made by hand through a device edit
+    let (s, reg) = setup_dynamic(vec![dyn_device("S/D", &[("X", "a.0")])], opts());
+    let w = &s.workers[0];
+    w.start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    assert!(reg.acquire("S/D", "!bad", Some(DType::Int32)).is_err());
+    wait_for("the good one", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert!(dyn_value(&s, "S/D", "!bad@int32").is_none());
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn releasing_a_tag_stops_its_reads() {
+    let (s, reg) = setup_dynamic(vec![dyn_device("S/D", &[("X", "a.0")])], opts());
+    let w = &s.workers[0];
+    w.start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    wait_for("reads", 3.0, || s.rig.script("S/D").reads_of("d") >= 3).await;
+    assert!(reg.release("S/D", "d.1@int32"));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let n = s.rig.script("S/D").reads_of("d");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(s.rig.script("S/D").reads_of("d"), n, "no read of a released tag");
+    assert!(s.store.layout(&slot_name("S/D")).unwrap().is_empty());
+    assert!(s.rig.script("S/D").reads_of("a") > 4, "the configured tag is read all along");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fenced_node_sends_nothing_for_a_dynamic_tag_and_a_demoted_device_only_probes() {
+    use std::sync::atomic::AtomicU64;
+    let fence = Arc::new(AtomicU64::new(0)); // closed: the lease is not held
+    let o = WorkerOptions { fence: Some(fence.clone()), ..opts() };
+    let (s, reg) = setup_dynamic(vec![dyn_device("S/D", &[("X", "a.0")])], o);
+    let w = &s.workers[0];
+    w.start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    {
+        let sc = s.rig.script("S/D");
+        assert_eq!(sc.connect_attempts.len(), 0, "a fenced node connects to nothing");
+        assert!(sc.reads.is_empty(), "and reads nothing, the dynamic tag included");
+    }
+    assert!(dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Stale), "no value, no good one");
+    fence.store(u64::MAX, Ordering::SeqCst); // the lease is proven: now it reads
+    wait_for("the dynamic tag", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    // the device stops answering: the dynamic reads fail like any other and the device is demoted
+    {
+        let mut sc = s.rig.script("S/D");
+        sc.timeout_blocks.insert("a".into());
+        sc.timeout_blocks.insert("d".into());
+    }
+    wait_for("demotion", 5.0, || w.health("S/D").unwrap().state == State::Demoted).await;
+    wait_for("bad_comm", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::BadComm))
+        .await;
+    let reads = s.rig.script("S/D").reads.len();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(s.rig.script("S/D").reads.len() <= reads + 4, "a demoted device is probed, not polled");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_channel_worker_takes_the_wanted_set_from_the_registry() {
+    let d = dyn_device("S/D", &[("X", "a.0")]);
+    let (s, reg) = setup_dynamic(vec![d.clone()], opts());
+    s.workers[0].start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    wait_for("the dynamic tag", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    s.workers[0].stop().await;
+    // a new worker over the same store and registry (a channel restart): the tag is read again without anybody asking
+    let factory = s.rig.factory();
+    let plans: IndexMap<String, Arc<DevicePlan>> =
+        [("S/D".to_string(), Arc::new(plan_device(&d, &factory)))].into_iter().collect();
+    let mut o = opts();
+    o.dynamic = Some(reg.clone());
+    let ch = Channel { name: "S".into(), enabled: true, devices: vec![d] };
+    let w2 = ChannelWorker::new(&ch, &plans, s.store.clone(), factory, o);
+    let n = s.rig.script("S/D").good_reads.get("d").copied().unwrap_or(0);
+    w2.start();
+    wait_for("reads by the new worker", 3.0, || s.rig.script("S/D").good_reads.get("d").copied().unwrap_or(0) > n + 1)
+        .await;
+    assert!(dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good));
+    w2.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dynamic_tag_is_never_scaled_and_stale_after_three_periods() {
+    // a configured tag that has the dynamic key's name and a scale: the dynamic tag is not scaled by it
+    let mut d = dyn_device("S/D", &[("d.1@int32", "a.0")]);
+    d.tags[0].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
+    let (s, reg) = setup_dynamic(vec![d], opts());
+    s.rig.script("S/D").constant.insert("d.1@int32".into(), Value::Int(1000));
+    let w = &s.workers[0];
+    w.start();
+    reg.acquire("S/D", "d.1", Some(DType::Int32)).unwrap();
+    wait_for("the dynamic tag", 3.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert_eq!(dyn_value(&s, "S/D", "d.1@int32").unwrap().value, Some(Value::Int(1000)), "as the driver gave it");
+    wait_for("the configured tag", 3.0, || s.store.get("S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Good))
+        .await;
+    assert_eq!(s.store.get("S/D", "d.1@int32").unwrap().value, Some(Value::Float(10000.0)), "scaled as before");
+    // the device goes silent without an error: three periods later the value is stale
+    s.rig.script("S/D").hang = true;
+    wait_for("stale", 5.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Stale)).await;
+    w.stop().await;
+}
