@@ -6547,3 +6547,68 @@ The owner answered the four questions the issue triage of 2026-12-17 put on the 
 
 Recorded in `plan/checklist.md`, the plan feature files 02, 06, 07, 08 and 10, and `docs/architecture/01-requirements.md`.
 #109, #141 and #145 are closed as not planned; #118 stays open and is ready to build.
+
+### D-594 Tag store: versions never go backwards, a repeated NaN is not a change, a reload unregisters removed devices (#163)
+
+- **Versions:** `TagStore` keeps the last version of every unregistered device (`retired_versions`) and a later `register`
+  continues from it, so a consumer that tracks versions never sees one go backwards. This replaces the "unregister forgets the
+  version" behaviour the store had copied from Python.
+- **NaN:** change detection in `Txn::good` uses a store-local `same_value` in which a NaN equals a NaN (also inside lists).
+  `Value`'s `PartialEq` keeps the IEEE meaning for every other caller. A sensor that keeps reporting NaN no longer makes a change
+  event every cycle.
+- **Reload:** `apply_channels` unregisters the store slots of devices a reload removed (a removed channel, or a removed device of a
+  kept channel). Before, only derived devices and system tags were unregistered, so removed driver devices stayed in the store.
+- **Test timing:** the per-write bound in the `store_bus` slow-subscriber test is 10 s instead of 500 ms; the proof that writes
+  never wait for a slow subscriber is the subscriber's lag count, which stays.
+
+### D-595 Modbus RTU: the input is drained before each request frame, so a late FC43 reply is not read as the next answer (#167)
+
+- A timed-out FC43 (`identity`) still does not close the line, because many devices ignore FC43. Instead the RTU stream is
+  wrapped in `opencap_serial::FlushBeforeWrite` (under `LocalEcho`, so echo handling is unchanged): before the first byte of a
+  request frame it drops whatever input is already waiting. It drains once per frame and is re-armed by the flush at the end of
+  the frame (tokio-modbus sends through a framed sink that flushes after each request), so a drain can never fall between two
+  parts of one frame and discard their echo. After a timed-out FC43 the line also waits 200 ms (`LATE_REPLY_WINDOW`) so a slow
+  reply arrives before the next request and is dropped.
+- Why: tokio-modbus clears only its own buffer, so a late FC43 reply still in the socket became the response to the next read
+  (a function-code mismatch or an off-by-one).
+- The wrapper is a byte-stream adapter, so it lives in the transport crate `opencap-serial`; the `modbus_rtu` source scan for
+  write-API names is unchanged.
+- Tests: the RTU slave answers FC43 400 ms after a 300 ms timeout and the following reads return their own values (the test
+  fails without the drain); unit tests for the drain and for bytes arriving between two parts of one frame.
+- ADR-0007 now records `unescaper` (via `serialport`, MIT OR GPL-3.0-only) as used under MIT.
+
+### D-596 DNP3 parsers: a seeded random and mutation test of every entry point (#442)
+
+- `engine/crates/opencap-dnp3/tests/garbage.rs` feeds random buffers, mutated valid requests and responses (bit flips,
+  overwrites, inserts, deletes, truncation at every byte) and mutated link frames to the link decoder, the transport reassembler,
+  the request header and block parsers and the response parser. It asserts no panic and that every output is bounded by the size
+  of its input; a good frame behind noise must still be found. A hand-rolled xorshift generator, no new dependency; under 1 s.
+- It found no panic. A cargo-fuzz target stays optional.
+
+### D-597 ab_logix: a whole non-STRING structure is refused when the tag list is known (#192)
+
+- **Decision:** a read of a whole non-STRING UDT, or an array of UDTs, is refused as `bad_config` when the name is resolved
+  against the tag list at connect (`refuse_whole_structure` in `engine/drivers/ab_logix/src/tags.rs`); no request is sent for it.
+  The message names the tag and says to address a member. STRING structures still decode, the other tags keep polling, writes are
+  unaffected, and the read-time refusal in `conn.rs` stays as a second guard.
+- **Not done:** decoding whole UDTs (2026-12-17 triage). The pycomm3 parity wording of the issue no longer applies (ADR-0018).
+- **Tested:** on the tag list only (`a_whole_non_string_structure_is_refused_naming_the_tag`); the simulator has no UDTs.
+
+### D-598 ab_logix: `identity` carries the keyswitch position (#193)
+
+- **Decision:** `identity` now has `keyswitch` (`RUN`, `PROGRAM`, `REMOTE` or `UNKNOWN`), decoded from bits 12-13 of the CIP
+  Identity status word (`Identity::keyswitch` in `cip.rs`). This replaces the note of D-076 that `keyswitch` is not in `identity`.
+- **Source:** the table of Rockwell KB 28917 as transcribed in pycomm3 1.2.16 (`cip/status_info.py`, MIT); not checked on a real
+  controller. REMOTE is not split into remote run and remote program. Micro800 omits the field (its status bits differ).
+- **Tested:** fixed status words in unit tests; the testkit's identity status is now `0x1060` and reads RUN through the simulator.
+
+### D-599 PCCC: `file_check` has no effect, and an explicit `true` warns (#440)
+
+- The processor file-directory check is not implemented anywhere in the Rust engine. On EtherNet/IP (`ab_pccc`, libplctag) it
+  would need a raw PCCC read of system file 0, which the read-only binding does not offer (D-121); over DF1 it was never done.
+  The PLC rejects a block for a missing or short file itself, which reads as `bad_config`.
+- We chose to say so rather than add an FFI surface: an explicit `file_check` that resolves to true now gives a load warning
+  (`opencap_driver_ab_pccc_eip::file_check_warning`, registered by `opencap-drivers` as `pccc_param_check`, shown by
+  `opencap check`). A warning, not an error, so existing projects keep loading; unset and false are silent.
+- The `ab_pccc`, `ab_df1` and driver-parameter docs, the driver catalogue and the ROADMAP row said the check rejected such blocks;
+  they now say it has no effect. Revisit only if a read-only raw-PCCC path is added.

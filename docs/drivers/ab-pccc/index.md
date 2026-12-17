@@ -10,7 +10,7 @@
 | `max_elements` | int | 100 | — (elements per file-block read) |
 | `max_gap` | int | 4 | — (unused elements allowed between merged tags) |
 | `request_size` | int | 232 | `controllogix_ethernet.DEVICE_REQUEST_SIZE` (max data bytes per read; clamped to 255, the PCCC 1-byte limit) |
-| `file_check` | bool | true | — (read the PLC's file directory once and reject blocks for missing/short files before sending) |
+| `file_check` | bool | true | — (accepted but **has no effect**: the processor file directory is not read on EtherNet/IP, and not over DF1 either; a block for a missing or short file is rejected by the PLC itself and the tags report `bad_config`. An explicit `true` gives a warning at load / `opencap check`) |
 
 BCD (D-470): `bcd16` reads a word of an N, B or other 16-bit file and `bcd32` a long of an L file as binary-coded
 decimal; a digit above 9 is `bad_decode`. `int8`, `uint8` and `date` are refused when the tags are planned: a data file

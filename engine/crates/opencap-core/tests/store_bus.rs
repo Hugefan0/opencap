@@ -156,9 +156,11 @@ async fn slow_subscriber_lags_resyncs_and_converges() {
     let mut writers = Vec::new();
     for t in threads {
         let (devs, worst) = t.join().expect("writer thread");
-        // Generous bound: a write is a few microseconds; it must never wait for the slow
-        // subscriber (which sleeps 2 ms per batch).
-        assert!(worst < Duration::from_millis(500), "a write took {worst:?}");
+        // Very generous bound, so a stalled or descheduled runner thread cannot fail it: a write is a few
+        // microseconds, and a write that waited for the slow subscriber (2 ms per batch, thousands of
+        // batches) would be far beyond it. The structural check is below: the slow subscriber lagged,
+        // so the writers never waited for it.
+        assert!(worst < Duration::from_secs(10), "a write took {worst:?}");
         writers.extend(devs);
     }
     for w in &writers {

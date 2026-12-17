@@ -102,6 +102,7 @@ async fn the_driver_connects_and_the_identity_is_the_controllers() {
     let id = r.driver.identity().await;
     assert_eq!(id["product_name"], "1756-L83E/B");
     assert_eq!(id["revision"], "32.11");
+    assert_eq!(id["keyswitch"], "RUN", "the simulator's identity status word 0x1060");
     assert!(r.proxy.non_read_frames().is_empty(), "connecting writes nothing: {:?}", r.proxy.non_read_frames());
 }
 

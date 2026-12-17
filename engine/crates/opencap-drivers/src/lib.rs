@@ -225,11 +225,25 @@ fn serial_line_check(channels: &[opencap_core::config::Channel]) -> Result<Vec<S
     Ok(warnings)
 }
 
+/// `ab_pccc` at load time (#440): an explicit `file_check=true` is a warning, the check is not done on EtherNet/IP.
+#[cfg(feature = "driver-ab-pccc")]
+fn pccc_param_check(channels: &[opencap_core::config::Channel]) -> Result<Vec<String>, String> {
+    Ok(channels
+        .iter()
+        .filter(|c| c.enabled)
+        .flat_map(|c| c.devices.iter())
+        .filter(|d| d.enabled && d.driver == "ab_pccc")
+        .filter_map(opencap_driver_ab_pccc_eip::file_check_warning)
+        .collect())
+}
+
 /// Add the driver crates' checks to every configuration load. Call once at start-up, before the first load
 /// (idempotent). A load without it (core tests) skips them.
 pub fn register_load_checks() {
     #[cfg(any(feature = "driver-modbus-rtu", feature = "driver-ab-df1"))]
     opencap_core::config::loader::register_load_check(serial_line_check);
+    #[cfg(feature = "driver-ab-pccc")]
+    opencap_core::config::loader::register_load_check(pccc_param_check);
 }
 
 /// The factory the engine uses for every channel.

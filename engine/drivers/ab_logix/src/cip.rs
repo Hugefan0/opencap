@@ -197,6 +197,19 @@ impl Identity {
         (self.device_type == 0x0E).then_some("Programmable Logic Controller")
     }
 
+    /// The keyswitch position from the Identity Status word (attribute 5). Logix keeps it in bits 12-13: 1 = RUN,
+    /// 2 = PROGRAM, 3 = REMOTE; 0 is `UNKNOWN`. Source: the position table of Rockwell KB article 28917 as pycomm3 1.2.x
+    /// transcribes it (high status byte 0x10 = RUN, 0x20 = PROG, 0x30 = REMOTE; the low byte only adds whether a remote
+    /// controller is in run or program mode, which is not reported here). Not a Micro800 field: the caller leaves it out.
+    pub fn keyswitch(&self) -> &'static str {
+        match (self.status >> 12) & 0b11 {
+            1 => "RUN",
+            2 => "PROGRAM",
+            3 => "REMOTE",
+            _ => "UNKNOWN",
+        }
+    }
+
     /// The controller family (Micro800 catalog numbers start with 2080).
     pub fn is_micro800(&self) -> bool {
         self.product_name.starts_with("2080")
@@ -779,6 +792,34 @@ mod tests {
     }
 
     #[test]
+    fn keyswitch_is_bits_12_and_13_of_the_status_word() {
+        let id = |status: u16| Identity {
+            vendor: 1,
+            device_type: 0x0E,
+            product_code: 54,
+            major: 20,
+            minor: 11,
+            status,
+            serial: 1,
+            product_name: "1756".into(),
+        };
+        // the KB 28917 words: RUN 0x1060/0x1160, PROG 0x2070/0x2170, REMOTE RUN 0x3060/0x3160, REMOTE PROG 0x3070
+        for (status, want) in [
+            (0x1060, "RUN"),
+            (0x1160, "RUN"),
+            (0x2070, "PROGRAM"),
+            (0x2170, "PROGRAM"),
+            (0x3060, "REMOTE"),
+            (0x3170, "REMOTE"),
+            (0x0030, "UNKNOWN"),
+            (0x0000, "UNKNOWN"),
+            (0xC060, "UNKNOWN"), // bits 14-15 do not count
+        ] {
+            assert_eq!(id(status).keyswitch(), want, "status {status:#06x}");
+        }
+    }
+
+    #[test]
     fn list_identity_parses() {
         let mut item = vec![1, 0];
         item.extend_from_slice(&[0; 16]);
@@ -792,5 +833,7 @@ mod tests {
         assert_eq!((id.vendor, id.product_code, id.revision().as_str(), id.serial), (1, 54, "20.11", 0x60C0_FFEE));
         assert_eq!(id.product_name, "1756");
         assert!(!id.is_micro800());
+        assert_eq!(id.status, 0x3060);
+        assert_eq!(id.keyswitch(), "REMOTE");
     }
 }

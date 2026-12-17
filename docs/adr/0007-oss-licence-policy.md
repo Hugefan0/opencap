@@ -26,6 +26,7 @@ ships opencap.
 - CI enforces it: `cargo-deny` for `engine/`, an allow-list check over installed Python
   distributions (licence-gate issue on the board).
 - Vendored files keep their headers and are listed in `NOTICE`.
+- Dual-licensed crates: we elect the permissive option. `unescaper` (pulled in by `serialport`, MIT OR GPL-3.0-only) is used under MIT (#167).
 
 ## Consequences
 Some mature C stacks are only reachable as optional plugins. For S7comm, MC, FINS we build

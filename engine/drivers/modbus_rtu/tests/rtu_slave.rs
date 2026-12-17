@@ -33,6 +33,8 @@ struct SlaveState {
     mute: bool,
     exception: Option<u8>,
     corrupt_crc: bool,
+    /// answer FC43 only after this long (a slow device)
+    late_fc43: Option<Duration>,
     connections: usize,
     function_codes: Vec<u8>,
     request_times: Vec<Instant>,
@@ -103,8 +105,12 @@ async fn serve(mut sock: tokio::net::TcpStream, st: Arc<Mutex<SlaveState>>) {
             let frame: Vec<u8> = buf.drain(..len).collect();
             let (body, crc) = frame.split_at(len - 2);
             assert_eq!(u16::from_le_bytes([crc[0], crc[1]]), crc16(body), "request CRC");
+            let mut delay = None;
             let reply = {
                 let mut s = st.lock().unwrap();
+                if body[1] == 0x2B {
+                    delay = s.late_fc43;
+                }
                 s.function_codes.push(body[1]);
                 s.request_times.push(Instant::now());
                 if s.mute || !s.units.contains(&body[0]) {
@@ -114,6 +120,9 @@ async fn serve(mut sock: tokio::net::TcpStream, st: Arc<Mutex<SlaveState>>) {
                 }
             };
             if let Some((mut out, corrupt)) = reply {
+                if let Some(d) = delay {
+                    tokio::time::sleep(d).await;
+                }
                 let crc = crc16(&out);
                 out.extend_from_slice(&crc.to_le_bytes());
                 if corrupt {
@@ -324,6 +333,25 @@ async fn identity_over_rtu() {
     assert!(a.identity().await.is_empty());
     assert!(a.connected(), "an identity timeout does not close the line");
     assert!(slave.get(|s| s.function_codes.iter().all(|fc| [1, 2, 3, 4, 0x2B].contains(fc))));
+}
+
+#[tokio::test]
+async fn a_late_fc43_reply_is_not_taken_for_the_next_request() {
+    let slave = Slave::start(&[1]).await;
+    let mut a =
+        ModbusRtuDriver::new(&device("A", slave.port, json!({"unit_id": 1, "close_on_timeout": false}))).unwrap();
+    a.connect().await.unwrap();
+    // the device answers FC43 100 ms after the 300 ms timeout
+    slave.set(|s| s.late_fc43 = Some(Duration::from_millis(400)));
+    assert!(a.identity().await.is_empty());
+    assert!(a.connected(), "an identity timeout does not close the line");
+    slave.set(|s| s.late_fc43 = None);
+    for _ in 0..3 {
+        let got = read_all(&mut a).await.unwrap();
+        assert_eq!(got["HR_11"].1, Some(Value::Int(1010)));
+        assert_eq!(got["IR_3"].1, Some(Value::Int(1002)));
+    }
+    assert_eq!(slave.get(|s| s.connections), 1, "the line was not reopened");
 }
 
 #[tokio::test]
