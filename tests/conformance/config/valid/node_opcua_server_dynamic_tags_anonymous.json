@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "data": {
+    "opcua_server": {
+      "enabled": true,
+      "anonymous": true,
+      "dynamic_tags_anonymous": true
+    }
+  }
+}

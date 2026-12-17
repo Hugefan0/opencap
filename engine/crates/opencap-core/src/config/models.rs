@@ -543,6 +543,69 @@ pub struct Device {
     /// The device's write switch and pinned identity (project v2 only, RFC 0002 §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writes: Option<super::grants::DeviceWrites>,
+    /// Dynamic tags (TAG-13, D-650; project v2 only): an OPC UA client may read an address of this device that is not a
+    /// configured tag. Left out of the file while it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_tags: Option<DynamicTagsCfg>,
+}
+
+/// `dynamic_tags` of a device (TAG-13, D-650): off unless `enabled`; `max` tags at a time; a tag no client holds is
+/// dropped after `idle_s`. Runtime only: the tags are never written to the project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicTagsCfg {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "d_dyn_max")]
+    pub max: i64,
+    #[serde(default = "d_dyn_idle")]
+    pub idle_s: i64,
+}
+
+/// `dynamic_tags.max` range and default.
+pub const DYNAMIC_MAX_RANGE: std::ops::RangeInclusive<i64> = 1..=10_000;
+/// `dynamic_tags.idle_s` range and default.
+pub const DYNAMIC_IDLE_RANGE: std::ops::RangeInclusive<i64> = 5..=3600;
+fn d_dyn_max() -> i64 {
+    100
+}
+fn d_dyn_idle() -> i64 {
+    60
+}
+
+impl Default for DynamicTagsCfg {
+    fn default() -> Self {
+        Self { enabled: false, max: d_dyn_max(), idle_s: d_dyn_idle() }
+    }
+}
+
+impl DynamicTagsCfg {
+    pub fn validate(&self, device: &str) -> Result<(), String> {
+        if !DYNAMIC_MAX_RANGE.contains(&self.max) {
+            return Err(format!(
+                "{device}: dynamic_tags.max must be between {} and {} (got {})",
+                DYNAMIC_MAX_RANGE.start(),
+                DYNAMIC_MAX_RANGE.end(),
+                self.max
+            ));
+        }
+        if !DYNAMIC_IDLE_RANGE.contains(&self.idle_s) {
+            return Err(format!(
+                "{device}: dynamic_tags.idle_s must be between {} and {} (got {})",
+                DYNAMIC_IDLE_RANGE.start(),
+                DYNAMIC_IDLE_RANGE.end(),
+                self.idle_s
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Device {
+    /// True when OPC UA clients may create dynamic tags on this device.
+    pub fn dynamic_enabled(&self) -> bool {
+        self.dynamic_tags.as_ref().is_some_and(|d| d.enabled)
+    }
 }
 
 impl Device {
@@ -568,6 +631,7 @@ impl Device {
             groups: Vec::new(),
             source: Map::new(),
             writes: None,
+            dynamic_tags: None,
         }
     }
 
@@ -684,8 +748,28 @@ pub struct DevicesFile {
 
 impl DevicesFile {
     pub fn validate(&self) -> Result<(), String> {
-        validate_channels(&self.channels)
+        validate_channels(&self.channels)?;
+        // dynamic tags are a project v2 setting, as the write switch is
+        for dev in self.channels.iter().flat_map(|c| &c.devices) {
+            if dev.dynamic_tags.is_some() {
+                return Err(format!("{}: dynamic_tags is a project v2 setting (devices.json cannot hold it)", dev.id));
+            }
+        }
+        Ok(())
     }
+}
+
+/// The `dynamic_tags` block of every device (project v2): its ranges, and not on a device that has no driver to plan an
+/// address (a derived tag's virtual device is built by the engine and never sits in a project's channels).
+fn validate_dynamic_tags(channels: &[Channel]) -> Result<(), String> {
+    for dev in channels.iter().flat_map(|c| &c.devices) {
+        let Some(d) = &dev.dynamic_tags else { continue };
+        d.validate(&dev.id)?;
+        if d.enabled && dev.driver == super::derived::DRIVER {
+            return Err(format!("{}: a derived device has no addresses: dynamic_tags cannot be enabled", dev.id));
+        }
+    }
+    Ok(())
 }
 
 fn d_v2() -> i64 {
@@ -738,6 +822,7 @@ impl ProjectV2 {
         }
         validate_channels(&self.channels)?;
         super::grants::validate_grants(&self.channels)?;
+        validate_dynamic_tags(&self.channels)?;
         super::streams::validate_streams(&self.streams)?;
         super::derived::validate_derived(&self.derived)?;
         super::alarms::validate_alarms(&self.alarms)?;
@@ -1247,6 +1332,10 @@ pub struct OpcUaServerCfg {
     pub trusted_certs_dir: Option<String>,
     #[serde(default)]
     pub anonymous: bool,
+    /// May an anonymous session create or read a dynamic tag (TAG-13, D-650)? Off: `BadUserAccessDenied`. Only a device
+    /// with `dynamic_tags.enabled` has them at all. Left out of the file while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dynamic_tags_anonymous: bool,
     #[serde(default)]
     pub username_env: Option<String>,
     #[serde(default)]
