@@ -6156,3 +6156,51 @@ Status: built from the lead's task; owner to confirm at merge. Replaces "Not don
   with a derived tag, or a tumbling window); a history of resets beyond the audit log; an undo (the previous total is in the audit record and the answer).
 - **Check.** `cargo test -p opencap-streams -p opencap-api`, `cargo test -p opencap-engine --test derived_e2e`,
   `PW_CHANNEL=chrome NODE_PATH=/opt/node-tools/node_modules:/usr/local/lib/node_modules_global node tests/ui/derived.js <engine binary> <shots dir>`; clippy on the three crates.
+
+### D-602 TLS for the MySQL and MariaDB stream sink: the operating system's trust store, `ca_file`, `trust_server_certificate`; an empty stand-in for `webpki-roots`
+Status: built from the lead's task; owner to confirm at merge. Replaces "MySQL/MariaDB sink has no TLS" in `docs/known-gaps.md` and "no TLS for now" in `docs/architecture/oss-reuse.md`. `deny.toml` is unchanged.
+
+- **The problem.** `mysql_async` 0.36 (and 0.37, the newest) has two TLS features: `native-tls-tls` and `rustls-tls`. The second depends on `webpki-roots`, the
+  Mozilla list of authorities as data, published under `CDLA-Permissive-2.0`, which ADR-0007 and `engine/deny.toml` do not accept; the library builds its default
+  root store from it. That is why the sink refused `tls: true` (D-561 time). The library has no other way to give its rustls connector a root store than through its `SslOpts`.
+- **What was built.** `tls: true` (the default of a `mysql` connection) now works, with `ca_file` (a PEM file of one or more authorities, or one DER certificate) and
+  `trust_server_certificate`, with the semantics and names of the SQL Server sink: with `ca_file` the server is verified against **only** that file (a private
+  authority replaces the system's, as for PostgreSQL and SQL Server); without it against the **operating system's trust store** read with `rustls-native-certs`
+  (already a dependency, used by the HTTP, Kafka and PostgreSQL connections; certificates rustls cannot parse are left out); the server's **name is checked against
+  `host`**; `trust_server_certificate: true` encrypts and verifies nothing (a test server); the two are refused together and each is refused with `tls: false`, at load, with
+  the SQL Server's messages; `tls: false` still gives plain TCP, on purpose. A server that does not offer TLS makes a `tls: true` connection fail, never fall back.
+  The library is told never to use its own list (`with_disable_built_in_roots(true)`) and is handed the roots as DER (`tls_options` in `streams_mysql.rs`, a pure function:
+  the store is a parameter, so the unit tests do not depend on the machine). One library behaviour found and worked around: it builds its certificate verifier before it
+  looks at `accept_invalid_certs`, and the verifier refuses an empty root store (`NoRootAnchors`), so `trust_server_certificate` failed with every handshake until the
+  connector was given one placeholder authority that signs nothing (`streams_mysql_placeholder_root.der`, EC P-256, its key was not kept).
+- **How the licence gate is met without an exception.** `webpki-roots` is replaced, by `[patch.crates-io]` in `engine/Cargo.toml`, with a workspace crate of that name that is an
+  **empty list** of trust anchors (`engine/vendor/webpki-roots-empty`, version 0.26.99, Apache-2.0, `README.md` says what it is and that it must stay empty). Both
+  registry crates (`webpki-roots` 0.26.11 and its 1.0.12 core, CDLA-Permissive-2.0) leave `Cargo.lock`, so the Mozilla list is neither in the dependency graph nor in
+  the binary, and a dependency that used `TLS_SERVER_ROOTS` for real would trust no server (fail closed). `cargo deny check licenses bans sources` and `cargo deny check
+  advisories` pass with `deny.toml` as it was (run 2026-12-17). New crates in the tree from the feature: `rustls-pemfile` and the connector's `tokio-rustls`/`rustls`
+  that were already there; nothing else.
+- **Alternatives, and why not.** (1) `native-tls-tls`: no licence problem, and the platform's own store, but on Linux it is OpenSSL, which the engine does not link today
+  (a runtime dependency of the binary and of the Docker image's `debian:bookworm-slim`, and an `arm64` cross build in `Dockerfile` that would need OpenSSL for arm64 or
+  a vendored build); not tried here, and the rest of the node is rustls with ring. (2) A `[[licenses.exceptions]]` for `webpki-roots` (as `desktop/deny.toml` has): refused by the
+  task, and the data would be in the binary unused. (3) Patching `mysql_async` itself: a fork of the whole library to carry. (4) A TLS-terminating proxy in the process: the
+  upgrade is inside the MySQL handshake. The cost of the choice: a stand-in crate under another crate's name, documented in four places, to be removed when the library
+  has a rustls feature without `webpki-roots` (the 0.37 line still has none).
+- **Tested.** A **real MariaDB 10.11.14** (installed from Ubuntu 24.04 with `apt-get`, run as an unprivileged process by `tests/scada/mariadb-tls-server.sh`, with a throwaway authority, a
+  server certificate that names only `localhost`, and a user the server accepts only over TLS), against a real `opencap-engine run`:
+  `streams_mysql_e2e::tls_is_verified_against_a_ca_file_or_the_system_and_trusted_only_on_request`, 8 cases, 27.9 s: the default (TLS, system roots) refuses the private authority
+  (`invalid peer certificate: UnknownIssuer` in the connection's status, nothing written); another authority's `ca_file` is refused; the right `ca_file` writes every row, in order, once;
+  the right authority with `127.0.0.1` (a name the certificate does not have) is refused; `trust_server_certificate` writes; a missing `ca_file` is named in the status; `tls: false` is
+  refused by the server ("Access denied": it is what makes the rows above an encrypted channel). The existing outage, kill and refused-row test
+  (`a_stream_writes_every_message_once_...`, `tls: false`) was run against the same server with the script's `stop` and `start` and passed (12 s). Unit tests: 5 in `streams_mysql.rs`
+  (the connection options for each setting, a PEM bundle and a DER file, an empty store, a missing, empty, garbled or key-only `ca_file`), config unit tests, 3 invalid and 1 valid
+  conformance fixtures (`node_connections_sql.json` also drives the schema drift test; `schema/node.schema.json` and `poller.schema.json` list `trust_server_certificate`).
+- **CI.** `.github/workflows/rust-engine.yml`, job `streams-sql-servers`: the existing MariaDB step now runs only the outage test, and a new step installs `mariadb-server`, denies the
+  package its own start (`policy-rc.d`), starts the TLS server with the same script on port 3307 and runs the TLS test. A service container cannot be given certificates, so it is
+  a second server. **Not run on GitHub**: the script and the test were run here, the step's YAML and the runner's packages, `PATH` and AppArmor are assumptions (the `apparmor_parser -R` line
+  is a guess at what a runner needs). The TLS test skips (passes with a message) when `OPENCAP_TEST_MYSQL_TLS_CA` is not set.
+- **Not verified.** MySQL 8 or MariaDB 11 (the CI container of the other MariaDB step is `mariadb:11`; only 10.11.14 was run), a server that requires a client certificate
+  (`REQUIRE X509`; the library supports a client identity, the sink does not offer it), Windows or macOS (the store is the system's through `rustls-native-certs`, as for the other
+  sinks), a TLS 1.2-only server, a certificate chain with an intermediate, an expired certificate, the OS store of a machine with a corporate authority, and a UI field (the
+  connections are in `node.yaml` only; the editor lists them and has no TLS field for any of the SQL sinks).
+- **Check.** `tests/scada/mariadb-tls-server.sh start <dir> 3307`, `. <dir>/env`, `cargo test -p opencap-engine --test streams_mysql_e2e tls -- --ignored --nocapture`;
+  `cargo test -p opencap-core -p opencap-engine --bin opencap-engine streams_mysql`; `cargo deny check licenses bans sources`, `cargo deny check advisories` in `engine/`.

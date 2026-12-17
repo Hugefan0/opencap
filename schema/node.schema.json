@@ -390,6 +390,7 @@
             "ca_file": {
               "anyOf": [
                 {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
@@ -443,6 +444,10 @@
               "maxLength": 128,
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string"
+            },
+            "trust_server_certificate": {
+              "default": false,
+              "type": "boolean"
             }
           },
           "required": [

@@ -6,8 +6,12 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
 
 - **RUSTSEC-2026-0346, RUSTSEC-2026-0349** (rustls 0.21 via tiberius, SQL Server sink): ignored in `engine/deny.toml`, D-128. Remove when
   tiberius moves to rustls >= 0.23.
-- **MySQL/MariaDB sink has no TLS** (`tls: true` is refused). Needs `webpki-roots` (CDLA-Permissive-2.0) allowed in `deny.toml`, or a
-  native-roots TLS build. Use a private network or a tunnel meanwhile.
+- **MySQL/MariaDB sink TLS** (D-602) is built (`tls: true`, `ca_file`, `trust_server_certificate`, the operating system's trust
+  store) and was tested against one MariaDB 10.11 on one machine; not against MySQL 8, a server that demands a client certificate,
+  or on Windows and macOS (where the trust store is the system's, through `rustls-native-certs`). It relies on an **empty
+  stand-in for the `webpki-roots` crate** (`engine/vendor/webpki-roots-empty`, a `[patch.crates-io]` entry) because the library's rustls
+  feature cannot be had without it and the Mozilla list's licence (CDLA-Permissive-2.0) is not allowed. The CI step that starts the
+  TLS server (`streams-sql-servers`, `tests/scada/mariadb-tls-server.sh`) was written and its script run here, not run on GitHub.
 - Yanked-crate warnings (serde and others) are warnings only; not reviewed.
 
 ## Not tested
