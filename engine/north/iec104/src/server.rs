@@ -28,6 +28,8 @@ use opencap_core::store::{Change, ChangeReceiver};
 use opencap_core::value::now_utc;
 use opencap_iec104::asdu::{cot, parse_header, Element};
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
+use opencap_north::server_status::{unresolved_of, ConnGuard, ServerStatus};
+use serde_json::{json, Value as Json};
 
 use crate::link::{Link, LinkCfg, LinkError};
 use crate::points::Points;
@@ -59,11 +61,17 @@ pub struct Counters {
     pub unknown_types: AtomicU64,
     /// Objects sent with cause 3.
     pub spontaneous: AtomicU64,
+    /// ASDUs sent with cause 3 (an ASDU carries up to 127 objects).
+    pub spontaneous_asdus: AtomicU64,
+    /// ASDUs sent in I frames, whatever the cause.
+    pub asdus_out: AtomicU64,
     /// Spontaneous changes thrown away because a connection could not take them (queue full, or too slow to follow).
     pub events_dropped: AtomicU64,
     pub link_errors: AtomicU64,
 }
 
+/// What the running IEC 104 server reports (`GET /api/v1/iec104-server/status`, `/metrics`, `/health`). The handle is made
+/// before the server starts and outlives it: a server that could not start is still described, with its error.
 #[derive(Debug, Clone)]
 pub struct Iec104Status {
     pub bind: String,
@@ -71,6 +79,58 @@ pub struct Iec104Status {
     /// Map entries whose tag the project does not have (`<channel>.<device>.<tag>`).
     pub skipped: Vec<String>,
     pub counters: Arc<Counters>,
+    /// The common address of the station, and the other common addresses the map uses.
+    pub common_address: i64,
+    core: ServerStatus,
+}
+
+impl Iec104Status {
+    /// A server that is not running (yet): the settings and zeros.
+    pub fn new(cfg: &Iec104ServerCfg) -> Self {
+        Self {
+            bind: format!("{}:{}", cfg.bind, cfg.port),
+            mapped: 0,
+            skipped: Vec::new(),
+            counters: Arc::new(Counters::default()),
+            common_address: cfg.common_address,
+            core: ServerStatus::new(crate::KIND, cfg.enabled, &cfg.bind, cfg.port, cfg.max_connections),
+        }
+    }
+
+    /// The part every north server shares: listening, connections, requests, points, last error.
+    pub fn core(&self) -> &ServerStatus {
+        &self.core
+    }
+
+    /// Record why the server is not serving (a start that failed).
+    pub fn set_error(&self, error: impl Into<String>) {
+        self.core.set_error(error);
+    }
+
+    /// Show the error of the server this one replaces until it has an error of its own.
+    pub fn inherit_error(&self, old: &Iec104Status) {
+        self.core.inherit_error(&old.core);
+    }
+
+    /// `GET /api/v1/iec104-server/status`.
+    pub fn snapshot(&self) -> Json {
+        let mut v = self.core.snapshot(&|s, m| {
+            m.insert("started".into(), json!(s.started.load(Ordering::Relaxed)));
+            m.insert("queued".into(), json!(s.queued.load(Ordering::Relaxed)));
+        });
+        let c = &self.counters;
+        let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        v["common_address"] = json!(self.common_address);
+        v["data_transfer_started"] = json!(n(&c.started));
+        v["interrogations"] = json!({"general": n(&c.interrogations), "counter": n(&c.counter_interrogations)});
+        v["reads"] = json!(n(&c.reads));
+        v["spontaneous"] = json!({"asdus": n(&c.spontaneous_asdus), "objects": n(&c.spontaneous), "dropped": n(&c.events_dropped)});
+        v["asdus"] = json!({"in": n(&c.asdus_in), "out": n(&c.asdus_out)});
+        v["negative_confirmations"] = json!(n(&c.negative) + n(&c.commands_refused) + n(&c.unknown_types));
+        v["unknown_types"] = json!(n(&c.unknown_types));
+        v["link_errors"] = json!(n(&c.link_errors));
+        v
+    }
 }
 
 pub struct Iec104North {
@@ -91,12 +151,9 @@ impl Iec104North {
         for tag in &skipped {
             warn!(tag = %tag, "iec104_server_tag_not_in_project");
         }
-        let status = Iec104Status {
-            bind: format!("{}:{}", cfg.bind, cfg.port),
-            mapped: points.len(),
-            skipped,
-            counters: Arc::new(Counters::default()),
-        };
+        let status = Iec104Status::new(&cfg);
+        status.core.set_points(points.len(), unresolved_of(devices, &skipped));
+        let status = Iec104Status { mapped: points.len(), skipped, ..status };
         let station = Arc::new(Station::new(points, zone, cfg.time_tags));
         Ok(Self { cfg, station, status, listener: None })
     }
@@ -125,6 +182,7 @@ struct Shared {
     /// Every point but the counters, for the background scan.
     background_points: Vec<usize>,
     counters: Arc<Counters>,
+    core: ServerStatus,
 }
 
 fn seconds(s: f64) -> Duration {
@@ -142,11 +200,18 @@ impl NorthPlugin for Iec104North {
         let NorthContext { store, shutdown, events, .. } = ctx;
         let listener = match listener {
             Some(l) => l,
-            None => TcpListener::bind((cfg.bind.as_str(), cfg.port as u16))
-                .await
-                .map_err(|e| NorthError::Other(format!("iec104_server: cannot listen on {}: {e}", status.bind)))?,
+            None => match TcpListener::bind((cfg.bind.as_str(), cfg.port as u16)).await {
+                Ok(l) => l,
+                Err(e) => {
+                    let why = format!("cannot listen on {}: {e}", status.bind);
+                    status.core.set_error(why.clone());
+                    status.core.set_stopped();
+                    return Err(NorthError::Other(format!("iec104_server: {why}")));
+                }
+            },
         };
         let local = listener.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| status.bind.clone());
+        status.core.set_listening(&local);
         info!(
             bind = %local,
             mapped = status.mapped,
@@ -172,6 +237,7 @@ impl NorthPlugin for Iec104North {
             periodic: (cfg.periodic_s > 0).then(|| Duration::from_secs(cfg.periodic_s as u64)),
             background: (cfg.background_s > 0).then(|| Duration::from_secs(cfg.background_s as u64)),
             counters: counters.clone(),
+            core: status.core.clone(),
         });
         let allowed: Vec<IpAddr> = cfg.allowed_clients.iter().filter_map(|c| c.parse().ok()).collect();
         let slots = Arc::new(Semaphore::new(cfg.max_connections as usize));
@@ -187,26 +253,31 @@ impl NorthPlugin for Iec104North {
                         Ok(a) => a,
                         Err(e) => {
                             error!(error = %e, "iec104_server_accept_failed");
+                            status.core.set_error(format!("accept failed: {e}"));
                             tokio::time::sleep(Duration::from_millis(100)).await;
                             continue;
                         }
                     };
                     if !allowed.is_empty() && !allowed.contains(&peer.ip()) {
                         counters.refused.fetch_add(1, Ordering::Relaxed);
+                        status.core.turn_away();
                         debug!(peer = %peer, "iec104_server_client_not_allowed");
                         continue;
                     }
                     let Ok(permit) = slots.clone().try_acquire_owned() else {
                         counters.refused.fetch_add(1, Ordering::Relaxed);
+                        status.core.turn_away();
                         warn!(peer = %peer, max = cfg.max_connections, "iec104_server_too_many_connections");
                         continue;
                     };
                     counters.connections.fetch_add(1, Ordering::Relaxed);
                     counters.active.fetch_add(1, Ordering::Relaxed);
                     let (shared, events, token) = (shared.clone(), tx.subscribe(), shutdown.child_token());
+                    // the guard goes with the task: a connection that is aborted at a stop is removed all the same
+                    let guard = status.core.open(peer);
                     tasks.spawn(async move {
                         let counters = shared.counters.clone();
-                        let reason = serve_connection(stream, peer, shared, events, token).await;
+                        let reason = serve_connection(stream, peer, shared, events, token, guard).await;
                         counters.active.fetch_sub(1, Ordering::Relaxed);
                         info!(peer = %peer, reason = %reason, "iec104_server_disconnected");
                         drop(permit);
@@ -216,6 +287,7 @@ impl NorthPlugin for Iec104North {
         }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        status.core.set_stopped();
         info!(
             connections = counters.connections.load(Ordering::Relaxed),
             interrogations = counters.interrogations.load(Ordering::Relaxed),
@@ -290,6 +362,7 @@ async fn serve_connection(
     shared: Arc<Shared>,
     events: broadcast::Receiver<Arc<Vec<PointMsg>>>,
     stop: CancellationToken,
+    guard: ConnGuard,
 ) -> String {
     let _ = stream.set_nodelay(true);
     debug!(peer = %peer, "iec104_server_connected");
@@ -307,6 +380,7 @@ async fn serve_connection(
         next_periodic: None,
         next_background: None,
         counted_started: false,
+        guard,
     };
     let reason = tokio::select! {
         _ = stop.cancelled() => "server stopping".to_string(),
@@ -334,6 +408,8 @@ struct Conn {
     next_periodic: Option<Instant>,
     next_background: Option<Instant>,
     counted_started: bool,
+    /// This connection in the status: its counters, and it is removed from the status when the connection is dropped.
+    guard: ConnGuard,
 }
 
 fn drop_covered(queue: &mut VecDeque<Item>, covered: &[usize]) {
@@ -364,9 +440,11 @@ impl Conn {
                 else {
                     break;
                 };
+                self.shared.counters.asdus_out.fetch_add(1, Ordering::Relaxed);
                 if let Ok(h) = parse_header(&asdu) {
                     if h.cause == cot::SPONTANEOUS {
                         self.shared.counters.spontaneous.fetch_add(u64::from(h.count), Ordering::Relaxed);
+                        self.shared.counters.spontaneous_asdus.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 match self.link.send_i(now, &asdu) {
@@ -377,6 +455,8 @@ impl Conn {
             if let Err(e) = self.write(&mut wr, &out).await {
                 return e;
             }
+            // what waits for the window to open: spontaneous changes and the answers of requests
+            self.guard.stats.queued.store((self.spont.len() + self.ctrl.len()) as u64, Ordering::Relaxed);
             let mut wake = self.link.deadline();
             if self.link.started() {
                 wake = [self.next_periodic, self.next_background].into_iter().flatten().fold(wake, Instant::min);
@@ -388,6 +468,7 @@ impl Conn {
                         Ok(n) => n,
                         Err(e) => return format!("read failed: {e}"),
                     };
+                    self.guard.bytes_in(n);
                     let now = Instant::now();
                     let rx = match self.link.feed(now, &buf[..n]) {
                         Ok(rx) => rx,
@@ -432,6 +513,7 @@ impl Conn {
     fn fail(&self, e: LinkError) -> String {
         self.shared.counters.link_errors.fetch_add(1, Ordering::Relaxed);
         warn!(peer = %self.peer, error = %e, "iec104_server_link_error");
+        self.shared.core.set_error(format!("{}: {e}", self.peer));
         e.to_string()
     }
 
@@ -441,7 +523,10 @@ impl Conn {
             return Ok(());
         }
         match tokio::time::timeout(self.shared.link.t1, wr.write_all(bytes)).await {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(())) => {
+                self.guard.bytes_out(bytes.len());
+                Ok(())
+            }
             Ok(Err(e)) => Err(format!("write failed: {e}")),
             Err(_) => Err("write timed out (the client does not read)".into()),
         }
@@ -463,6 +548,7 @@ impl Conn {
             c.fetch_sub(1, Ordering::Relaxed);
             self.counted_started = false;
         }
+        self.guard.stats.started.store(started, Ordering::Relaxed);
         info!(peer = %self.peer, started, "iec104_server_data_transfer");
     }
 
@@ -476,16 +562,21 @@ impl Conn {
         match outcome.what {
             Handled::GeneralInterrogation => {
                 counters.interrogations.fetch_add(1, Ordering::Relaxed);
+                self.guard.answered();
                 debug!(peer = %self.peer, ca, points = outcome.covered.len(), "iec104_server_interrogation");
             }
             Handled::CounterInterrogation => {
                 counters.counter_interrogations.fetch_add(1, Ordering::Relaxed);
+                self.guard.answered();
             }
             Handled::Read => {
                 counters.reads.fetch_add(1, Ordering::Relaxed);
+                self.guard.answered();
             }
             Handled::Refused(id) => {
                 counters.commands_refused.fetch_add(1, Ordering::Relaxed);
+                // every command, set point, clock synchronisation and the like: refused, and counted as a command
+                self.guard.refused(true);
                 // a control request that was not carried out: the operator should know who asked
                 warn!(
                     peer = %self.peer,
@@ -498,13 +589,18 @@ impl Conn {
             }
             Handled::Negative => {
                 counters.negative.fetch_add(1, Ordering::Relaxed);
+                self.guard.refused(false);
                 debug!(peer = %self.peer, ca, "iec104_server_request_refused");
             }
             Handled::UnknownType(id) => {
                 counters.unknown_types.fetch_add(1, Ordering::Relaxed);
+                self.guard.refused(false);
                 warn!(peer = %self.peer, type_id = id, ca, "iec104_server_unknown_type");
             }
-            Handled::Ignored => debug!(peer = %self.peer, len = asdu.len(), "iec104_server_asdu_ignored"),
+            Handled::Ignored => {
+                self.guard.ignored();
+                debug!(peer = %self.peer, len = asdu.len(), "iec104_server_asdu_ignored");
+            }
         }
         // what the answer carries is newer than a change that is still waiting
         drop_covered(&mut self.spont, &outcome.covered);
