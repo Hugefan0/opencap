@@ -3140,7 +3140,7 @@ mod tests {
         }
 
         /// Which task each agent runs on (`None`: no agent runs) and the device set its fingerprint holds.
-        async fn agents(&self) -> Vec<(&'static str, Option<tokio::task::Id>, Option<Arc<Vec<Device>>>)> {
+        async fn agents(&self) -> Vec<AgentView> {
             let p = &self.poller;
             let mut out = Vec::new();
             for (name, agent) in [
@@ -3162,9 +3162,10 @@ mod tests {
         }
     }
 
-    fn tasks(
-        agents: &[(&'static str, Option<tokio::task::Id>, Option<Arc<Vec<Device>>>)],
-    ) -> Vec<Option<tokio::task::Id>> {
+    /// An agent's name, the task it runs on and the device set its fingerprint holds.
+    type AgentView = (&'static str, Option<tokio::task::Id>, Option<Arc<Vec<Device>>>);
+
+    fn tasks(agents: &[AgentView]) -> Vec<Option<tokio::task::Id>> {
         agents.iter().map(|a| a.1).collect()
     }
 
