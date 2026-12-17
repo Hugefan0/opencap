@@ -3,15 +3,22 @@
 [`ROADMAP.md`](../../ROADMAP.md) is the public summary; this file is the engineering
 plan behind it. The lead keeps the two consistent.
 
+**Status on 2026-12-17 (read from `main`).** The migration is finished: Rust is the only engine
+([ADR-0018](../adr/0018-rust-only-engine.md)) and the Python engine, its wheel and its image are deleted. M1 to M4
+are done apart from the steps that need real equipment or an owner decision; M5 is built except the OPC DA bridge.
+`v1.0.1` is released. Sections 6.2 and 6.3 are kept as the record of how the migration was planned; where they and
+ADR-0018 differ (the Python plugin host, the 7-day shadow run against Python, Python as a permanent harness), ADR-0018
+wins. What is still open is the "What is left" section of [`ROADMAP.md`](../../ROADMAP.md#what-is-left).
+
 ## 6.1 Milestones
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
 | **M1 Python parity for the reference project** (code complete: #62, #63, #95, #96; open: real-hardware checks and CI required on `main`, both owner actions) | S7, Mitsubishi MC, OPC UA client, Modbus RTU and DF1 drivers; OPC UA server v1; web UI + config API v1; CI, licence file, Docker/systemd/Windows service | All in-flight engineer PRs merged; every driver green against its simulator; CI required on `main` |
-| **M2 Rust engine core** (core landed in #64: Phase 1 acceptance passes on Rust; API parity #84, config conformance #86, API contract #88) | Rust workspace, driver trait, config from the shared schema, tag store + event bus, Modbus TCP, MQTT + outbox, admin API | Python Phase 1 acceptance suite passes against the Rust binary (`OPENCAP_ENGINE=rust`); conformance vectors pass in both engines; benchmark recorded |
-| **M3 Rust driver and SCADA parity** | Rust ports of AB Logix, PCCC, S7, MC, OPC UA client, RTU, DF1; OPC UA server, Sparkplug B, Modbus TCP server in Rust; plugin protocol + Python driver host | Every Python acceptance suite passes against Rust; SCADA matrix L1 green for OPC UA, Sparkplug, Modbus |
-| **M4 Cut-over, desktop, installers** | Rust is the default engine; Tauri desktop apps (Linux, Windows); MSI, deb, AppImage; docs site | 7-day shadow run per driver family in staging (simulators) and owner-run site shadow tests; installers signed (owner decision on code-signing) |
-| **M5 KEPServerEX plug-in parity** | Derived tags, alarms, data logger, redundancy, users/roles, system tags, OPC DA bridge, DNP3 master/outstation, IEC 104, BACnet/IP, Omron FINS, EtherNet/IP generic, ADS, SNMP, MQTT client | Each feature: spec + conformance vectors + implementation + L1 tests |
+| **M2 Rust engine core** (✅ done; core landed in #64: Phase 1 acceptance passes on Rust; API parity #84, config conformance #86, API contract #88) | Rust workspace, driver trait, config from the shared schema, tag store + event bus, Modbus TCP, MQTT + outbox, admin API | Python Phase 1 acceptance suite passes against the Rust binary (`OPENCAP_ENGINE=rust`); conformance vectors pass in both engines; benchmark recorded |
+| **M3 Rust driver and SCADA parity** (✅ done: every driver is native Rust; OPC UA server, Sparkplug B and Modbus TCP server built; the plugin host was dropped, ADR-0018) | Rust ports of AB Logix, PCCC, S7, MC, OPC UA client, RTU, DF1; OPC UA server, Sparkplug B, Modbus TCP server in Rust; plugin protocol + Python driver host | Every Python acceptance suite passes against Rust; SCADA matrix L1 green for OPC UA, Sparkplug, Modbus |
+| **M4 Cut-over, desktop, installers** (✅ cut-over, desktop apps, MSI, deb, rpm, AppImage and docs site done; `v1.0.1` released. Open: signed installers, an owner decision; the shadow run against Python was replaced by deleting Python, ADR-0018) | Rust is the default engine; Tauri desktop apps (Linux, Windows); MSI, deb, AppImage; docs site | 7-day shadow run per driver family in staging (simulators) and owner-run site shadow tests; installers signed (owner decision on code-signing) |
+| **M5 KEPServerEX plug-in parity** (✅ built: derived tags, alarms, data logger, redundancy (beta), named API tokens with roles, system tags, DNP3 master and outstation, IEC 104 client and server, BACnet/IP, Omron FINS, EtherNet/IP generic, ADS, SNMP, MQTT. Open: the OPC DA bridge, RFC 0004, waiting on the owner) | Derived tags, alarms, data logger, redundancy, users/roles, system tags, OPC DA bridge, DNP3 master/outstation, IEC 104, BACnet/IP, Omron FINS, EtherNet/IP generic, ADS, SNMP, MQTT client | Each feature: spec + conformance vectors + implementation + L1 tests |
 
 Work on M5 specs, simulators and RFCs starts now in parallel: they need no engine code.
 
