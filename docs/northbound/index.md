@@ -56,6 +56,14 @@ A node file in which two agents name one file is refused.
 
 All of them need a restart.
 
+### How fast it drains
+
+opencap sets `TCP_NODELAY` on its connection to the broker, so its own small publishes are not held back by Nagle's
+algorithm while an earlier packet waits for the broker's delayed ACK. **Mosquitto** does not set it on its sockets by
+default: the last PUBACKs of a burst can then wait about 40 ms for the client's delayed ACK, which caps any client that
+waits for acknowledgements in windows to about 25 windows a second. Add `set_tcp_nodelay true` to `mosquitto.conf` (a
+global option; Mosquitto 2.0.18 accepts it) and that stall is gone for every client of the broker, opencap's or not.
+
 ### When the outbox cannot be used
 
 If the outbox file cannot be opened (a directory that does not exist or is not writable, a corrupt file, a full disk),

@@ -404,6 +404,10 @@ impl MqttLink {
         let (client, mut el) = AsyncClient::new(mo, self.opts.window + 8);
         let mut net = el.network_options();
         net.set_connection_timeout(self.opts.connect_timeout_s.ceil().max(1.0) as u64);
+        // rumqttc leaves Nagle's algorithm on. Against a broker that does the same (Mosquitto's default) the last
+        // PUBACKs of a burst wait for the client's delayed ACK, about 40 ms, and a stop-and-wait drain then sends
+        // one window per 40 ms. Small packets go out at once instead.
+        net.set_tcp_nodelay(true);
         el.set_network_options(net);
         let connect_timeout = Duration::from_secs_f64(self.opts.connect_timeout_s + 1.0);
         let connack = tokio::time::timeout(connect_timeout, async {
