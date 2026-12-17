@@ -57,7 +57,7 @@ fn the_sample_file_reads_fully() {
     assert_eq!(by("TOTAL").description.as_deref(), Some("Totalizer, resettable"));
     assert_eq!(
         by("LEVEL_1").scale,
-        Some(Scale {
+        Some(Box::new(Scale {
             kind: ScaleType::Linear,
             raw_lo: 0.0,
             raw_hi: 32767.0,
@@ -67,7 +67,7 @@ fn the_sample_file_reads_fully() {
             clamp_hi: true,
             negate: false,
             units: Some("m".into())
-        })
+        }))
     );
     assert_eq!(by("LEVEL_2").scale.as_ref().map(|s| (s.kind, s.negate)), Some((ScaleType::Sqrt, true)));
     assert_eq!((by("Tank1.Temp").dtype, by("Tank1.Mode").dtype), (DType::Int16, DType::Uint16));
@@ -163,7 +163,7 @@ fn other_columns() {
     );
     assert_eq!(one("T,400001,Word,1,Read Only,0,Square Root,0,10,0,1").scale.unwrap().kind, ScaleType::Sqrt);
     assert!(one("T,400001,Word,1,Read Only,0,None,0,100,0,1").scale.is_none());
-    assert_eq!(one("T,400001,Word,1,Read Only,0,Linear").scale, Some(Scale::default()));
+    assert_eq!(one("T,400001,Word,1,Read Only,0,Linear").scale, Some(Box::new(Scale::default())));
     assert!(one("T,400001,Word,1,Read Only,0,linear,,,,,,yes,TRUE,,,0").scale.unwrap().clamp_lo);
     assert!(errors("T,400001,Word,1,Read Only,0,Cubic")[0].contains("unknown Scaling"));
     for bad in ["abc,1,0,1", "0,nan,0,1", "0,1,0,1,Double,maybe"] {
@@ -233,13 +233,13 @@ fn the_written_text_is_exact() {
         Tag { description: Some("say \"hi\", ok".into()), ..Tag::new("FLOW", "400001", DType::Float32) },
         Tag {
             scan_ms: Some(500),
-            scale: Some(Scale {
+            scale: Some(Box::new(Scale {
                 raw_hi: 32767.0,
                 eng_hi: 2.5,
                 clamp_hi: true,
                 units: Some("m".into()),
                 ..Scale::default()
-            }),
+            })),
             ..Tag::new("G.LVL", "400003", DType::Uint16)
         },
     ];
@@ -315,7 +315,7 @@ fn write_then_read_gives_the_same_tags_for_many_shapes() {
                     address: (400_001 + i).to_string(),
                     dtype: *g.pick(&dtypes),
                     scan_ms: *g.pick(&[None, Some(100), Some(5000)]),
-                    scale,
+                    scale: scale.map(Box::new),
                     enabled: g.next() % 10 < 8,
                     description: text,
                     write: None,

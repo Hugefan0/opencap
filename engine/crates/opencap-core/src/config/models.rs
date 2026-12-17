@@ -313,15 +313,17 @@ pub struct Tag {
     pub dtype: DType,
     #[serde(default)]
     pub scan_ms: Option<i64>,
+    /// Boxed, like `write`: most tags have neither, and a tag is the thing there are a million of (the two options
+    /// inline made it 360 bytes, boxed it is 136). The file format is the same. `array` stays a `Vec` (24 bytes inline).
     #[serde(default)]
-    pub scale: Option<Scale>,
+    pub scale: Option<Box<Scale>>,
     #[serde(default = "d_true")]
     pub enabled: bool,
     #[serde(default)]
     pub description: Option<String>,
     /// The write grant (project v2 only, RFC 0002 §4): absent = read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write: Option<super::grants::TagWrite>,
+    pub write: Option<Box<super::grants::TagWrite>>,
     /// Array shape (D-471): `[n]` or `[rows, cols]` elements of `dtype`; absent = a single value, or the shape an
     /// address suffix gives (`400001[4]`). Ask [`super::arrays::tag_dims`], not this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1588,6 +1590,31 @@ mod tests {
         assert_eq!(p.defaults.retries, 2);
         assert_eq!(p.check.est_rtt_ms, 60.0);
         assert_eq!(p.mqtt.topic_prefix, "opencap");
+    }
+
+    /// Every copy of a device holds a `Tag` per tag (the loaded project, the plan, the published set): the size of one
+    /// is what a node of a million tags pays, three times over. `scale` and `write` are boxed for that (D-632); this
+    /// fails when a field is added to `Tag` that makes it grow again, so that whoever does so thinks of the million.
+    #[test]
+    fn a_tag_is_small_and_the_boxed_fields_are_the_same_json() {
+        assert!(std::mem::size_of::<Tag>() <= 144, "a Tag is {} bytes", std::mem::size_of::<Tag>());
+        let json = serde_json::json!({
+            "name": "T", "address": "400001", "dtype": "float32",
+            "scale": {"type": "linear", "raw_lo": 0.0, "raw_hi": 10.0, "eng_lo": 0.0, "eng_hi": 100.0,
+                      "clamp_lo": false, "clamp_hi": false, "negate": false, "units": "%"},
+            "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0.0, "max": 100.0, "max_per_minute": 6,
+                      "confirm": "none"}
+        });
+        let t: Tag = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(t.scale.as_ref().unwrap().eng_hi, 100.0);
+        assert_eq!(t.write.as_ref().unwrap().max, Some(100.0));
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["scale"]["eng_hi"], 100.0);
+        assert_eq!(back["write"]["roles"], serde_json::json!(["operator"]));
+        assert_eq!(serde_json::from_value::<Tag>(back).unwrap(), t);
+        // absent stays absent (the write grant is left out of the file, the scale is null as it always was)
+        let plain = serde_json::to_value(Tag::new("P", "1", DType::Int16)).unwrap();
+        assert!(plain.get("write").is_none() && plain["scale"].is_null());
     }
 
     #[test]

@@ -633,10 +633,11 @@ mod tests {
         assert!(validate_grants(&ch).unwrap_err().contains("enabled tag"));
         let mut ch = project(good(), "float32", "modbus_tcp");
         ch[0].devices[0].tags[0].scale =
-            Some(crate::config::models::Scale { kind: ScaleType::Sqrt, ..Default::default() });
+            Some(Box::new(crate::config::models::Scale { kind: ScaleType::Sqrt, ..Default::default() }));
         assert!(validate_grants(&ch).unwrap_err().contains("square-root"));
         let mut ch = project(good(), "float32", "modbus_tcp");
-        ch[0].devices[0].tags[0].scale = Some(crate::config::models::Scale { raw_hi: 0.0, ..Default::default() });
+        ch[0].devices[0].tags[0].scale =
+            Some(Box::new(crate::config::models::Scale { raw_hi: 0.0, ..Default::default() }));
         assert!(validate_grants(&ch).unwrap_err().contains("empty range"));
     }
 

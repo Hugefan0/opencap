@@ -105,7 +105,7 @@ fn grant(confirm: Confirm) -> TagWrite {
 
 fn device(confirm: Confirm) -> Device {
     let mut set = Tag::new("SETPOINT", "40001", DType::Int16);
-    set.write = Some(grant(confirm));
+    set.write = Some(Box::new(grant(confirm)));
     let mut tags = vec![set, Tag::new("REMOTE", "00001", DType::Bool), Tag::new("FAULT", "00002", DType::Bool)];
     tags.push(Tag::new("READONLY", "40009", DType::Int16));
     let mut d = Device::new(DEV, "plant", "pump", "simulator", "192.0.2.10", 502, tags);

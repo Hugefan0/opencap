@@ -20,7 +20,7 @@ use opencap_north_opcua::OpcUaNorth;
 
 fn device() -> Device {
     let mut scaled = Tag::new("Scaled", "40030[2]", DType::Uint16);
-    scaled.scale = Some(Scale { eng_hi: 100.0, ..Scale::default() });
+    scaled.scale = Some(Box::new(Scale { eng_hi: 100.0, ..Scale::default() }));
     let tags = vec![
         // the shape in the address, as Modbus has always taken it
         Tag::new("Row", "40010[4]", DType::Int16),

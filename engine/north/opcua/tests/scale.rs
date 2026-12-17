@@ -107,8 +107,12 @@ impl Layout {
                 let name = self.tag_name(i);
                 if self.scaled(i) {
                     let mut t = Tag::new(&name, "30001", DType::Uint16);
-                    t.scale =
-                        Some(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() });
+                    t.scale = Some(Box::new(Scale {
+                        raw_hi: 1000.0,
+                        eng_hi: 100.0,
+                        units: Some("%".into()),
+                        ..Scale::default()
+                    }));
                     t
                 } else if i % 3 == 0 {
                     Tag::new(&name, "40001", DType::Int32)

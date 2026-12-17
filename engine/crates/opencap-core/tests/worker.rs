@@ -559,9 +559,9 @@ async fn plan_invalid_tags_are_bad_config_from_the_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn scaling_applied_and_scaling_error_is_bad_decode() {
     let mut d = device("S/D", &[("S", "a.0"), ("Z", "a.1"), ("L", "a.2")]);
-    d.tags[0].scale = Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() });
-    d.tags[1].scale = Some(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() });
-    d.tags[2].scale = Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() });
+    d.tags[0].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
+    d.tags[1].scale = Some(Box::new(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() }));
+    d.tags[2].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
     let s = setup(vec![d]);
     {
         let mut sc = s.rig.script("S/D");
@@ -584,8 +584,8 @@ async fn scaling_and_the_stale_limit_stay_with_their_tag_when_disabled_tags_come
     );
     d.tags[0].enabled = false;
     d.tags[2].enabled = false;
-    d.tags[1].scale = Some(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() });
-    d.tags[3].scale = Some(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() });
+    d.tags[1].scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, ..Default::default() }));
+    d.tags[3].scale = Some(Box::new(Scale { raw_lo: 5.0, raw_hi: 5.0, ..Default::default() }));
     d.tags[4].scan_ms = Some(600_000); // three times this is ten minutes
     let s = setup(vec![d]);
     {

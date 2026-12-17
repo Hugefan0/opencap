@@ -42,7 +42,7 @@ pub fn device(n: usize) -> Device {
     let mut tags: Vec<Tag> =
         (0..n).map(|i| Tag::new(&format!("G.T{i:04}"), &format!("{}", 40001 + i), DType::Uint16)).collect();
     let mut level = Tag::new("Level", "30001", DType::Uint16);
-    level.scale = Some(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() });
+    level.scale = Some(Box::new(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() }));
     level.description = Some("Tank level".into());
     tags.push(level);
     tags.push(Tag::new("Raw", "30002", DType::Int16));

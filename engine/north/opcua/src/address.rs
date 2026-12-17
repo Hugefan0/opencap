@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn a_scaled_tag_carries_its_range_and_units_sorted() {
         let mut level = Tag::new("Level", "40001", DType::Uint16);
-        level.scale = Some(Scale { eng_lo: 100.0, eng_hi: 0.0, units: Some("%".into()), ..Scale::default() });
+        level.scale = Some(Box::new(Scale { eng_lo: 100.0, eng_hi: 0.0, units: Some("%".into()), ..Scale::default() }));
         let plain = Tag::new("Raw", "40002", DType::Uint16);
         let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, vec![level, plain]);
         let plan = plan_device(&dev);

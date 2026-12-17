@@ -166,7 +166,7 @@ fn a_tag_of_the_contract_has_the_keys_of_the_model() {
         serde_json::from_str(&std::fs::read_to_string(repo("api/openapi.json")).unwrap()).unwrap();
     let tag = Tag {
         array: Some(vec![2, 3]),
-        scale: Some(Scale::default()),
+        scale: Some(Box::new(Scale::default())),
         scan_ms: Some(500),
         description: Some("d".into()),
         ..Tag::new("T", "400001", DType::Int16)
