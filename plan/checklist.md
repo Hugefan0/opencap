@@ -10,15 +10,15 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | Area | Features | Done | In review | Planned | Not started | Out of scope |
 |---|---:|---:|---:|---:|---:|---:|
 | [01 Runtime and process modes](features/01-runtime-and-process-modes.md) | 13 | 9 | 0 | 4 | 0 | 0 |
-| [02 Client interfaces](features/02-client-interfaces.md) | 20 | 3 | 0 | 8 | 3 | 6 |
+| [02 Client interfaces](features/02-client-interfaces.md) | 20 | 3 | 0 | 7 | 3 | 7 |
 | [03 Projects and configuration files](features/03-projects-and-configuration-files.md) | 20 | 10 | 0 | 7 | 1 | 2 |
 | [04 Channels](features/04-channels.md) | 16 | 5 | 0 | 9 | 0 | 2 |
 | [05 Devices](features/05-devices.md) | 18 | 9 | 0 | 8 | 0 | 1 |
 | [06 Tags, tag groups and the alias map](features/06-tags-groups-aliases.md) | 17 | 13 | 0 | 3 | 0 | 1 |
-| [07 Tag management and system tags](features/07-tag-management-and-system-tags.md) | 13 | 0 | 0 | 11 | 0 | 2 |
-| [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md) | 4 | 0 | 0 | 3 | 0 | 1 |
+| [07 Tag management and system tags](features/07-tag-management-and-system-tags.md) | 13 | 0 | 0 | 10 | 0 | 3 |
+| [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md) | 4 | 0 | 0 | 0 | 0 | 4 |
 | [09 Administration and security](features/09-administration-and-security.md) | 23 | 8 | 0 | 10 | 3 | 2 |
-| [10 Configuration API](features/10-configuration-api.md) | 35 | 20 | 0 | 13 | 0 | 2 |
+| [10 Configuration API](features/10-configuration-api.md) | 35 | 20 | 0 | 12 | 0 | 3 |
 | [11 Store and forward](features/11-store-and-forward.md) | 20 | 18 | 0 | 1 | 0 | 1 |
 | [12 Diagnostics](features/12-diagnostics.md) | 13 | 3 | 0 | 6 | 3 | 1 |
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
@@ -26,7 +26,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
 | [16 Alarms and events](features/16-alarms.md) | 14 | 12 | 0 | 0 | 2 | 0 |
 | [17 Data logger](features/17-data-logger.md) | 9 | 6 | 0 | 2 | 1 | 0 |
-| **Total** | **321** | **137** | **0** | **129** | **21** | **34** |
+| **Total** | **321** | **137** | **0** | **123** | **21** | **40** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -50,7 +50,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [ ] **IF-02** OPC DA server (Defer · Planned (#18) · #18 · M5)
 - [ ] **IF-03** OPC DA settings: versions, browsing, timeouts, limits (Defer · Planned (#18) · #18 · M5)
 - [ ] **IF-04** OPC DA compliance options (Defer · Planned (#18) · #18 · M5)
-- [ ] **IF-05** OPC AE server and its settings (Defer · Planned (#145) · #145 · M5)
+- ~~IF-05 OPC AE server and its settings~~ (Out of scope · Out of scope · #145)
 - [x] **IF-06** OPC UA server: transport, profiles, address space (Adapt · Done (Python; Rust Planned #50) · #61, #74, #50 · M1/M3)
 - [x] **IF-07** OPC UA security policies and user authentication (Adapt · Done in Rust (D-398; X.509 user tokens not) · #61, #74, #21 · M1/M3)
 - [x] **IF-08** OPC UA session, subscription and queue limits (Adapt · Done (Rust, D-395) · #50 · M3)
@@ -144,7 +144,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **TAG-10** Scaling (Adopt · Done · #64; vectors #3 · M2)
 - [ ] **TAG-11** Scaled data type (Adopt · Planned (#115) · #115)
 - [x] **TAG-12** Static (user-defined) tags (Adopt · Done · M1)
-- [ ] **TAG-13** Dynamic tags (Defer · Planned (#118) · #118 · M5)
+- [ ] **TAG-13** Dynamic tags (Adopt · Planned (#118) · #118 · M5)
 - [x] **TAG-14** Tag groups in the browse tree (Adapt · Done · — (OPC UA: #74, #50) · M1)
 - [x] **TAG-15** Tag group objects in the API and UI (Adapt · Done · #117)
 - [ ] **TAG-16** Alias map (Defer · Planned (#108) · #108)
@@ -163,14 +163,14 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - ~~SYS-09 Writable parameter-control and action tags~~ (Out of scope · Out of scope · #19)
 - [ ] **SYS-10** Property tags (Adapt · Planned (#119) · #119 · M3)
 - [ ] **SYS-11** Statistics tags (Adapt · Planned (#22) · #22, #56 · M3)
-- [ ] **SYS-12** Modem tags (Defer · Planned (#109) · #109)
+- ~~SYS-12 Modem tags~~ (Out of scope · Out of scope · #109)
 - [ ] **SYS-13** Communication serialization tags (Adapt · Planned (#104) · #104)
 
 ## [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md)
 
-- [ ] **COM-01** Modem as a channel medium (Defer · Planned (#109) · #109)
-- [ ] **COM-02** Phonebook (Defer · Planned (#109) · #109)
-- [ ] **COM-03** Auto-dial (Defer · Planned (#109) · #109)
+- ~~COM-01 Modem as a channel medium~~ (Out of scope · Out of scope · #109)
+- ~~COM-02 Phonebook~~ (Out of scope · Out of scope · #109)
+- ~~COM-03 Auto-dial~~ (Out of scope · Out of scope · #109)
 - ~~COM-04 Client control of the modem through tag writes~~ (Out of scope · Out of scope · #19)
 
 ## [09 Administration and security](features/09-administration-and-security.md)
@@ -234,7 +234,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **API-31** Reinitialise the runtime (reload) (Adapt · Done · #63 · M1)
 - [x] **API-32** Response codes (Adapt · Done · #63 · M1)
 - [x] **API-33** Device demand poll (read-once) (Adapt · Done · #63, #84 · M1)
-- [ ] **API-34** KEPServerEX Configuration API compatibility layer (Defer · Planned (#141) · #141)
+- ~~API-34 KEPServerEX Configuration API compatibility layer~~ (Out of scope · Out of scope · #141)
 - [ ] **API-35** Configuration API in the Rust engine (Adopt · Planned (#140) · #140 · M3)
 
 ## [11 Store and forward](features/11-store-and-forward.md)

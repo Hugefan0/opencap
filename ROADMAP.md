@@ -125,11 +125,12 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 
 | Item | Where it comes from |
 |---|---|
-| OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths) | OPC UA server hardening row, D-580 |
-| A reset action for totalizers in the API and UI; browser test of the derived-tag fields; history that survives a restart; wall-clock-aligned windows | Derived tags row |
+| OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths) | OPC UA server hardening row, D-580; #438 |
+| A reset action for totalizers in the API and UI; browser test of the derived-tag fields; history that survives a restart; wall-clock-aligned windows | Derived tags row; #439 |
 | KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents | More KEPServerEX import coverage row |
 | Device map and overrides editable in the web UI | [docs/roadmap.md](docs/roadmap.md), Web UI |
 | Output streams: copy a built-in preset into a stream; inbound sources; JS shapes `persist` and script files | Output streams row, [known gaps](docs/known-gaps.md) |
+| Dynamic tags: an OPC UA client addresses a device directly, off by default | owner decision D-593; #118 |
 | OPC DA client driver (Windows) | its row above; builds on the bridge's COM layer |
 | arm64 deb/rpm packages | Linux installers row |
 | Mutual TLS on the redundancy peer link; OPC UA `ServerUriArray` | Redundancy row, [known gaps](docs/known-gaps.md) |
@@ -137,7 +138,7 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 | Status APIs and UI pages for the Modbus, IEC 104 and DNP3 servers; DNP3 outstation unsolicited responses and time sync | their rows above |
 | Writes for other drivers, one per change (D-590); the fence between two redundant nodes | PLC writes row |
 
-**Housekeeping:** many issues on the board are finished and still open (for example #180 to #183, #202 to #205,
-#211 to #213 for DNP3, BACnet and IEC 104, and #173 for browse); check each against `main` and close it.
+**Housekeeping:** the open issues were triaged on 2026-12-17 (37 closed, 32 kept with a decision comment, follow-ups
+#438 to #443 filed; see [docs/BOARD.md](docs/BOARD.md)).
 [plan/checklist.md](plan/checklist.md) (the KEPServerEX manual checklist) has not been brought up to date with the work
 since November.

@@ -22,13 +22,14 @@ is green. The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last se
 - PR #435 (Dependabot, `actions/cache`): to review.
 
 ## Next (engineering)
-1. OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths, D-580).
+1. OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths, D-580): #438.
 2. Device map and overrides editable in the web UI.
 3. KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents.
-4. Totalizer reset in the API and UI; a browser test of the derived-tag fields.
+4. Totalizer reset in the API and UI; a browser test of the derived-tag fields: #439.
 5. Output streams: copy a built-in preset into a stream; inbound sources; JS `persist` and script files.
 6. arm64 deb/rpm; mutual TLS on the redundancy peer link; MySQL sink TLS.
-7. OPC DA client and bridge on Windows (the bridge waits on the owner, below).
+7. Dynamic tags in the OPC UA server, off by default (#118, D-593).
+8. OPC DA client and bridge on Windows (the bridge waits on the owner, below).
 
 ## Waiting on the owner
 - Phoenix Contact PLC: the port probe (`nc -zv PLC_IP 502`, `4840`, `44818`, `uname -m`) and then the first `opencap-engine field-check` run.
@@ -39,9 +40,11 @@ is green. The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last se
 - Approval of each further write phase or driver, recorded on the board.
 
 ## Housekeeping
-- Open issues that look finished on `main`, to verify and close: #173 (browse), #180 to #183 (DNP3), #202 to #205 (BACnet), #211 to #213 (IEC 104), #260 (Python retirement).
+- **Issue triage, 2026-12-17:** every open issue was checked against `main` and got a decision comment. 37 closed (33 done, 4 not planned: #49, #107, #191, #252), 32 kept open with their remaining scope rewritten for Rust only, and 6 follow-ups filed (#438 to #443).
+- **Owner answers, 2026-12-17 (D-593):** no to modems (#109), the KEPServerEX Configuration API shim (#141) and OPC AE (#145), all closed as not planned; yes to dynamic tags (#118, off by default, ready to build). 36 issues are open, this board included.
+- **Need outside material:** #168 a real KEPServerEX tag CSV export, #169 the IoT Gateway bad-tag fields (labelled `help wanted`). Still blocked upstream: #102 (Tauri and gtk-rs 0.18).
 - [plan/checklist.md](../plan/checklist.md) is out of date with the work since November.
-- Decision-log numbers: check the highest number in `docs/decisions.md` on `main` before adding one (D-592 at this update).
+- Decision-log numbers: check the highest number in `docs/decisions.md` on `main` before adding one (D-593 at this update).
 
 ## Risks
 - No run against a real PLC or a real SCADA client yet. Everything is simulator- or peer-tested.

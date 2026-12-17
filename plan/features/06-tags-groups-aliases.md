@@ -184,7 +184,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 ### TAG-13 Dynamic tags (manual p. 103–104)
 - **What:** A client names a device address directly (`Channel.Device.<address>`, optional `@type`),
   and the server creates a temporary tag and starts scanning it.
-- **Decision:** Defer — M5, off by default, because it lets clients create load on PLCs (FR-2). The
+- **Decision:** Adopt, off by default (owner, 2026-12-17, D-593, #118), because it lets clients create load on PLCs (FR-2). Built in the Rust OPC UA server (`engine/north/opcua`). The
   DDE `@rate` form is not offered (DDE is out, ADR-0009).
 - **Status:** Not started
 - **Requirements:**
@@ -255,7 +255,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   add group routes only? Answered by D-480: dot-joined names stay, group objects are added next to them, no migration.
 - Default per-tag rate: KEPServerEX uses 100 ms, opencap falls back to the device `scan_ms`
   (1000 ms). Keep the opencap default?
-- Should dynamic tags (TAG-13) exist at all, given they let any client add PLC load?
+- ~~Should dynamic tags (TAG-13) exist at all, given they let any client add PLC load?~~ Yes, off by default (owner, 2026-12-17, D-593).
 
 ## Checklist rows
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
@@ -272,7 +272,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-10 | Scaling | Adopt | Done | #64; vectors #3 | M2 |
 | TAG-11 | Scaled data type | Adopt | Planned (#115) | #115 | — |
 | TAG-12 | Static (user-defined) tags | Adopt | Done | — | M1 |
-| TAG-13 | Dynamic tags | Defer | Planned (#118) | #118 | M5 |
+| TAG-13 | Dynamic tags | Adopt | Planned (#118) | #118 | M5 |
 | TAG-14 | Tag groups in the browse tree | Adapt | Done | — (OPC UA: #74, #50) | M1 |
 | TAG-15 | Tag group objects in the API and UI | Adapt | Done | #117 | — |
 | TAG-16 | Alias map | Defer | Planned (#108) | #108 | — |

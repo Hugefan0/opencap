@@ -30,7 +30,7 @@ applies setting changes at the next disconnect (manual p. 139–143).
 - **What:** A serial channel reaches its devices through a dial-up modem: choose the installed modem,
   a connect timeout (default 60 s), vendor modem settings, error reporting and closing the line after
   an idle time; line settings must fit in 10 bits per character for a standard modem.
-- **Decision:** Defer — not in FR-1…FR-13 and not used by the migrated project (sites reach serial
+- **Decision:** Out of scope (owner, 2026-12-17, D-593, #109: no site reaches PLCs over dial-up or radio modems). Earlier: Defer — not in FR-1…FR-13 and not used by the migrated project (sites reach serial
   PLCs through TCP gateways over VPN, C-6); revisit only on owner request, with no issue or milestone
   yet. If adopted, adapt it portably: a Hayes AT-command dialler on the existing serial transport
   instead of Windows TAPI, so it runs on Linux and Windows alike (FR-13).
@@ -49,7 +49,7 @@ applies setting changes at the next disconnect (manual p. 139–143).
 - **What:** A list of named phone numbers per modem channel (name up to 256 characters, number up to 64
   digits, description), shown to clients as a `_Phonebook` branch; writing an entry's tag dials it; the
   order of entries is the auto-dial priority.
-- **Decision:** Defer — with COM-01. If adopted, the phonebook is channel config (an ordered list
+- **Decision:** Out of scope with COM-01 (D-593). Earlier: Defer — with COM-01. If adopted, the phonebook is channel config (an ordered list
   edited through the audited API); dialling by writing a phonebook tag is not offered (COM-04).
 - **Status:** Not started
 - **Requirements:**
@@ -64,7 +64,7 @@ applies setting changes at the next disconnect (manual p. 139–143).
   data from the channel, keeps using the last good entry (forgotten on restart), hangs up when no
   client references remain, takes its timing from the modem configuration, and applies changes to
   the auto-dial setting at the next disconnect.
-- **Decision:** Defer — with COM-01. If adopted, adapt it to opencap's own schedule: opencap polls
+- **Decision:** Out of scope with COM-01 (D-593). Earlier: Defer — with COM-01. If adopted, adapt it to opencap's own schedule: opencap polls
   continuously rather than on client demand, so the dialler connects when a device on the channel is
   due and hangs up after `idle_close_s` without due requests; a config reload restarts the channel,
   which drops and re-dials the line.
@@ -99,7 +99,7 @@ applies setting changes at the next disconnect (manual p. 139–143).
 ## Checklist rows
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
 |---|---|---|---|---|---|
-| COM-01 | Modem as a channel medium | Defer | Planned (#109) | #109 | — |
-| COM-02 | Phonebook | Defer | Planned (#109) | #109 | — |
-| COM-03 | Auto-dial | Defer | Planned (#109) | #109 | — |
+| COM-01 | Modem as a channel medium | Out of scope | Out of scope | #109 | — |
+| COM-02 | Phonebook | Out of scope | Out of scope | #109 | — |
+| COM-03 | Auto-dial | Out of scope | Out of scope | #109 | — |
 | COM-04 | Client control of the modem through tag writes | Out of scope | Out of scope | #19 | — |
