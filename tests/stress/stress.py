@@ -9,7 +9,8 @@ complete scan, lets it run, then measures for `--sample` seconds: CPU, RSS, poll
 MQTT messages published and the outbox backlog, tags that are not good quality (from the API), and the API's latency. A step
 "breaks" when the engine dies, does not get ready in time, overruns its scan period, serves bad-quality tags, falls behind
 on publishing, or needs more memory than `--max-rss-mb` (or, with `--max-kb-per-tag`, more KB of RSS per tag than that: a
-regression guard for the memory per tag, off by default). The ladder stops at the first broken step unless `--keep-going`.
+regression guard for the memory per tag, off by default). The ladder stops at the first broken step unless `--keep-going`;
+the exit status is 1 when any step broke.
 
 kind `sim`: the simulator driver (no network: the limit is the engine). kind `modbus`: real Modbus TCP over loopback to a
 slave served by this script (one connection per device; the slave answers every read, the limit is the engine plus the wire).
@@ -282,6 +283,7 @@ def main():
     mosq = subprocess.Popen([a.mosquitto, "-c", mdir + "/m.conf"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
     results = []
+    broke = False
     try:
         for n in [int(x) for x in a.steps.split(",")]:
             print(f"== {n} tags ({a.kind}) ...", flush=True)
@@ -290,6 +292,8 @@ def main():
             print(json.dumps(r), flush=True)
             if a.out:
                 json.dump(results, open(a.out, "w"), indent=1)
+            if r["broken"]:
+                broke = True
             if r["broken"] and not a.keep_going:
                 print(f"BROKE at {r['tags']} tags: {'; '.join(r['broken'])}", flush=True); break
         else:
@@ -297,6 +301,7 @@ def main():
     finally:
         mosq.terminate()
         shutil.rmtree(mdir, ignore_errors=True)
+    sys.exit(1 if broke else 0)   # a step that broke is a failure for a script that wraps this one
 
 
 if __name__ == "__main__":
