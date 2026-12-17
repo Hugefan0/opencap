@@ -17,6 +17,7 @@ opencap-core.workspace = true
 opencap-north.workspace = true
 opencap-iec104.workspace = true
 async-trait.workspace = true
+serde_json.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 tokio.workspace = true
@@ -24,7 +25,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 opencap-driver-iec104 = { path = "../../drivers/iec104" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 

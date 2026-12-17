@@ -30,6 +30,25 @@ impl TagSource for TagStoreReader {
     }
 }
 
+/// The name of an exception code, for the status.
+pub fn exception_name(code: u8) -> &'static str {
+    match code {
+        ILLEGAL_FUNCTION => "illegal function",
+        ILLEGAL_DATA_ADDRESS => "illegal data address",
+        ILLEGAL_DATA_VALUE => "illegal data value",
+        SERVER_DEVICE_FAILURE => "server device failure",
+        GATEWAY_TARGET_FAILED => "gateway target device failed to respond",
+        _ => "other",
+    }
+}
+
+/// Function codes that ask to change something: write single and multiple coils and registers, write file record, mask
+/// write and read/write multiple registers. A request with one of them is refused (exception 01) and counted as a command
+/// that was refused; any other function code that is not 01 to 04 is refused too, but is not counted as a command.
+pub fn is_write_function(function: u8) -> bool {
+    matches!(function, 0x05 | 0x06 | 0x0F | 0x10 | 0x15 | 0x16 | 0x17)
+}
+
 pub fn exception(function: u8, code: u8) -> Vec<u8> {
     vec![function | 0x80, code]
 }
