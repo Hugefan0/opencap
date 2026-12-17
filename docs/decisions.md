@@ -6070,3 +6070,53 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
   clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
   Ignition or UaExpert.
 
+
+### D-600 OPC UA TranslateBrowsePathsToNodeIds answered from an index of a big folder's children: 13.8 to 15.7 s becomes 78 to 119 ms for 200 paths into 100,000 tags
+Status: built from the lead's task (the one slow service D-580 recorded); owner to confirm at merge. Replaces the "Found, not fixed" of D-580 and bug 10 of `docs/northbound/opcua-server/gaps.md`.
+
+- **What was slow.** The stack's in-memory node manager resolves a path element by walking every forward reference of the node, looking each
+  target up and comparing its browse name (`translate_browse_paths` in async-opcua 0.19, `node_manager/memory/mod.rs`): 61.5 ms an element in
+  a folder of 100,000 tags, measured in isolation. 200 paths `Line0.PLC0.T<n>` took 13.8 to 15.7 s (four runs, 2026-12-17; 12.9 to 13.6 s on
+  2026-12-16). A SCADA that resolves its tag list by path (Ignition, WinCC) does this at connect time.
+- **What was built.** `north/opcua/src/translate.rs`: `IndexedTags` wraps the stack's tag node manager (the pattern `WithConditions` uses for the
+  core one, D-582) and answers `TranslateBrowsePathsToNodeIds` itself; the other 29 services go to the stack's node manager unchanged.
+  `step` is the stack's per-element loop over owned values, with one change: a forward element with a browse name, from a node that has 32 or
+  more forward references, is answered from `Children`, the node's references grouped by the hash of the target's browse name. It is built the
+  first time a path goes through the node (from the address space at that moment, under the read lock the request holds), kept in a table
+  and dropped by `invalidate()`, which `serve` calls after the devices are added and every node management service calls after it runs (the
+  stack refuses those for this node manager; if it ever does not, the index follows). A build that raced with an invalidation is used for its
+  own request and not kept (a generation counter).
+- **Why the answer is the stack's answer** (the requirement: no answer changes). (1) The index is keyed by the hash of the browse name and each
+  candidate is **verified against the node** (it exists and its browse name equals the one asked for), so a collision or a stale entry cannot
+  answer. (2) It holds every forward reference whatever its type, and the element's `ReferenceTypeId` and `IncludeSubtypes` are tested with the
+  stack's own test (`is_subtype_of`, or equality) at lookup time, so a node linked by two types is one target, a type that is not a subtype does
+  not match, and a null type admits everything. (3) The references to a node this manager does not hold, in a namespace it does not own (the
+  `HasTypeDefinition` of a folder to `FolderType`), are kept apart and returned with the name still to be matched, as the stack does, so
+  `Objects/.../G/FolderType` reached by any reference still resolves through the core node manager. (4) A null browse name (the service layer
+  refuses it before the node manager is asked), an inverse element and a node with fewer than 32 references run the stack's loop, copied.
+  (5) The rest of the stack's function (the unmatched-browse-name handshake with the node manager that owns an external node, the depth
+  bookkeeping) is copied line for line. A first design, a `<parent>.<name>` NodeId rule (D-580's suggestion), would have made the answer depend on
+  how this server names nodes; the index does not.
+- **How it is checked.** `tests/translate.rs`: two servers over the same tags, one with the index and one built `without_path_index()` (the
+  stack's own function), asked 49 paths in one call and then one at a time; every status code and every target must be equal, and the
+  answers a SCADA relies on are asserted by value. Unit tests in `translate.rs` compare `step` with and without the index for 17 browse names
+  x 9 reference types x both `IncludeSubtypes` x both directions from each of the 293 nodes of a plant (179,316 questions), for whole paths, for
+  the foreign reference, for a candidate under another name's hash (the table is tampered with), for a node deleted after the index was
+  built, and for `invalidate`. Four mutations were tried and each is caught (a reference-type test that always admits, no verification, the
+  foreign references dropped, no duplicate rule): the unit tests catch all four, the live test the first and the third. The Milo client (Ignition's stack,
+  `tests/milo_client.rs`, D-581) passes against the wrapped manager.
+- **Measured** (4-vCPU Xeon 2.30 GHz VM, rustc 1.97.0, release, 2026-12-17; `tests/scale.rs` `one_flat_device_of_a_hundred_thousand_tags`, 200 paths in
+  one call): the stack's walk **13.8 to 15.7 s** (`OPENCAP_SCALE_PLAIN_TRANSLATE=1`, four runs); the index **78 to 119 ms** (six runs), the build of the
+  folder's index included (72.6 ms in isolation, 695 ns a lookup after it); the index of 100,001 references holds 14.3 MB (143 bytes each); the
+  process at "server up" is unchanged (292 MB), because nothing is built until a path goes through the folder. The default test
+  (`two_hundred_paths_into_a_flat_device_of_ten_thousand_tags_are_fast`, a debug build) takes 200 paths in about 50 ms (8 ms for the next request) against
+  4.5 s for the stack's walk, with a bound of 2 s that a slow runner passes and the walk does not in a debug build; in a release build the walk of 10,000 tags
+  takes 0.5 to 0.6 s (three runs) and the index 42 to 48 ms, so the 2 s bound is a debug-build bound (CI runs `cargo test` in debug) and the
+  100,000 test, bounded at 1.5 s, is the release one.
+- **Not done.** An index of the inverse direction (no node of this address space has thousands of inverse references); an index of the whole
+  address space built at start (the folders that are never asked about cost nothing now); a bound on the memory of the table (it is bounded by the
+  address space: at most one entry per reference of a folder of 32 or more).
+- **Check.** `cargo test -p opencap-north-opcua` (all 17 test binaries, debug, passed 2026-12-17), `cargo test -p opencap-north-opcua --test translate`,
+  `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact one_flat_device_of_a_hundred_thousand_tags` (with and
+  without `OPENCAP_SCALE_PLAIN_TRANSLATE=1`), `cargo test --release -p opencap-north-opcua --lib index_of_100k -- --ignored --nocapture`,
+  `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-north-opcua --test milo_client`; `cargo clippy -p opencap-north-opcua --all-targets -- -D warnings`.

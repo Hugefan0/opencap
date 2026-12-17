@@ -82,6 +82,19 @@ server, the IEC 104 server and the DNP3 outstation all on, a live broker, an ala
 500 devices every page showed in under 400 ms and the browser logged no error; the engine used 1.6 GB. The API took 411 ms for
 the device list and 84 ms for the project at that size.
 
+## The OPC UA server at 100,000 tags
+
+The OPC UA server was measured on its own with `engine/north/opcua/tests/scale.rs` (the async-opcua client in the same process, a
+release build): 100,000 tags are built in about 0.4 s, a client browses the whole tree in 0.4 to 0.6 s, reads 10,000 nodes in 15 ms
+and subscribes to all 100,000 tags at 58,000 notifications a second; memory is 1.9 KB a node. The full table is in
+[northbound/opcua-server/gaps.md](northbound/opcua-server/gaps.md). One request was slow and is not any more:
+**translating 200 browse paths into one folder of 100,000 tags** (what a SCADA that resolves its tag list by path does when it
+connects) took **13.8 to 15.7 s** because the stack's node manager walks every child of the folder for every path, and takes
+**78 to 119 ms** with the folder's index (D-600; four runs of the walk and six of the index, 2026-12-17, the 4 vCPU Xeon 2.3 GHz of the other tables, release
+build). The index of that folder holds 14.3 MB. It is built the first time a path goes through a folder of 32 or more references.
+Repeat it with `cargo test --release -p opencap-north-opcua --test scale -- --ignored --nocapture --exact
+one_flat_device_of_a_hundred_thousand_tags`, and with `OPENCAP_SCALE_PLAIN_TRANSLATE=1` for the stack's own walk.
+
 ## What to do with this
 
 - Plan **about 12 KB of RAM per tag** and keep below half of the machine's RAM.

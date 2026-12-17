@@ -370,7 +370,12 @@ async fn scenario(l: Layout, p: Params) -> Json {
         anonymous: true,
         ..OpcUaServerCfg::default()
     };
-    let north = OpcUaNorth::new(cfg, devs, &|_| None).unwrap().with_listener(listener);
+    let mut north = OpcUaNorth::new(cfg, devs, &|_| None).unwrap().with_listener(listener);
+    if std::env::var_os("OPENCAP_SCALE_PLAIN_TRANSLATE").is_some() {
+        // the stack's own walk over every child for TranslateBrowsePaths, to measure what the index (D-600) saves; a walk
+        // of 200 paths into 100,000 tags takes 13 s, so the bound of the flat test is lifted with it
+        north = north.without_path_index();
+    }
     let status = north.status();
     let st = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
     let mut ctx = NorthContext::new("opcua", store.reader(), st);
@@ -440,7 +445,9 @@ async fn scenario(l: Layout, p: Params) -> Json {
     assert!(ms(built) < lim.built_ms, "address space built in {:?}", built);
     assert!(ms(first_values) < lim.first_values_ms, "first values after {:?}", first_values);
     assert!(num(&report["browse"]["ms"]) < lim.browse_ms, "browse: {}", report["browse"]);
-    assert!(num(&report["translate"]["ms"]) < lim.translate_ms, "translate: {}", report["translate"]);
+    let plain = std::env::var_os("OPENCAP_SCALE_PLAIN_TRANSLATE").is_some();
+    let translate_ms = if plain { 120_000.0 } else { lim.translate_ms };
+    assert!(num(&report["translate"]["ms"]) < translate_ms, "translate: {}", report["translate"]);
     assert!(num(&report["read"]["ms"]) < lim.read_ms, "read: {}", report["read"]);
     assert!(num(&report["subscription"]["create_ms"]) < lim.subscribe_ms, "subscription: {}", report["subscription"]);
     let sub = &report["subscription"];
@@ -685,7 +692,7 @@ async fn one_flat_device_of_a_hundred_thousand_tags() {
                 built_ms: 5_000.0,
                 first_values_ms: 5_000.0,
                 browse_ms: 10_000.0,
-                translate_ms: 60_000.0,
+                translate_ms: 1_500.0,
                 read_ms: 2_000.0,
                 subscribe_ms: 10_000.0,
                 latency_p99_ms: 3_000,
