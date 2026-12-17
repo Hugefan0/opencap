@@ -12,7 +12,8 @@
         "Plant A/PLC2": "Line 2.PLC2"
       },
       "outbox": "data/spb.sqlite",
-      "outbox_max_bytes": 1048576
+      "outbox_max_bytes": 1048576,
+      "replay_rate": 250
     }
   }
 }

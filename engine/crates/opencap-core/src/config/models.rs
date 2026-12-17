@@ -1451,6 +1451,12 @@ pub const SPARKPLUG_LEGACY_OUTBOX: &str = "data/sparkplug-outbox.sqlite";
 fn d_sp_outbox_max() -> i64 {
     64 * 1024 * 1024
 }
+/// A guess (D-642): the right rate is whatever the primary host can consume.
+fn d_sp_replay_rate() -> i64 {
+    1000
+}
+/// The most `sparkplug.replay_rate` may be.
+pub const SPARKPLUG_REPLAY_RATE_MAX: i64 = 100_000;
 
 /// `poller.yaml` `sparkplug` (Python `SparkplugCfg`): the Sparkplug B 3.0 edge node (#51),
 /// served by `engine/north/sparkplug` on its own connection to the `mqtt` broker.
@@ -1474,6 +1480,10 @@ pub struct SparkplugCfg {
     pub outbox: Option<String>,
     #[serde(default = "d_sp_outbox_max")]
     pub outbox_max_bytes: i64,
+    /// Messages per second the held history is handed to the broker connection after the births (D-641, D-642);
+    /// 0 is unlimited. The default is a guess: the right value is what the primary host can consume.
+    #[serde(default = "d_sp_replay_rate")]
+    pub replay_rate: i64,
 }
 
 impl Default for SparkplugCfg {
@@ -1513,6 +1523,11 @@ impl SparkplugCfg {
         }
         if self.outbox_max_bytes < 1 {
             return Err("sparkplug: outbox_max_bytes must be >= 1".into());
+        }
+        if !(0..=SPARKPLUG_REPLAY_RATE_MAX).contains(&self.replay_rate) {
+            return Err(format!(
+                "sparkplug: replay_rate must be between 0 and {SPARKPLUG_REPLAY_RATE_MAX} (0: unlimited)"
+            ));
         }
         if self.outbox.as_deref().is_some_and(|p| p.trim().is_empty() || p.contains('\0')) {
             return Err("sparkplug: outbox must be a file path".into());

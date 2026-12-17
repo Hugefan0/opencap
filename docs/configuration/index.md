@@ -44,6 +44,7 @@ Every key is optional; a missing file means all defaults. `opencap-engine init` 
 | `mqtt.topic_prefix` | `opencap` | first level(s) of every derived topic, e.g. `acme/plant-1` ([topics](../northbound/index.md)) |
 | `saf.path` | `data/saf.sqlite` | outbox file, relative to the working directory |
 | `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |
+| `sparkplug.replay_rate` | `1000` | messages per second the Sparkplug node hands the held history to the broker after the births, 0 to 100,000; `0` is unlimited. The default is a guess: use what your primary host can consume (a broker drops QoS 0 messages it cannot queue; [Sparkplug replay](../spec/payload-sparkplug.md#84-holding-data-while-the-host-is-offline-adr-0011)) |
 | `saf.dir` | `data/outbox` | directory of the outboxes that have no path of their own (Sparkplug: `<dir>/sparkplug.sqlite`) |
 | `saf.min_free_bytes` | 500 MiB | free disk to keep; below it an outbox stops growing |
 | `saf.disk_policy` | `drop_oldest` | below the reserve: `drop_oldest` or `refuse` |

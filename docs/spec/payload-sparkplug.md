@@ -176,6 +176,7 @@ sparkplug:
     "Plant A/PLC1": Line1-PLC1     # default "<channel>.<device>"
   outbox: data/outbox/sparkplug.sqlite   # default; an old data/sparkplug-outbox.sqlite is moved here at the first start
   outbox_max_bytes: 67108864
+  replay_rate: 1000                # messages per second of held history after the births; 0 = unlimited (§8.4)
 ```
 
 - The node connects to the broker of `mqtt` (host, port, TLS, credentials), on **its own**
@@ -226,15 +227,31 @@ sparkplug:
 While there is no session with births (no broker connection, or the primary host offline), each
 change batch becomes a DDATA payload. Its metrics have `is_historical: true` and no `seq`, and it
 goes into the node's own outbox (`sparkplug.outbox`, default `<saf.dir>/sparkplug.sqlite`). After the next births, the outbox is
-replayed in order, each payload with the next `seq`, then deleted.
+replayed in order, a few rows at a time (D-641), each payload with the next `seq`, and a row is deleted only once the
+MQTT connection has written it.
 
 The host gets the current state first, in the births, then the history it missed, in
 chronological order. This includes values read before the host was first online. The
 integration test checks that every value changed while the host was offline arrives, in order.
 
+- **Replay.** The `seq` is taken when a row is handed to the connection, from the one counter that DBIRTH, live DDATA and DDEATH use,
+  so the order on the wire is the order of `seq` (255 wraps to 0). Live DDATA can interleave with history (`is_historical` tells
+  them apart): a host that wants strictly history first must order by the metric timestamps.
+  At a rebirth (NCMD) during a replay, rows already handed over are written before the new NBIRTH with their old `seq`; the replay
+  continues after the new DBIRTHs. After a lost connection the next session has the next bdSeq, its births, and replays from the
+  first row that was not written, with new `seq` values.
+- **Rate (`sparkplug.replay_rate`).** Messages per second handed over, 0 to 100,000; 0 is unlimited. The default, 1000, is a
+  guess: the right value is whatever the primary host and the broker can consume. A broker drops QoS 0 messages
+  it cannot queue (Mosquitto at its default `max_queued_messages 1000` dropped 53 % of an unlimited replay of 62,000 rows in
+  our measurement, D-640): lower the rate if the host loses history, raise it when it keeps up and you want the backlog gone sooner.
+  There is no `max_inflight` for Sparkplug: at QoS 0 nothing is acknowledged; the number of messages handed to the connection
+  and not yet written is bounded by an internal window of 256.
+
 Limits:
-- **Delivery.** DDATA is QoS 0 per the spec, so a row is deleted once handed to the MQTT client.
-  A connection lost in that instant can drop the in-flight rows.
+- **Delivery.** DDATA is QoS 0 per the spec, so the broker never acknowledges it. A row is deleted once the connection has
+  written it to the socket, not once the broker has read it: a connection lost in that instant can still drop the rows
+  written and not read (at most the 256 of the window), and a broker that cannot queue a message drops it. Rows not yet written
+  stay in the outbox: a lost connection, a stop and a primary host going offline do not delete them.
 - **Size.** The outbox keeps at most `outbox_max_bytes`, dropping the oldest rows first, like
   the SubDevice outbox.
 - **Aliases.** A replay after a config change can carry aliases of the old configuration. The

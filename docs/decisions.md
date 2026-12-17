@@ -6656,3 +6656,13 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
 - Metrics: `mqtt_inflight{agent="sparkplug"}` (rows handed over and not yet written), `mqtt_resent_total{agent="sparkplug"}` (rows unwritten
   when a session ended: sent again by the next); `mqtt_ack_seconds` is not used (no acknowledgement at QoS 0);
   `sparkplug_messages_total{type="historical"}` stays.
+
+### D-642 `sparkplug.replay_rate`: messages per second, default 1000 (a guess)
+Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
+
+- `sparkplug.replay_rate`, integer 0 to 100,000, messages per second handed over by the replay (D-641); 0 is unlimited; **default 1000, which is
+  a guess**: the right value is whatever the primary host and its broker can consume. A token bucket with a burst of a tenth of a second
+  (at least one message) and a ceiling of the window (256) per wake-up. Checked in `SparkplugCfg::validate`, in `schema/node.schema.json` and
+  `schema/poller.schema.json`, and by conformance fixtures (the key set, zero valid; below 0 and above 100,000 refused).
+- There is **no** `sparkplug.max_inflight`: at QoS 0 nothing is acknowledged, so there is nothing to bound; the hand-over window is an internal
+  constant of 256, the size of rumqttc's request channel.

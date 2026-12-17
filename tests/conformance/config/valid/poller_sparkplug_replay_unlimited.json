@@ -1,0 +1,8 @@
+{
+  "document": "poller",
+  "data": {
+    "sparkplug": {
+      "replay_rate": 0
+    }
+  }
+}

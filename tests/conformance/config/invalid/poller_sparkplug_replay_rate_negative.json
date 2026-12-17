@@ -1,0 +1,10 @@
+{
+  "document": "poller",
+  "expected_error": "sparkplug: replay_rate must be between 0 and 100000 (0: unlimited)",
+  "semantic": true,
+  "data": {
+    "sparkplug": {
+      "replay_rate": -1
+    }
+  }
+}

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use opencap_core::config::{Device, MqttCfg, PollerConfig};
+use opencap_core::config::{Device, MqttCfg, PollerConfig, SPARKPLUG_REPLAY_RATE_MAX};
 use opencap_core::health::State;
 use opencap_core::metrics::METRICS;
 use opencap_core::store::{Change, Snapshot};
@@ -181,7 +181,8 @@ impl NodeConfig {
             reconnect_min: Duration::from_secs(1),
             reconnect_max: Duration::from_secs(30),
             host_retry: Duration::from_secs(2),
-            replay_rate: DEFAULT_REPLAY_RATE,
+            replay_rate: u32::try_from(sp.replay_rate.clamp(0, SPARKPLUG_REPLAY_RATE_MAX))
+                .unwrap_or(DEFAULT_REPLAY_RATE),
         })
     }
 
@@ -886,6 +887,20 @@ mod tests {
         let list = Value::List(vec![Value::Int(1), Value::Int(-2), Value::Int(3), Value::Int(4)]);
         let m = metric(&node.devices[0].metrics[0].meta, Some(&tv(list, Quality::Good)), true, true);
         assert_eq!(m.value, Some(crate::proto::payload::metric::Value::BytesValue(vec![1, 0, 0xFE, 0xFF, 3, 0, 4, 0])));
+    }
+
+    #[test]
+    fn the_replay_rate_comes_from_the_config() {
+        let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, vec![]);
+        let mut poller = PollerConfig::default();
+        assert_eq!(
+            NodeConfig::build(&poller, std::slice::from_ref(&dev), "t").unwrap().replay_rate,
+            DEFAULT_REPLAY_RATE
+        );
+        poller.sparkplug.replay_rate = 0;
+        assert_eq!(NodeConfig::build(&poller, std::slice::from_ref(&dev), "t").unwrap().replay_rate, 0);
+        poller.sparkplug.replay_rate = 250;
+        assert_eq!(NodeConfig::build(&poller, &[dev], "t").unwrap().replay_rate, 250);
     }
 
     #[test]
