@@ -7,15 +7,20 @@
 //!    successful connect), with the LWT `<topic_prefix>/poller/<slug(instance)>/status` =
 //!    `offline` (retained, QoS 1);
 //! 2. publish `online` (retained, QoS 1) directly, not through the outbox;
-//! 3. drain the outbox strictly in id order: a window of up to `window` messages is sent
-//!    (rumqttc writes requests in order), the rows the broker acknowledged are deleted,
-//!    then the next window;
-//! 4. on any connection problem the session ends and the loop goes back to 1.
-//!    Unacknowledged rows stay in the outbox and are sent again (QoS 1 = at least once).
+//! 3. drain the outbox strictly in id order with a **sliding window**: up to `mqtt.max_inflight` messages are
+//!    handed to rumqttc (which writes them in order) and not yet acknowledged; every PUBACK frees a slot, which is
+//!    refilled at once with the next rows (`StoreAndForward::peek_after`). A row is deleted only when it and every
+//!    row before it has been acknowledged, in ONE `ack()` call per wake-up, so an acknowledgement that overtakes
+//!    another waits and the outbox stays a contiguous run of rows;
+//! 4. on any connection problem the session ends and the loop goes back to 1. Everything in flight is forgotten
+//!    (clean session) and the next session starts again from the oldest row that was not deleted: QoS 1 = at
+//!    least once, and up to `max_inflight` messages the broker already holds can arrive a second time. A session
+//!    also fails when the OLDEST message in flight has waited for its PUBACK longer than `ack_timeout_s`.
 //!
 //! Each connection uses a NEW rumqttc client and event loop (clean session): in-flight
 //! state is never reused; the outbox is the only source of truth. PUBACKs are matched
-//! to rows through the packet ids rumqttc reports for each outgoing publish, in order.
+//! to rows through the packet ids rumqttc reports for each outgoing publish: its `Outgoing::Publish` events come in
+//! the order the requests were written (`Pipe`).
 //!
 //! `mqtt_published_total` counts outbox messages acknowledged by the broker; the link's
 //! own `online`/`offline` messages are not counted.
@@ -30,12 +35,14 @@ use base64::Engine as _;
 use rumqttc::{
     AsyncClient, ClientError, Event, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport,
 };
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::mpsc::{self, error::TryRecvError};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use opencap_core::config::{slug, MqttCfg};
 use opencap_core::metrics::METRICS;
+use prometheus::{Histogram, IntCounter, IntGauge};
 
 use crate::saf::{OutMsg, StoreAndForward};
 
@@ -94,7 +101,6 @@ pub fn check_topic(topic: &str) -> Result<(), String> {
 pub struct LinkOptions {
     pub backoff_min_s: f64,
     pub backoff_max_s: f64,
-    pub window: usize,
     pub ack_timeout_s: f64,
     pub connect_timeout_s: f64,
     /// Largest MQTT packet we send or accept (MQTT's own limit is 256 MiB).
@@ -109,7 +115,6 @@ impl Default for LinkOptions {
         Self {
             backoff_min_s: 1.0,
             backoff_max_s: 30.0,
-            window: 32,
             ack_timeout_s: 30.0,
             connect_timeout_s: 10.0,
             max_packet_size: 268_435_455,
@@ -127,6 +132,25 @@ enum LinkEvent {
 
 enum Ended {
     Stopped,
+}
+
+/// The link's series of `mqtt_inflight`, `mqtt_ack_seconds` and `mqtt_resent_total`, resolved once (`agent` is the
+/// outbox's: `mqtt`, `streams-<connection>`).
+struct LinkMetrics {
+    inflight: IntGauge,
+    ack_seconds: Histogram,
+    resent: IntCounter,
+}
+
+impl LinkMetrics {
+    fn new(agent: &str) -> Self {
+        let agent = if agent.is_empty() { "mqtt" } else { agent };
+        Self {
+            inflight: METRICS.mqtt_inflight.with_label_values(&[agent]),
+            ack_seconds: METRICS.mqtt_ack_seconds.with_label_values(&[agent]),
+            resent: METRICS.mqtt_resent.with_label_values(&[agent]),
+        }
+    }
 }
 
 pub struct MqttLink {
@@ -152,6 +176,7 @@ pub struct MqttLink {
     /// Messages of non-durable streams (RFC 0006 §7 `durable: false`): a bounded in-memory queue sent ahead of the
     /// outbox, lost when the process stops or the connection breaks while they are in flight.
     volatile: StdMutex<(VecDeque<OutMsg>, usize)>,
+    metrics: LinkMetrics,
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -185,6 +210,7 @@ impl MqttLink {
         let tap = std::env::var_os("OPENCAP_PUBLISH_TAP")
             .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(StdMutex::new));
         let no_credentials = credentials_missing(&cfg);
+        let metrics = LinkMetrics::new(lock(&saf).agent());
         if no_credentials {
             warn!(
                 host = %cfg.host,
@@ -211,6 +237,7 @@ impl MqttLink {
             last_error: StdMutex::new(None),
             tap,
             volatile: StdMutex::new((VecDeque::new(), 0)),
+            metrics,
         }
     }
 
@@ -292,6 +319,12 @@ impl MqttLink {
         let out: Vec<OutMsg> = q.0.drain(..n).collect();
         q.1 -= out.iter().map(|m| m.topic.len() + m.payload.len()).sum::<usize>();
         out
+    }
+
+    /// Messages kept in flight: `mqtt.max_inflight`, held to its range.
+    fn max_inflight(&self) -> usize {
+        let range = opencap_core::config::MQTT_MAX_INFLIGHT_RANGE;
+        self.cfg.max_inflight.clamp(*range.start(), *range.end()) as usize
     }
 
     pub fn connected(&self) -> bool {
@@ -392,7 +425,7 @@ impl MqttLink {
         if self.opts.status_topic {
             mo.set_last_will(LastWill::new(self.lwt_topic.clone(), OFFLINE.to_vec(), QoS::AtLeastOnce, true));
         }
-        mo.set_inflight(self.opts.window.min(u16::MAX as usize - 1) as u16);
+        mo.set_inflight(self.max_inflight() as u16);
         mo.set_max_packet_size(self.opts.max_packet_size, self.opts.max_packet_size);
         Ok(mo)
     }
@@ -401,9 +434,14 @@ impl MqttLink {
     async fn session(&self) -> Result<Ended, String> {
         self.established.store(false, Ordering::SeqCst);
         let mo = self.mqtt_options()?;
-        let (client, mut el) = AsyncClient::new(mo, self.opts.window + 8);
+        // the request channel holds the slots not yet written, and a few more: handing a message over never waits
+        let (client, mut el) = AsyncClient::new(mo, self.max_inflight() + 8);
         let mut net = el.network_options();
         net.set_connection_timeout(self.opts.connect_timeout_s.ceil().max(1.0) as u64);
+        // rumqttc leaves Nagle's algorithm on. Against a broker that does the same (Mosquitto's default) the last
+        // PUBACKs of a burst wait for the client's delayed ACK, about 40 ms, and a stop-and-wait drain then sends
+        // one window per 40 ms. Small packets go out at once instead.
+        net.set_tcp_nodelay(true);
         el.set_network_options(net);
         let connect_timeout = Duration::from_secs_f64(self.opts.connect_timeout_s + 1.0);
         let connack = tokio::time::timeout(connect_timeout, async {
@@ -468,138 +506,493 @@ impl MqttLink {
         client: &AsyncClient,
         rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
     ) -> Result<Ended, String> {
-        if self.opts.status_topic {
-            let online =
-                OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: ONLINE.to_vec(), qos: 1, retain: true };
-            self.send(client, rx, &[online], Duration::from_secs_f64(self.opts.ack_timeout_s)).await?;
+        let mut pipe = Pipe::new(self.max_inflight());
+        pipe.ack_seconds = Some(self.metrics.ack_seconds.clone());
+        let result = self.drain(client, rx, &mut pipe).await;
+        // what is still in flight is forgotten (clean session) and goes out again with the next session
+        let again = pipe.rows_in_flight();
+        if again > 0 {
+            self.metrics.resent.inc_by(again as u64);
+            debug!(rows = again, "mqtt_in_flight_at_session_end");
         }
-        loop {
-            if self.stopping.load(Ordering::SeqCst) {
-                if self.opts.status_topic {
-                    let offline = OutMsg {
-                        id: -1,
-                        topic: self.lwt_topic.clone(),
-                        payload: OFFLINE.to_vec(),
-                        qos: 1,
-                        retain: true,
-                    };
-                    let _ = self.send(client, rx, &[offline], Duration::from_secs(2)).await;
-                }
-                return Ok(Ended::Stopped);
-            }
-            let (mut batch, attend) = {
-                let mut saf = lock(&self.saf);
-                (saf.peek_drain(self.opts.window).map_err(|e| e.to_string())?, saf.needs_attention())
-            };
-            batch.extend(self.take_volatile(self.opts.window));
-            if batch.is_empty() {
-                // a paused or unavailable outbox has nothing to wake this loop: look again every second
-                let recheck = async {
-                    if attend {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                };
-                tokio::select! {
-                    _ = self.wake.notified() => {}
-                    _ = recheck => {}
-                    ev = rx.recv() => match ev {
-                        Some(LinkEvent::Lost(e)) => return Err(e),
-                        None => return Err("event loop ended".into()),
-                        Some(_) => {}
-                    },
-                }
-                continue;
-            }
-            self.send(client, rx, &batch, Duration::from_secs_f64(self.opts.ack_timeout_s)).await?;
-        }
+        self.metrics.inflight.set(0);
+        result
     }
 
-    /// Send one window in id order; delete what the broker acknowledged. Messages with id
-    /// < 0 are the link's own (online/offline) and are not in the outbox.
-    async fn send(
+    /// The session's work: `online`, then the outbox through the window, until it breaks or the link is stopped.
+    async fn drain(
         &self,
         client: &AsyncClient,
         rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
-        batch: &[OutMsg],
-        ack_timeout: Duration,
-    ) -> Result<(), String> {
-        let mut rejected: Vec<i64> = Vec::new();
-        let mut order: VecDeque<(i64, bool)> = VecDeque::new(); // (id, qos0) in send order
-        for m in batch {
-            if m.topic.len() + m.payload.len() + 16 > self.opts.max_packet_size {
-                error!(id = m.id, topic = %m.topic, error = "payload too large", "mqtt_message_rejected");
-                rejected.push(m.id);
-                continue;
-            }
-            match client.publish(m.topic.clone(), qos_of(m.qos), m.retain, m.payload.clone()).await {
-                Ok(()) => order.push_back((m.id, m.qos == 0)),
-                Err(ClientError::Request(_)) | Err(ClientError::TryRequest(_)) if !rumqttc::valid_topic(&m.topic) => {
-                    // the client refused the message itself (invalid topic): it would block
-                    // the outbox forever, so it is dropped
-                    error!(id = m.id, topic = %m.topic, error = "rejected by the MQTT client", "mqtt_message_rejected");
-                    rejected.push(m.id);
-                }
-                Err(_) => {
-                    // same error for a closed event loop: the connection is gone, keep the row
-                    self.ack_outbox(&[], &rejected)?;
-                    return Err("connection lost while sending".into());
-                }
-            }
+        pipe: &mut Pipe,
+    ) -> Result<Ended, String> {
+        let ack_timeout = Duration::from_secs_f64(self.opts.ack_timeout_s);
+        if self.opts.status_topic {
+            let online =
+                OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: ONLINE.to_vec(), qos: 1, retain: true };
+            self.submit(client, pipe, &online).await?;
         }
-        let expected = order.len();
-        let mut by_pkid: HashMap<u16, i64> = HashMap::new();
-        let mut acked: Vec<i64> = Vec::with_capacity(expected);
-        let deadline = Instant::now() + ack_timeout;
-        let mut failure: Option<String> = None;
-        while acked.len() < expected {
-            match tokio::time::timeout_at(deadline, rx.recv()).await {
-                Ok(Some(LinkEvent::Sent(pkid))) => {
-                    if let Some((id, qos0)) = order.pop_front() {
-                        if qos0 {
-                            acked.push(id);
-                        } else {
-                            by_pkid.insert(pkid, id);
-                        }
+        let mut event: Option<LinkEvent> = None;
+        loop {
+            // what the broker has said so far, and the rows that are now safe: one transaction for all of them
+            let (failure, deleted) = self.collect(pipe, rx, event.take())?;
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            if pipe.oldest_unacked().is_some_and(|t| t.elapsed() >= ack_timeout) {
+                return Err("Operation timed out".into());
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                return Ok(self.shut_down(client, rx, pipe).await);
+            }
+            // refill the free slots: the rows after the last one handed over, then the volatile messages
+            let free = pipe.free();
+            let (handed, attend) = if free == 0 {
+                (0, false)
+            } else {
+                match self.refill(client, pipe, free).await {
+                    Ok(x) => x,
+                    Err(e) => {
+                        // the connection went while sending: the rows already acknowledged are still deleted
+                        let _ = self.collect(pipe, rx, None);
+                        return Err(e);
                     }
                 }
-                Ok(Some(LinkEvent::Acked(pkid))) => {
-                    if let Some(id) = by_pkid.remove(&pkid) {
-                        acked.push(id);
-                    }
+            };
+            if handed > 0 || deleted > 0 {
+                continue; // the broker may have answered meanwhile
+            }
+            // nothing to send and nothing new from the broker: wait for either
+            let deadline = pipe.oldest_unacked().map(|t| t + ack_timeout);
+            let recheck = async {
+                // a paused or unavailable outbox has nothing to wake this loop: look again every second
+                if attend {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else {
+                    std::future::pending::<()>().await;
                 }
-                Ok(Some(LinkEvent::Lost(e))) => {
-                    failure = Some(e);
-                    break;
+            };
+            let expiry = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
                 }
-                Ok(None) => {
-                    failure = Some("event loop ended".into());
-                    break;
-                }
-                Err(_) => {
-                    failure = Some("Operation timed out".into());
-                    break;
+            };
+            tokio::select! {
+                // a new message matters only while a slot is free; a stop matters always
+                _ = self.wake.notified(), if free > 0 => {}
+                _ = self.stop_signal.notified() => {}
+                _ = recheck => {}
+                _ = expiry => {}
+                ev = rx.recv() => {
+                    event = Some(ev.unwrap_or_else(|| LinkEvent::Lost("event loop ended".into())));
                 }
             }
-        }
-        self.ack_outbox(&acked, &rejected)?;
-        match failure {
-            Some(e) => Err(e),
-            None => Ok(()),
         }
     }
 
-    /// Delete acknowledged (and locally rejected) outbox rows; count the acknowledged ones.
-    fn ack_outbox(&self, acked: &[i64], rejected: &[i64]) -> Result<(), String> {
-        let outbox_acked: Vec<i64> = acked.iter().copied().filter(|&id| id >= 0).collect();
-        let mut all = outbox_acked.clone();
-        all.extend(rejected.iter().copied().filter(|&id| id >= 0));
-        if !all.is_empty() {
-            lock(&self.saf).ack(&all).map_err(|e| e.to_string())?;
-            METRICS.mqtt_published.inc_by(outbox_acked.len() as u64);
+    /// Take the events rumqttc has reported (`first`, then whatever is in the channel) and delete the rows the broker
+    /// has acknowledged in order. Returns the first failure the events reported, and how many slots were deleted.
+    fn collect(
+        &self,
+        pipe: &mut Pipe,
+        rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
+        first: Option<LinkEvent>,
+    ) -> Result<(Option<String>, usize), String> {
+        let mut failure = first.and_then(|ev| pipe.on_event(ev));
+        while failure.is_none() {
+            match rx.try_recv() {
+                Ok(ev) => failure = pipe.on_event(ev),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => failure = Some("event loop ended".into()),
+            }
+        }
+        let done = pipe.pop_acked();
+        self.delete_acked(&done)?;
+        self.metrics.inflight.set(pipe.unacked as i64);
+        Ok((failure, done.len()))
+    }
+
+    /// Hand the next messages to the client: up to `free` of them, the outbox rows first. Returns how many, and whether
+    /// the outbox needs a look again without a message to wake it (paused, file unavailable).
+    async fn refill(&self, client: &AsyncClient, pipe: &mut Pipe, free: usize) -> Result<(usize, bool), String> {
+        let (mut batch, attend) = {
+            let mut saf = lock(&self.saf);
+            (saf.peek_after(pipe.cursor, free).map_err(|e| e.to_string())?, saf.needs_attention())
+        };
+        let room = free - batch.len();
+        if room > 0 {
+            batch.extend(self.take_volatile(room));
+        }
+        for m in &batch {
+            self.submit(client, pipe, m).await?;
+        }
+        self.metrics.inflight.set(pipe.unacked as i64);
+        Ok((batch.len(), attend))
+    }
+
+    /// Give one message to the client and keep a slot for it. A message that can never be sent (too large, a topic the
+    /// client refuses) would block the outbox for ever: it takes a slot that is already done, and is deleted in its
+    /// turn. Messages with id < 0 are the link's own (online/offline) and not in the outbox.
+    async fn submit(&self, client: &AsyncClient, pipe: &mut Pipe, m: &OutMsg) -> Result<(), String> {
+        let now = Instant::now();
+        if m.id >= 0 {
+            pipe.cursor = m.id;
+        }
+        if m.topic.len() + m.payload.len() + 16 > self.opts.max_packet_size {
+            error!(id = m.id, topic = %m.topic, error = "payload too large", "mqtt_message_rejected");
+            pipe.push_rejected(m.id, now);
+            return Ok(());
+        }
+        match client.publish(m.topic.clone(), qos_of(m.qos), m.retain, m.payload.clone()).await {
+            Ok(()) => pipe.push(m.id, m.qos == 0, now),
+            Err(ClientError::Request(_)) | Err(ClientError::TryRequest(_)) if !rumqttc::valid_topic(&m.topic) => {
+                error!(id = m.id, topic = %m.topic, error = "rejected by the MQTT client", "mqtt_message_rejected");
+                pipe.push_rejected(m.id, now);
+            }
+            // same error for a closed event loop: the connection is gone, keep the row
+            Err(_) => return Err("connection lost while sending".into()),
         }
         Ok(())
+    }
+
+    /// The link is stopping: give what is in flight a moment to be acknowledged (the rows stay in the outbox if it is
+    /// not), say `offline` and end. Best effort, two seconds at most.
+    async fn shut_down(
+        &self,
+        client: &AsyncClient,
+        rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
+        pipe: &mut Pipe,
+    ) -> Ended {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut offline_sent = !self.opts.status_topic;
+        let mut event = None;
+        while let Ok((None, _)) = self.collect(pipe, rx, event.take()) {
+            if !offline_sent && pipe.free() > 0 {
+                let offline =
+                    OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: OFFLINE.to_vec(), qos: 1, retain: true };
+                if self.submit(client, pipe, &offline).await.is_err() {
+                    break;
+                }
+                offline_sent = true;
+            }
+            if (offline_sent && pipe.is_empty()) || Instant::now() >= deadline {
+                break;
+            }
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(ev)) => event = Some(ev),
+                _ => break,
+            }
+        }
+        Ended::Stopped
+    }
+
+    /// Delete the rows the broker acknowledged (in order); count them. Ids below 0 are not in the outbox.
+    fn delete_acked(&self, ids: &[i64]) -> Result<(), String> {
+        if !ids.is_empty() {
+            lock(&self.saf).ack(ids).map_err(|e| e.to_string())?;
+            METRICS.mqtt_published.inc_by(ids.len() as u64);
+        }
+        Ok(())
+    }
+}
+
+/// One message handed to the client, in the order it was handed over.
+struct Slot {
+    seq: u64,
+    /// The outbox id; below 0 for a message that is not in the outbox (the link's own, a non-durable stream's).
+    id: i64,
+    /// QoS 0: nothing to wait for once it is written.
+    qos0: bool,
+    /// The event loop has written it (`Outgoing::Publish`); a message refused locally never is.
+    sent: bool,
+    pkid: Option<u16>,
+    acked: bool,
+    /// When it was handed over.
+    at: Instant,
+}
+
+/// What the drain has handed to rumqttc and not yet deleted: a window of `max` slots in send order.
+///
+/// rumqttc reports `Outgoing::Publish(pkid)` for each publish in the order it wrote them, so the n-th event belongs to
+/// the n-th message handed over that has not had one; `PubAck(pkid)` then names it. An acknowledgement marks its slot;
+/// only the contiguous run of acknowledged slots at the front leaves the window (and the outbox), so a PUBACK that
+/// overtakes another waits. The window holds at most `max` slots, acknowledged or not, which is what keeps rumqttc's
+/// packet ids (1 to `max`, in turn) from meeting a message still in flight.
+struct Pipe {
+    slots: VecDeque<Slot>,
+    /// `seq` of the front slot, and of the next one to be added.
+    first_seq: u64,
+    next_seq: u64,
+    /// `seq` of the first slot that may still wait for its `Outgoing::Publish`.
+    scan_seq: u64,
+    by_pkid: HashMap<u16, u64>,
+    /// Slots not acknowledged yet.
+    unacked: usize,
+    /// The id of the last outbox row handed to the client: the next refill continues after it.
+    cursor: i64,
+    max: usize,
+    /// `mqtt_ack_seconds` of the link, when there is one.
+    ack_seconds: Option<Histogram>,
+}
+
+impl Pipe {
+    fn new(max: usize) -> Self {
+        Self {
+            slots: VecDeque::with_capacity(max),
+            first_seq: 0,
+            next_seq: 0,
+            scan_seq: 0,
+            by_pkid: HashMap::new(),
+            unacked: 0,
+            cursor: 0,
+            max,
+            ack_seconds: None,
+        }
+    }
+
+    fn free(&self) -> usize {
+        self.max.saturating_sub(self.slots.len())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// Rows of the outbox in the window, acknowledged or not: all of them are sent again by the next session.
+    fn rows_in_flight(&self) -> usize {
+        self.slots.iter().filter(|s| s.id >= 0).count()
+    }
+
+    fn push(&mut self, id: i64, qos0: bool, now: Instant) {
+        self.slots.push_back(Slot { seq: self.next_seq, id, qos0, sent: false, pkid: None, acked: false, at: now });
+        self.next_seq += 1;
+        self.unacked += 1;
+    }
+
+    /// A slot that is done on arrival: the message was refused and will never be sent.
+    fn push_rejected(&mut self, id: i64, now: Instant) {
+        self.slots.push_back(Slot {
+            seq: self.next_seq,
+            id,
+            qos0: false,
+            sent: true,
+            pkid: None,
+            acked: true,
+            at: now,
+        });
+        self.next_seq += 1;
+    }
+
+    fn on_event(&mut self, ev: LinkEvent) -> Option<String> {
+        match ev {
+            LinkEvent::Sent(pkid) => self.sent(pkid),
+            LinkEvent::Acked(pkid) => self.acked(pkid),
+            LinkEvent::Lost(e) => return Some(e),
+        }
+        None
+    }
+
+    /// rumqttc wrote the next message (`pkid` 0 for QoS 0).
+    fn sent(&mut self, pkid: u16) {
+        let mut at = self.scan_seq.saturating_sub(self.first_seq) as usize;
+        while self.slots.get(at).is_some_and(|s| s.sent) {
+            at += 1;
+        }
+        let Some(slot) = self.slots.get_mut(at) else { return };
+        slot.sent = true;
+        if slot.qos0 {
+            slot.acked = true;
+            self.unacked -= 1;
+        } else {
+            slot.pkid = Some(pkid);
+            self.by_pkid.insert(pkid, slot.seq);
+        }
+        self.scan_seq = slot.seq + 1;
+    }
+
+    /// The broker acknowledged `pkid` (PUBACK, or PUBCOMP for QoS 2). One it does not know is ignored.
+    fn acked(&mut self, pkid: u16) {
+        let Some(seq) = self.by_pkid.remove(&pkid) else { return };
+        if let Some(slot) = seq.checked_sub(self.first_seq).and_then(|i| self.slots.get_mut(i as usize)) {
+            if !slot.acked {
+                slot.acked = true;
+                self.unacked -= 1;
+                if let Some(h) = &self.ack_seconds {
+                    h.observe(slot.at.elapsed().as_secs_f64());
+                }
+            }
+        }
+    }
+
+    /// Take the acknowledged slots off the front, in order; their outbox ids (below 0 are not in the outbox).
+    fn pop_acked(&mut self) -> Vec<i64> {
+        let mut ids = Vec::new();
+        while self.slots.front().is_some_and(|s| s.acked) {
+            if let Some(s) = self.slots.pop_front() {
+                if s.id >= 0 {
+                    ids.push(s.id);
+                }
+                self.first_seq = s.seq + 1;
+            }
+        }
+        ids
+    }
+
+    /// When the oldest slot still waiting for its acknowledgement was handed over.
+    fn oldest_unacked(&self) -> Option<Instant> {
+        self.slots.iter().find(|s| !s.acked).map(|s| s.at)
+    }
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::*;
+
+    fn now() -> Instant {
+        Instant::now()
+    }
+
+    /// `n` QoS 1 slots with outbox ids 10, 11, ... handed over and written with packet ids 1, 2, ...
+    fn sent(n: usize, max: usize) -> Pipe {
+        let mut p = Pipe::new(max);
+        for i in 0..n {
+            p.push(10 + i as i64, false, now());
+        }
+        for i in 0..n {
+            p.sent(1 + i as u16);
+        }
+        p
+    }
+
+    #[test]
+    fn acknowledgements_in_order_leave_the_window_as_they_come() {
+        let mut p = sent(4, 8);
+        assert_eq!((p.free(), p.unacked), (4, 4));
+        p.acked(1);
+        p.acked(2);
+        assert_eq!(p.pop_acked(), [10, 11]);
+        assert_eq!((p.free(), p.unacked), (6, 2));
+        p.acked(3);
+        p.acked(4);
+        assert_eq!(p.pop_acked(), [12, 13]);
+        assert!(p.is_empty() && p.pop_acked().is_empty());
+    }
+
+    #[test]
+    fn an_acknowledgement_that_overtakes_another_waits_for_it() {
+        let mut p = sent(5, 8);
+        p.acked(3);
+        p.acked(2);
+        p.acked(5);
+        assert!(p.pop_acked().is_empty(), "packet 1 is still out: nothing may be deleted");
+        // the acknowledged slots keep their place in the window: it does not open before the gap closes
+        assert_eq!((p.free(), p.unacked), (3, 2));
+        p.acked(1);
+        assert_eq!(p.pop_acked(), [10, 11, 12], "the run up to the next gap");
+        assert_eq!(p.rows_in_flight(), 2);
+        p.acked(4);
+        assert_eq!(p.pop_acked(), [13, 14]);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn the_window_never_holds_more_than_its_size_acknowledged_slots_included() {
+        let mut p = sent(3, 3);
+        assert_eq!(p.free(), 0);
+        p.acked(2);
+        p.acked(3);
+        assert_eq!(p.free(), 0, "slot 1 is out, so 2 and 3 stay: packet ids cannot meet a message in flight");
+        p.acked(1);
+        p.pop_acked();
+        assert_eq!(p.free(), 3);
+    }
+
+    #[test]
+    fn an_unknown_or_repeated_acknowledgement_is_ignored() {
+        let mut p = sent(2, 4);
+        p.acked(9);
+        p.acked(1);
+        p.acked(1);
+        assert_eq!(p.unacked, 1);
+        assert_eq!(p.pop_acked(), [10]);
+        p.acked(1);
+        assert_eq!((p.unacked, p.rows_in_flight()), (1, 1));
+    }
+
+    #[test]
+    fn a_qos0_message_is_done_when_it_is_written_and_a_refused_one_never_waits_for_an_event() {
+        let mut p = Pipe::new(8);
+        p.push(1, false, now());
+        p.push_rejected(2, now());
+        p.push(3, true, now()); // QoS 0
+        p.push(4, false, now());
+        // events come in write order: the refused message has none
+        p.sent(7);
+        p.sent(0);
+        p.sent(8);
+        assert_eq!(p.unacked, 2, "slot 1 and slot 4");
+        assert!(p.pop_acked().is_empty());
+        p.acked(7);
+        assert_eq!(p.pop_acked(), [1, 2, 3]);
+        p.acked(8);
+        assert_eq!(p.pop_acked(), [4]);
+    }
+
+    #[test]
+    fn a_packet_id_can_be_used_again_once_it_is_acknowledged() {
+        let mut p = Pipe::new(2);
+        p.push(1, false, now());
+        p.push(2, false, now());
+        p.sent(1);
+        p.sent(2);
+        p.acked(1);
+        assert_eq!(p.pop_acked(), [1]);
+        p.push(3, false, now());
+        p.sent(1); // the id comes round again
+        p.acked(2);
+        assert!(p.pop_acked().len() == 1);
+        p.acked(1);
+        assert_eq!(p.pop_acked(), [3]);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn messages_outside_the_outbox_take_a_slot_but_are_never_deleted_from_it() {
+        let mut p = Pipe::new(4);
+        p.push(-1, false, now()); // online
+        p.push(5, false, now());
+        p.sent(1);
+        p.sent(2);
+        p.acked(2);
+        assert!(p.pop_acked().is_empty());
+        p.acked(1);
+        assert_eq!(p.pop_acked(), [5]);
+        assert_eq!(p.rows_in_flight(), 0);
+    }
+
+    #[test]
+    fn the_oldest_message_still_waiting_is_the_one_that_times_out() {
+        let t0 = now();
+        let mut p = Pipe::new(4);
+        p.push(1, false, t0);
+        p.push(2, false, t0 + Duration::from_secs(5));
+        p.sent(1);
+        p.sent(2);
+        assert_eq!(p.oldest_unacked(), Some(t0));
+        p.acked(1);
+        p.pop_acked();
+        assert_eq!(p.oldest_unacked(), Some(t0 + Duration::from_secs(5)));
+        p.acked(2);
+        p.pop_acked();
+        assert_eq!(p.oldest_unacked(), None);
+    }
+
+    #[test]
+    fn a_lost_connection_is_a_failure_and_acknowledgements_are_not() {
+        let mut p = sent(1, 2);
+        assert_eq!(p.on_event(LinkEvent::Acked(1)), None);
+        assert_eq!(p.on_event(LinkEvent::Lost("reset".into())), Some("reset".into()));
     }
 }
 

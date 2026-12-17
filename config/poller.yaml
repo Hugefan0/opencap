@@ -14,6 +14,7 @@ mqtt:
   client_id: null                # null = derived from instance
   qos: 1
   keepalive_s: 30
+  max_inflight: 64               # QoS 1 messages sent ahead of the broker's acknowledgements (1 to 1024)
   topic_prefix: opencap          # first level(s) of every derived topic, e.g. acme/plant-1:
                                  #   <prefix>/<channel>/<device>/data|status, <prefix>/poller/<instance>/status
                                  # explicit `topic:` values in devices_map.yaml are used as is

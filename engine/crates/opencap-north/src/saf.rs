@@ -16,7 +16,7 @@
 //!   make room for a new message, or the new message is refused (`DiskPolicy`).
 //! - **Controls (SAF-16).** Forwarding can be paused (messages keep queueing) and the queue purged.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -339,6 +339,9 @@ pub struct StoreAndForward {
     pending_acks: Vec<i64>,
     /// Memory ids that became file ids at recovery (a window may still be in flight).
     remap: HashMap<i64, i64>,
+    /// The same map as of the last recovery, kept for [`StoreAndForward::peek_after`]: a drain that had sent messages
+    /// from memory holds a memory id as its place in the queue, and the file ids that replaced them are in the same order.
+    recovered: BTreeMap<i64, i64>,
     oldest_cached: Option<f64>,
     disk: Disk,
     paused: bool,
@@ -410,6 +413,7 @@ impl StoreAndForward {
             held: false,
             pending_acks: Vec::new(),
             remap: HashMap::new(),
+            recovered: BTreeMap::new(),
             oldest_cached: None,
             disk: Disk::default(),
             paused: false,
@@ -559,6 +563,7 @@ impl StoreAndForward {
         self.mem.clear();
         self.mem_bytes = 0;
         self.pending_acks.clear();
+        self.recovered = map.iter().map(|(k, v)| (*k, *v)).collect();
         self.remap = map;
         self.db = Some(db);
         self.count = count;
@@ -748,6 +753,13 @@ impl StoreAndForward {
 
     /// The oldest `limit` messages, oldest first. Nothing is removed. In degraded mode: the memory queue.
     pub fn peek(&self, limit: usize) -> Result<Vec<OutMsg>, SafError> {
+        self.peek_from(0, limit)
+    }
+
+    /// The oldest `limit` messages with an id above `after`, oldest first (`WHERE id > ? ORDER BY id`; in degraded mode
+    /// the same filter on the memory queue). Ids only grow, so `after` = the id of the last message handed out is a
+    /// place in the queue that other messages can be deleted around.
+    fn peek_from(&self, after: i64, limit: usize) -> Result<Vec<OutMsg>, SafError> {
         if self.closed {
             return Err(SafError::Closed);
         }
@@ -755,6 +767,7 @@ impl StoreAndForward {
             return Ok(self
                 .mem
                 .iter()
+                .filter(|q| q.id > after)
                 .take(limit)
                 .map(|q| OutMsg {
                     id: q.id,
@@ -765,9 +778,10 @@ impl StoreAndForward {
                 })
                 .collect());
         };
-        let mut stmt = db.prepare_cached("SELECT id, topic, payload, qos, retain FROM outbox ORDER BY id LIMIT ?")?;
+        let mut stmt =
+            db.prepare_cached("SELECT id, topic, payload, qos, retain FROM outbox WHERE id > ? ORDER BY id LIMIT ?")?;
         let rows = stmt
-            .query_map([limit as i64], |r| {
+            .query_map(params![after, limit as i64], |r| {
                 Ok(OutMsg {
                     id: r.get(0)?,
                     topic: r.get(1)?,
@@ -791,6 +805,32 @@ impl StoreAndForward {
             return Ok(Vec::new());
         }
         self.peek(limit)
+    }
+
+    /// What the agent may send now after the message `after` (the id of the last one it handed out; 0: from the
+    /// oldest): the next `limit` messages, under the same rules as [`StoreAndForward::peek_drain`] (nothing while
+    /// paused, nothing from the memory queue while unread rows of the file are ahead of it). A pipelined drain asks
+    /// for more as acknowledgements free its slots, and deletes in order behind them, so it never reads a row twice.
+    pub fn peek_after(&mut self, after: i64, limit: usize) -> Result<Vec<OutMsg>, SafError> {
+        if self.closed {
+            return Err(SafError::Closed);
+        }
+        self.maybe_recover();
+        if self.paused || (self.db.is_none() && self.held) {
+            return Ok(Vec::new());
+        }
+        let after = self.cursor_in_file(after);
+        self.peek_from(after, limit)
+    }
+
+    /// `after`, as a place in the file's queue. A message that waited in memory was given a file id at recovery; a
+    /// drain that sent it still names it by its memory id, so its place is the file id of the last such message at or
+    /// before it (0 when there is none: nothing of what moved was sent, so all of it is still to send).
+    fn cursor_in_file(&self, after: i64) -> i64 {
+        if after < MEMORY_ID_BASE || self.db.is_none() {
+            return after;
+        }
+        self.recovered.range(..=after).next_back().map_or(0, |(_, file_id)| *file_id)
     }
 
     /// Delete acknowledged messages. Unknown ids (already acked or dropped) are ignored. A file that cannot be written
@@ -1210,6 +1250,101 @@ mod tests {
         let cfg: opencap_core::config::SafCfg = serde_json::from_str(r#"{"sync": "full"}"#).unwrap();
         assert!(SafOptions::from_cfg("mqtt", &cfg).full_sync);
         assert!(!SafOptions::from_cfg("mqtt", &opencap_core::config::SafCfg::default()).full_sync);
+    }
+
+    // ---- the pipelined drain's view of the queue
+
+    fn ids(msgs: &[OutMsg]) -> Vec<i64> {
+        msgs.iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn peek_after_continues_after_the_last_id_whatever_is_deleted_around_it() {
+        let mut s = StoreAndForward::open(tmp("after"), 10_000_000).unwrap();
+        let id: Vec<i64> = (0..10).map(|i| s.put("t", format!("{i}").as_bytes(), 1, false).unwrap()).collect();
+        assert_eq!(ids(&s.peek_after(0, 4).unwrap()), id[..4]);
+        assert_eq!(ids(&s.peek_after(id[3], 4).unwrap()), id[4..8]);
+        // deleting the front, or something already handed out, changes nothing about where it continues
+        s.ack(&[id[0], id[1], id[5]]).unwrap();
+        assert_eq!(ids(&s.peek_after(id[3], 3).unwrap()), [id[4], id[6], id[7]]);
+        assert_eq!(ids(&s.peek_after(id[9], 3).unwrap()), Vec::<i64>::new());
+        // a row put meanwhile follows
+        let late = s.put("t", b"late", 1, false).unwrap();
+        assert_eq!(ids(&s.peek_after(id[9], 3).unwrap()), [late]);
+        // a purge does not take the place back: new rows have higher ids than the cursor
+        s.purge(None, &mut |_| Ok(())).unwrap();
+        let after_purge = s.put("t", b"new", 1, false).unwrap();
+        assert!(after_purge > late);
+        assert_eq!(ids(&s.peek_after(late, 3).unwrap()), [after_purge]);
+        assert!(matches!(s.close(), ()));
+        assert!(matches!(s.peek_after(0, 1), Err(SafError::Closed)));
+    }
+
+    #[test]
+    fn peek_after_obeys_pause_like_peek_drain() {
+        let mut s = StoreAndForward::open(tmp("after-pause"), 10_000_000).unwrap();
+        let id: Vec<i64> = (0..3).map(|_| s.put("t", b"x", 1, false).unwrap()).collect();
+        s.pause();
+        assert!(s.peek_after(0, 3).unwrap().is_empty());
+        assert!(s.peek_drain(3).unwrap().is_empty());
+        s.resume();
+        assert_eq!(ids(&s.peek_after(id[0], 3).unwrap()), id[1..]);
+    }
+
+    #[test]
+    fn peek_after_serves_the_memory_queue_while_the_file_is_unavailable_and_holds_it_behind_unread_rows() {
+        // the file cannot be opened and nothing is in it: the memory queue is the queue
+        let (blocker, path) = blocked("after-degraded");
+        let mut s = StoreAndForward::open_or_degraded(&path, 1_000_000, SafOptions { retry: Duration::MAX, ..quick() });
+        let m: Vec<i64> = (0..5).map(|i| s.put("t", format!("m{i}").as_bytes(), 1, false).unwrap()).collect();
+        assert_eq!(ids(&s.peek_after(0, 2).unwrap()), m[..2]);
+        assert_eq!(ids(&s.peek_after(m[1], 10).unwrap()), m[2..]);
+        assert_eq!(ids(&s.peek_after(m[4], 10).unwrap()), Vec::<i64>::new());
+        // the drain handed out m0..m2 by their memory ids; the file comes back; it continues with m3
+        s.ack(&[m[0]]).unwrap();
+        std::fs::remove_file(&blocker).unwrap();
+        s.opts.retry = Duration::ZERO;
+        s.maintain();
+        assert!(s.available());
+        let rest = s.peek_after(m[2], 10).unwrap();
+        assert_eq!(rest.iter().map(|x| x.payload.clone()).collect::<Vec<_>>(), [b"m3", b"m4"]);
+        assert!(rest.iter().all(|x| x.id < MEMORY_ID_BASE), "they have file ids now");
+        // and once the drain names the file id it got, nothing is translated
+        assert_eq!(ids(&s.peek_after(rest[0].id, 10).unwrap()), [rest[1].id]);
+        // m1 and m2 were in flight: their memory ids still delete their rows
+        s.ack(&[m[1], m[2]]).unwrap();
+        assert_eq!(s.peek(10).unwrap().iter().map(|x| x.payload.clone()).collect::<Vec<_>>(), [b"m3", b"m4"]);
+    }
+
+    #[test]
+    fn peek_after_sends_it_all_when_nothing_that_moved_was_sent() {
+        let (blocker, path) = blocked("after-none");
+        let opts = SafOptions { retry: Duration::MAX, memory_max: 2, ..quick() };
+        let mut s = StoreAndForward::open_or_degraded(&path, 1_000_000, opts);
+        // three messages into a memory queue of two: the first (sent, in the drain's window) is dropped before the move
+        let m: Vec<i64> = (0..3).map(|i| s.put("t", format!("m{i}").as_bytes(), 1, false).unwrap()).collect();
+        std::fs::remove_file(&blocker).unwrap();
+        s.opts.retry = Duration::ZERO;
+        s.maintain();
+        assert!(s.available());
+        // the drain's place is m0, which is not among the rows that moved: everything that moved is still to send
+        let rows = s.peek_after(m[0], 10).unwrap();
+        assert_eq!(rows.iter().map(|x| x.payload.clone()).collect::<Vec<_>>(), [b"m1", b"m2"]);
+    }
+
+    #[test]
+    fn peek_after_waits_behind_unread_rows_of_an_unreadable_file() {
+        let path = tmp("after-held");
+        let mut s = StoreAndForward::open_or_degraded(&path, 1_000_000, quick());
+        s.put("t", b"in the file", 1, false).unwrap();
+        // the file fails on a write: rows may be in it that cannot be read, so memory must not go ahead of them
+        s.db().unwrap().execute_batch("PRAGMA max_page_count=1").unwrap();
+        s.opts.retry = Duration::MAX;
+        s.last_attempt = Some(Instant::now());
+        let m = s.put("t", &vec![b'z'; 20_000], 1, false).unwrap();
+        assert!(m >= MEMORY_ID_BASE && !s.available());
+        assert!(s.peek_after(0, 10).unwrap().is_empty());
+        assert!(s.peek_drain(10).unwrap().is_empty());
     }
 
     // ---- degraded mode (SAF-04)

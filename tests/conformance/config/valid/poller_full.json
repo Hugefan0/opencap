@@ -13,6 +13,7 @@
       "password_env": "OPENCAP_MQTT_PASSWORD",
       "qos": 1,
       "keepalive_s": 60,
+      "max_inflight": 100,
       "topic_prefix": "plant/line1"
     },
     "saf": {
