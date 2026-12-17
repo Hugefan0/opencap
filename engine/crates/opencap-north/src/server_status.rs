@@ -96,7 +96,8 @@ fn metrics_for(kind: &'static str) -> Arc<KindMetrics> {
     if let Some(m) = sets.get(kind) {
         return m.clone();
     }
-    let gauge = |name: &str, help: String| register(IntGauge::new(format!("{kind}_server_{name}"), help).expect("metric"));
+    let gauge =
+        |name: &str, help: String| register(IntGauge::new(format!("{kind}_server_{name}"), help).expect("metric"));
     let counter =
         |name: &str, help: String| register(IntCounter::new(format!("{kind}_server_{name}"), help).expect("metric"));
     let requests = register(
@@ -528,8 +529,14 @@ mod tests {
     fn a_server_that_never_ran_is_described() {
         let s = status("modbus");
         let v = s.snapshot(&|_, _| {});
-        assert_eq!((v["name"].clone(), v["enabled"].clone(), v["running"].clone()), (json!("modbus"), json!(true), json!(false)));
-        assert_eq!((v["bind"].clone(), v["port"].clone(), v["listen"].clone()), (json!("127.0.0.1"), json!(1502), Json::Null));
+        assert_eq!(
+            (v["name"].clone(), v["enabled"].clone(), v["running"].clone()),
+            (json!("modbus"), json!(true), json!(false))
+        );
+        assert_eq!(
+            (v["bind"].clone(), v["port"].clone(), v["listen"].clone()),
+            (json!("127.0.0.1"), json!(1502), Json::Null)
+        );
         assert_eq!(v["connections"]["current"], 0);
         assert_eq!(v["connections"]["max"], 4);
         assert_eq!(v["requests"]["answered"], 0);
@@ -591,7 +598,12 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["peer"], "127.0.0.1:1");
         assert_eq!(
-            (list[0]["requests"].clone(), list[0]["answered"].clone(), list[0]["refused"].clone(), list[0]["refused_commands"].clone()),
+            (
+                list[0]["requests"].clone(),
+                list[0]["answered"].clone(),
+                list[0]["refused"].clone(),
+                list[0]["refused_commands"].clone()
+            ),
             (json!(5), json!(2), json!(2), json!(1))
         );
         assert_eq!((list[0]["bytes_in"].clone(), list[0]["bytes_out"].clone()), (json!(10), json!(30)));
@@ -651,7 +663,10 @@ mod tests {
         assert_eq!(unresolved_reason(&devices, "Plant.PLC1.B.Gone"), "device Plant.PLC1.B has no tag Gone");
         assert!(unresolved_reason(&devices, "Other.PLC9.Level").starts_with("no enabled device"));
         let listed = unresolved_of(&devices, &["Plant.PLC1.Gone".to_string()]);
-        assert_eq!(listed, vec![Unresolved { tag: "Plant.PLC1.Gone".into(), reason: "device Plant.PLC1 has no tag Gone".into() }]);
+        assert_eq!(
+            listed,
+            vec![Unresolved { tag: "Plant.PLC1.Gone".into(), reason: "device Plant.PLC1 has no tag Gone".into() }]
+        );
     }
 
     #[test]

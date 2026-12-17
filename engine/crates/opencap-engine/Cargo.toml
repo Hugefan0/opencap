@@ -47,6 +47,7 @@ writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 opcua = { package = "async-opcua", version = "0.19", default-features = false, features = ["client"] }
 opencap-testkit = { path = "../opencap-testkit" }
 opencap-bacnet.workspace = true
+opencap-dnp3.workspace = true
 rand.workspace = true
 
 [dependencies]

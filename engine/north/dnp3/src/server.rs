@@ -436,7 +436,9 @@ async fn serve_connection(
             match tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&wire)).await {
                 Ok(Ok(())) => guard.bytes_out(wire.len()),
                 _ => {
-                    shared.core.set_error(format!("{peer}: a response could not be written (the master does not read)"));
+                    shared
+                        .core
+                        .set_error(format!("{peer}: a response could not be written (the master does not read)"));
                     break 'conn;
                 }
             }

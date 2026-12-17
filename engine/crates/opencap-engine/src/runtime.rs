@@ -204,10 +204,14 @@ pub struct Poller {
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     /// The Modbus TCP server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
     modbus: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// What the Modbus server reports (`/api/v1/modbus-server/status`, `/health`); `None` until the node has started it.
+    modbus_status: StdMutex<Option<opencap_north_modbus::ModbusStatus>>,
     /// The IEC 60870-5-104 server (north, read-only): config fingerprint and the running agent. Runs on an active node only.
     iec104: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    iec104_status: StdMutex<Option<opencap_north_iec104::Iec104Status>>,
     /// The DNP3 outstation (north, read-only): config fingerprint and the running agent. Runs on an active node only.
     dnp3: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    dnp3_status: StdMutex<Option<opencap_north_dnp3::Dnp3Status>>,
     reload_lock: tokio::sync::Mutex<()>,
     /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
     /// Always true without `redundancy`.
@@ -263,6 +267,10 @@ impl Poller {
     ) -> Arc<Self> {
         let store = Arc::new(TagStore::new());
         let config_dir_for_revision = config_dir.clone();
+        // the series of the socket servers exist (at zero) whether the servers are on or not
+        for kind in [opencap_north_modbus::KIND, opencap_north_iec104::KIND, opencap_north_dnp3::KIND] {
+            opencap_north::server_status::register_metrics(kind);
+        }
         Arc::new_cyclic(|me| Self {
             config_dir,
             only: only.map(|v| v.into_iter().collect()),
@@ -292,8 +300,11 @@ impl Poller {
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
             modbus: tokio::sync::Mutex::new((None, None)),
+            modbus_status: StdMutex::new(None),
             iec104: tokio::sync::Mutex::new((None, None)),
+            iec104_status: StdMutex::new(None),
             dnp3: tokio::sync::Mutex::new((None, None)),
+            dnp3_status: StdMutex::new(None),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
@@ -1492,7 +1503,11 @@ impl Poller {
             h.stop(NORTH_STOP_GRACE).await;
         }
         guard.0 = Some(fingerprint);
+        // a server that is replaced shows why the old one failed until it listens itself
+        let old = lock(&self.modbus_status).take();
+        let status = opencap_north_modbus::ModbusStatus::new(&cfg);
         if !cfg.enabled {
+            *lock(&self.modbus_status) = Some(status);
             return;
         }
         let bind = format!("{}:{}", cfg.bind, cfg.port);
@@ -1500,9 +1515,17 @@ impl Poller {
             Ok(n) => n,
             Err(e) => {
                 error!(bind = %bind, error = %e, "modbus_server_start_failed");
+                // the status page says why instead of showing nothing
+                status.set_start_error(e);
+                *lock(&self.modbus_status) = Some(status);
                 return;
             }
         };
+        let status = north.status();
+        if let Some(old) = &old {
+            status.inherit_error(old);
+        }
+        *lock(&self.modbus_status) = Some(status);
         let ctx = NorthContext::new(opencap_north_modbus::KIND, self.store.reader(), self.status_reader());
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
@@ -1520,7 +1543,10 @@ impl Poller {
             h.stop(NORTH_STOP_GRACE).await;
         }
         guard.0 = Some(fingerprint);
+        let old = lock(&self.iec104_status).take();
+        let status = opencap_north_iec104::Iec104Status::new(&cfg);
         if !cfg.enabled {
+            *lock(&self.iec104_status) = Some(status);
             return;
         }
         let bind = format!("{}:{}", cfg.bind, cfg.port);
@@ -1528,9 +1554,16 @@ impl Poller {
             Ok(n) => n,
             Err(e) => {
                 error!(bind = %bind, error = %e, "iec104_server_start_failed");
+                status.set_start_error(e);
+                *lock(&self.iec104_status) = Some(status);
                 return;
             }
         };
+        let status = north.status();
+        if let Some(old) = &old {
+            status.inherit_error(old);
+        }
+        *lock(&self.iec104_status) = Some(status);
         let ctx = NorthContext::new(opencap_north_iec104::KIND, self.store.reader(), self.status_reader());
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
@@ -1548,7 +1581,10 @@ impl Poller {
             h.stop(NORTH_STOP_GRACE).await;
         }
         guard.0 = Some(fingerprint);
+        let old = lock(&self.dnp3_status).take();
+        let status = opencap_north_dnp3::Dnp3Status::new(&cfg);
         if !cfg.enabled {
+            *lock(&self.dnp3_status) = Some(status);
             return;
         }
         let bind = format!("{}:{}", cfg.bind, cfg.port);
@@ -1556,11 +1592,34 @@ impl Poller {
             Ok(n) => n,
             Err(e) => {
                 error!(bind = %bind, error = %e, "dnp3_server_start_failed");
+                status.set_start_error(e);
+                *lock(&self.dnp3_status) = Some(status);
                 return;
             }
         };
+        let status = north.status();
+        if let Some(old) = &old {
+            status.inherit_error(old);
+        }
+        *lock(&self.dnp3_status) = Some(status);
         let ctx = NorthContext::new(opencap_north_dnp3::KIND, self.store.reader(), self.status_reader());
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
+    }
+
+    /// What `/health` says about the servers the node offers to SCADA clients: enabled, listening, clients connected.
+    fn north_servers_health(&self) -> Value {
+        let cfg = rlock(&self.loaded).poller.clone();
+        let opcua = lock(&self.opcua_status).clone();
+        let health = |s: Option<opencap_north::server_status::ServerStatus>, enabled: bool| {
+            s.map_or_else(|| json!({"enabled": enabled, "running": false, "connections": 0}), |s| s.health())
+        };
+        json!({
+            "opcua": json!({"enabled": cfg.opcua_server.enabled, "running": opcua.as_ref().is_some_and(|s| s.running()),
+                            "connections": opcua.as_ref().map_or(0, |s| s.sessions())}),
+            "modbus": health(lock(&self.modbus_status).as_ref().map(|s| s.core().clone()), cfg.modbus_server.enabled),
+            "iec104": health(lock(&self.iec104_status).as_ref().map(|s| s.core().clone()), cfg.iec104_server.enabled),
+            "dnp3": health(lock(&self.dnp3_status).as_ref().map(|s| s.core().clone()), cfg.dnp3_server.enabled),
+        })
     }
 
     async fn stop_publisher(&self) {
@@ -1701,6 +1760,13 @@ impl Poller {
     }
 }
 
+/// The port of an `opc.tcp://host:port/path` endpoint.
+fn endpoint_port(endpoint: &str) -> Option<u16> {
+    let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
+}
+
 #[async_trait]
 impl EngineView for Poller {
     fn standby_peer(&self) -> Option<String> {
@@ -1747,6 +1813,44 @@ impl EngineView for Poller {
                 d
             }
         }
+    }
+
+    fn north_server_status(&self, name: &str) -> Option<Value> {
+        // a server this node has not started (it is disabled, or the node is a standby): the settings and zeros
+        let cfg = rlock(&self.loaded).poller.clone();
+        Some(match name {
+            "modbus" => lock(&self.modbus_status)
+                .clone()
+                .unwrap_or_else(|| opencap_north_modbus::ModbusStatus::new(&cfg.modbus_server))
+                .snapshot(),
+            "iec104" => lock(&self.iec104_status)
+                .clone()
+                .unwrap_or_else(|| opencap_north_iec104::Iec104Status::new(&cfg.iec104_server))
+                .snapshot(),
+            "dnp3" => lock(&self.dnp3_status)
+                .clone()
+                .unwrap_or_else(|| opencap_north_dnp3::Dnp3Status::new(&cfg.dnp3_server))
+                .snapshot(),
+            _ => return None,
+        })
+    }
+
+    fn north_servers(&self) -> Value {
+        let cfg = rlock(&self.loaded).poller.clone();
+        let opcua = self.opcua_server();
+        let modbus = lock(&self.modbus_status)
+            .clone()
+            .unwrap_or_else(|| opencap_north_modbus::ModbusStatus::new(&cfg.modbus_server));
+        let iec104 = lock(&self.iec104_status)
+            .clone()
+            .unwrap_or_else(|| opencap_north_iec104::Iec104Status::new(&cfg.iec104_server));
+        let dnp3 =
+            lock(&self.dnp3_status).clone().unwrap_or_else(|| opencap_north_dnp3::Dnp3Status::new(&cfg.dnp3_server));
+        json!({"items": [
+            {"name": "opcua", "enabled": opcua["enabled"], "running": opcua["running"], "port": endpoint_port(&cfg.opcua_server.endpoint),
+             "connections": opcua["sessions"]["current"].as_u64().unwrap_or(0), "last_error": opcua["last_error"]},
+            modbus.core().summary(), iec104.core().summary(), dnp3.core().summary(),
+        ]})
     }
 
     fn opcua_certificates(&self) -> Result<Value, String> {
@@ -1828,6 +1932,7 @@ impl EngineView for Poller {
             "devices": states,
             "initial_scan_complete": self.ready_ms.get().is_some(),
             "initial_scan_ms": self.ready_ms.get(),
+            "north_servers": self.north_servers_health(),
         })
     }
 
@@ -2766,6 +2871,14 @@ impl opencap_core::writes::WriteHost for Poller {
 mod tests {
     use super::*;
     use opencap_core::value::Value as V;
+
+    #[test]
+    fn the_port_of_an_opc_tcp_endpoint_is_read_for_the_north_server_list() {
+        assert_eq!(endpoint_port("opc.tcp://0.0.0.0:4840/opencap"), Some(4840));
+        assert_eq!(endpoint_port("opc.tcp://plant.example:48010"), Some(48010));
+        assert_eq!(endpoint_port("opc.tcp://[::1]:4841/x"), Some(4841));
+        assert_eq!(endpoint_port("opc.tcp://host/path"), None);
+    }
 
     #[test]
     fn a_failing_agent_is_restarted_after_pauses_that_double_to_a_minute_and_start_over_once_it_has_recovered() {

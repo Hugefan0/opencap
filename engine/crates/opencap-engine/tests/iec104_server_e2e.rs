@@ -44,6 +44,15 @@ fn write_server(n: &Node, port: u16, l_ioa: u32, enabled: bool, bind: &str, allo
     .unwrap();
 }
 
+fn raw_get(n: &Node, path: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer t-vera\r\n\r\n").unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    raw
+}
+
 fn hex(s: &str) -> Vec<u8> {
     s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
 }
@@ -194,6 +203,39 @@ fn a_master_interrogates_gets_changes_and_a_command_is_refused() {
         }
     }
     assert_eq!(answer.expect("C_SC_NA_1 answered"), hex("2D 01 47 00 01 00 88 13 00 01"));
+    // the status after that traffic: STARTDT confirmed, one interrogation answered, the spontaneous ASDUs the master took, and
+    // the single command refused on its own (an unknown ASDU would be a refusal that is not a command)
+    let status = || n.http("GET", "/api/v1/iec104-server/status", "vera", None).1;
+    let until = Instant::now() + Duration::from_secs(10);
+    while status()["requests"]["refused_commands"] != 1 {
+        assert!(Instant::now() < until, "the refused command was not counted: {}", status());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let st = status();
+    assert_eq!((st["running"].clone(), st["listen"].clone()), (json!(true), json!(format!("127.0.0.1:{port}"))));
+    assert_eq!((st["points"]["mapped"].clone(), st["points"]["unresolved"].clone()), (json!(2), json!(0)));
+    assert_eq!(st["requests"], json!({"answered": 1, "refused": 1, "refused_commands": 1}));
+    assert_eq!(st["interrogations"], json!({"general": 1, "counter": 0}));
+    assert_eq!((st["connections"]["current"].clone(), st["data_transfer_started"].clone()), (json!(1), json!(1)));
+    assert_eq!(st["connections"]["listed"][0]["started"], true, "STARTDT is on for the master");
+    assert!(st["spontaneous"]["asdus"].as_u64().unwrap() >= 3, "{st}");
+    assert!(st["asdus"]["out"].as_u64().unwrap() >= 8, "{st}");
+    assert!(st["bytes"]["in"].as_u64().unwrap() > 0 && st["bytes"]["out"].as_u64().unwrap() > 0, "{st}");
+    let (_, list) = n.http("GET", "/api/v1/north-servers", "vera", None);
+    assert_eq!(list["items"][2], json!({"name": "iec104", "enabled": true, "running": true, "port": port, "connections": 1, "points": 2, "last_error": null}));
+    let (_, health) = n.try_http("GET", "/health", None, &[], None).unwrap();
+    assert_eq!(health["north_servers"]["iec104"], json!({"enabled": true, "running": true, "connections": 1}));
+    let metrics = raw_get(&n, "/metrics");
+    for series in ["iec104_server_connections 1", "iec104_server_points 2", "iec104_server_refused_commands_total 1"] {
+        assert!(metrics.contains(series), "{series} in /metrics:\n{metrics}");
+    }
+    drop(m);
+    let until = Instant::now() + Duration::from_secs(10);
+    while status()["connections"]["current"] != 0 {
+        assert!(Instant::now() < until, "the master's connection stayed in the status");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(status()["data_transfer_started"], 0);
     // the API still answers and nothing was written: the audit log holds the start-up record of the write switch (off) and
     // no write request, no executed write
     assert_eq!(n.try_http("GET", "/health", None, &[], None).unwrap().0, 200);
@@ -264,5 +306,24 @@ fn a_disabled_server_does_not_listen() {
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
     let mut m = Master::started(port);
     assert!(m.interrogate().iter().any(|o| o.1 == 2));
+    n.stop();
+}
+
+#[test]
+fn a_server_whose_port_is_taken_says_why_in_its_status() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut n = node("iec104-busy", port, 2, true);
+    n.start();
+    let status = || n.http("GET", "/api/v1/iec104-server/status", "vera", None).1;
+    let until = Instant::now() + Duration::from_secs(30);
+    while !status()["last_error"].is_string() {
+        assert!(Instant::now() < until, "no error in the status: {}", status());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let st = status();
+    assert_eq!(st["running"], false);
+    assert!(st["last_error"].as_str().unwrap().contains(&format!("127.0.0.1:{port}")), "{st}");
+    assert_eq!(st["port"], port);
     n.stop();
 }

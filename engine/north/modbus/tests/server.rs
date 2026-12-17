@@ -330,7 +330,10 @@ async fn connections_requests_exceptions_and_refused_commands_are_counted() {
     let conn = &v["connections"]["listed"][0];
     assert!(conn["peer"].as_str().is_some_and(|p| p.starts_with("127.0.0.1:")), "{conn}");
     assert_eq!(conn["requests"], 5);
-    assert_eq!((conn["answered"].clone(), conn["refused"].clone(), conn["refused_commands"].clone()), (2.into(), 3.into(), 2.into()));
+    assert_eq!(
+        (conn["answered"].clone(), conn["refused"].clone(), conn["refused_commands"].clone()),
+        (2.into(), 3.into(), 2.into())
+    );
     assert_eq!((conn["bytes_in"].clone(), conn["bytes_out"].clone()), (62.into(), 50.into()));
     assert_eq!(v["bytes"]["in"], conn["bytes_in"]);
     drop(c);
@@ -353,7 +356,10 @@ async fn a_unit_the_server_does_not_serve_and_a_frame_that_is_not_modbus_are_cou
     let core = r.status.core().clone();
     until("the bad frame to be recorded", || core.last_error().is_some()).await;
     let v = r.status.snapshot();
-    assert_eq!(v["exceptions"]["by_code"], serde_json::json!([{"code": 11, "name": "gateway target device failed to respond", "count": 1}]));
+    assert_eq!(
+        v["exceptions"]["by_code"],
+        serde_json::json!([{"code": 11, "name": "gateway target device failed to respond", "count": 1}])
+    );
     assert_eq!(v["malformed_frames"], 1);
     assert!(v["last_error"].as_str().unwrap().contains("not a Modbus TCP frame"), "{v}");
     assert!(v["last_error"].as_str().unwrap().starts_with("127.0.0.1:"), "it names the peer: {v}");
@@ -406,7 +412,10 @@ async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
     cfg.port = 1502;
     let status = ModbusStatus::new(&cfg);
     let v = status.snapshot();
-    assert_eq!((v["enabled"].clone(), v["running"].clone(), v["port"].clone()), (false.into(), false.into(), 1502.into()));
+    assert_eq!(
+        (v["enabled"].clone(), v["running"].clone(), v["port"].clone()),
+        (false.into(), false.into(), 1502.into())
+    );
     assert_eq!(v["requests"], serde_json::json!({"answered": 0, "refused": 0, "refused_commands": 0}));
     assert_eq!(v["exceptions"], serde_json::json!({"total": 0, "by_code": []}));
     // a replacement inherits the error of the server it replaces

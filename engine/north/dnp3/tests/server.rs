@@ -634,7 +634,10 @@ async fn the_status_says_it_listens_which_points_it_serves_and_which_it_could_no
     let v = r.status.snapshot();
     assert_eq!((v["name"].clone(), v["running"].clone()), (serde_json::json!("dnp3"), serde_json::json!(true)));
     assert_eq!(v["listen"], format!("127.0.0.1:{}", r.port));
-    assert_eq!((v["outstation_address"].clone(), v["master_addresses"].clone()), (10.into(), serde_json::json!([1, 2])));
+    assert_eq!(
+        (v["outstation_address"].clone(), v["master_addresses"].clone()),
+        (10.into(), serde_json::json!([1, 2]))
+    );
     assert_eq!(v["points"]["mapped"], 5);
     assert_eq!(v["points"]["unresolved"], 1);
     assert_eq!(
@@ -782,7 +785,10 @@ async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
     cfg.enabled = false;
     cfg.port = 20001;
     let v = Dnp3Status::new(&cfg).snapshot();
-    assert_eq!((v["enabled"].clone(), v["running"].clone(), v["port"].clone()), (false.into(), false.into(), 20001.into()));
+    assert_eq!(
+        (v["enabled"].clone(), v["running"].clone(), v["port"].clone()),
+        (false.into(), false.into(), 20001.into())
+    );
     assert_eq!(v["requests"], serde_json::json!({"answered": 0, "refused": 0, "refused_commands": 0}));
     assert_eq!(v["events"]["buffered"], 0);
     assert_eq!(v["refused_by_function"], serde_json::json!([]));

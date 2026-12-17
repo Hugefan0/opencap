@@ -37,7 +37,10 @@ async fn the_status_says_it_listens_which_points_it_serves_and_which_it_could_no
     let r = rig(|_| {}).await;
     until("the server to listen", || r.status.core().running()).await;
     let v = r.status.snapshot();
-    assert_eq!((v["name"].clone(), v["enabled"].clone(), v["running"].clone()), (json!("iec104"), json!(true), json!(true)));
+    assert_eq!(
+        (v["name"].clone(), v["enabled"].clone(), v["running"].clone()),
+        (json!("iec104"), json!(true), json!(true))
+    );
     assert_eq!(v["listen"], format!("127.0.0.1:{}", r.port));
     assert_eq!(v["common_address"], 1);
     assert_eq!(v["points"]["mapped"], 5);
@@ -193,7 +196,10 @@ async fn a_status_made_for_a_server_that_is_off_has_the_settings_and_zeros() {
     let cfg: Iec104ServerCfg = serde_json::from_value(json!({"enabled": false, "port": 12404})).unwrap();
     let status = Iec104Status::new(&cfg);
     let v = status.snapshot();
-    assert_eq!((v["enabled"].clone(), v["running"].clone(), v["port"].clone()), (json!(false), json!(false), json!(12404)));
+    assert_eq!(
+        (v["enabled"].clone(), v["running"].clone(), v["port"].clone()),
+        (json!(false), json!(false), json!(12404))
+    );
     assert_eq!(v["requests"], json!({"answered": 0, "refused": 0, "refused_commands": 0}));
     assert_eq!(v["interrogations"], json!({"general": 0, "counter": 0}));
 }

@@ -124,7 +124,8 @@ impl Iec104Status {
         v["data_transfer_started"] = json!(n(&c.started));
         v["interrogations"] = json!({"general": n(&c.interrogations), "counter": n(&c.counter_interrogations)});
         v["reads"] = json!(n(&c.reads));
-        v["spontaneous"] = json!({"asdus": n(&c.spontaneous_asdus), "objects": n(&c.spontaneous), "dropped": n(&c.events_dropped)});
+        v["spontaneous"] =
+            json!({"asdus": n(&c.spontaneous_asdus), "objects": n(&c.spontaneous), "dropped": n(&c.events_dropped)});
         v["asdus"] = json!({"in": n(&c.asdus_in), "out": n(&c.asdus_out)});
         v["negative_confirmations"] = json!(n(&c.negative) + n(&c.commands_refused) + n(&c.unknown_types));
         v["unknown_types"] = json!(n(&c.unknown_types));

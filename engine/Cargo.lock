@@ -2730,6 +2730,7 @@ dependencies = [
  "opencap-bacnet",
  "opencap-core",
  "opencap-datalogger",
+ "opencap-dnp3",
  "opencap-drivers",
  "opencap-north",
  "opencap-north-dnp3",

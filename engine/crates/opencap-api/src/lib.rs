@@ -37,6 +37,7 @@ pub mod config_api;
 pub mod events;
 pub mod live;
 pub mod logger_api;
+pub mod north_api;
 pub mod opcua_api;
 pub mod outbox_api;
 pub mod setup;
@@ -295,6 +296,17 @@ pub trait EngineView: Send + Sync + 'static {
     /// subscriptions, monitored items with their limits, refusals, the limits and the security settings in force).
     fn opcua_server(&self) -> Value {
         json!({"enabled": false, "running": false, "last_error": null})
+    }
+    /// `GET /api/v1/{modbus,iec104,dnp3}-server/status`: the live numbers of one of the read-only socket servers. `name` is
+    /// `modbus`, `iec104` or `dnp3`; `None` for a server this engine does not have. A server that is off answers with its
+    /// settings and zeros, one that failed to start says why in `last_error`.
+    fn north_server_status(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    /// `GET /api/v1/north-servers`: `{items: [{name, enabled, running, port, connections, ...}]}` for the OPC UA server and the
+    /// three socket servers, in that order.
+    fn north_servers(&self) -> Value {
+        json!({"items": []})
     }
     /// `GET /api/v1/opcua-server/certificates`: `{pki_dir, own, trusted, rejected}`; `Err` says why there is no list
     /// (the server is off, or has no PKI folder).
@@ -1547,6 +1559,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .merge(config_api::routes(config.clone()))
         .merge(alarms_api::routes(config.clone()))
         .merge(logger_api::routes(config.clone()))
+        .merge(north_api::routes())
         .merge(outbox_api::routes())
         .merge(opcua_api::routes(config.clone()));
     #[cfg(feature = "writes")]
