@@ -94,9 +94,18 @@ fn used() -> (BTreeSet<String>, BTreeSet<String>) {
     // the page, app.js and the dialogs that live in their own files (each a mixin of a page component)
     let (page, js) = (
         ui_file("index.html"),
-        ["app.js", "browse.js", "wizard.js", "derived.js", "alarms.js", "datalogger.js", "opcuaserver.js", "northservers.js"]
-            .map(ui_file)
-            .join("\n"),
+        [
+            "app.js",
+            "browse.js",
+            "wizard.js",
+            "derived.js",
+            "alarms.js",
+            "datalogger.js",
+            "opcuaserver.js",
+            "northservers.js",
+        ]
+        .map(ui_file)
+        .join("\n"),
     );
     let (mut keys, mut prefixes) = (BTreeSet::new(), BTreeSet::new());
     for arg in first_arguments(&page, &["t", "rich"]).into_iter().chain(first_arguments(&js, &["tr", "hasText"])) {

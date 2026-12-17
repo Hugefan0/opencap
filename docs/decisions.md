@@ -6070,3 +6070,89 @@ Status: built from the lead's task (ROADMAP "OPC UA server hardening"); owner to
   clearing as live events), unit tests in `conditions.rs` (6), `opencap-alarms` `tests/service.rs`. Not run: open62541 (no build here), a real
   Ignition or UaExpert.
 
+
+### D-610 North socket servers report their own status: one shared handle, counters of answered, refused and refused commands
+Status: built from the lead's task (the "status API" that D-517, D-530 and D-540 to D-545 listed as not done); owner to confirm at merge.
+
+- **What.** The Modbus TCP server, the IEC 60870-5-104 server and the DNP3 outstation (all north, read-only, off by default) had no status: an
+  operator could not see whether one listens, on which port, who is connected, how many points are mapped, what was answered and refused, or why
+  one failed to start. Each now has a status handle made before the server starts and shared through an `Arc` like `OpcUaStatus`
+  (`ModbusStatus`, `Iec104Status`, `Dnp3Status`); a server that cannot start is still described, with its error. The part all three share is
+  `opencap_north::server_status::ServerStatus` (listening and since, the address the socket is really bound to, the points and the map entries
+  that did not resolve, the connection table, the totals, the last error), and each server adds its own counters. The older public fields
+  (`bind`, `mapped`, `skipped`, `counters`, `refusals`) stay, so the existing tests are unchanged.
+- **Hot path.** Every counter is an atomic (a request costs a few relaxed adds and one Prometheus counter increment); the only lock besides the
+  last error is the table of open connections, taken when a connection opens or closes and when the status is read, and never held across an
+  await. A connection is registered by `ServerStatus::open`, which returns a guard that removes it when dropped, so a task aborted at a stop or a
+  reload leaves nothing behind (the earlier `active` counters were decremented after the loop and would not have been). At most 100 connections
+  and 100 unresolved entries are listed (`MAX_LISTED`); the counts are complete (`connections.current`, `points.unresolved`, `truncated`).
+- **What a request is counted as.** `requests.answered` is a request answered with data; `requests.refused` is one that was refused;
+  `requests.refused_commands` is counted **inside** `refused` (every refused control, command or write is also a refused request, so `answered +
+  refused` is every request) and in its own series, so a SCADA that starts sending writes shows at once. Modbus: an exception response is a
+  refusal, and a write function code (05, 06, 15, 16, 21, 22, 23) is a command; another unsupported function code is refused but is not a command;
+  exceptions are also counted by code. IEC 104: interrogations and reads are answered; a command, set point, clock synchronisation and the like is
+  a refused command (cause 7 with P/N); any other negative answer (unknown station, object, cause or type) is refused and is not a command.
+  DNP3: READ, CONFIRM, DELAY_MEASURE, the clearing of IIN1.7 and the link-layer frames the outstation answers are answered; every request refused
+  with an IIN or a control status is refused, and WRITE, SELECT, OPERATE, DIRECT_OPERATE(_NR), the freezes and the restarts are commands (unsolicited
+  reporting, class assignment, file, application and authentication functions are refused but are not commands); refusals are also counted by
+  function code. IEC 104 adds the STARTDT state per connection, interrogations, spontaneous ASDUs and objects; DNP3 adds the master's link address
+  and the events waiting per connection, and events buffered, confirmed and overflowed (the event buffer now counts what it takes in and what a
+  master confirms).
+- **Errors.** `last_error` and `last_error_at` hold either why the server did not start (a **start error**: the port is taken, the settings are
+  refused; it is cleared when the server listens) or the last thing that went wrong while it ran (a frame that is not the protocol, a link error, a
+  response the master does not read, a failed `accept`; it stays until another replaces it). The node's supervisor makes a new server every time it
+  restarts a failed one, so the new status inherits the start error of the old until it has listened: the page does not flicker between "failed"
+  and "no error".
+- **Not done.** No settings can be changed from the page or the API (they stay in `node.yaml`, as the lead asked); no per-point counters; the
+  system tags (`_System._North.<server>.*`) are not extended to these servers (the system-tag specification lists `modbus_server` and not
+  `iec104_server` or `dnp3_server`, and the conformance vectors would change with it).
+- **Check.** `cargo test -p opencap-north --lib server_status` (7), the status tests of each server (`north/modbus/tests/server.rs`, `north/iec104/tests/status.rs`,
+  `north/dnp3/tests/server.rs`): listening, points and the reason an entry did not resolve, connections listed and removed, every counter above after
+  real traffic with exact byte counts, a connection turned away, a port that is taken, a server that is off.
+
+### D-611 Where the status is read: three routes, one list, `/health`, `/metrics`
+Status: built with D-610; owner to confirm at merge.
+
+- `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and `/api/v1/dnp3-server/status` answer for any authenticated role, as
+  `/api/v1/opcua-server/status` does (`EngineView::north_server_status`; the routes are in `opencap-api/src/north_api.rs` and each has its own literal
+  path, so the drift test against `api/openapi.json` sees it); a write method finds no route (403 for a viewer and an operator, 405 for an admin).
+  `GET /api/v1/north-servers` returns `{items: [...]}` for `opcua`, `modbus`, `iec104` and `dnp3` in that order, each with `name`, `enabled`,
+  `running`, `port`, `connections` (OPC UA: sessions), `points` and `last_error`. A server that is off, or one this node has not started (a standby
+  node starts none), answers with its settings, `running: false` and zeros, not a 404.
+- `/health` gets `north_servers: {opcua, modbus, iec104, dnp3}` with `enabled`, `running` and `connections` (the Health schema in `api/openapi.json` has the
+  new property; the `status` of `/health` is unchanged: a server that failed to start already makes it `degraded` through `north_failed`).
+- `/metrics`, named like the OPC UA ones: `modbus_server_connections`, `iec104_server_connections`, `dnp3_server_connections`; `<kind>_server_points`,
+  `<kind>_server_running`; `<kind>_server_requests_total{result="answered"|"refused"}`, `<kind>_server_refused_commands_total`,
+  `<kind>_server_connections_total`, `<kind>_server_connections_refused_total`, `<kind>_server_bytes_total{direction="in"|"out"}`. The series are registered when the
+  node starts, so a disabled server shows zeros rather than nothing; a restart of a server makes new counters in the same series, which count on from
+  the old ones (they are Prometheus counters), while the status route starts again from zero.
+- **Check.** `engine/crates/opencap-api/tests/north.rs` (roles, 404, the list's order, no write), `openapi_drift.rs`, and the engine end-to-end tests that start a real node:
+  `modbus_server_e2e.rs` (new), `iec104_server_e2e.rs` and `dnp3_e2e.rs` (extended): status after raw-frame traffic, the summary, `/health`, `/metrics`, and a port that
+  is taken (the status says why, and the server runs once the port is free, started by the supervisor).
+
+### D-612 The North servers page: a top-level tab beside OPC UA Server, a card per server, read only
+Status: built with D-610; owner to confirm at merge.
+
+- **Where.** A tab of its own, **North servers**, next to **OPC UA Server** in the top navigation and in the tree (`#/north`), because that is where an operator looks for
+  the OPC UA server's status; the Config tab is the engine's configuration and the Dashboard is the devices. The OPC UA server keeps its page (it has settings and
+  certificates) and shows on the new one as a line with a link. The page is `engine/ui/northservers.js` (a mixin like `opcuaserver.js`), a section of `index.html` and the
+  `north.*` strings of `i18n/en.json`; no inline script or style, no string outside the table.
+- **What.** A card per server: the state (*Listening*, *Not running*, *Off*, *Failed to start*), the start error in red, the address and port, the points (mapped, not resolved, with a
+  table of the entries that did not resolve and why), the connections against the limit, the counters, what the protocol counts by kind (Modbus exceptions by code, DNP3 refusals by function
+  code), the connection table (client, since, requests, refused, commands refused, bytes; IEC 104 adds the data-transfer state and the queue, DNP3 the master address and the event buffer) and a
+  link to the documentation page. The page says that the servers are read-only and that their settings are in `node.yaml`. It polls the three status routes every 2 seconds.
+- **Link.** The documentation link points to the published site (`https://openscada-projects.github.io/opencap/northbound/<page>/`, the `site_url` of `mkdocs.yml`) and opens in a new tab: the
+  UI's own `rich` markup allows only links inside the UI, and the documentation is not served by the engine.
+- **Check.** `tests/ui/north_servers.js` (added to `tests/ui/run_all.sh`), against a real engine with the three servers enabled on a simulator device: the cards, the ports, the unresolved
+  entry, the DNP3 port taken by the test (the card says it failed, in red, with the port and the reason), a raw Modbus read and write, an IEC 104 STARTDT, interrogation and command, a DNP3 link
+  frame, read and write of the time, each moving the connection count and the counters, the port freed and the outstation listening with no error, a viewer reading the page, the pseudo language
+  (every visible string comes from the table) and no console or CSP error. The Rust discipline test `ui_strings.rs` covers the new file.
+
+### D-613 What the status work was and was not tested against
+Status: recorded with D-610.
+
+- **Run here, and passed** (debug builds, one 4-vCPU VM): the unit tests of the shared handle; the status tests of the three servers; the API tests; the engine end-to-end tests above; the browser test
+  `tests/ui/north_servers.js` in Chrome (Playwright), English and the pseudo language.
+- **Not run:** a commercial SCADA client against the new numbers; a load test of the counters (a few atomics per request were chosen for the hot path, not measured); the browser test in CI
+  (`run_all.sh` lists it, the GitHub job has not run it); the page with more than 100 connections (the cap is tested on the handle and the API shape, not in the browser); the page on a standby node (it shows the
+  servers as not running there, which is true, and says nothing about the pair).

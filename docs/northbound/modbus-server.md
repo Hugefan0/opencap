@@ -77,12 +77,52 @@ modpoll -m tcp -p 5020 -a 1 -t 4:float -r 1 -c 1 127.0.0.1     # holding registe
 
 (`modpoll` counts registers from 1, the protocol address is one less.)
 
+## Status
+
+The node says whether the server listens, what it serves and what it has done, and why it is not listening when it is not.
+The settings stay in `node.yaml`; nothing here changes them.
+
+- **Web UI:** the [North servers](../web-ui.md#north-servers) page has a card for the server: listening or not (a failure to start
+  in red, with the reason), the address and port, the points and the map entries that did not resolve, the connections, the counters.
+- **API:** `GET /api/v1/modbus-server/status` (any token), and `GET /api/v1/north-servers` for this server and the three others in one list.
+- **`/health`:** `north_servers.modbus` (`enabled`, `running`, `connections`). **`/metrics`:** `modbus_server_connections`,
+  `modbus_server_points`, `modbus_server_running`, `modbus_server_requests_total{result="answered"|"refused"}`,
+  `modbus_server_refused_commands_total`, `modbus_server_connections_total`, `modbus_server_connections_refused_total` and
+  `modbus_server_bytes_total{direction="in"|"out"}`.
+
+```json
+{"name": "modbus", "enabled": true, "running": true, "bind": "127.0.0.1", "port": 5020, "listen": "127.0.0.1:5020",
+ "since": "2026-12-17T04:09:19.402Z", "last_error": null, "last_error_at": null,
+ "points": {"mapped": 2, "unresolved": 1,
+            "unresolved_list": [{"tag": "Sim.S1.Gone", "reason": "device Sim.S1 has no tag Gone"}]},
+ "connections": {"current": 1, "max": 16, "total": 3, "turned_away": 0, "listed_max": 100, "truncated": false,
+                 "listed": [{"peer": "10.0.0.7:50122", "since": "2026-12-17T04:09:20.001Z", "requests": 2, "answered": 1,
+                             "refused": 1, "refused_commands": 1, "bytes_in": 24, "bytes_out": 22}]},
+ "requests": {"answered": 1, "refused": 1, "refused_commands": 1},
+ "exceptions": {"total": 1, "by_code": [{"code": 1, "name": "illegal function", "count": 1}]},
+ "malformed_frames": 0, "unit_ids": [1], "bytes": {"in": 24, "out": 22}}
+```
+
+| Field | Meaning |
+|---|---|
+| `running`, `listen`, `since` | the server listens, on which address, since when. A server that is off has `enabled: false` and zeros. |
+| `last_error`, `last_error_at` | why the server did not start (the port is taken, the settings are refused): it goes when the server listens. Or the last thing that went wrong while it ran, such as a frame that is not Modbus TCP, with the client's address. |
+| `points` | `mapped` points are served; `unresolved` map entries name a tag the project does not have (a renamed or disabled device) and are not served; `unresolved_list` gives each with the reason (at most 100). |
+| `connections` | `current` of at most `max`; `total` accepted since the server started; `turned_away` over the limit or from a client that is not in `allowed_clients`. `listed` has at most 100 open connections, the oldest first, each with its own counters. |
+| `requests.answered` | requests answered with data. |
+| `requests.refused` | requests answered with an exception, whatever the code (`exceptions.by_code`). |
+| `requests.refused_commands` | of the refused, the write function codes (05, 06, 15, 16, 21, 22, 23). Another unsupported function is refused too, but is not a command. |
+| `malformed_frames` | frames with a protocol id other than 0 or an impossible length (the connection is closed). |
+
+The counters start at zero when the server starts, and again at every reload that changes the server or the devices.
+
 ## Limits and not yet
 
 - Read-only by design; there is no setting that turns writes on.
 - No authentication, TLS or Modbus/TCP Security: restrict it with `allowed_clients` and a firewall, or run it on loopback
   behind a tunnel.
 - Strings and arrays are not mapped; neither is a bit of a register (use a derived tag to extract the bit).
-- No status page or API yet; the server logs `modbus_server_started` (with the number of mapped and skipped tags) and
-  `modbus_server_stopped` (connections, requests, exceptions).
+- The settings are read from `node.yaml` only; the status page and API show what the server does and change nothing. The server
+  also logs `modbus_server_started` (with the number of mapped and skipped tags) and `modbus_server_stopped` (connections,
+  requests, exceptions).
 - Tested against `tokio-modbus` and raw frames; not yet against a commercial SCADA or HMI client.

@@ -237,7 +237,11 @@ fn the_outstation_reports_its_status_after_traffic() {
     let read = opencap_dnp3::transport::segment(&[0xC0, 0x01, 0x3C, 0x01, 0x06], &mut seq).remove(0);
     s.write_all(&frame(0xC4, read)).unwrap();
     assert!(!drain(&mut s, Duration::from_millis(300)).is_empty(), "the response to the class 0 poll");
-    let write = opencap_dnp3::transport::segment(&[0xC1, 0x02, 0x32, 0x01, 0x07, 0x01, 0x00, 0x68, 0xE5, 0xCF, 0x8B, 0x01], &mut seq).remove(0);
+    let write = opencap_dnp3::transport::segment(
+        &[0xC1, 0x02, 0x32, 0x01, 0x07, 0x01, 0x00, 0x68, 0xE5, 0xCF, 0x8B, 0x01],
+        &mut seq,
+    )
+    .remove(0);
     s.write_all(&frame(0xC4, write)).unwrap();
     assert!(!drain(&mut s, Duration::from_millis(300)).is_empty(), "the refusal is a response");
     wait_for("the three requests", || {
@@ -256,7 +260,14 @@ fn the_outstation_reports_its_status_after_traffic() {
 
     let (_, list) = n.http("GET", "/api/v1/north-servers", "vera", None);
     assert_eq!(list["items"][3]["name"], "dnp3");
-    assert_eq!((list["items"][3]["running"].clone(), list["items"][3]["connections"].clone(), list["items"][3]["port"].clone()), (json!(true), json!(1), json!(port)));
+    assert_eq!(
+        (
+            list["items"][3]["running"].clone(),
+            list["items"][3]["connections"].clone(),
+            list["items"][3]["port"].clone()
+        ),
+        (json!(true), json!(1), json!(port))
+    );
     let (_, health) = n.try_http("GET", "/health", None, &[], None).unwrap();
     assert_eq!(health["north_servers"]["dnp3"], json!({"enabled": true, "running": true, "connections": 1}));
     let metrics = raw_get(&n, "/metrics");
@@ -290,7 +301,10 @@ fn an_outstation_whose_port_is_taken_says_why_and_a_disabled_one_has_its_setting
     let mut off = server_node("dnp3-off", 20001, false);
     off.start();
     let st = server_status(&off);
-    assert_eq!((st["enabled"].clone(), st["running"].clone(), st["port"].clone()), (json!(false), json!(false), json!(20001)));
+    assert_eq!(
+        (st["enabled"].clone(), st["running"].clone(), st["port"].clone()),
+        (json!(false), json!(false), json!(20001))
+    );
     assert_eq!(st["requests"]["answered"], 0);
     off.stop();
 }

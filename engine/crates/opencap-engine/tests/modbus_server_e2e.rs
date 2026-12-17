@@ -99,7 +99,10 @@ fn the_status_the_summary_health_and_metrics_say_what_the_server_did() {
     let st = status(&n);
     assert_eq!(st["listen"], format!("127.0.0.1:{port}"));
     assert_eq!((st["points"]["mapped"].clone(), st["points"]["unresolved"].clone()), (json!(2), json!(1)));
-    assert_eq!(st["points"]["unresolved_list"][0], json!({"tag": "Sim.S1.Gone", "reason": "device Sim.S1 has no tag Gone"}));
+    assert_eq!(
+        st["points"]["unresolved_list"][0],
+        json!({"tag": "Sim.S1.Gone", "reason": "device Sim.S1 has no tag Gone"})
+    );
     assert_eq!(st["connections"]["current"], 0);
 
     // traffic: a read of the float (answered), a write (refused as a command), a read of an address nothing maps (refused)
@@ -125,11 +128,20 @@ fn the_status_the_summary_health_and_metrics_say_what_the_server_did() {
     let (code, list) = n.http("GET", "/api/v1/north-servers", "vera", None);
     assert_eq!(code, 200, "{list}");
     let items = list["items"].as_array().unwrap();
-    assert_eq!(items.iter().map(|i| i["name"].as_str().unwrap()).collect::<Vec<_>>(), ["opcua", "modbus", "iec104", "dnp3"]);
+    assert_eq!(
+        items.iter().map(|i| i["name"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["opcua", "modbus", "iec104", "dnp3"]
+    );
     let modbus = &items[1];
-    assert_eq!((modbus["enabled"].clone(), modbus["running"].clone(), modbus["port"].clone()), (json!(true), json!(true), json!(port)));
+    assert_eq!(
+        (modbus["enabled"].clone(), modbus["running"].clone(), modbus["port"].clone()),
+        (json!(true), json!(true), json!(port))
+    );
     assert_eq!((modbus["connections"].clone(), modbus["points"].clone()), (json!(1), json!(2)));
-    assert_eq!((items[0]["enabled"].clone(), items[2]["enabled"].clone(), items[3]["enabled"].clone()), (json!(false), json!(false), json!(false)));
+    assert_eq!(
+        (items[0]["enabled"].clone(), items[2]["enabled"].clone(), items[3]["enabled"].clone()),
+        (json!(false), json!(false), json!(false))
+    );
     assert_eq!(items[2]["port"], 2404, "a server that is off shows its configured port");
 
     // /health has the summary and /metrics the series, named like the OPC UA ones
@@ -204,7 +216,10 @@ fn a_server_that_is_off_has_a_status_with_its_settings_and_zeros() {
     let mut n = n;
     n.start();
     let st = status(&n);
-    assert_eq!((st["enabled"].clone(), st["running"].clone(), st["port"].clone()), (json!(false), json!(false), json!(5020)));
+    assert_eq!(
+        (st["enabled"].clone(), st["running"].clone(), st["port"].clone()),
+        (json!(false), json!(false), json!(5020))
+    );
     assert_eq!(st["requests"], json!({"answered": 0, "refused": 0, "refused_commands": 0}));
     assert!(st["last_error"].is_null());
     n.stop();

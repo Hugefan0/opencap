@@ -137,3 +137,9 @@ and run on the active node of a redundant pair.
 | Modbus TCP | SCADA, HMI and PLCs that read registers | [Modbus TCP server](modbus-server.md) |
 | IEC 60870-5-104 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality and time tags | [IEC 60870-5-104 server](iec104-server.md) |
 | DNP3 | utility SCADA masters (Geo SCADA, VTScada, zenon) that need quality, time stamps and events | [DNP3 outstation](dnp3-outstation.md) |
+
+The node shows all four in one place: the **North servers** page of the [web UI](../web-ui.md#north-servers) (OPC UA has its own page
+as well), `GET /api/v1/north-servers` (name, enabled, listening, port, clients), `north_servers` in `/health`, and the series
+`modbus_server_*`, `iec104_server_*` and `dnp3_server_*` in `/metrics`. Each socket server also has a status route with its connections and
+counters (`/api/v1/modbus-server/status`, `/api/v1/iec104-server/status`, `/api/v1/dnp3-server/status`): see the *Status* section of its page.
+A server whose port is taken, or whose settings are refused, says why there and keeps being started again while the node runs.

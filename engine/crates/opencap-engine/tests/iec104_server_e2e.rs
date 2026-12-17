@@ -222,7 +222,10 @@ fn a_master_interrogates_gets_changes_and_a_command_is_refused() {
     assert!(st["asdus"]["out"].as_u64().unwrap() >= 8, "{st}");
     assert!(st["bytes"]["in"].as_u64().unwrap() > 0 && st["bytes"]["out"].as_u64().unwrap() > 0, "{st}");
     let (_, list) = n.http("GET", "/api/v1/north-servers", "vera", None);
-    assert_eq!(list["items"][2], json!({"name": "iec104", "enabled": true, "running": true, "port": port, "connections": 1, "points": 2, "last_error": null}));
+    assert_eq!(
+        list["items"][2],
+        json!({"name": "iec104", "enabled": true, "running": true, "port": port, "connections": 1, "points": 2, "last_error": null})
+    );
     let (_, health) = n.try_http("GET", "/health", None, &[], None).unwrap();
     assert_eq!(health["north_servers"]["iec104"], json!({"enabled": true, "running": true, "connections": 1}));
     let metrics = raw_get(&n, "/metrics");
