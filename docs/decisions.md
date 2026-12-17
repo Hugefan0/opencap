@@ -6666,3 +6666,20 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
   `schema/poller.schema.json`, and by conformance fixtures (the key set, zero valid; below 0 and above 100,000 refused).
 - There is **no** `sparkplug.max_inflight`: at QoS 0 nothing is acknowledged, so there is nothing to bound; the hand-over window is an internal
   constant of 256, the size of rumqttc's request channel.
+
+### D-643 Measured: the Sparkplug replay after a 25 s broker outage, before and after
+Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
+
+- **Setup.** Release engine, 200 simulator devices x 10 tags, scan 100 ms, `sparkplug: {enabled: true}`, a Mosquitto 2.0.18 at its defaults
+  (`max_queued_messages` 1000), the broker killed for 25 s and started again. The subscriber is `mosquitto_sub` piped into a Python
+  process that decodes every message (a host that does some work per message; with a subscriber that only writes to a file the old engine
+  lost nothing, the loss depends on the host's speed). About 62,000 history rows queued each time. Local, one machine, 4 cores; a script
+  outside the repository; numbers rounded.
+- **Before (origin/main):** 23 %, 28 % and 31 % of the history rows never arrived (14,000 to 19,000 rows), after the engine had deleted them in
+  6 s; one `seq` gap.
+- **After, default `replay_rate` (1000):** no row lost in two runs (62,033 and 62,038 history messages received for about 61,930 queued: the
+  queue figure is the last sample before the births), no `seq` gap, the replay took 68 s.
+- **After, 5,000 a second:** no loss, 18 s. **After, unlimited (0):** 12.6 % lost in the one run (the broker drops what the host cannot
+  take): half of the old loss, because only the rows the connection has not written yet are held back by TCP, but it is not zero.
+- **Not measured:** other brokers (HiveMQ, EMQX, a cloud broker), a real Sparkplug host (Ignition), TLS, a WAN link, a slower host. Whether
+  1000 a second is right for any of them is unknown, which is why it is a setting.
