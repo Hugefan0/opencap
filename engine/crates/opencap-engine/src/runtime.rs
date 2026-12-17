@@ -289,7 +289,7 @@ impl Poller {
             config_dir,
             only: only.map(|v| v.into_iter().collect()),
             state: RwLock::new(RtState {
-                registry: Registry::build(&[], &factory),
+                registry: Registry::build([], &factory),
                 workers: IndexMap::new(),
                 channel_cfg: HashMap::new(),
             }),
@@ -833,7 +833,7 @@ impl Poller {
         let (mut started, mut restarted, mut stopped, mut unchanged) = (vec![], vec![], vec![], vec![]);
         let stats_interval_s = rlock(&self.loaded).poller.stats_interval_s;
         let mut st = wlock(&self.state);
-        st.registry = Registry::build(&wanted.values().cloned().collect::<Vec<_>>(), &self.factory);
+        st.registry = Registry::build(wanted.values(), &self.factory);
         let names: Vec<String> = st.workers.keys().cloned().collect();
         for name in names {
             if !wanted.contains_key(&name) {
@@ -2030,7 +2030,7 @@ impl EngineView for Poller {
         };
         let (device, saved_id): (Device, Option<String>) = match target {
             BrowseTarget::Device(id) => {
-                let planned = rlock(&self.state).registry.plans.get(&id).map(|p| p.device.clone());
+                let planned = rlock(&self.state).registry.plans.get(&id).map(|p| Device::clone(&p.device));
                 match planned {
                     Some(device) => (device, Some(id)),
                     None => {

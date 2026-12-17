@@ -387,7 +387,9 @@ const OVERFLOW_LOG_INTERVAL_S: f64 = 10.0;
 
 struct Runner {
     id: String,
-    device: Device,
+    /// The plan's copy of the device when the plan is of this very device: one allocation for the registry, the plan
+    /// and the runner.
+    device: Arc<Device>,
     plan: Option<Arc<DevicePlan>>,
     /// Where each tag of the store's layout is in `device.tags`: the enabled tags in config order (a name that is
     /// repeated keeps its first place, as in the layout), so `device.tags[enabled[i]]` is the tag at store index `i`.
@@ -454,7 +456,7 @@ fn round1(x: f64) -> f64 {
 }
 
 impl Runner {
-    fn new(w: &Shared, device: Device, plan: Option<Arc<DevicePlan>>) -> Self {
+    fn new(w: &Shared, device: Arc<Device>, plan: Option<Arc<DevicePlan>>) -> Self {
         let enabled: Vec<u32> = {
             let mut seen: HashSet<&str> = HashSet::new();
             device
@@ -1692,7 +1694,14 @@ impl ChannelWorker {
         let runners: IndexMap<String, Arc<Runner>> = channel
             .devices
             .iter()
-            .map(|d| (d.id.clone(), Arc::new(Runner::new(&shared, d.clone(), plans.get(&d.id).cloned()))))
+            .map(|d| {
+                let plan = plans.get(&d.id).cloned();
+                let device = match &plan {
+                    Some(p) if *p.device == *d => p.device.clone(),
+                    _ => Arc::new(d.clone()),
+                };
+                (d.id.clone(), Arc::new(Runner::new(&shared, device, plan)))
+            })
             .collect();
         if channel.enabled {
             for r in runners.values().filter(|r| r.device.enabled) {
@@ -1914,5 +1923,48 @@ async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
                       "device.stats");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DType;
+    use crate::driver::DriverFactory;
+    use crate::registry::Registry;
+
+    fn channel() -> Channel {
+        let tags = vec![Tag::new("A", "a.0", DType::Int32), Tag::new("B", "a.1", DType::Int32)];
+        Channel {
+            name: "S".into(),
+            enabled: true,
+            devices: vec![Device::new("S/D", "S", "D", "fake", "192.0.2.1", 1, tags)],
+        }
+    }
+
+    /// The registry, the plan and the runner of a device are one allocation of it, not three copies (every copy of a
+    /// device costs its tags again); a plan of another device is not the runner's.
+    #[tokio::test]
+    async fn the_runner_uses_the_device_of_its_plan_when_the_plan_is_of_that_device() {
+        let factory: DriverFactory = Arc::new(|_| Err("no driver in this test".into()));
+        let ch = channel();
+        let registry = Registry::build([&ch], &factory);
+        let plan = registry.plans["S/D"].clone();
+        let store = Arc::new(TagStore::new());
+        let worker = ChannelWorker::new(&ch, &registry.plans, store.clone(), factory.clone(), WorkerOptions::default());
+        let runner = &worker.runners["S/D"];
+        assert!(Arc::ptr_eq(&runner.device, &plan.device), "the runner shares the plan's device");
+        assert!(Arc::ptr_eq(&registry.plans["S/D"].device, &plan.device));
+        assert_eq!(*runner.device, ch.devices[0]);
+
+        // a plan made for another device (a stale one): the runner keeps the device it is given
+        let mut other = ch.devices[0].clone();
+        other.tags[0].description = Some("not the same".into());
+        let plans: IndexMap<String, Arc<DevicePlan>> =
+            [("S/D".to_string(), Arc::new(crate::registry::plan_device(&other, &factory)))].into_iter().collect();
+        let worker = ChannelWorker::new(&ch, &plans, store, factory, WorkerOptions::default());
+        let runner = &worker.runners["S/D"];
+        assert!(!Arc::ptr_eq(&runner.device, &plans["S/D"].device));
+        assert_eq!(*runner.device, ch.devices[0]);
     }
 }
