@@ -16,7 +16,7 @@ engine="$bin/opencap-engine"
 export UI_TRACE_DIR="$out/traces"
 
 # name:simulator ("-" when the test needs only the engine)
-tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- derived:- import_merge:- opcua_server:- outbox:- streams:- tag_types_arrays:- tag_groups:- project_view:- redundancy:-"
+tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- derived:- import_merge:- opcua_server:- north_servers:- outbox:- streams:- tag_types_arrays:- tag_groups:- project_view:- redundancy:-"
 failed=""; ran=0
 for entry in $tests; do
   name="${entry%%:*}"; sim="${entry##*:}"

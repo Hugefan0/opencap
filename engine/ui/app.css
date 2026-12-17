@@ -646,3 +646,11 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 .dl-columns td { vertical-align: middle; }
 .dl-columns input { width: 100%; }
 .dl-columns td:first-child { width: 45%; }
+
+/* north servers (northservers.js): a card per server */
+.north-card { margin: 0 0 12px; }
+.north-card .toolbar { margin: 0 0 6px; }
+.north-card .toolbar h3 { margin: 0; display: flex; align-items: center; gap: 8px; }
+.north-card .error-box { margin: 0 0 8px; }
+.north-card table.n-facts { margin: 4px 0 8px; }
+.north-card .al-bar { margin: 6px 0; }

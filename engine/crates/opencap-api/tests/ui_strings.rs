@@ -94,7 +94,7 @@ fn used() -> (BTreeSet<String>, BTreeSet<String>) {
     // the page, app.js and the dialogs that live in their own files (each a mixin of a page component)
     let (page, js) = (
         ui_file("index.html"),
-        ["app.js", "browse.js", "wizard.js", "derived.js", "alarms.js", "datalogger.js", "opcuaserver.js"]
+        ["app.js", "browse.js", "wizard.js", "derived.js", "alarms.js", "datalogger.js", "opcuaserver.js", "northservers.js"]
             .map(ui_file)
             .join("\n"),
     );
@@ -229,7 +229,7 @@ fn the_ui_never_offers_a_plc_write() {
     // shown only when the engine reports writes built and on; everything else must stay free of write wording.
     let rest: BTreeMap<String, String> = table().into_iter().filter(|(k, _)| !k.starts_with("writes.")).collect();
     let all = format!(
-        "{}{}{}{}{}{}{}{}{:?}",
+        "{}{}{}{}{}{}{}{}{}{:?}",
         ui_file("index.html"),
         ui_file("app.js"),
         ui_file("browse.js"),
@@ -238,6 +238,7 @@ fn the_ui_never_offers_a_plc_write() {
         ui_file("alarms.js"),
         ui_file("datalogger.js"),
         ui_file("opcuaserver.js"),
+        ui_file("northservers.js"),
         rest
     )
     .replace("never writes a PLC value", "");
