@@ -60,6 +60,10 @@ pub struct Counters {
     /// the events that did not fit.
     pub events_buffered: AtomicU64,
     pub events_confirmed: AtomicU64,
+    /// Unsolicited responses sent, confirmed by the master, and not confirmed in time (the events were offered again).
+    pub unsolicited_sent: AtomicU64,
+    pub unsolicited_confirmed: AtomicU64,
+    pub unsolicited_timeouts: AtomicU64,
 }
 
 /// What the running DNP3 outstation reports (`GET /api/v1/dnp3-server/status`, `/metrics`, `/health`). The handle is made
@@ -78,6 +82,8 @@ pub struct Dnp3Status {
     pub master_addresses: Vec<i64>,
     /// Events kept per class in each connection's buffer.
     pub event_buffer_size: i64,
+    /// `dnp3_server.unsolicited`: ENABLE_UNSOLICITED is answered and enabled classes are reported without a poll.
+    pub unsolicited: bool,
     core: ServerStatus,
 }
 
@@ -117,6 +123,7 @@ impl Dnp3Status {
             outstation_address: cfg.outstation_address,
             master_addresses: cfg.master_addresses.clone(),
             event_buffer_size: cfg.event_buffer_size,
+            unsolicited: cfg.unsolicited,
             core: ServerStatus::new(crate::KIND, cfg.enabled, &cfg.bind, cfg.port, cfg.max_connections),
         }
     }
@@ -157,6 +164,10 @@ impl Dnp3Status {
         v["events"] = json!({
             "buffered": n(&c.events_buffered), "confirmed": n(&c.events_confirmed), "overflowed": n(&c.events_dropped),
             "buffer_size": self.event_buffer_size,
+        });
+        v["unsolicited"] = json!({
+            "enabled": self.unsolicited, "sent": n(&c.unsolicited_sent), "confirmed": n(&c.unsolicited_confirmed),
+            "timeouts": n(&c.unsolicited_timeouts),
         });
         v["reads"] = json!(n(&c.reads));
         v["confirms"] = json!(n(&c.confirms));
@@ -255,6 +266,7 @@ impl NorthPlugin for Dnp3North {
                 max_fragment: cfg.max_fragment_size as usize,
                 event_capacity: cfg.event_buffer_size as usize,
                 confirm_timeout: Duration::from_secs(cfg.confirm_timeout_s as u64),
+                unsolicited: cfg.unsolicited,
             },
             map,
             counters: status.counters.clone(),
@@ -346,8 +358,27 @@ async fn serve_connection(
     let mut frames_dropped = 0u64;
     // what the event buffer has counted so far, mirrored into the server's counters as it moves (buffered, confirmed, dropped)
     let mut events_seen = (0u64, 0u64, 0u64);
+    let mut unsol_seen = (0u64, 0u64, 0u64);
+    // the link address of the master that last sent a frame: where an unsolicited response goes
+    let mut last_master: Option<u16> = None;
     let mut last_rx = Instant::now();
     'conn: loop {
+        // an unsolicited response, when the master enabled a class and events of it are waiting
+        if let Some(master) = last_master {
+            if let Some(fragment) = session.poll_unsolicited(Instant::now()) {
+                let wire = link.encode(master, &fragment);
+                match tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&wire)).await {
+                    Ok(Ok(())) => guard.bytes_out(wire.len()),
+                    _ => {
+                        shared.core.set_error(format!(
+                            "{peer}: an unsolicited response could not be written (the master does not read)"
+                        ));
+                        break 'conn;
+                    }
+                }
+            }
+        }
+        mirror_unsolicited(&session, &mut unsol_seen, counters);
         mirror_events(&session, &mut events_seen, counters, guard);
         let read = stream.read(&mut buf);
         let n = tokio::select! {
@@ -392,6 +423,7 @@ async fn serve_connection(
                 }
                 Event::Fragment { master, bytes } => {
                     guard.stats.master.store(u32::from(master), Ordering::Relaxed);
+                    last_master = Some(master);
                     let handled = session.handle(&bytes, &store, Instant::now(), now_ms());
                     counters.requests.fetch_add(1, Ordering::Relaxed);
                     match &handled.kind {
@@ -403,7 +435,7 @@ async fn serve_connection(
                             counters.confirms.fetch_add(1, Ordering::Relaxed);
                             guard.answered();
                         }
-                        Kind::DelayMeasure | Kind::ClearRestart => guard.answered(),
+                        Kind::DelayMeasure | Kind::ClearRestart | Kind::UnsolicitedControl => guard.answered(),
                         Kind::Refused(f) | Kind::RefusedSilently(f) => {
                             counters.refused_requests.fetch_add(1, Ordering::Relaxed);
                             guard.refused(is_command_function(*f));
@@ -444,6 +476,7 @@ async fn serve_connection(
             }
         }
     }
+    mirror_unsolicited(&session, &mut unsol_seen, counters);
     mirror_events(&session, &mut events_seen, counters, guard);
     debug!(peer = %peer, "dnp3_server_closed");
 }
@@ -463,4 +496,19 @@ fn mirror_events(session: &Session, seen: &mut (u64, u64, u64), counters: &Count
     }
     *seen = (pushed, confirmed, dropped);
     guard.stats.queued.store(session.event_counts().0 as u64, Ordering::Relaxed);
+}
+
+/// Copy the unsolicited responses the session has sent, had confirmed and missed since the last look into the counters.
+fn mirror_unsolicited(session: &Session, seen: &mut (u64, u64, u64), counters: &Counters) {
+    let now = session.unsolicited_totals();
+    for (now, before, counter) in [
+        (now.0, seen.0, &counters.unsolicited_sent),
+        (now.1, seen.1, &counters.unsolicited_confirmed),
+        (now.2, seen.2, &counters.unsolicited_timeouts),
+    ] {
+        if now > before {
+            counter.fetch_add(now - before, Ordering::Relaxed);
+        }
+    }
+    *seen = now;
 }

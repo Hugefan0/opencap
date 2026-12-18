@@ -12,8 +12,16 @@
 //! | any other WRITE | IIN2.0 for the clock (g50), else IIN2.1 (the object is not writable); nothing is written |
 //! | SELECT, OPERATE, DIRECT_OPERATE | the control objects echoed back with status NOT_SUPPORTED (4) |
 //! | DIRECT_OPERATE_NR and the other "no response" requests | refused, and, as the standard says, no response |
-//! | freeze, restart, application, file, authentication, ASSIGN_CLASS, RECORD_CURRENT_TIME, ENABLE and DISABLE_UNSOLICITED | IIN2.0 |
+//! | freeze, restart, application, file, authentication, ASSIGN_CLASS, RECORD_CURRENT_TIME | IIN2.0 |
+//! | ENABLE and DISABLE_UNSOLICITED of class 1, 2 or 3 (g60v2 to v4) | with [`SessionConfig::unsolicited`]: the classes are switched, answered with the IIN; without it IIN2.0 |
 //! | DELAY_MEASURE | g52v2 with a delay of 0 ms (it measures, it sets nothing) |
+//!
+//! **Unsolicited responses** (IEEE 1815 section 4.4): once a master has enabled a class, [`Session::poll_unsolicited`] makes
+//! one UNSOLICITED_RESPONSE (function 0x82, UNS and CON set, its own sequence number) of the events of the enabled classes,
+//! and sends no other until the master's CONFIRM with UNS set. Without it, after `confirm_timeout` the events go back into the
+//! buffer and are offered again. A solicited response that waits for its CONFIRM holds unsolicited reporting back, and the
+//! events of an unsolicited response are not offered to a poll while it is in flight. Nothing here makes the outstation say
+//! more than a poll would: the events are the ones the buffer holds.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -48,11 +56,13 @@ pub struct SessionConfig {
     pub event_capacity: usize,
     /// How long a response waits for its CONFIRM.
     pub confirm_timeout: Duration,
+    /// Answer ENABLE_UNSOLICITED and send unsolicited responses to a master that enabled them (`dnp3_server.unsolicited`).
+    pub unsolicited: bool,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
-        Self { max_fragment: 2048, event_capacity: 1000, confirm_timeout: Duration::from_secs(10) }
+        Self { max_fragment: 2048, event_capacity: 1000, confirm_timeout: Duration::from_secs(10), unsolicited: false }
     }
 }
 
@@ -63,6 +73,8 @@ pub enum Kind {
     /// A CONFIRM that released events or sent the next fragment of a long response.
     Confirm,
     DelayMeasure,
+    /// ENABLE or DISABLE_UNSOLICITED, accepted.
+    UnsolicitedControl,
     /// A WRITE that cleared IIN1.7 and asked for nothing else.
     ClearRestart,
     /// Refused with an IIN or a control status: the function code. Nothing was done.
@@ -98,6 +110,14 @@ struct Pending {
     deadline: Instant,
 }
 
+/// An unsolicited response sent and not yet confirmed.
+struct Unsol {
+    seq: u8,
+    /// The events in it, which go back into the buffer if the master does not confirm.
+    ids: Vec<u64>,
+    deadline: Instant,
+}
+
 pub struct Session {
     map: Arc<PointMap>,
     cfg: SessionConfig,
@@ -106,6 +126,15 @@ pub struct Session {
     events: EventBuffer,
     baseline: Vec<Reported>,
     pending: Option<Pending>,
+    /// The classes (bits 1 to 3) the master enabled for unsolicited reporting.
+    unsol_mask: u8,
+    unsol: Option<Unsol>,
+    /// The sequence number of the next unsolicited response (its own counter, apart from the master's).
+    unsol_seq: u8,
+    /// After an unsolicited response was not confirmed, the earliest time to offer the events again.
+    unsol_retry_at: Option<Instant>,
+    /// Unsolicited responses sent, confirmed and not confirmed in time.
+    unsol_totals: (u64, u64, u64),
 }
 
 impl Session {
@@ -117,6 +146,11 @@ impl Session {
             events: EventBuffer::new(cfg.event_capacity),
             baseline: Vec::new(),
             pending: None,
+            unsol_mask: 0,
+            unsol: None,
+            unsol_seq: 0,
+            unsol_retry_at: None,
+            unsol_totals: (0, 0, 0),
         }
     }
 
@@ -158,20 +192,119 @@ impl Session {
         }
     }
 
-    /// When the response in flight stops waiting for its CONFIRM (`None`: nothing is waiting).
+    /// The next time the session has something to do without a request: when a response in flight stops waiting for its
+    /// CONFIRM, or when events of an unsolicited response that was not confirmed may be offered again (`None`: nothing).
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|p| p.deadline)
+        [self.pending.as_ref().map(|p| p.deadline), self.unsol.as_ref().map(|u| u.deadline), self.unsol_retry_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// The confirm did not come: the events go back into the buffer, the rest of a long response is dropped.
-    /// Returns whether something was waiting.
+    /// The confirm did not come: the events go back into the buffer, the rest of a long response is dropped, an
+    /// unsolicited response is offered again after one more `confirm_timeout`. Returns whether a confirm was missed.
     pub fn on_timeout(&mut self, now: Instant) -> bool {
-        if self.deadline().is_some_and(|d| now >= d) {
+        let mut missed = false;
+        if self.pending.as_ref().is_some_and(|p| now >= p.deadline) {
             self.drop_pending();
-            true
-        } else {
-            false
+            missed = true;
         }
+        if self.unsol.as_ref().is_some_and(|u| now >= u.deadline) {
+            if let Some(u) = self.unsol.take() {
+                self.events.release(&u.ids);
+            }
+            self.unsol_totals.2 += 1;
+            self.unsol_retry_at = Some(now + self.cfg.confirm_timeout);
+            missed = true;
+        }
+        missed
+    }
+
+    /// Unsolicited responses sent, confirmed by the master and not confirmed in time, since the connection started.
+    pub fn unsolicited_totals(&self) -> (u64, u64, u64) {
+        self.unsol_totals
+    }
+
+    /// The classes (bits 1 to 3) the master has enabled for unsolicited reporting.
+    pub fn unsolicited_classes(&self) -> u8 {
+        self.unsol_mask
+    }
+
+    /// The unsolicited response to send now, if there is one: the master enabled a class, events of it are waiting, no
+    /// unsolicited response is in flight and no solicited response waits for its CONFIRM.
+    pub fn poll_unsolicited(&mut self, now: Instant) -> Option<Vec<u8>> {
+        if self.unsol_retry_at.is_some_and(|t| now >= t) {
+            self.unsol_retry_at = None;
+        }
+        if !self.cfg.unsolicited
+            || self.unsol_mask == 0
+            || self.unsol.is_some()
+            || self.pending.is_some()
+            || self.unsol_retry_at.is_some()
+        {
+            return None;
+        }
+        // one fragment's worth: an event takes at least a handful of octets, and what does not fit goes back
+        let limit = self.cfg.max_fragment / 6 + 1;
+        let mut out = Builder::new(self.cfg.max_fragment);
+        self.event_objects(self.unsol_mask, limit, None, 0, &mut out);
+        let mut parts = out.finish();
+        let first = parts.remove(0);
+        let later: Vec<u64> = parts.iter().flat_map(|p| p.tags.iter().copied()).collect();
+        self.events.release(&later);
+        if first.tags.is_empty() {
+            return None;
+        }
+        let seq = self.unsol_seq;
+        self.unsol_seq = (seq + 1) & 0x0F;
+        let response = encode::fragment(
+            Control { fir: true, fin: true, con: true, uns: true, seq },
+            encode::UNSOLICITED_RESPONSE,
+            self.iin(),
+            &first.objects,
+        );
+        self.unsol = Some(Unsol { seq, ids: first.tags, deadline: now + self.cfg.confirm_timeout });
+        self.unsol_totals.0 += 1;
+        Some(response)
+    }
+
+    /// The master's CONFIRM of an unsolicited response.
+    fn confirm_unsolicited(&mut self, seq: u8) -> Handled {
+        match self.unsol.take() {
+            Some(u) if u.seq == seq => {
+                self.events.confirm(&u.ids);
+                self.unsol_totals.1 += 1;
+                Handled { response: None, kind: Kind::Confirm }
+            }
+            other => {
+                self.unsol = other;
+                Handled::ignore("a CONFIRM of another unsolicited sequence number")
+            }
+        }
+    }
+
+    /// ENABLE_UNSOLICITED and DISABLE_UNSOLICITED: the classes named by g60v2 to v4 (all objects) are switched. Anything else
+    /// in the request is refused as a whole, and nothing is changed.
+    fn unsolicited_control(&mut self, head: &RequestHeader, rest: &[u8]) -> Handled {
+        let blocks = match request::parse_blocks(rest, request::no_data) {
+            Ok(b) if !b.is_empty() => b,
+            Err(request::BlockError::UnknownObject { .. }) => return self.refuse(head, Iin::OBJECT_UNKNOWN),
+            _ => return self.refuse(head, Iin::PARAMETER_ERROR),
+        };
+        let mut mask = 0u8;
+        for b in &blocks {
+            match (b.group, b.variation, class_of(b)) {
+                (60, 2..=4, Some(c)) if b.range == Range::All => mask |= 1 << c,
+                (60, _, _) => return self.refuse(head, Iin::PARAMETER_ERROR),
+                _ => return self.refuse(head, Iin::OBJECT_UNKNOWN),
+            }
+        }
+        if head.function == function::ENABLE_UNSOLICITED {
+            self.unsol_mask |= mask;
+        } else {
+            self.unsol_mask &= !mask;
+        }
+        Handled { response: Some(self.bare(head.seq, Iin(0))), kind: Kind::UnsolicitedControl }
     }
 
     /// Events in the buffer, and events dropped for lack of room.
@@ -238,6 +371,9 @@ impl Session {
         if head.function >= 0x80 {
             return Handled::ignore("a response, not a request");
         }
+        if head.function == function::CONFIRM && head.uns && head.fir && head.fin {
+            return self.confirm_unsolicited(head.seq);
+        }
         if head.uns || !(head.fir && head.fin) {
             return Handled::ignore("a request that is not one whole fragment");
         }
@@ -263,6 +399,9 @@ impl Session {
                 } else {
                     self.refuse(&head, Iin::PARAMETER_ERROR)
                 }
+            }
+            function::ENABLE_UNSOLICITED | function::DISABLE_UNSOLICITED if self.cfg.unsolicited => {
+                self.unsolicited_control(&head, rest)
             }
             f if function::is_no_response(f) => Handled { response: None, kind: Kind::RefusedSilently(f) },
             // everything else is a function this outstation does not have: freezes, restarts, the application and file

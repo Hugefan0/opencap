@@ -127,6 +127,11 @@
         } else if (id === "dnp3") {
           out.push(c("events_buffered", count(v.events, "buffered")), c("events_confirmed", count(v.events, "confirmed")),
                    c("events_overflowed", count(v.events, "overflowed")), c("frames_dropped", count(v, "frames_dropped")));
+          // unsolicited reporting is a setting: its counters are shown when it is on
+          if (v.unsolicited && v.unsolicited.enabled) {
+            out.push(c("unsolicited_sent", count(v.unsolicited, "sent")), c("unsolicited_confirmed", count(v.unsolicited, "confirmed")),
+                     c("unsolicited_timeouts", count(v.unsolicited, "timeouts")));
+          }
         }
         return out;
       },

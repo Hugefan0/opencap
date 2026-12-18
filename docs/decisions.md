@@ -6785,3 +6785,33 @@ Status: recorded with D-650.
 - **Risks.** A bad address merged into a block rejects the whole block (the other dynamic tags in it become `bad_config` until the
   set changes); on Logix a mistyped path is a valid symbolic read until the device rejects it; the Read wait can exceed a short
   client timeout. All are bounded by `max` and end as `bad_config` or as the client's next Read.
+
+### D-654 DNP3 outstation: unsolicited responses, behind a setting; time sync stays refused
+
+**Decision.** `dnp3_server.unsolicited` (default `false`) lets a master enable unsolicited reporting per class (ENABLE_UNSOLICITED of
+g60v2 to v4, all objects). With it, each connection sends the events of the enabled classes in an UNSOLICITED_RESPONSE (0x82; FIR,
+FIN, CON, UNS; its own sequence number), one in flight at a time, released by the master's CONFIRM with UNS set and the same sequence
+number. A missing confirm returns the events to the buffer after `confirm_timeout_s`, and they are offered again after one more
+`confirm_timeout_s`. A solicited response waiting for its confirm holds unsolicited reporting back; the events of an unsolicited response
+in flight are not given to a poll. Without the setting nothing changes: ENABLE_UNSOLICITED is still IIN2.0 (so the opendnp3 start-up test
+and the documented behaviour stay as they were). The status has an `unsolicited` object (`enabled`, `sent`, `confirmed`, `timeouts`).
+
+**Why a setting.** The outstation used to say "no unsolicited, and no setting for it"; a master configured against that (it polls
+after the IIN2.0) must not start receiving data it did not expect after an upgrade. A master has to enable each class itself, so the
+setting adds nothing for one that does not ask, but off is the safe default for a protocol with no authentication.
+
+**Time sync is refused on purpose.** The outstation has no clock to set and never changes the host's (ADR-0008, D-544); IIN1.4 stays
+clear, so a master that follows the IIN does not try. DELAY_MEASURE is answered (0 ms), so one that measures the line first still
+works. A WRITE of g50 and RECORD_CURRENT_TIME stay IIN2.0.
+
+**Not done: the null unsolicited response after a restart.** IEEE 1815 has an outstation that sends unsolicited by default send a null
+response first and wait for its confirm. This one starts with every class disabled until a master enables it, as opendnp3's master
+does on its own, so there is nothing to announce. A master that insists on the null response will not get one (most can be told
+not to wait).
+
+**Tested.** `tests/session.rs` (enable, send, confirm, sequence numbers, a confirm of another number, a missed confirm and the retry
+time as a deadline, disable, a poll and an unsolicited response not sharing events, refusals of a class 0 or ranged or other-object
+enable, the setting off); `tests/master.rs` (opencap's own master driver enables it, receives the response and confirms it with UNS
+over a real socket; the counters and the status). **Not tested: opendnp3 or a commercial master.** The opendnp3 peer could not be
+built where this was written (the sources are not reachable from there), so the CI job "dnp3 outstation against opendnp3" still runs the
+default-off start-up only. An unsolicited test for it is the next step.

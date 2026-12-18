@@ -7837,7 +7837,7 @@
       },
       "Dnp3ServerStatus": {
         "title": "Dnp3ServerStatus",
-        "description": "The DNP3 outstation's live numbers: the shared ones (each connection also has `master`, the master's link address once it has sent a frame, and `event_buffer`, the events waiting), and `outstation_address`, `master_addresses`, `events` ({buffered, confirmed, overflowed, buffer_size}), `reads`, `confirms`, `confirm_timeouts`, `link_replies`, `frames_dropped`, `ignored_fragments`, `refused_by_function` ([{code, name, count}]).",
+        "description": "The DNP3 outstation's live numbers: the shared ones (each connection also has `master`, the master's link address once it has sent a frame, and `event_buffer`, the events waiting), and `outstation_address`, `master_addresses`, `events` ({buffered, confirmed, overflowed, buffer_size}), `reads`, `confirms`, `confirm_timeouts`, `unsolicited` ({enabled, sent, confirmed, timeouts}), `link_replies`, `frames_dropped`, `ignored_fragments`, `refused_by_function` ([{code, name, count}]).",
         "allOf": [
           {
             "$ref": "#/components/schemas/NorthServerStatus"
@@ -7866,6 +7866,10 @@
               },
               "confirm_timeouts": {
                 "type": "integer"
+              },
+              "unsolicited": {
+                "type": "object",
+                "description": "`enabled` (the `unsolicited` setting), `sent`, `confirmed` and `timeouts` of unsolicited responses."
               },
               "link_replies": {
                 "type": "integer"

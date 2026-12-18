@@ -41,6 +41,7 @@ dnp3_server:
 | `max_connections` | `4` | More connections are closed at once. Each connection is a master of its own, see [Events](#events). |
 | `idle_timeout_s` | `600` | A connection that sends nothing for this long is closed; `0`: never. Counted from the last byte the master sent. |
 | `confirm_timeout_s` | `10` | How long a response waits for the master's CONFIRM. |
+| `unsolicited` | `false` | Answer ENABLE_UNSOLICITED and send events to a master that asked for them, without a poll ([below](#unsolicited-responses)). Off: ENABLE_UNSOLICITED gets IIN2.0 and the master polls. |
 | `max_fragment_size` | `2048` | The largest application fragment sent (249 to 4096). A longer response is sent in several fragments. |
 | `event_buffer_size` | `1000` | Events kept **per class and per connection** (1 to 10000). |
 | `map` | `[]` | The point map. |
@@ -150,7 +151,7 @@ how DNP3 works: the events are the history, the static value is the present.
 | IMMED_FREEZE, FREEZE_CLEAR, FREEZE_AT_TIME | IIN2.0 NO_FUNC_CODE_SUPPORT. |
 | COLD_RESTART, WARM_RESTART, INITIALIZE_DATA, INITIALIZE_APPLICATION, START_APPLICATION, STOP_APPLICATION, SAVE_CONFIGURATION, ACTIVATE_CONFIG | IIN2.0. |
 | ASSIGN_CLASS, RECORD_CURRENT_TIME | IIN2.0. (Classes come from the map only.) |
-| ENABLE_UNSOLICITED, DISABLE_UNSOLICITED | IIN2.0: unsolicited responses are not supported, see below. |
+| ENABLE_UNSOLICITED, DISABLE_UNSOLICITED | With `unsolicited: true`: the classes named (g60v2 to v4, all objects) are switched and the answer carries the IIN; anything else in the request (class 0, a range, another object) is refused as a whole, IIN2.2 or IIN2.1, and nothing is switched. Without it: IIN2.0, see [Unsolicited responses](#unsolicited-responses). |
 | OPEN_FILE, CLOSE_FILE, DELETE_FILE, GET_FILE_INFO, AUTHENTICATE_FILE, ABORT_FILE | IIN2.0. |
 | AUTHENTICATION_REQUEST (Secure Authentication) and any unassigned function code | IIN2.0. |
 | A control with objects that are not controls | IIN2.1; with a qualifier a control does not have, IIN2.2. |
@@ -161,12 +162,39 @@ counted by function code, and logged once per connection and function code (`dnp
 retries does not fill the log. The crate (`engine/north/dnp3`) has no dependency on a driver, the serial crate or the `writes`
 feature, its sources name nothing that could write to the tag store, and a test fails otherwise (`tests/no_write_path.rs`).
 
+## Unsolicited responses
+
+With `unsolicited: true` a master can ask for events to be sent as they happen instead of polling for them
+(ENABLE_UNSOLICITED of class 1, 2 and 3, g60v2 to v4; DISABLE_UNSOLICITED switches them off again). Nothing changes for a master that
+does not ask. What the outstation does, per connection (each master has its own buffers and its own enabled classes):
+
+- Events of an enabled class are sent in an UNSOLICITED_RESPONSE (function 0x82; FIR, FIN, CON and UNS set; a sequence
+  number of its own, apart from the master's) as soon as there are some. The fragment is no larger than `max_fragment_size`; what
+  does not fit goes in the next one.
+- **One at a time.** The next goes when the master has answered with a CONFIRM that has UNS set and the same sequence number. A
+  CONFIRM of another number is ignored. While one is in flight, a poll does not get its events; they are the response's until it is
+  confirmed or missed.
+- **No confirm** within `confirm_timeout_s`: the events go back into the buffer (and `unsolicited.timeouts` counts it), and
+  are offered again after another `confirm_timeout_s`, for as long as the master does not answer. Events beyond
+  `event_buffer_size` are dropped as for any class (IIN2.3).
+- A solicited response that waits for its CONFIRM holds unsolicited reporting back until it is confirmed or missed.
+- A class the master did not enable stays for its polls. IIN1.1 to 1.3 still show the classes with events waiting.
+- The outstation does not send a "null" unsolicited response after a restart: it reports when a master has enabled a class, and
+  opendnp3 and the masters that follow the usual start-up (DISABLE_UNSOLICITED, clear IIN1.7, integrity poll, ENABLE_UNSOLICITED) do
+  that on their own. A master that waits for a null unsolicited response before it does anything will not get one and
+  must be told not to (most have a setting for it).
+
+**Not yet checked** against a second DNP3 stack or a commercial master: it is tested against opencap's own master driver over a
+socket (`tests/master.rs`) and by the session's own tests, not yet against opendnp3 or a product. Try it on a test bench first.
+
 ## Not supported
 
-- **Unsolicited responses.** They are off, and there is no setting that turns them on: a master that sends
-  ENABLE_UNSOLICITED (opendnp3 does at start-up) gets IIN2.0 and polls instead. It keeps working: opendnp3 logs the failed
-  task and goes on with its integrity and event polls.
-- **Time synchronisation** (WRITE g50, RECORD_CURRENT_TIME, NEED_TIME): refused, see above.
+- **Unsolicited responses unless `unsolicited: true`.** Off by default: a master that sends ENABLE_UNSOLICITED (opendnp3
+  does at start-up) gets IIN2.0 and polls instead. It keeps working: opendnp3 logs the failed task and goes on with its
+  integrity and event polls.
+- **Time synchronisation** (WRITE g50, RECORD_CURRENT_TIME, NEED_TIME): refused, see above. The outstation has no clock of
+  its own to set and never changes the host's; IIN1.4 stays clear, so a master that follows the IIN does not try. DELAY_MEASURE
+  is answered (a delay of 0 ms), so a master that measures the line before it sends its time still works. Keep the node on NTP.
 - **Freezing counters, controls, restarts, file transfer, data sets, device attributes (g0)**, and the objects binary output
   status (g10), analog output status (g40), double-bit binary (g3), octet strings and time-and-interval.
 - **Secure Authentication, TLS, serial lines and UDP.** TCP only. Restrict who can connect with `allowed_clients` and a
@@ -200,6 +228,7 @@ The answer has the fields every north server has (`running`, `listen`, `since`, 
 | `requests.refused_commands` | of the refused, WRITE, SELECT, OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NR, the freezes and the restarts. Unsolicited reporting, class assignment, file, application and authentication functions are refused too, but are not commands. |
 | `events` | `buffered`: events put into the buffers of the connections; `confirmed`: events a master confirmed and so took; `overflowed`: events dropped because a class of a buffer was full (the master is told with IIN2.3); `buffer_size`: events kept per class. |
 | `reads`, `confirms`, `confirm_timeouts` | READs and CONFIRMs handled; responses abandoned because the master did not confirm them in time (their events go back into the buffer). |
+| `unsolicited` | `enabled`: the `unsolicited` setting; `sent`: unsolicited responses sent; `confirmed`: the ones the master confirmed; `timeouts`: the ones it did not confirm in time. |
 | `frames_dropped`, `ignored_fragments` | link frames for another station or from a master that is not listed, and fragments that were not requests. |
 
 The counters start at zero when the server starts, and again at every reload that changes the server or the devices.
@@ -223,7 +252,7 @@ port, `master_address` as one of `master_addresses`, `outstation_address` as the
 Before relying on it: the link addresses and port the master uses; that every wanted point has the class and variation the
 master expects (many masters ask for the outstation's default variation and need analog values as 32-bit integers or
 floats, set with `variation`); that the master confirms events (a master that does not will see them again at every poll);
-what the master does with IIN2.0 for the unsolicited functions it sends at start-up; the clocks of the node and the master
+whether the master should use unsolicited reporting (`unsolicited: true`: enable it only when the master asks, and check that it confirms with UNS set) or poll (leave it off: it keeps what the master does with IIN2.0 for the unsolicited functions it sends at start-up); the clocks of the node and the master
 (event times are the node's); behaviour after a cable pull and after `opencap-engine` restarts (a master gets IIN1.7 and
 should do an integrity poll).
 
@@ -231,10 +260,10 @@ should do an integrity poll).
 
 - `engine/crates/opencap-dnp3`: the codec, with hex worked out from the layouts of IEEE 1815 and a bit-by-bit CRC
   (`tests/outstation.rs`).
-- `engine/north/dnp3/tests/session.rs`: every request and its answer without a socket.
+- `engine/north/dnp3/tests/session.rs`: every request and its answer without a socket, and the unsolicited state machine (enable, send, confirm, missed confirm and retry, refusals).
 - `engine/north/dnp3/tests/server.rs`: raw frames over a real socket, including a refusal for **every** function code, a
   check that the tag store was not touched, link addressing, events from the change bus, two masters, limits.
-- `engine/north/dnp3/tests/master.rs`: read by opencap's own DNP3 master driver.
+- `engine/north/dnp3/tests/master.rs`: read by opencap's own DNP3 master driver, including an unsolicited response it enables and confirms.
 - `engine/north/dnp3/tests/opendnp3_master.rs`: read by **opendnp3 3.1.2 as the master**, built from source (CI job
   "dnp3 outstation against opendnp3"): integrity and event polls, ranges and variations, quality, a long response in
   fragments, every control refused with NOT_SUPPORTED, opendnp3's own start-up with the unsolicited requests refused.

@@ -870,3 +870,158 @@ fn only_a_tag_in_the_map_makes_events_and_a_point_may_be_fed_by_a_tag_twice() {
     rig.change("Run", Value::Bool(false), T0);
     assert_eq!(rig.session.event_counts().0, 2, "one tag, two points");
 }
+
+// --- unsolicited responses (dnp3_server.unsolicited) ----------------------------------------------------------------
+
+fn unsol_cfg() -> SessionConfig {
+    SessionConfig { unsolicited: true, ..SessionConfig::default() }
+}
+
+fn unsol_rig() -> Rig {
+    Rig::with(base_map(), unsol_cfg())
+}
+
+/// ENABLE or DISABLE_UNSOLICITED of the classes in `classes` ("3C 02 06" is class 1).
+fn unsolicited_request(rig: &mut Rig, f: u8, objects: &str) -> Handled {
+    let mut request = vec![0xC0, f];
+    request.extend(hex(objects));
+    rig.ask(&request)
+}
+
+fn confirm_unsolicited(rig: &mut Rig, seq: u8) -> Handled {
+    // CONFIRM with FIR, FIN and UNS set
+    rig.ask(&[0xD0 | seq, function::CONFIRM])
+}
+
+#[test]
+fn a_master_that_enables_a_class_gets_its_events_without_polling_and_must_confirm_them() {
+    let mut rig = unsol_rig();
+    let h = unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 03 06"); // class 2: the Alarm point
+    assert_eq!(h.kind, Kind::UnsolicitedControl);
+    let r = parse_response(&h.response.unwrap()).unwrap();
+    assert!(!r.uns && !r.iin.no_func_code() && !r.iin.parameter_error(), "an ordinary response with the IIN");
+    assert!(rig.session.poll_unsolicited(rig.now).is_none(), "no event yet: nothing is sent");
+
+    rig.change("Alarm", Value::Bool(true), T0 + 1);
+    rig.change("Temp", Value::Int(5), T0 + 2); // class 1: not enabled
+    let bytes = rig.session.poll_unsolicited(rig.now).expect("an unsolicited response");
+    let r = parse_response(&bytes).unwrap();
+    assert_eq!((r.fir, r.fin, r.con, r.uns, r.function), (true, true, true, true, 0x82));
+    assert_eq!(r.seq, 0);
+    assert_eq!(r.measurements.len(), 1, "only the class that was enabled: {:?}", r.measurements);
+    let m = &r.measurements[0];
+    assert_eq!((m.kind, m.index, m.event), (PointKind::BinaryInput, 1, true));
+    assert!(r.iin.class_events(1), "IIN1.1 still says that class 1 has events: the master did not enable it");
+
+    // nothing more until the master confirms
+    rig.change("Alarm", Value::Bool(false), T0 + 3);
+    assert!(rig.session.poll_unsolicited(rig.now).is_none(), "one unsolicited response in flight at a time");
+    let h = confirm_unsolicited(&mut rig, 0);
+    assert_eq!(h.kind, Kind::Confirm);
+    assert!(h.response.is_none());
+    let next = parse_response(&rig.session.poll_unsolicited(rig.now).expect("the next event")).unwrap();
+    assert_eq!(next.seq, 1, "the unsolicited sequence number counts on, apart from the master's");
+    assert_eq!(rig.session.unsolicited_totals(), (2, 1, 0));
+    assert_eq!(rig.session.event_totals().1, 1, "the first event was confirmed");
+}
+
+#[test]
+fn an_unconfirmed_unsolicited_response_is_offered_again_after_the_confirm_timeout() {
+    let mut rig = unsol_rig();
+    unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 02 06 3C 03 06 3C 04 06");
+    rig.change("Alarm", Value::Bool(true), T0 + 1);
+    let first = parse_response(&rig.session.poll_unsolicited(rig.now).unwrap()).unwrap();
+    let deadline = rig.session.deadline().expect("it waits for the confirm");
+    assert_eq!(deadline, rig.now + Duration::from_secs(10));
+
+    // the master is silent: the events go back, and are not sent again at once
+    assert!(rig.session.on_timeout(deadline));
+    assert_eq!(rig.session.unsolicited_totals(), (1, 0, 1));
+    assert_eq!(rig.session.event_counts().0, 1, "the event is in the buffer again");
+    assert!(rig.session.poll_unsolicited(deadline).is_none(), "the retry waits one more confirm timeout");
+    let retry_at = rig.session.deadline().expect("the retry time is a deadline too");
+    assert_eq!(retry_at, deadline + Duration::from_secs(10));
+    assert!(!rig.session.on_timeout(retry_at), "reaching the retry time is no missed confirm");
+    let again = parse_response(&rig.session.poll_unsolicited(retry_at).expect("offered again")).unwrap();
+    assert_eq!(again.measurements.len(), first.measurements.len());
+    assert_eq!(again.seq, 1);
+    assert_eq!(rig.session.deadline(), Some(retry_at + Duration::from_secs(10)), "and waits for the confirm again");
+}
+
+#[test]
+fn a_confirm_of_another_sequence_number_does_not_release_the_events() {
+    let mut rig = unsol_rig();
+    unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 03 06");
+    rig.change("Alarm", Value::Bool(true), T0 + 1);
+    rig.session.poll_unsolicited(rig.now).unwrap();
+    let h = confirm_unsolicited(&mut rig, 7);
+    assert!(matches!(h.kind, Kind::Ignored(_)), "{:?}", h.kind);
+    assert_eq!(rig.session.unsolicited_totals().1, 0);
+    assert!(rig.session.deadline().is_some(), "still waiting for the right one");
+    assert_eq!(confirm_unsolicited(&mut rig, 0).kind, Kind::Confirm);
+    assert!(rig.session.deadline().is_none());
+}
+
+#[test]
+fn disable_switches_a_class_off_and_a_poll_still_reads_the_events() {
+    let mut rig = unsol_rig();
+    unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 02 06 3C 03 06 3C 04 06");
+    assert_eq!(rig.session.unsolicited_classes(), 0b1110);
+    unsolicited_request(&mut rig, function::DISABLE_UNSOLICITED, "3C 03 06");
+    assert_eq!(rig.session.unsolicited_classes(), 0b1010);
+    rig.change("Alarm", Value::Bool(true), T0 + 1); // class 2, now disabled
+    assert!(rig.session.poll_unsolicited(rig.now).is_none());
+    let r = rig.read(1, "3C 03 06");
+    assert_eq!(r.measurements.len(), 1, "the event waits for a poll");
+}
+
+#[test]
+fn the_events_of_an_unsolicited_response_in_flight_are_not_given_to_a_poll_and_a_waiting_poll_holds_unsolicited_back() {
+    let mut rig = unsol_rig();
+    unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 03 06");
+    rig.change("Alarm", Value::Bool(true), T0 + 1);
+    rig.session.poll_unsolicited(rig.now).unwrap();
+    let r = rig.read(1, "3C 03 06");
+    assert!(r.measurements.is_empty(), "the event is the unsolicited response's until it is confirmed or missed");
+    confirm_unsolicited(&mut rig, 0);
+
+    // a solicited response that needs a CONFIRM: no unsolicited response until it is confirmed (or missed)
+    rig.change("Alarm", Value::Bool(false), T0 + 2);
+    rig.change("Temp", Value::Int(6), T0 + 3); // class 1, not enabled: a poll can read it
+    let r = rig.read(2, "3C 02 06");
+    assert!(r.con && r.measurements.len() == 1, "the poll carries the class 1 event and asks for a confirm");
+    assert!(rig.session.poll_unsolicited(rig.now).is_none(), "a solicited response waits for its confirm");
+    assert_eq!(rig.ask(&[0xC2, function::CONFIRM]).kind, Kind::Confirm);
+    assert!(rig.session.poll_unsolicited(rig.now).is_some(), "and now the class 2 event goes");
+}
+
+#[test]
+fn enable_with_anything_but_a_class_is_refused_whole() {
+    let mut rig = unsol_rig();
+    // class 0 (g60v1), a range of a class, another object, and a request with no objects
+    for (objects, want) in [
+        ("3C 01 06", "parameter"),
+        ("3C 02 00 00 00", "parameter"),
+        ("01 02 06", "unknown"),
+        ("", "parameter"),
+        ("3C 02 06 01 02 06", "unknown"),
+    ] {
+        let h = unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, objects);
+        assert_eq!(h.kind, Kind::Refused(function::ENABLE_UNSOLICITED), "{objects:?}");
+        let r = parse_response(&h.response.unwrap()).unwrap();
+        match want {
+            "parameter" => assert!(r.iin.parameter_error(), "{objects:?}"),
+            _ => assert!(r.iin.object_unknown(), "{objects:?}"),
+        }
+    }
+    assert_eq!(rig.session.unsolicited_classes(), 0, "nothing was switched");
+}
+
+#[test]
+fn without_the_setting_enable_is_refused_and_nothing_is_sent() {
+    let mut rig = Rig::new(); // unsolicited: false
+    let h = unsolicited_request(&mut rig, function::ENABLE_UNSOLICITED, "3C 03 06");
+    assert_eq!(h.kind, Kind::Refused(function::ENABLE_UNSOLICITED));
+    rig.change("Alarm", Value::Bool(true), T0 + 1);
+    assert!(rig.session.poll_unsolicited(rig.now).is_none());
+}
