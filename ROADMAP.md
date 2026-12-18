@@ -53,6 +53,7 @@ client library talks to unmodified; deviations are recorded in
 | OPC UA server (north side) | ✅ (off by default; hardening in the next row) | SCADA/HMI clients browse `channel/device/tag` and read live values with quality and source timestamps (array tags as arrays, D-471); read-only address space; authenticated, encrypted endpoints. |
 | Web UI and config API | ✅ | Browse channels, devices and live values; edit channels, devices, tags and their publish settings through a validated API that writes `project.json` atomically; changes go live through reload; first-login page sets the token and the MQTT broker. |
 | Field check from the web UI | ✅ | `POST /api/v1/devices/{id}/field-check` and a Field check dialog (Tools menu, tag pane, device menu): read cycles, expected values typed or loaded from a CSV, one row per step, the report as Markdown or JSON. Same code as `opencap-engine field-check`, reads only, redacted. Browser test `tests/ui/field_check.js`. The real-device runs themselves are still the owner's ([docs](docs/commissioning/field-check.md#from-the-web-ui)). |
+| Publishing settings in the web UI | ✅ | The Edit device dialog has a Publishing section (SubDeviceId, topic, env, mode, interval, heartbeat, deadband, format, system tags): the project v2 home of what `devices_map.yaml` and `overrides.yaml` held. Browser test `tests/ui/publish_settings.js`. |
 
 ## Rust engine, desktop apps and SCADA connectivity
 
@@ -118,6 +119,10 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
   of the phase 3 approval (D-590 notes the approval came by chat only).
 - **SCADA L2 runs** against each real product ([L2 checklist](docs/scada/l2-checklist.md)); every recipe page says
   "not verified" until then.
+- **A KEPServerEX export that can be converted.** Advanced Tags and Custom Alarms are opaque `*_HASHED_LEGACY_BLOB` byte arrays in the only
+  real export available, and it holds no IoT Gateway agents, so no importer can be written from it without guessing property names
+  ([what a converter needs](docs/import/index.md#advanced-tags-and-custom-alarms-in-a-real-export)). An export from another KEPServerEX
+  version or route that shows readable properties, put through `scripts/sanitize_kep_export.py`, unblocks this.
 - **OPC DA bridge:** the answers to [RFC 0004](docs/rfc/0004-opc-da-bridge.md) §9 (licence of the proxy/stub files,
   values source, first target client, a Windows test machine).
 - **Release decisions:** code signing (Windows MSI, Linux packages), a package repository for deb/rpm.
@@ -129,8 +134,6 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 |---|---|
 | OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths) | OPC UA server hardening row, D-580; #438 |
 | A reset action for totalizers in the API and UI; browser test of the derived-tag fields; history that survives a restart; wall-clock-aligned windows | Derived tags row; #439 |
-| KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents | More KEPServerEX import coverage row |
-| Device map and overrides editable in the web UI | [docs/roadmap.md](docs/roadmap.md), Web UI |
 | Output streams: copy a built-in preset into a stream; inbound sources; JS shapes `persist` and script files | Output streams row, [known gaps](docs/known-gaps.md) |
 | Dynamic tags: an OPC UA client addresses a device directly, off by default | owner decision D-593; #118 |
 | OPC DA client driver (Windows) | its row above; builds on the bridge's COM layer |

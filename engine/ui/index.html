@@ -8,6 +8,7 @@
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
 <script src="browse.js" defer></script>
 <script src="fieldcheck.js" defer></script>
+<script src="publish.js" defer></script>
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
@@ -456,6 +457,20 @@
           <label class="field" x-show="devDlg.f.dynamic"><span x-text="t('ws.dyn_max')"></span> <input type="text" inputmode="numeric" name="device-dynamic-max" placeholder="100" x-model="devDlg.f.dynamic_max" @input="devDlg.errors.dynamic_max = ''"><span class="error small" x-show="dvErr('dynamic_max')" x-text="dvErr('dynamic_max')"></span></label>
           <label class="field" x-show="devDlg.f.dynamic"><span x-text="t('ws.dyn_idle')"></span> <input type="text" inputmode="numeric" name="device-dynamic-idle" placeholder="60" x-model="devDlg.f.dynamic_idle_s" @input="devDlg.errors.dynamic_idle_s = ''"><span class="error small" x-show="dvErr('dynamic_idle_s')" x-text="dvErr('dynamic_idle_s')"></span></label>
           <p class="muted small" x-text="t('ws.dyn_help')"></p>
+        </fieldset>
+        <fieldset class="wide pub-settings" id="dv-publish">
+          <legend x-text="t('edit.publishing')"></legend>
+          <label class="field"><span x-text="t('common.subdeviceid')"></span> <input type="text" name="device-pub-sub-device-id" autocomplete="off" x-model="devDlg.f.pub_sub_device_id"></label>
+          <label class="field"><span x-text="t('edit.topic')"></span> <input type="text" name="device-pub-topic" autocomplete="off" :placeholder="t('edit.default_data')" x-model="devDlg.f.pub_topic"></label>
+          <label class="field"><span x-text="t('edit.env')"></span> <input type="text" name="device-pub-env" autocomplete="off" :placeholder="t('edit.default')" x-model="devDlg.f.pub_env"></label>
+          <label class="field"><span x-text="t('edit.publish_mode')"></span> <select name="device-pub-mode" x-model="devDlg.f.pub_mode"><option value="interval" :selected="devDlg.f.pub_mode === 'interval'" x-text="t('edit.mode_interval')"></option><option value="on_change" :selected="devDlg.f.pub_mode === 'on_change'" x-text="t('edit.mode_on_change')"></option></select></label>
+          <label class="field"><span x-text="t('ws.pub_interval')"></span> <input type="text" inputmode="numeric" name="device-pub-interval" :placeholder="pbDefault('interval_ms')" x-model="devDlg.f.pub_interval_ms" @input="devDlg.errors.pub_interval_ms = ''"><span class="error small" x-show="dvErr('pub_interval_ms')" x-text="dvErr('pub_interval_ms')"></span></label>
+          <label class="field" x-show="pbOnChange()"><span x-text="t('ws.pub_heartbeat')"></span> <input type="text" inputmode="numeric" name="device-pub-heartbeat" :placeholder="pbDefault('heartbeat_ms')" x-model="devDlg.f.pub_heartbeat_ms" @input="devDlg.errors.pub_heartbeat_ms = ''"><span class="error small" x-show="dvErr('pub_heartbeat_ms')" x-text="dvErr('pub_heartbeat_ms')"></span></label>
+          <label class="field" x-show="pbOnChange()"><span x-text="t('ws.pub_deadband')"></span> <input type="text" inputmode="decimal" name="device-pub-deadband" :placeholder="pbDefault('deadband')" x-model="devDlg.f.pub_deadband" @input="devDlg.errors.pub_deadband = ''"><span class="error small" x-show="dvErr('pub_deadband')" x-text="dvErr('pub_deadband')"></span></label>
+          <label class="field"><span x-text="t('ws.pub_format')"></span> <select name="device-pub-format" x-model="devDlg.f.pub_format"><option value="subdevice_json" :selected="devDlg.f.pub_format === 'subdevice_json'" x-text="t('ws.pub_format_subdevice')"></option><option value="iotgw_json" :selected="devDlg.f.pub_format === 'iotgw_json'" x-text="t('ws.pub_format_iotgw')"></option></select></label>
+          <label class="field check"><span x-text="t('ws.pub_system')"></span> <input type="checkbox" name="device-pub-system" x-model="devDlg.f.pub_include_system_tags"></label>
+          <p class="error small wide" x-show="dvErr('publish')" x-text="dvErr('publish')"></p>
+          <p class="muted small" x-text="t('ws.pub_help')"></p>
         </fieldset>
         <fieldset class="wide drv-settings" x-show="pvFields().length">
           <legend x-text="t('ws.drv_settings')"></legend>

@@ -1967,8 +1967,8 @@
           });
         },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
-        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags"]; },
-        blankDevice: function () { return { name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }; },
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"]; },
+        blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
           if (!this.canEdit() || !ch) return;
@@ -1983,6 +1983,7 @@
           var f = { name: d.name, driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
+          this.pbFill(f, d.publish);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver };
           this.loadDrivers(); this.ensureDriverInfo(d.driver);
@@ -2092,9 +2093,10 @@
           var f = { name: this.freeDeviceName(d.channel, d.name + tr("ws.copy_suffix")), driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
+          this.pbFill(f, d.publish);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "new", dup: id, channel: d.channel, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver,
-                          copyTags: JSON.parse(JSON.stringify(d.tags || [])), copyPublish: d.publish ? JSON.parse(JSON.stringify(d.publish)) : null };
+                          copyTags: JSON.parse(JSON.stringify(d.tags || [])) };
           this.loadDrivers(); this.ensureDriverInfo(d.driver);
           this.focusDv();
         },
@@ -2142,6 +2144,9 @@
             });
             out.dynamic_tags = dt;
           }
+          // how the device is published (publish.js): only what the fields set
+          var pub = this.pbValues(f, errs);
+          if (Object.keys(pub).length) out.publish = pub;
           return out;
         },
         // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
@@ -2154,6 +2159,8 @@
           Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
           Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
           if (any) patch.params = pp;
+          var pubp = this.pbPatch(vals.publish || {}, o.publish);
+          if (Object.keys(pubp).length) patch.publish = pubp;
           // dynamic tags: only the keys that changed (a merge patch merges the block)
           if (vals.dynamic_tags) {
             var od = o.dynamic_tags || {}, dp = {};
@@ -2172,7 +2179,6 @@
           if (d.mode === "new") {
             vals.name = String(d.f.name).trim();
             if (d.copyTags) vals.tags = d.copyTags;
-            if (d.copyPublish) vals.publish = d.copyPublish;
             req = call("POST", "/api/v1/channels/" + enc(d.channel) + "/devices", { body: vals, rev: rev });
           } else {
             var patch = this.dvPatch(vals);
@@ -3360,7 +3366,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("fieldcheck"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
+      }, mixin("browse"), mixin("fieldcheck"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
     });
 
     // ------------------------------------------------------------ alarms and events (alarms.js)
