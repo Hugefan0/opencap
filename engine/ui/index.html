@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="app.css">
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
 <script src="browse.js" defer></script>
+<script src="fieldcheck.js" defer></script>
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
@@ -206,6 +207,7 @@
           <button type="button" class="small" name="browse-tags" :disabled="!canEdit() || !brCanBrowse()" :title="brBlocked() || brGenBlocked()" @click="openBrowse(false)" x-text="t('browse.menu_browse')"></button>
           <button type="button" class="small" name="auto-generate" :disabled="!canEdit() || !brCanBrowse()" :title="brBlocked() || brGenBlocked()" @click="openBrowse(true)" x-text="t('browse.menu_auto')"></button>
           <button type="button" class="small" name="generate-many" :disabled="!canEdit()" :title="brGenBlocked()" @click="openGenerate()" x-text="t('gen.menu')"></button>
+          <button type="button" class="small" name="field-check" :disabled="!fcCanRun()" :title="fcBlocked()" @click="openFieldCheck()" x-text="t('fc.menu')"></button>
         </span>
         <a class="button small" id="ws-tag-alarms" x-show="alTagHref()" :href="alTagHref()" x-text="t('alarms.tag_button')"></a>
         <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay()" @click="drvNew()" x-text="t('derived.new')"></button>
@@ -735,6 +737,55 @@
         <button type="button" name="wiz-next" class="primary" x-show="wzNextVisible()" @click="wzNext()" x-text="t('wiz.next')"></button>
         <button type="button" name="wiz-finish" class="primary" x-show="wzFinishVisible()" :disabled="wz.busy" @click="wzFinish()" x-text="t('wiz.finish')"></button>
         <button type="button" name="wiz-cancel" @click="closeWizard()" x-text="t('ws.cancel')"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="fc.open" x-cloak @keydown.escape.window="fc.open && closeFieldCheck()">
+    <div id="ws-fcdlg" class="ws-dlg ws-bdlg" role="dialog" aria-modal="true" :aria-label="fcTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="fcTitle()"></h2><button type="button" class="link close" @click="closeFieldCheck()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body">
+        <p class="muted small" x-text="t('fc.intro')"></p>
+        <p class="muted small" x-text="t('fc.one_connection')"></p>
+        <p class="error" role="alert" x-show="fc.error" x-text="fc.error"></p>
+        <div class="br-bar">
+          <label class="field inline"><span x-text="t('fc.cycles')"></span> <input type="text" name="fc-cycles" inputmode="numeric" autocomplete="off" size="5" x-model="fc.cycles" :aria-invalid="fcCyclesBad()"></label>
+          <span class="muted small" x-text="t('fc.cycles_hint')"></span>
+        </div>
+        <label class="field wide"><span x-text="t('fc.expect')"></span> <textarea name="fc-expect" rows="4" spellcheck="false" :placeholder="t('fc.expect_example')" x-model="fc.expect"></textarea></label>
+        <div class="br-bar">
+          <label class="field inline"><span x-text="t('fc.expect_file')"></span> <input type="file" name="fc-expect-file" accept=".csv,.txt,text/csv,text/plain" @change="fcLoadFile($event)"></label>
+          <label class="field check"><span x-text="t('fc.redact_names')"></span> <input type="checkbox" name="fc-redact-names" x-model="fc.redactNames"></label>
+        </div>
+        <p class="muted" x-show="fc.running" role="status" x-text="t('fc.running')"></p>
+        <div x-show="fc.result" id="fc-result">
+          <p><span :class="fcResultClass()" x-text="fcResultText()"></span> <span class="muted small" x-text="t('fc.redaction_note')"></span></p>
+          <div class="table-wrap">
+            <table class="grid" id="fc-steps">
+              <thead><tr><th x-text="t('fc.col_step')"></th><th x-text="t('fc.col_verdict')"></th><th x-text="t('fc.col_summary')"></th></tr></thead>
+              <tbody>
+                <template x-for="r in fcRows()" :key="r.id">
+                  <tr>
+                    <td x-text="r.label"></td>
+                    <td><span :class="r.cls" x-text="r.verdict"></span></td>
+                    <td><span x-text="r.summary"></span>
+                      <ul class="muted small br-notes" x-show="fcHasDetails(r)"><template x-for="d in r.details" :key="d"><li x-text="d"></li></template></ul>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="br-bar">
+            <button type="button" class="small" name="fc-download-md" @click="fcDownloadMarkdown()" x-text="t('fc.download_md')"></button>
+            <button type="button" class="small" name="fc-download-json" @click="fcDownloadJson()" x-text="t('fc.download_json')"></button>
+            <button type="button" class="small" name="fc-copy" @click="fcCopyMarkdown()" x-text="t('fc.copy_md')"></button>
+          </div>
+        </div>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeFieldCheck()" x-text="t('fc.close')"></button>
+        <button type="button" class="primary" name="fc-run" :disabled="!fcCanStart()" @click="fcRun()" x-text="fcRunText()"></button>
       </div>
     </div>
   </div>

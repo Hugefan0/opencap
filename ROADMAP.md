@@ -52,6 +52,7 @@ client library talks to unmodified; deviations are recorded in
 | OPC UA client driver (`opcua_client`) | ✅ (field check still to do) | Reads (and subscriptions where configured: `update_mode: subscribe`, D-461, tested against our own OPC UA server) from an asyncua test server with security policies None and Basic256Sha256; credentials from environment variables only. |
 | OPC UA server (north side) | ✅ (off by default; hardening in the next row) | SCADA/HMI clients browse `channel/device/tag` and read live values with quality and source timestamps (array tags as arrays, D-471); read-only address space; authenticated, encrypted endpoints. |
 | Web UI and config API | ✅ | Browse channels, devices and live values; edit channels, devices, tags and their publish settings through a validated API that writes `project.json` atomically; changes go live through reload; first-login page sets the token and the MQTT broker. |
+| Field check from the web UI | ✅ | `POST /api/v1/devices/{id}/field-check` and a Field check dialog (Tools menu, tag pane, device menu): read cycles, expected values typed or loaded from a CSV, one row per step, the report as Markdown or JSON. Same code as `opencap-engine field-check`, reads only, redacted. Browser test `tests/ui/field_check.js`. The real-device runs themselves are still the owner's ([docs](docs/commissioning/field-check.md#from-the-web-ui)). |
 
 ## Rust engine, desktop apps and SCADA connectivity
 

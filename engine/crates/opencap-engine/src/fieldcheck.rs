@@ -53,6 +53,8 @@ pub struct Options {
     pub config_dir: PathBuf,
     pub device_id: String,
     pub expect: Option<PathBuf>,
+    /// The text of an expected-values file, for a caller that has no file (the web UI); used when `expect` is `None`.
+    pub expect_text: Option<String>,
     pub cycles: u32,
     pub interval_ms: Option<u64>,
     /// Off with `--no-redact`.
@@ -88,7 +90,7 @@ impl Verdict {
 
 /// The steps so far; each one is printed when it is added.
 struct Steps<'a> {
-    say: &'a mut dyn FnMut(String),
+    say: &'a mut (dyn FnMut(String) + Send),
     done: Vec<Json>,
 }
 
@@ -294,12 +296,19 @@ fn modbus_probes(device: &Device, tracks: &[Track], rows: &[Json]) -> Vec<(Tag, 
 
 /// Run the field check. `say` gets the progress lines (the header, then each step as it finishes, then the result).
 /// `Err` is a check that could not start: an expected-values file that cannot be read or is not valid.
-pub async fn run(opts: &Options, factory: &DriverFactory, say: &mut dyn FnMut(String)) -> anyhow::Result<Outcome> {
+pub async fn run(
+    opts: &Options,
+    factory: &DriverFactory,
+    say: &mut (dyn FnMut(String) + Send),
+) -> anyhow::Result<Outcome> {
     if !(1..=MAX_CYCLES).contains(&opts.cycles) {
         bail!("--cycles must be 1 to {MAX_CYCLES}");
     }
     let expectations: Vec<Expectation> = match &opts.expect {
-        None => Vec::new(),
+        None => match &opts.expect_text {
+            None => Vec::new(),
+            Some(text) => parse_expect_file(text).map_err(|e| anyhow!("expected values: {e}"))?,
+        },
         Some(path) => {
             let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
             parse_expect_file(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?
@@ -764,7 +773,7 @@ pub async fn run(opts: &Options, factory: &DriverFactory, say: &mut dyn FnMut(St
 
     // --- expect: what the operator knows against what was read -----------------------------------------------
     let mut expected_rows: Vec<Json> = Vec::new();
-    if opts.expect.is_none() {
+    if opts.expect.is_none() && opts.expect_text.is_none() {
         steps.skip("expect", "no expected-values file was given (--expect FILE)");
     } else if expectations.is_empty() {
         steps.skip("expect", "the expected-values file has no rows");

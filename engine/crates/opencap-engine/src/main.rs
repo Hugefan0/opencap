@@ -894,6 +894,7 @@ fn main() {
                     config_dir: config,
                     device_id,
                     expect,
+                    expect_text: None,
                     cycles,
                     interval_ms,
                     redact: !no_redact,

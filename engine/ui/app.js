@@ -2746,6 +2746,7 @@
             out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
             if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
             out.push({ key: "diagnostics", label: tr("ws.diagnostics") });
+            if (kind === "device" || kind === "tag") out.push({ key: "field_check", label: tr("fc.menu"), disabled: !this.fcCanRun(), title: this.fcBlocked() });
             out.push({ key: "sep2", label: "", sep: true });
           }
           if (kind === "device" || kind === "tag") out.push({ key: "go", href: this.quickTarget(), label: tr("common.quick_client") });
@@ -2779,6 +2780,7 @@
               { key: "go", href: "#/quick", label: tr("common.quick_client") },
               { key: "quick_window", label: tr("ws.quick_window") },
               { key: "writes_panel", label: tr("writes.menu_panel") },
+              { key: "field_check", label: tr("fc.menu"), disabled: !this.fcCanRun(), title: this.fcBlocked() },
               { key: "go", href: "#/dashboard", label: tr("common.dashboard") },
               { key: "go", href: "#/check", label: tr("ws.check_project") }] },
             { id: "runtime", label: tr("ws.menu_runtime"), items: [
@@ -2860,6 +2862,7 @@
           else if (kind === "rename_tag") this.openTagRename();
           else if (kind === "browse_tags") this.openBrowse(false);
           else if (kind === "auto_generate") this.openBrowse(true);
+          else if (kind === "field_check") this.openFieldCheck();
           else if (kind === "gen_tags") this.openGenerate();
           else if (kind === "address_help") this.openAddressHelp("");
           else if (kind === "write_tag") this.openWrite();
@@ -3357,7 +3360,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
+      }, mixin("browse"), mixin("fieldcheck"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
     });
 
     // ------------------------------------------------------------ alarms and events (alarms.js)

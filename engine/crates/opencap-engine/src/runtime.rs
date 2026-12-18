@@ -2193,6 +2193,36 @@ impl EngineView for Poller {
         })
     }
 
+    async fn field_check(
+        &self,
+        device_id: &str,
+        request: opencap_api::FieldCheckRequest,
+    ) -> Result<Value, opencap_api::FieldCheckFailure> {
+        use opencap_api::FieldCheckFailure;
+        let known = load_config(&self.config_dir)
+            .map(|c| c.devices().any(|d| d.id == device_id))
+            .map_err(|e| FieldCheckFailure::Unsupported(format!("the configuration does not load: {e}")))?;
+        if !known {
+            return Err(FieldCheckFailure::UnknownDevice);
+        }
+        let opts = crate::fieldcheck::Options {
+            config_dir: self.config_dir.clone(),
+            device_id: device_id.to_string(),
+            expect: None,
+            expect_text: request.expect,
+            cycles: request.cycles,
+            interval_ms: None,
+            redact: true,
+            redact_names: request.redact_names,
+        };
+        let mut log: Vec<String> = Vec::new();
+        let outcome = crate::fieldcheck::run(&opts, &self.factory, &mut |line| log.push(line))
+            .await
+            .map_err(|e| FieldCheckFailure::Invalid(format!("{e:#}")))?;
+        let markdown = crate::fieldcheck::render_markdown(&outcome.report);
+        Ok(json!({"failed": outcome.failed, "report": outcome.report, "markdown": markdown, "log": log}))
+    }
+
     async fn browse_device(
         &self,
         target: BrowseTarget,
@@ -3346,6 +3376,61 @@ mod tests {
         assert_eq!(down["ok"], false, "{down}");
         assert!(poller.test_device(json!({"id": "X/Y"})).await.is_err(), "a config that does not parse is refused");
         assert_eq!(poller.channels_summary(), json!([]), "the project is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `POST /api/v1/devices/{id}/field-check`: the report of the command line for a device of the project, the expected
+    /// values passed as text, redacted, with a Markdown copy; an unknown device and a bad expected-values text are
+    /// refused with their own failures.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn field_check_runs_for_a_device_of_the_project() {
+        use opencap_api::{FieldCheckFailure, FieldCheckRequest};
+        let dir = std::env::temp_dir().join(format!("opencap-fieldcheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let project = json!({"version": 2, "channels": [{"name": "X", "devices": [
+            {"id": "X/Y", "channel": "X", "name": "Y", "driver": "modbus_tcp", "host": "127.0.0.1", "port": port,
+             "timeout_ms": 300, "retries": 0, "tags": [{"name": "T1", "address": "400001", "dtype": "int16"}]}]}]});
+        std::fs::write(cfg.join("project.json"), project.to_string()).unwrap();
+        std::fs::write(cfg.join("node.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = fake_modbus(port, stop.clone()).await;
+        let loaded = load_config(&cfg).expect("config");
+        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory());
+        let request = |expect: Option<&str>| FieldCheckRequest {
+            cycles: 3,
+            expect: expect.map(str::to_string),
+            redact_names: false,
+        };
+
+        let out = poller.field_check("X/Y", request(Some("tag,expected\nT1,0\n"))).await.expect("a report");
+        assert_eq!(out["failed"], false, "{out}");
+        assert_eq!(out["report"]["report"], "opencap-field-check");
+        let steps: Vec<(&str, &str)> = out["report"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["step"].as_str().unwrap(), s["verdict"].as_str().unwrap()))
+            .collect();
+        assert!(steps.contains(&("read", "pass")) && steps.contains(&("expect", "pass")), "{steps:?}");
+        assert!(out["markdown"].as_str().unwrap().contains("T1"), "{out}");
+        assert!(out["log"].as_array().unwrap().len() >= 7, "one progress line per step");
+        assert!(!out["markdown"].as_str().unwrap().contains("127.0.0.1"), "the host is redacted");
+
+        let wrong = poller.field_check("X/Y", request(Some("T1,99"))).await.expect("a report");
+        assert_eq!(wrong["failed"], true, "an expected value that does not match fails the check: {wrong}");
+
+        assert!(matches!(poller.field_check("X/NOPE", request(None)).await, Err(FieldCheckFailure::UnknownDevice)));
+        match poller.field_check("X/Y", request(Some("T1,1,2,3"))).await {
+            Err(FieldCheckFailure::Invalid(why)) => assert!(why.contains("line 1"), "{why}"),
+            other => panic!("a bad expected-values text is refused, got {other:?}"),
+        }
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

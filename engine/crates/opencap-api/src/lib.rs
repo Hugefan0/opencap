@@ -52,6 +52,31 @@ pub enum ReadOnceError {
     Failed(String),
 }
 
+/// What `POST /api/v1/devices/{id}/field-check` asks for.
+#[derive(Debug, Clone)]
+pub struct FieldCheckRequest {
+    /// Read cycles to run and time, 1 to [`FIELD_CHECK_MAX_CYCLES`].
+    pub cycles: u32,
+    /// The text of an expected-values file (CSV, as `field-check --expect` takes it), if the caller has one.
+    pub expect: Option<String>,
+    /// Replace the channel, device and tag names in the report too (addresses and credentials are always replaced).
+    pub redact_names: bool,
+}
+
+/// The most cycles a web request may ask for (the command line allows more): the request waits for the check.
+pub const FIELD_CHECK_MAX_CYCLES: u32 = 100;
+
+/// Why a field check gave no report (the route turns each into its status).
+#[derive(Debug)]
+pub enum FieldCheckFailure {
+    /// 404: no such device in the project.
+    UnknownDevice,
+    /// 409: this engine does not offer the check.
+    Unsupported(String),
+    /// 422: the expected values do not parse.
+    Invalid(String),
+}
+
 /// What a browse is asked about: a device of the project, or one the wizard has not saved yet.
 #[derive(Debug, Clone)]
 pub enum BrowseTarget {
@@ -377,6 +402,12 @@ pub trait EngineView: Send + Sync + 'static {
     /// it once (never writes). `Err` carries the message of a refusal (400/422).
     async fn test_device(&self, _device: Value) -> Result<Value, String> {
         Err("testing a device is not offered by this engine".into())
+    }
+    /// `POST /api/v1/devices/{id}/field-check`: the first-contact check of `opencap-engine field-check` (config, connect,
+    /// identity, read cycles, expected values, reconnect, browse), run against the device and answered as its JSON report
+    /// `{"report": {..}, "markdown": "..", "log": [..]}`. Reads only.
+    async fn field_check(&self, _device_id: &str, _request: FieldCheckRequest) -> Result<Value, FieldCheckFailure> {
+        Err(FieldCheckFailure::Unsupported("the field check is not offered by this engine".into()))
     }
     /// `GET|POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse`: list the device's address space
     /// over its connection (one attempt to connect when it is not open). Read and list services only.
@@ -1213,6 +1244,64 @@ async fn run_browse(
     }
 }
 
+/// `POST /api/v1/devices/{id}/field-check` (admin): body `{cycles?, expect?, redact_names?}`. Reads only; the
+/// answer carries the whole report, its Markdown and the progress lines.
+async fn run_field_check(
+    st: &AppState,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    device: &str,
+    body: axum::body::Bytes,
+) -> Response {
+    if !principal.as_ref().is_some_and(|p| p.0.role == Role::Admin) {
+        return detail(StatusCode::FORBIDDEN, "running a field check needs the admin role");
+    }
+    let body: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+        }
+    };
+    let cycles = match body.get("cycles") {
+        None | Some(Value::Null) => 10,
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=u64::from(FIELD_CHECK_MAX_CYCLES)).contains(&n) => n as u32,
+            _ => {
+                return detail(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("cycles must be a whole number from 1 to {FIELD_CHECK_MAX_CYCLES}"),
+                )
+            }
+        },
+    };
+    let expect = match body.get("expect") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) if t.trim().is_empty() => None,
+        Some(Value::String(t)) if t.len() <= 256 * 1024 => Some(t.clone()),
+        Some(Value::String(_)) => return detail(StatusCode::UNPROCESSABLE_ENTITY, "expect is over 256 KiB"),
+        Some(_) => {
+            return detail(StatusCode::UNPROCESSABLE_ENTITY, "expect must be the text of an expected-values file")
+        }
+    };
+    let redact_names = match body.get("redact_names") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return detail(StatusCode::UNPROCESSABLE_ENTITY, "redact_names must be true or false"),
+    };
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    tracing::info!(who = %who, device = %device, cycles, "device.field_check_requested");
+    match st.view.field_check(device, FieldCheckRequest { cycles, expect, redact_names }).await {
+        Ok(v) => Json(v).into_response(),
+        Err(FieldCheckFailure::UnknownDevice) => {
+            detail(StatusCode::NOT_FOUND, format!("unknown device {}", py_repr(device)))
+        }
+        Err(FieldCheckFailure::Unsupported(why)) => detail(StatusCode::CONFLICT, why),
+        Err(FieldCheckFailure::Invalid(why)) => detail(StatusCode::UNPROCESSABLE_ENTITY, why),
+    }
+}
+
 /// `POST /api/v1/devices/browse` (admin): browse a device config the wizard has not saved yet.
 /// Body `{"device": {...}, "parent"?, "depth"?, "limit"?}`.
 async fn v1_device_browse_unsaved(
@@ -1387,6 +1476,9 @@ async fn v1_device_post(
                 Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, e),
             };
         return run_browse(&st, principal, caller, BrowseTarget::Device(id.to_string()), request).await;
+    }
+    if let Some(id) = path.strip_suffix("/field-check") {
+        return run_field_check(&st, principal, caller, id, body).await;
     }
     let Some(id) = path.strip_suffix("/read-once") else {
         return config_api::not_yet();
@@ -1777,6 +1869,17 @@ mod tests {
                 "calc" => Err(DerivedFailure::NotATotalizer(format!("the derived tag {id:?} is not a totalizer"))),
                 "stuck" => Err(DerivedFailure::Persist("derived-state.json: read-only file system".into())),
                 _ => Err(DerivedFailure::NotFound),
+            }
+        }
+        async fn field_check(&self, id: &str, request: FieldCheckRequest) -> Result<Value, FieldCheckFailure> {
+            match id {
+                "Site 001/NOPE" => Err(FieldCheckFailure::UnknownDevice),
+                "Site 001/NOCHECK" => Err(FieldCheckFailure::Unsupported("the check is not offered".into())),
+                _ if request.expect.as_deref() == Some("bad") => {
+                    Err(FieldCheckFailure::Invalid("expected values: row 1: no tag".into()))
+                }
+                _ => Ok(json!({"failed": false, "report": {"report": "opencap-field-check", "cycles": request.cycles,
+                                "redact_names": request.redact_names}, "markdown": "# report", "log": ["pass config"]})),
             }
         }
         fn device_plan(&self, id: &str) -> Option<Value> {
@@ -3615,6 +3718,50 @@ mod tests {
             send("POST", "/api/v1/project/import?dry_run=false".into(), Some("adm"), Some(rev2.clone()), next).await;
         assert_eq!((st, again["files"].clone()), (StatusCode::OK, json!([])), "{again}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The field check route: admin only, `cycles` range, the expected values pass through, and the 404/409/422 mapping.
+    #[tokio::test]
+    async fn field_check_route() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router(Arc::new(FakePoller::default()), auth);
+        let post = |path: &'static str, token: &'static str, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(path.replace(' ', "%20"))
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let url = "/api/v1/devices/Site 001/PLC/field-check";
+        assert_eq!(post(url, "view", "{}").await.0, StatusCode::FORBIDDEN);
+        let (st, b) = post(url, "adm", "").await;
+        assert_eq!((st, b["report"]["cycles"].clone()), (StatusCode::OK, json!(10)), "{b}");
+        let (_, b) = post(url, "adm", r#"{"cycles": 100, "redact_names": true}"#).await;
+        assert_eq!((b["report"]["cycles"].clone(), b["report"]["redact_names"].clone()), (json!(100), json!(true)));
+        assert_eq!(b["log"], json!(["pass config"]));
+        for bad in [r#"{"cycles": 0}"#, r#"{"cycles": 101}"#, r#"{"cycles": "ten"}"#, r#"{"expect": 5}"#, "{"] {
+            assert_eq!(post(url, "adm", bad).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+        let (st, b) = post(url, "adm", r#"{"expect": "bad"}"#).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert!(b["detail"].as_str().unwrap().contains("row 1"), "{b}");
+        assert_eq!(post("/api/v1/devices/Site 001/NOPE/field-check", "adm", "{}").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(post("/api/v1/devices/Site 001/NOCHECK/field-check", "adm", "{}").await.0, StatusCode::CONFLICT);
     }
 
     /// Browse and tag generation (API-29, TAG-09): admin only, the 409/404/422/502 mapping, `present` marking, and a
