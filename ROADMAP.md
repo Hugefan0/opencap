@@ -140,7 +140,7 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 | arm64 deb/rpm packages | Linux installers row |
 | Mutual TLS on the redundancy peer link; OPC UA `ServerUriArray` | Redundancy row, [known gaps](docs/known-gaps.md) |
 | MySQL/MariaDB sink TLS; an Oracle sink; data-logger time-of-day triggers and nested conditions | [known gaps](docs/known-gaps.md) |
-| Status APIs and UI pages for the Modbus, IEC 104 and DNP3 servers; DNP3 outstation unsolicited responses and time sync | their rows above |
+| DNP3 outstation unsolicited responses and time sync (the status APIs and the North servers page of the three socket servers are built: D-610 to D-613) | its row above |
 | Writes for other drivers, one per change (D-590); the fence between two redundant nodes | PLC writes row |
 
 **Housekeeping:** the open issues were triaged on 2026-12-17 (37 closed, 32 kept with a decision comment, follow-ups
