@@ -1895,6 +1895,60 @@
         ],
         "type": "object"
       },
+      "FieldCheckRequest": {
+        "properties": {
+          "cycles": {
+            "default": 10,
+            "description": "Read cycles to run and time.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expect": {
+            "description": "The text of an expected-values file (CSV: tag, expected value, optional tolerance), as `field-check --expect` takes it. Without it the comparison step is skipped.",
+            "maxLength": 262144,
+            "type": "string"
+          },
+          "redact_names": {
+            "default": false,
+            "description": "Also replace the channel, device and tag names in the report.",
+            "type": "boolean"
+          }
+        },
+        "title": "FieldCheckRequest",
+        "type": "object"
+      },
+      "FieldCheckResult": {
+        "properties": {
+          "failed": {
+            "description": "At least one step failed.",
+            "type": "boolean"
+          },
+          "log": {
+            "description": "The progress lines, as the command prints them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "markdown": {
+            "description": "The report as Markdown, ready to keep with the commissioning notes.",
+            "type": "string"
+          },
+          "report": {
+            "description": "The JSON report (`report: opencap-field-check`, `format: 1`, `result`, `steps`, `timing`, `tags`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "failed",
+          "report",
+          "markdown",
+          "log"
+        ],
+        "title": "FieldCheckResult",
+        "type": "object"
+      },
       "BrowseResult": {
         "properties": {
           "depth": {
@@ -7783,7 +7837,7 @@
       },
       "Dnp3ServerStatus": {
         "title": "Dnp3ServerStatus",
-        "description": "The DNP3 outstation's live numbers: the shared ones (each connection also has `master`, the master's link address once it has sent a frame, and `event_buffer`, the events waiting), and `outstation_address`, `master_addresses`, `events` ({buffered, confirmed, overflowed, buffer_size}), `reads`, `confirms`, `confirm_timeouts`, `link_replies`, `frames_dropped`, `ignored_fragments`, `refused_by_function` ([{code, name, count}]).",
+        "description": "The DNP3 outstation's live numbers: the shared ones (each connection also has `master`, the master's link address once it has sent a frame, and `event_buffer`, the events waiting), and `outstation_address`, `master_addresses`, `events` ({buffered, confirmed, overflowed, buffer_size}), `reads`, `confirms`, `confirm_timeouts`, `unsolicited` ({enabled, sent, confirmed, timeouts}), `link_replies`, `frames_dropped`, `ignored_fragments`, `refused_by_function` ([{code, name, count}]).",
         "allOf": [
           {
             "$ref": "#/components/schemas/NorthServerStatus"
@@ -7812,6 +7866,10 @@
               },
               "confirm_timeouts": {
                 "type": "integer"
+              },
+              "unsolicited": {
+                "type": "object",
+                "description": "`enabled` (the `unsolicited` setting), `sent`, `confirmed` and `timeouts` of unsolicited responses."
               },
               "link_replies": {
                 "type": "integer"
@@ -11952,6 +12010,96 @@
           }
         },
         "summary": "Patch Tag Group"
+      }
+    },
+    "/api/v1/devices/{device_id}/field-check": {
+      "post": {
+        "description": "Admin. Runs the first-contact check of `opencap-engine field-check` against the device: config, connect, identity, read cycles with timing, the expected values you supply, reconnect and a browse probe. Reads only: it never uses the write path. It opens its own connection to the device, so a PLC that allows one connection may refuse it while the engine polls the device; the report says so. The answer is the report with addresses, serial numbers and credentials replaced (`redact_names` also replaces the channel, device and tag names), the same report as Markdown and the progress lines. The request waits for the check: at most 100 cycles.",
+        "operationId": "field_check_device_api_v1_devices__device_id__field_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldCheckRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldCheckResult"
+                }
+              }
+            },
+            "description": "The report. A failed step is a report with `failed: true`, not an error status."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (a field check needs admin)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "this engine does not offer the check, or the configuration does not load"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`cycles` is out of range, or the expected values do not parse (the text names the row)"
+          }
+        },
+        "summary": "Field check a device"
       }
     },
     "/api/v1/devices/{device_id}/identity": {

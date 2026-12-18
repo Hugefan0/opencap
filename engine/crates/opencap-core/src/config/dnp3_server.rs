@@ -123,6 +123,11 @@ pub struct Dnp3ServerCfg {
     /// into the buffer and abandons the rest of a multi-fragment response.
     #[serde(default = "d_confirm")]
     pub confirm_timeout_s: i64,
+    /// Send events to a master that asks for them (ENABLE_UNSOLICITED), without waiting for a poll. Off by default: the
+    /// outstation then answers ENABLE_UNSOLICITED with IIN2.0 and the master polls. A master has to enable it per class,
+    /// so turning this on changes nothing for one that does not ask.
+    #[serde(default)]
+    pub unsolicited: bool,
     /// Largest application fragment sent (header included); a longer response is sent in several, each confirmed.
     #[serde(default = "d_fragment")]
     pub max_fragment_size: i64,
@@ -180,6 +185,7 @@ impl Default for Dnp3ServerCfg {
             max_connections: d_max_conn(),
             idle_timeout_s: d_idle(),
             confirm_timeout_s: d_confirm(),
+            unsolicited: false,
             max_fragment_size: d_fragment(),
             event_buffer_size: d_events(),
             allow_remote: false,

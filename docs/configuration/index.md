@@ -114,6 +114,8 @@ good read for 3 × that rate becomes `stale`.
 `interval_ms` (10000), `heartbeat_ms` (300000; `on_change` only), `deadband` (absolute, `on_change` only), `format`.
 A device without a `sub_device_id` loads with a warning.
 
+In the web UI these are the **Publishing** section of the Edit device dialog (project tree, F2 or the context menu): SubDeviceId, topic, env, mode, interval, heartbeat and deadband (the last two only in on-change mode), message format (SubDevice JSON or IoT Gateway JSON) and the system tags. An empty field takes the default and removes the key from `project.json`. The page refuses an interval or heartbeat below 50 ms (the publisher never goes faster) and a value that is not a number. A project v2 does not read `devices_map.yaml` or `overrides.yaml`: what they held lives in `project.json`.
+
 A serial device (`ab_df1`, `modbus_rtu`) needs the `transport`, `host` and `port` that reach its line (a serial
 gateway or a local port) in its `params`/device settings; one still at `transport: unmapped` is disabled with a warning.
 

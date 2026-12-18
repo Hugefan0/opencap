@@ -56,7 +56,7 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 | **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart; a reset action for totalizers | — |
 | **Publishing** | MQTT QoS 1 with a store-and-forward outbox; retained status topics and last will; Sparkplug B and IoT Gateway JSON payloads; [output streams](configuration/streams.md) to MQTT, HTTP, files, SQL (PostgreSQL, MySQL/MariaDB, SQL Server), Kafka and NATS JetStream, shaped by templates, jq or JavaScript | Sparkplug B compatibility checks against Eclipse Tahu; copying a built-in output into a stream; inbound sources |
 | **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page; the alarms as Alarms & Conditions events with `ConditionRefresh` (read-only); dynamic tags (a client can read an address the project does not list, off by default, read-only); Modbus TCP server, IEC 60870-5-104 server and DNP3 outstation (read-only); [connection recipes](scada/index.md) per SCADA product (not yet run against the products) | an OPC DA bridge on Windows ([RFC 0004](rfc/0004-opc-da-bridge.md), design only); acknowledging alarms from an OPC UA client |
-| **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | edit the device map and overrides in the UI |
+| **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | none open |
 | **Data features** | derived tags with time-window aggregates and a persisted totalizer; alarms (limit, digital, rate of change); data logger to CSV, SQLite, PostgreSQL and ODBC, with retention, condition triggers and run windows | KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents; a reset action for totalizers |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports; Data Logger log groups are imported (disabled) | |
 | **Operations** | health endpoints, Prometheus metrics, audit log with a hash chain, Linux archive, container image (amd64 and arm64), Windows service and MSI, deb and rpm packages (amd64); [redundancy](configuration/redundancy.md) with an active and a warm standby node (beta) | code signing; arm64 deb and rpm; mutual TLS between redundant nodes |
@@ -69,7 +69,7 @@ promised.
 
 | Stage | Contents |
 |---|---|
-| **Next** | field checks of the built drivers; a run of the SCADA connection recipes against the real products; device map and overrides editable in the UI; a faster OPC UA `TranslateBrowsePaths` for very large folders; more KEPServerEX import coverage |
+| **Next** | field checks of the built drivers; a run of the SCADA connection recipes against the real products; a faster OPC UA `TranslateBrowsePaths` for very large folders; more KEPServerEX import coverage |
 | **After that** | an OPC DA bridge and an OPC DA client on Windows; code signing; arm64 Linux packages |
 | **Writes** | a live check on a real PLC; more drivers; the redundancy fence; always off by default |
 

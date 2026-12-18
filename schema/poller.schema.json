@@ -2118,6 +2118,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "unsolicited": {
+          "default": false,
+          "type": "boolean"
+        },
         "max_fragment_size": {
           "default": 2048,
           "maximum": 4096,

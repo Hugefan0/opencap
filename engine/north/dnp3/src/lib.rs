@@ -7,8 +7,9 @@
 //! **Read-only (ADR-0008).** Every other request is refused with the IIN or the control status IEEE 1815 gives, and
 //! nothing a master sends reaches the tag store, a driver or the host clock: SELECT, OPERATE and DIRECT_OPERATE are
 //! echoed with status NOT_SUPPORTED, DIRECT_OPERATE_NR gets no response (as the standard says) and is counted, WRITE is
-//! refused except the clearing of IIN1.7 (a bit of the connection's own state), and the freeze, restart, time, file,
-//! unsolicited and authentication functions are IIN2.0. Pure parts: [`map`], [`value`], [`events`], [`session`] (one
+//! refused except the clearing of IIN1.7 (a bit of the connection's own state), and the freeze, restart, time, file
+//! and authentication functions are IIN2.0, as are ENABLE and DISABLE_UNSOLICITED unless `dnp3_server.unsolicited` is on (then a
+//! master that enables a class is sent its events, see [`session`]). Pure parts: [`map`], [`value`], [`events`], [`session`] (one
 //! request fragment to one response fragment) and [`link`] (frames and transport segments); the socket loop is
 //! [`server`]. The codec is [`opencap_dnp3`].
 

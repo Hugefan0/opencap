@@ -40,6 +40,11 @@ impl Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(json!({})).await
+}
+
+/// The outstation with `extra` merged into its settings (`{"unsolicited": true}`).
+async fn rig_with(extra: serde_json::Value) -> Rig {
     let tags = vec![
         Tag::new("Level", "40001", DType::Float32),
         Tag::new("Count", "40003", DType::Uint32),
@@ -49,7 +54,7 @@ async fn rig() -> Rig {
         Tag::new("Total", "40007", DType::Uint32),
     ];
     let dev = Device::new(DEVICE, "SITE", "PLC", "modbus_tcp", "192.0.2.1", 502, tags);
-    let cfg: Dnp3ServerCfg = serde_json::from_value(json!({
+    let mut settings = json!({
         "enabled": true, "outstation_address": 10, "master_addresses": [3],
         "map": [
             {"tag": "SITE.PLC.Run",   "type": "binary_input", "index": 0},
@@ -59,8 +64,9 @@ async fn rig() -> Rig {
             {"tag": "SITE.PLC.Count", "type": "counter", "index": 0},
             {"tag": "SITE.PLC.Total", "type": "frozen_counter", "index": 0}
         ]
-    }))
-    .unwrap();
+    });
+    settings.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let cfg: Dnp3ServerCfg = serde_json::from_value(settings).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let store = Arc::new(TagStore::with_options(64, None));
@@ -225,6 +231,36 @@ async fn a_master_that_asks_for_unsolicited_reports_is_refused_and_polls_on() {
     let refused = r.status.refusals.lock().unwrap().clone();
     assert_eq!(refused.get(&20), Some(&1), "ENABLE_UNSOLICITED: {refused:?}");
     assert_eq!(refused.len(), 1, "and nothing else: {refused:?}");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn with_unsolicited_on_a_master_that_enables_it_is_sent_its_events_and_confirms_them() {
+    let r = rig_with(json!({"unsolicited": true})).await;
+    let mut d = master(r.port, json!({"unsolicited": true}));
+    d.connect().await.unwrap();
+    let block = plan(&d, &TAGS[..3]);
+    read(&mut d, &block).await;
+    let counters = r.status.counters.clone();
+    let n = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
+    // ENABLE_UNSOLICITED is answered now: nothing is refused
+    assert!(r.status.refusals.lock().unwrap().is_empty(), "{:?}", r.status.refusals.lock().unwrap());
+    r.set("Alarm", Value::Bool(true));
+    for _ in 0..60 {
+        if n(&counters.unsolicited_confirmed) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // the driver's own task answers the unsolicited response while the connection is used
+        let _ = d.read(block.as_ref()).await;
+    }
+    assert_eq!(n(&counters.unsolicited_sent), 1, "one unsolicited response");
+    assert_eq!(n(&counters.unsolicited_confirmed), 1, "the master's CONFIRM with UNS set reached the outstation");
+    assert_eq!(n(&counters.unsolicited_timeouts), 0);
+    assert!(n(&counters.events_confirmed) >= 1);
+    let snapshot = r.status.snapshot();
+    assert_eq!(snapshot["unsolicited"]["enabled"], true);
+    assert_eq!(snapshot["unsolicited"]["sent"], 1);
     r.stop().await;
 }
 

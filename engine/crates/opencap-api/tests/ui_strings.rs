@@ -97,6 +97,8 @@ fn used() -> (BTreeSet<String>, BTreeSet<String>) {
         [
             "app.js",
             "browse.js",
+            "fieldcheck.js",
+            "publish.js",
             "wizard.js",
             "derived.js",
             "alarms.js",
@@ -238,10 +240,12 @@ fn the_ui_never_offers_a_plc_write() {
     // shown only when the engine reports writes built and on; everything else must stay free of write wording.
     let rest: BTreeMap<String, String> = table().into_iter().filter(|(k, _)| !k.starts_with("writes.")).collect();
     let all = format!(
-        "{}{}{}{}{}{}{}{}{}{:?}",
+        "{}{}{}{}{}{}{}{}{}{}{}{:?}",
         ui_file("index.html"),
         ui_file("app.js"),
         ui_file("browse.js"),
+        ui_file("fieldcheck.js"),
+        ui_file("publish.js"),
         ui_file("wizard.js"),
         ui_file("derived.js"),
         ui_file("alarms.js"),

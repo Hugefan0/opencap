@@ -64,6 +64,27 @@ skipped  browse     modbus_tcp: this driver has no browse service
 result: FAIL (failed: expect)
 ```
 
+### From the web UI
+
+The same check runs from the browser, so the person at the plant does not need a shell. Select a device in the project
+tree and choose **Tools, Field check...** (or the **Field check...** button above the tag table, or the device's context
+menu). It needs the admin role.
+
+1. Set the read cycles (1 to 100; ten answers "does it work").
+2. Type or load the expected values, in the format of [the expected-values file](#the-expected-values-file) (a header row
+   is optional). Leave it empty to skip the comparison step.
+3. Choose **Run check**. The page waits for the check and shows one row per step with its verdict and the details the
+   command line prints.
+4. Download the report as Markdown or JSON, or copy the Markdown, to keep with the commissioning notes or
+   [send to the project](#submit-a-report).
+
+It runs the same code as the command and has the same guarantees: it only reads, it never uses the write path, and
+addresses, serial numbers and credentials are replaced in the report (tick the box to replace the channel, device and tag
+names too). Two differences: the web request allows at most 100 cycles, and the check opens **its own connection** while
+the engine may be polling the device. A PLC that allows one or very few connections can refuse it; stop other clients or
+disable the channel first. The API is `POST /api/v1/devices/{id}/field-check` with `{"cycles", "expect", "redact_names"}`,
+and it answers `{"failed", "report", "markdown", "log"}`.
+
 ### Exit code
 
 | Code | Meaning |
