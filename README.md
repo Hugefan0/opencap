@@ -93,7 +93,7 @@ Open <http://127.0.0.1:8080/ui/> on the same computer. The first time it asks fo
 <img src="docs/assets/guide/t-check.png" width="640" alt="opentag-engine check output">
 
 <img src="docs/assets/guide/t-mqtt.png" width="640" alt="A data message on MQTT">
- To connect a real PLC, copy `quickstart/config-modbus` (or run `opentag-engine init`), edit `project.json` or use the web UI,
+ To connect a real PLC, copy `quickstart/config-modbus` (or run `opentag-engine init`), edit its `project.json` before the first start or use the web UI,
 and try it with `./opentag-engine read "<channel>/<device>" --config <dir>` before `run`. The
 [user guide](https://openscada-projects.github.io/OpenTag/user-guide/) walks through it; running as a service (systemd,
 Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/OpenTag/install/).
@@ -117,7 +117,8 @@ source "$HOME/.cargo/env"
 git clone https://github.com/openscada-projects/OpenTag && cd OpenTag/engine
 cargo build --release --locked
 ./target/release/opentag-engine drivers                              # the drivers this build has
-./target/release/opentag-engine run --config ../demo/config          # two simulated devices
+cp -r ../demo/config my-demo                                         # the engine keeps the project in a database there
+./target/release/opentag-engine run --config my-demo        # two simulated devices
 ```
 
 #### Open the UI, make the first account and connect MQTT (Ubuntu)
@@ -127,16 +128,16 @@ and a password for you, the first admin, and for the MQTT broker, and signs you 
 answers on `localhost` only. Without a browser on the machine, in another terminal:
 
 ```bash
-./target/release/opentag-engine user add anna --role admin --config ../demo/config      # asks for a password
+./target/release/opentag-engine user add anna --role admin --config my-demo      # asks for a password
 ```
 
 **2. More people.** An admin makes accounts for others in the UI, or with the same command: a `viewer` reads, an `operator` also acknowledges
-alarms, an `admin` changes the configuration. To open the UI from another computer, make the first account, set `api.bind: 0.0.0.0` in
-`node.yaml`, start the engine again and browse to `http://<server-ip>:8080/ui/`. There is no HTTPS, so keep it to a network you trust. A forgotten
+alarms, an `admin` changes the configuration. To open the UI from another computer, make the first account, set *Web UI and API, bind* to `0.0.0.0` on
+the page **Settings**, start the engine again and browse to `http://<server-ip>:8080/ui/`. There is no HTTPS, so keep it to a network you trust. A forgotten
 password, scripts, containers: [User accounts](https://openscada-projects.github.io/OpenTag/configuration/users/).
 
-**3. Connect to an MQTT broker.** The broker's address is a setting of this machine, so it is in `node.yaml` (in the
-config folder, `../demo/config/node.yaml` here). The first sign-in writes it there; afterwards you change it in the file. The UI shows
+**3. Connect to an MQTT broker.** The broker's address is a setting of this machine, so it is among the settings of
+the node. The first sign-in asks for it; afterwards you change it on the page **Settings**, as a form or as this text. The UI shows
 whether the broker is reachable: the **MQTT
 link** on the Dashboard turns to *connected*. For a local test broker (`sudo apt install -y mosquitto mosquitto-clients`):
 
@@ -148,7 +149,7 @@ mqtt:
   username: opentag        # only if the broker needs a login
 ```
 
-Put the broker password in the environment variable `OPENTAG_MQTT_PASSWORD`, never in the file, then restart the engine. Check the
+Put the broker password in the environment variable `OPENTAG_MQTT_PASSWORD`, never in the settings, then restart the engine. Check the
 data with `mosquitto_sub -h 127.0.0.1 -t '#' -v`. In the UI, **Streams** can send selected tags to further MQTT brokers
 (and to HTTP, files and databases); set up where they go under **Streams > Connections**
 ([Output streams](https://openscada-projects.github.io/OpenTag/configuration/streams/)).
@@ -160,7 +161,7 @@ secrets in a file so you don't export them in every terminal. The engine does no
 load the file into its environment (below), or systemd does it for the service.
 
 **1. Create an empty project** (add channels and devices later in the UI, **Project** tab; `init` refuses a folder that
-already has a configuration). Edit the `mqtt:` block of the new `node.yaml` as in step 3 above.
+already has a configuration). Set the broker as in step 3 above.
 
 ```bash
 ./target/release/opentag-engine init --config ~/opentag-config --instance plant-1
@@ -173,7 +174,7 @@ install -m 0600 ../deploy/opentag.env.example ~/opentag-config/opentag.env      
 nano ~/opentag-config/opentag.env                                                # set OPENTAG_MQTT_PASSWORD=...
 ```
 
-The file holds one `KEY=value` per line, no `export`, no quotes, and is never committed (`node.yaml` stores only the
+The file holds one `KEY=value` per line, no `export`, no quotes, and is never committed (the settings store only the
 *names* of these variables). The user accounts are not in it: they are in `~/opentag-config/users.json`, the passwords as hashes.
 
 **3. Run with the file loaded** (`set -a` exports every variable the file defines):
@@ -190,7 +191,7 @@ set -a; . ~/opentag-config/opentag.env; set +a
 sudo install -m 0755 target/release/opentag-engine /usr/local/bin/opentag-engine
 sudo useradd --system --home /var/lib/opentag --shell /usr/sbin/nologin opentag
 sudo install -d -m 1775 -o root -g opentag /etc/opentag          # sticky: the UI may replace its config files, never opentag.env
-sudo install -m 0640 -o opentag -g opentag ~/opentag-config/node.yaml ~/opentag-config/project.json /etc/opentag/
+sudo install -m 0600 -o opentag -g opentag ~/opentag-config/opentag.db /etc/opentag/      # with the engine stopped
 sudo install -m 0640 -o root -g opentag ~/opentag-config/opentag.env /etc/opentag/opentag.env
 sudo /usr/local/bin/opentag-engine user add anna --role admin --config /etc/opentag     # the first account of the service
 sudo cp ../deploy/opentagd.service /etc/systemd/system/

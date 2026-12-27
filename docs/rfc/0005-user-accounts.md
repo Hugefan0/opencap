@@ -270,3 +270,20 @@ rename. When that is root too, the command says which user has to be able to rea
 - **Users from Active Directory or OAuth**, rights per device, and accounts for the OPC UA server (which has its own list).
 - **Sessions that outlive a restart.** They would have to be on the disk.
 - **Proxies whose `X-Forwarded-For` is believed.**
+
+## 12. Roles
+
+Added for release 3.0 on the request of the owner (D-761). Three fixed roles were not enough: who edits a project need not manage accounts, and who
+operates a plant need not edit.
+
+- **A role is a name and a set of permissions.** There are twelve: `read`, `alarms.ack`, `plc.write`, `plc.approve`, `plc.maintain`, `project.edit`,
+  `writes.grant`, `devices.probe`, `node.operate`, `node.settings`, `users.manage` and `writes.switch`. The program defines them; a node cannot add one.
+- **`viewer`, `operator` and `admin` are built in** and do not change. `admin` has every permission but `writes.switch`.
+- **The contract says what each operation needs** (`x-permission`: any one of the list). The guard reads the permission from the path before the
+  route runs, and a test compares the two for every operation and every role.
+- **Nobody gives what they lack.** Making, changing, assigning or deleting a role, and changing an account, takes every permission that is
+  in the role before and after. On the command line this does not hold, so that is where `writes.switch` comes from.
+- **Another set of permissions signs out** the accounts of the role and cancels their waiting writes, as another role does (section 6).
+- **They are kept in `users.json`,** with the accounts and not with the project, so going back to an older configuration never brings a permission back.
+- **A PLC write needs both:** `plc.write` and the name of the role in the grant of the tag. A role that is made later is in no grant.
+- **Not now:** permissions for one channel or device.

@@ -37,8 +37,8 @@ When the engine has **no account** and a config folder it can write, opening `ht
 2. Check the MQTT broker: host, port, TLS, user name, password and topic prefix.
 3. Press **Save and sign in**. You are signed in at once.
 
-The account goes into `users.json` next to `node.yaml`, as a name and a hash. The broker password is written to **`opentag.ui.env`** in
-the same folder (mode 0600), never to `node.yaml`, which gets only the broker's host, port, user name and the *name* of the password
+The account goes into `users.json` in the configuration folder, as a name and a hash. The broker password is written to **`opentag.ui.env`** in
+the same folder (mode 0600), never to the settings, which get only the broker's host, port, user name and the *name* of the password
 variable. The engine reads `opentag.ui.env` when it starts and at each reload; a variable that already has a value (your own `opentag.env`, the service
 environment) wins over it, and the file you manage yourself is never rewritten. The broker link is built when the engine starts, so
 **restart the engine** after changing the broker; the page tells you when that is needed.
@@ -175,12 +175,12 @@ them; an address only to the tag you edited. Double-click any other cell to open
 
 ![Edit tag](assets/ui/tag-edit.png)
 
-Every change is validated the way the engine will load it (each error is shown next to its field), written atomically,
-and recorded in the audit log. The previous file is kept as `project.json.bak`. The engine does not parse a tag's address
+Every change is validated the way the engine will load it (each error is shown next to its field), saved whole or not at all,
+and recorded in the audit log. The page **History** has the version before. The engine does not parse a tag's address
 when saving: a wrong address shows as `bad_config` and `opentag-engine check` lists it.
 
 !!! note
-    A change is written to the files but not applied until you **reload** (Runtime menu, `POST /api/v1/reload`, or SIGHUP);
+    A change is saved but not applied until you **reload** (Runtime menu, `POST /api/v1/reload`, or SIGHUP);
     only the channels that changed restart. The UI shows a banner while a reload is pending. If someone else changed the
     configuration since you opened it, the save is refused (`412`): the window refreshes, then apply your change again. If
     the config directory is read-only, the UI turns editing off.
@@ -189,7 +189,7 @@ How a device is published (SubDeviceId, topic, env, mode) is part of the device:
 
 ## Changing a value in a PLC
 
-Only when `writes.enabled` is on in `node.yaml` (and the engine was built with the `writes` feature, as every release is). Otherwise
+Only when writes are on for the node ([how](configuration/writes.md#2-the-layers-all-off-by-default)) (and the engine was built with the `writes` feature, as every release is). Otherwise
 **Change value…** is not in the menu, **Tools, Writes…** says "Writes: off", and nothing here can change a value.
 
 - **Where:** right-click a tag, **Change value…**. It is offered only for tags with a write grant that allows your role and
@@ -335,7 +335,7 @@ The **North servers** tab shows the servers that SCADA clients connect to, one c
 [DNP3 outstation](northbound/dnp3-outstation.md). The [OPC UA server](northbound/opcua-server/index.md) has its own tab and shows
 here as a line.
 
-- **State:** *Listening*, *Not running*, *Off* (not enabled in `node.yaml`), or *Failed to start*. A server that failed shows the
+- **State:** *Listening*, *Not running*, *Off* (not enabled in the settings), or *Failed to start*. A server that failed shows the
   reason in red (the port is taken, the settings are refused); the node tries again while it runs, and the error goes when the
   server listens.
 - **Facts:** the address and port it listens on and since when, the points (mapped, and the map entries that did not resolve,
@@ -347,7 +347,7 @@ here as a line.
   these servers are read-only), connections accepted and turned away, bytes, and what the protocol counts (Modbus exceptions by
   code, IEC 104 interrogations and spontaneous ASDUs, DNP3 events buffered, confirmed and lost, refusals by function code).
 
-The page is read-only for every role. The settings of these servers are in `node.yaml` and apply at the next reload; each card links
+The page is read-only for every role. The settings of these servers are on the page **Settings** and apply at the next reload; each card links
 to the documentation page of its server. The page reads `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and
 `/api/v1/dnp3-server/status`, and the same numbers are in `/health` and `/metrics`.
 
@@ -365,7 +365,12 @@ to the documentation page of its server. The page reads `GET /api/v1/modbus-serv
 
 - **Dashboard:** every channel and device with state, last good, errors and cycle time, the MQTT link and the outbox size.
 - **Config:** the configuration as the engine sees it, validation results and the pending-reload status.
+- **Settings** (permission `node.settings`): every setting of the node as a form, with its default and what it may be, or as text. Settings that change
+  only on the computer of the engine are shown with the reason.
+- **History** (`project.edit` or `node.settings`): the versions of the configuration, what each changed, by whom, a download of it as files, and *Go back to this
+  version…* ([more](configuration/index.md#where-it-is-kept)).
 - **Audit:** who changed what and when (the audit log, `api.audit_log`).
+- **Users** and **Roles** (`users.manage`): who may sign in, and what they may do ([Roles](configuration/users.md#roles)).
 
 Languages: the UI follows the browser's language and falls back to English.
 

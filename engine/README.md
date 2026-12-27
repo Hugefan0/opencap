@@ -29,7 +29,8 @@ cd engine
 cargo build --release --locked
 ./target/release/opentag-engine check --config ../demo/config -v                 # validate, print the read plan
 ./target/release/opentag-engine read "Water Plant/Tank1" --config ../demo/config  # read one device once, no MQTT
-./target/release/opentag-engine run --config ../demo/config                      # poll, publish, serve the API
+cp -r ../demo/config my-demo                                         # the engine keeps the project in a database there
+./target/release/opentag-engine run --config my-demo        # poll, publish, serve the API
 ```
 
 `demo/config` has two simulated devices, so nothing else is needed. The web UI is then at <http://127.0.0.1:8080/ui/>.
@@ -63,12 +64,15 @@ Logs are JSON lines on stdout. Under systemd `run` reports readiness and feeds t
 
 ## What it reads
 
-A configuration is a folder with two files:
+A configuration is two documents, kept in the database `opentag.db` of the configuration folder. Nobody edits that file: a change goes
+through the web UI, the API or `opentag-engine config`, which check it and record who made it. `project.json` and `node.yaml` that lie in the
+folder at the first start are moved into it and kept as `*.imported`
+([where the configuration is kept](../docs/configuration/index.md#where-it-is-kept)).
 
-| File | What is in it |
+| Document | What is in it |
 |---|---|
-| `project.json` | The project: channels, devices and tags, streams, derived tags, alarms, log groups. The web UI and the API write it |
-| `node.yaml` | This node: MQTT broker, outbox, API, servers, connections of the streams and the logger, redundancy. Without the file the defaults hold |
+| `project.json` | The project: channels, devices and tags, streams, derived tags, alarms, log groups. The pages of the web UI edit it |
+| `node.yaml` | This node: MQTT broker, outbox, API, servers, connections of the streams and the logger, redundancy. Empty is all defaults. The page Settings |
 
 Unknown keys are errors. A folder in the old layout (`poller.yaml`, `devices.json`, `devices_map.yaml`,
 `overrides.yaml`) is refused with a message that names `init` (D-424). Every key is described in
@@ -87,8 +91,9 @@ Unknown keys are errors. A folder in the old layout (`poller.yaml`, `devices.jso
 | `/ui/` | The web UI |
 
 The first four, `/api/v1/about` and the web UI's own files need nobody signed in. For everything else there are user accounts in
-`users.json` next to `node.yaml` ([RFC 0005](../docs/rfc/0005-user-accounts.md)). An account has a role: `viewer` reads, `operator`
-may also acknowledge alarms and ask for a write, `admin` may do everything. The first one is made in the web UI on this computer, with
+`users.json` next to the database ([RFC 0005](../docs/rfc/0005-user-accounts.md)). An account has a role: `viewer` reads, `operator`
+may also acknowledge alarms and ask for a write, `admin` may do everything but switch PLC writes on for the node; you can make
+roles of your own ([Roles](../docs/configuration/users.md#roles)). The first one is made in the web UI on this computer, with
 `opentag-engine user add <name> --role admin`, or from `OPENTAG_ADMIN_PASSWORD`. Until then the API is read-only and answers only
 requests to `localhost`; one that listens on the network answers the first four rows and nothing else, and goes on reading its PLCs.
 
@@ -97,7 +102,7 @@ curl -u anna http://localhost:8080/api/v1/channels   # a script; the web UI sign
 ```
 
 A configuration never holds a secret, only the **name** of the environment variable that does: `OPENTAG_MQTT_PASSWORD` for the
-broker unless `node.yaml` names another. The first-time setup in the web UI writes it to `opentag.ui.env` next to `node.yaml`, and
+broker unless the settings name another. The first-time setup in the web UI writes it to `opentag.ui.env` in that folder, and
 the logins of connections made in the web UI go there too; a variable that is set already wins. More: [the web UI](../docs/web-ui.md).
 
 ## PLC writes
@@ -108,7 +113,7 @@ The engine reads. A value reaches a PLC in one way only, and that way is closed 
 - The write path is the Cargo feature `writes`. It is in every default build and **off at run time** (D-420). A write
   needs the switch of the node (`writes.enabled`), the switch of the device with its pinned identity, a `write` grant on
   the tag, a user whose role the grant lists, and a writable audit log. An admin makes the grant on the page
-  Writes or its own API route (D-757), or it is written in `project.json`; no import or ordinary edit can make one.
+  Writes or its own API route (D-757), or it comes with a `project.json` that is taken in on the command line; no import or ordinary edit can make one.
 - It is asked for over the REST API (the web UI uses that too). The drivers that can write are `modbus_tcp`, `modbus_rtu`,
   `ab_logix`, `melsec_mc` and `s7`, and `simulator` as the test double; one driver is opened at a time (D-590, `WRITE_DRIVERS` in
   `crates/opentag-core/src/config/grants.rs`).

@@ -30,8 +30,8 @@ Each device publishes one SubDevice JSON every 2 s to `opentag/water_plant/<devi
 | One read, no MQTT | `opentag-engine read "Water Plant/Tank1" --config demo/config` |
 
 Without a user name and a password the API answers `401`; `/health` and `/metrics` stay open by design. The script makes the account with the
-variable `OPENTAG_ADMIN_PASSWORD`; set your own before you start it. The account is kept in `demo/config/users.json`: delete that file to begin
-again. Everything about accounts: [User accounts](../docs/configuration/users.md).
+variable `OPENTAG_ADMIN_PASSWORD`; set your own before you start it. The project and the account are kept in `demo/data/config`, a copy of `demo/config`: delete
+that folder to begin again. Everything about accounts: [User accounts](../docs/configuration/users.md).
 
 ## The store-and-forward test (the point of the project)
 

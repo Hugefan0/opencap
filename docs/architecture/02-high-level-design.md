@@ -58,7 +58,7 @@ flowchart LR
 
 | Component | Responsibility | Where (from `engine/`; `api/` and `desktop/` are at the root) |
 |---|---|---|
-| Configuration | Load, validate, diff, atomically persist; the project (`project.json`) and the node (`node.yaml`); edits and imports | `crates/opentag-core/src/config/` |
+| Configuration | Load, validate, diff, persist whole or not at all, with every version; the project (`project.json`) and the node (`node.yaml`); edits and imports | `crates/opentag-core/src/config/` |
 | Address space / registry | Canonical tag paths, internal ids, rate groups, block plans | `crates/opentag-core/src/registry.rs` |
 | Scheduler + channel workers | Rate groups, one request on the wire per channel, retries, backoff, demotion, stale | `crates/opentag-core/src/scheduler.rs`, `worker.rs` |
 | Drivers | Protocol: pure `plan()`, one-attempt `read()`, `connect/close/identity/browse`, subscriptions | `drivers/<name>` crates behind `driver-<name>` features, listed by `crates/opentag-drivers` (#67); what the engine knows about a driver without building one: `crates/opentag-core/src/config/drivers.rs` |
@@ -103,7 +103,7 @@ sequenceDiagram
 ```
 
 1. **Configure.** The loader reads `project.json` and `node.yaml` into the models, which refuse unknown keys and check
-   every rule, resolves secrets (the files hold environment variable names only), and hands an immutable revision to the
+   every rule, resolves secrets (they hold environment variable names only), and hands an immutable revision to the
    registry.
 2. **Plan.** The registry calls each driver's pure `plan()`. Unusable tags become
    `bad_config` once and never reach the wire (D-001).
@@ -136,8 +136,8 @@ sequenceDiagram
 
 | Data | Store | Why |
 |---|---|---|
-| Project (channels, devices, tags, derived tags, alarms, streams, logger groups) | `project.json` and `scripts/` in the config directory, written atomically (temp file + fsync + rename), the version before the last change kept as `project.json.bak` | Diffable, git-friendly, no database server on an edge box; see [ADR-0013](../adr/0013-project-file-v2.md) |
-| Node settings (bind addresses, brokers and servers, paths, instance name, names of secret env vars) | `node.yaml` next to it | Differ per node of a redundant pair; the project does not |
+| Project (channels, devices, tags, derived tags, alarms, streams, logger groups) | `opentag.db` (SQLite) in the config directory, each device a row of its own, with the last 500 versions; `scripts/` beside it | An edit of a large project writes little, history and undo, no database server on an edge box; exported as `project.json` for Git; see [ADR-0024](../adr/0024-configuration-database.md) |
+| Node settings (bind addresses, brokers and servers, paths, instance name, names of secret env vars) | The same database | Differ per node of a redundant pair; the project does not |
 | Secrets | Environment variables or files named by the configuration; `opentag.ui.env` (mode 0600) for what the web UI and the API set (`opentag_core::secrets` knows both) | Never in `node.yaml`, `project.json`, logs, payloads, the repo |
 | Current values | In memory (tag store) | Rebuilt by polling after a restart; stale until the first good read |
 | Outboxes | One SQLite file (WAL) per durable agent | Ordered, crash-safe, survives restarts (D-016) |

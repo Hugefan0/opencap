@@ -94,6 +94,9 @@ The running server does not serve this document.
   a node that is not the active one of its pair; 503 when the start cannot be recorded in the audit log. Nothing is added by
   it: a device is created with `POST /api/v1/channels/{channel}/devices`, from the `name`, `driver`, `host`, `port` and
   `params` of the answer. There is no `If-Match`, since the project does not change.
+- **Settings, history and roles** (since 3.2.0, D-760 to D-763): `/api/v1/node/settings`, `/api/v1/config/versions`, `/api/v1/roles` and `POST /api/v1/writes/on`.
+  Every operation says in `x-permission` which permissions of the role of the caller open it (any one of the list); without it anybody who is signed in
+  may, or everybody. "Admin" in this file means the built-in role that has all of them but `writes.switch`.
 - **Device settings** (D-243): channel and device writes answer 422, one `detail` entry per field, for a port, rate,
   timeout, retry or demotion value no device can run with, for `params` the driver refuses, and for a new device named like
   a REST path; tag writes refuse a negative `scan_ms`. Only what the write sets or changes is judged.

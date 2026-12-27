@@ -62,12 +62,12 @@ simulators; run the live check before you use them on a real PLC.
 |---|---|---|
 | **Web UI** | Project tree, wizards, tag editor, Quick Client, diagnostics, event log, alarms, data logger, trends, streams, OPC UA server page, import, audit log, dark theme | [Web UI guide](web-ui.md) |
 | **First login** | A fresh node asks for the first admin's user name and password, and for the MQTT broker, in the browser | [User accounts](configuration/users.md#the-first-account) |
-| **User accounts** | People and scripts sign in with a name and a password. Three roles (viewer, operator, admin); accounts are managed in the web UI or with `opentag-engine user` | [User accounts](configuration/users.md) |
+| **User accounts** | People and scripts sign in with a name and a password. Three built-in roles (viewer, operator, admin) and your own, made of twelve permissions; managed in the web UI, over the API or with `opentag-engine user` and `role` | [User accounts](configuration/users.md) |
 | **REST API** | The same API the UI uses, with `If-Match` revisions on every write | [API reference](api/index.md) |
 | **Health and metrics** | `/health`, `/health/ready`, `/health/live` and Prometheus `/metrics` | [Install and run](install.md) |
 | **Audit and event logs** | A hash-chained audit log of every configuration change and an event log of the node | [Web UI guide](web-ui.md) |
 | **Reload** | A changed config restarts only the channels that changed; a bad config keeps the old one running | [Configuration](configuration/index.md) |
-| **Revisions** | Every change is one new revision of `project.json`, with a `.bak` of the last | [Configuration](configuration/index.md) |
+| **Revisions** | Every change is a version in the database of the node, with who made it. The page History shows the differences and goes back to any of the last 500 | [Configuration](configuration/index.md) |
 
 ## Install and run
 

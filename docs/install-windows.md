@@ -52,7 +52,7 @@ opentag-engine.exe user add anna --role admin --config C:\ProgramData\opentag\co
 opentag-engine.exe user password anna --config C:\ProgramData\opentag\config
 ```
 
-To open the web UI from other computers, make the first account, set `api.bind: 0.0.0.0` in `C:\ProgramData\opentag\config\node.yaml`, restart the
+To open the web UI from other computers, make the first account, set `api.bind` to `0.0.0.0` on the page **Settings** of the web UI, restart the
 service and allow TCP 8080 in the firewall (`ADDLOCAL=ALL` above does that). There is no HTTPS:
 [On the network](configuration/users.md#on-the-network).
 
@@ -85,7 +85,7 @@ Without a service: `opentag-engine.exe run --config example-config` in a termina
 | What | Where |
 |---|---|
 | Program | `C:\Program Files\OpenTag\opentag-engine.exe` |
-| Project (`project.json`), `node.yaml` and the user accounts (`users.json`) | `C:\ProgramData\opentag\config` |
+| Project and settings (`opentag.db`), and the user accounts (`users.json`) | `C:\ProgramData\opentag\config` |
 | Outbox, alarm store | `C:\ProgramData\opentag\data` |
 | Log (JSON lines; at 10 MB it becomes `opentag-engine.log.1`) | `C:\ProgramData\opentag\logs\opentag-engine.log` |
 | Secrets (`KEY=VALUE` lines) | `C:\ProgramData\opentag\opentag.env` |
@@ -93,7 +93,7 @@ Without a service: `opentag-engine.exe run --config example-config` in a termina
 
 **Permissions (RT-05).** `C:\ProgramData\opentag` and its three folders do not inherit from ProgramData:
 only Administrators, SYSTEM and the service account have access, ordinary users none. The service account may
-change `config`, `data` and `logs` (the API rewrites the project files, keeping `.bak` copies) but can only
+change `config`, `data` and `logs` (the web UI changes the configuration) but can only
 read the root, where `opentag.env` lives. Create that file as an administrator for secrets such as
 `OPENTAG_MQTT_PASSWORD=...`; it is read when the service starts. `users.json` has no permissions of its own: whoever may
 read the folder can read it, so keep a configuration folder elsewhere closed in the same way. Back up

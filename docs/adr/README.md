@@ -46,3 +46,4 @@ an ADR in a PR.
 | [0021](0021-windows-service-and-msi.md) | Windows: a native service on `windows-service` (LocalService, ACLs), an MSI built with WiX 5, installed and tested in CI | Accepted |
 | [0022](0022-enip-native-codec.md) | Generic EtherNet/IP: a native read-only CIP codec (two read services, no connected messaging); libplctag cannot carry generic CIP; no independent peer available yet | Accepted |
 | [0023](0023-shared-crate-and-child-engine.md) | The desktop app and the engine share the crate `opentag-shared`; the app runs the engine as a child that says when it is ready and stops with its parent | Accepted |
+| [0024](0024-configuration-database.md) | The configuration is in one SQLite database with its versions; `project.json` and `node.yaml` are for bringing in and taking out | Accepted |

@@ -7,10 +7,32 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 ## Unreleased
 
+This will be 3.0: the configuration files are not what the engine works on any more.
+
+**Check this before you update**
+
+- **The configuration moves into a database.** The first start moves `project.json` and `node.yaml` into `opentag.db` and keeps them as `*.imported`. After that, editing
+  the files does nothing: use the web UI, the API, or `opentag-engine config` ([Where it is kept](configuration/index.md#where-it-is-kept)).
+- **PLC writes:** taking a grant or `writes.enabled` out of an old file does **not** stop anything any more. Use *Make read-only*, `opentag-engine config set writes.enabled false`,
+  or the [kill switch](configuration/writes.md#4-the-kill-switch).
+- **Scripts that write the files** (Ansible, a copy job): write them elsewhere and run `opentag-engine config import project.json node.yaml`, then reload.
+- **To go back to 2.x:** stop the engine, run `opentag-engine config export --out DIR` with the new version, and give the old version those two files. 2.x knows only the roles `viewer`,
+  `operator` and `admin`, so give every account one of these and delete the others first.
+- A configuration folder mounted read-only is read as files, as before.
+
+**What is new**
+
+- **Settings:** the settings of the node have a page of their own. Until now most could only be changed in `node.yaml`.
+- **History:** who changed what in the configuration, and going back to any of the last 500 versions.
+- **Roles:** make roles of your own out of twelve permissions and give them to accounts, on the new page **Roles**, over the API or with `opentag-engine role`
+  ([Roles](configuration/users.md#roles)). `viewer`, `operator` and `admin` stay as they are.
+- **Switching PLC writes on in the web UI,** for a role that got the permission on the command line ([how](configuration/writes.md#2-the-layers-all-off-by-default)).
+- **Large projects** are faster to change: adding a tag to 200,000 takes 0.04 s instead of 1.5 s.
+- The API has `/node/settings`, `/config/versions`, `/roles` and `/writes/on`, and `x-permission` for every operation. The contract is 3.2.0.
 - **PLC writes** for [Siemens S7](configuration/writes.md#siemens-s7) too. They are off by default and tested against a simulated PLC only.
 - An admin makes tags writable on the new page **Writes**, with a name for each value
   ([Making a tag writable](configuration/writes.md#making-a-tag-writable)). Until now that was only possible in `project.json`; set
-  `writes.manage_grants: file` to keep it so.
+  `writes.manage_grants` to `file` to keep it to the command line.
 - [Several values](configuration/writes.md#several-values-at-once) can be written with one confirmation, on the page Writes and over the API
   (`POST /api/v1/writes/batch`).
 - `opentag-engine discover` asks a range of addresses who is there and lists the EtherNet/IP devices that answer
@@ -18,7 +40,7 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - The web UI has the same search for an administrator: **Discover devices…** in the menu of a channel lists who answers and adds the devices
   that you tick ([In the web UI](configuration/discovery.md#in-the-web-ui)).
 - The API has the same search for an administrator, with an entry in the audit log: `POST`, `GET` and `DELETE` on
-  `/api/v1/channels/{channel}/discover` ([Looking for devices](api/index.md#looking-for-devices)). The contract is 3.1.0.
+  `/api/v1/channels/{channel}/discover` ([Looking for devices](api/index.md#looking-for-devices)). The contract was 3.1.0 with it.
 - The New Channel and New Device wizards list the drivers also when you come back to the Project page from another page. The list was empty
   until the page was loaded again.
 

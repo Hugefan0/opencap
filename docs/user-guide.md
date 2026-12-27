@@ -116,7 +116,7 @@ Show that page to the people who own the network first.
 
 ### Config folder layout
 
-A config folder is a project: two files.
+A new config folder holds a project as two files.
 
 ```text
 config-modbus/
@@ -124,9 +124,11 @@ config-modbus/
   node.yaml      what differs per node: MQTT broker, outbox, admin API
 ```
 
-`project.json` holds everything that describes your plant, including the SubDeviceId of each device (`publish.sub_device_id`). `node.yaml` holds what belongs to this machine and never contains a secret: it names the environment variables that do (`mqtt.password_env`). The engine adds a third file beside them, `users.json`, with the user accounts of this machine.
+`project.json` holds everything that describes your plant, including the SubDeviceId of each device (`publish.sub_device_id`). `node.yaml` holds what belongs to this machine and never contains a secret: it names the environment variables that do (`mqtt.password_env`). The engine adds `users.json`, with the user accounts of this machine.
 
-To start from nothing, let the engine write the two files:
+**The first `run` moves both files into a database,** `opentag.db`, and keeps them as `project.json.imported` and `node.yaml.imported`. From then on you change the configuration in the web UI, or with `opentag-engine config`; the page **History** shows who changed what and goes back to an older version. [Where the configuration is kept](configuration/index.md#where-it-is-kept) has the details.
+
+To start from nothing, let the engine make an empty configuration:
 
 ```bash
 ./opentag-engine init --config my-plc --instance plant-1
@@ -143,7 +145,7 @@ Copy the quickstart Modbus folder, so the original stays intact, and edit the co
 cp -r config-modbus my-plc
 ```
 
-`my-plc/project.json` is the file you change (by hand, or in the web UI). Replace `PLC_IP_HERE` with your PLC's IP address, set the tags to the registers you want, and give the device your own `sub_device_id`, the name that appears in the MQTT payload. This is the content of the quickstart file:
+`my-plc/project.json` is the file you change before the first start (or start, and do the same in the web UI). Replace `PLC_IP_HERE` with your PLC's IP address, set the tags to the registers you want, and give the device your own `sub_device_id`, the name that appears in the MQTT payload. This is the content of the quickstart file:
 
 ```json
 {
@@ -267,7 +269,7 @@ Run these from the unpacked folder:
 
 In another terminal, `mosquitto_sub -h 127.0.0.1 -t '#' -v` shows the data as it is published. Device ids are `<channel>/<device>`, so `Plant/PLC1` is the device named `PLC1` in the channel `Plant`.
 
-If your broker needs a login, set `mqtt.username` in `node.yaml` and put the password in the environment variable `OPENTAG_MQTT_PASSWORD`. Secrets are never written into the config files.
+If your broker needs a login, set `mqtt.username` on the page **Settings** and put the password in the environment variable `OPENTAG_MQTT_PASSWORD`. Secrets are never written into the configuration.
 
 ### OPC UA and serial examples
 

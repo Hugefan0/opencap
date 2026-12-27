@@ -100,8 +100,8 @@ now, with its last error. An admin makes, changes, tries and deletes them there;
 
 ### Connections in node.yaml
 
-The connections are the block `connections` of `node.yaml`, and the limits of the streams are beside it. Write it by hand for a node that is
-set up from files. A secret is not in the file: the connection names the environment variable that holds it.
+The connections are the block `connections` of `node.yaml`, and the limits of the streams are beside it. Write it as text for a node that is
+set up on the command line (`opentag-engine config import node.yaml`). A secret is not in it: the connection names the environment variable that holds it.
 
 ```yaml
 connections:
@@ -129,8 +129,8 @@ environment variables. A connection made in the web UI needs no variable and no 
 ### Connections over the API
 
 The web UI uses these routes, and a program can too: an admin makes, changes, deletes and tries the connections with `/api/v1/connections` ([contract](https://github.com/openscada-projects/OpenTag/blob/main/api/openapi.json)).
-The node writes them into the block `connections` of its own `node.yaml`; every other line of the file stays as it is. Comments **inside** the
-block are lost: the answer says so (`comments_lost`), and `node.yaml.bak` still has them. Each node of a redundant pair has its own
+The node writes them into the block `connections` of its own settings; every other line of them stays as it is. Comments **inside** the
+block are lost: the answer says so (`comments_lost`), and the version before, on the page **History**, still has them. Each node of a redundant pair has its own
 connections, so change them on both. A change counts from the next reload.
 
 - **Secrets go in and never come out.** A body has `user`, `password` or `token` as they are. The node keeps them in `opentag.ui.env`
@@ -147,7 +147,7 @@ connections, so change them on both. A change counts from the next reload.
   off, `trust_server_certificate` on, another `ca_file`), the secret has to be typed again.
 - **Files.** A file connection made here writes only to the folders of `streams.file_dirs` or below them (default `data/exports`, relative to the
   working directory). `..` and symbolic links are followed before that is decided, and a folder that does not answer within 2 seconds, such as
-  a share whose server is away, is refused. A connection written into `node.yaml` by hand may write anywhere, and stays as it is while its
+  a share whose server is away, is refused. A connection that came in on the command line may write anywhere, and stays as it is while its
   `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file` too, is taken only where `node.yaml` names
   that computer already.
 - **Delete** is refused while a stream, also a disabled one, uses the connection.

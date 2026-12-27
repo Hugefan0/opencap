@@ -10,8 +10,8 @@ JSON from the KEPServerEX Configuration) into an **empty** config directory and 
 
 | File | Behaviour |
 |---|---|
-| `config/project.json` | the project: the devices and tags, each device with a generated SubDeviceId (`stub`, `SUB_<SITE>_<DEVICE>`) in `publish.sub_device_id`; confirm each with the backend and edit it |
-| `config/node.yaml` | a starting node file, only when there is none |
+| `project.json` in the database of `config` | the project: the devices and tags, each device with a generated SubDeviceId (`stub`, `SUB_<SITE>_<DEVICE>`) in `publish.sub_device_id`; confirm each with the backend and edit it |
+| `node.yaml` in the same | starting settings of the node, only when there are none |
 | `config/.import-base.json` | the import's result, the *base* of the next import (below) |
 | `reports/same_address.csv` | tags that read the same address, suspect groups first, for review |
 | `reports/import_summary.json` | counts, what was excluded and why, and every problem found |
@@ -36,7 +36,7 @@ opentag-engine import-kep new-export.json --into config             # apply: one
 
 The new export (*theirs*) is merged with the project as it is now (*ours*) and with the result of the last import (*base*,
 `config/.import-base.json`). The merge is `config::import_merge` (D-227), wired to the normal project write by
-`config::import_project` (D-412): the same validation, the `.bak`, the revision +1, the `If-Match` check and the audit
+`config::import_project` (D-412): the same validation, a new version and revision, the `If-Match` check and the audit
 entry `config.import_kep` as any other config write. The CLI, the API and the UI call the same code.
 
 **Per field:** the same on both sides, or unchanged in the export: ours stays. Unchanged in the project: the export's
@@ -69,7 +69,7 @@ the new one arrives as an addition. A channel that cannot be read back is an err
 
 **Where the base lives.** `config/.import-base.json` next to `project.json`: the channels and the excluded list exactly as
 the last import produced them, with `imported_at` and the source file name. It holds no credentials (an import never
-copies them) and no secrets; it is written after `project.json`, with 0600 on Unix, through a temporary file and a rename.
+copies them) and no secrets; it is written after the project, with 0600 on Unix, through a temporary file and a rename.
 It is not part of the config revision (editing nothing in the project changes it), and an export of the project does not
 include it. If it is missing or unreadable the next import is a first import (see above) and says so.
 A crash between the two writes leaves the new project with the old base, which the next import treats as a changed
@@ -102,7 +102,7 @@ POST   /api/v1/project/import/{import_id}/apply[?apply=true]   write it (If-Matc
 DELETE /api/v1/project/import/{import_id}                      discard it
 ```
 
-The review is the same report as the command's (counts, drivers, excluded devices, same-address groups, the log groups) plus what would change in the project (devices and tags added, changed, removed or kept, log groups added or updated, the conflicts and the probable renames). A staged import lives in `config/.import-staging/` (private to the service user) for an hour; the uploaded file is deleted as soon as it was read, and no credential is kept. Applying is one atomic write of `project.json` (with a `.bak`) and an audit line (`config.import_kep`); a changed configuration since the upload is a 412. An OpenTag export (`GET /api/v1/project`) is not accepted (422). The size limit of these routes is `api.max_import_bytes` (64 MiB by default).
+The review is the same report as the command's (counts, drivers, excluded devices, same-address groups, the log groups) plus what would change in the project (devices and tags added, changed, removed or kept, log groups added or updated, the conflicts and the probable renames). A staged import lives in `config/.import-staging/` (private to the service user) for an hour; the uploaded file is deleted as soon as it was read, and no credential is kept. Applying is one save that makes a version, and an audit line (`config.import_kep`); a changed configuration since the upload is a 412. An OpenTag export (`GET /api/v1/project`) is not accepted (422). The size limit of these routes is `api.max_import_bytes` (64 MiB by default).
 
 ## How KEPServerEX settings map
 

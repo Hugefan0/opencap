@@ -8,7 +8,9 @@ on the command line. (API tokens are gone. A node that had some goes on working 
 |---|---|
 | `viewer` | read everything but the accounts and the devices that a [search](../api/index.md#looking-for-devices) found: the project, live values, alarms, diagnostics |
 | `operator` | also acknowledge alarms and ask for [PLC writes](writes.md), where these are switched on |
-| `admin` | everything: change the project, reload, look for devices, and manage the accounts |
+| `admin` | everything else: change the project and the settings, reload, look for devices, and manage the accounts and roles. Only [switching PLC writes on](writes.md#2-the-layers-all-off-by-default) for the node is left out |
+
+When these three do not fit, make [roles of your own](#roles).
 
 `/health`, `/health/live`, `/health/ready` and `/metrics` need no account, for monitoring.
 
@@ -73,6 +75,47 @@ What holds in both places:
   does that to their own account.
 - **A change ends what the account has open:** its sessions, its live values, and its PLC writes that still wait for somebody. To disable
   an account and enable it again does that too. Whoever changes their own password goes on where they are.
+
+## Roles
+
+A role is a name and a list of permissions. They hold in the web UI and the API alike: the server asks for them at every request, and the web UI
+only leaves out what somebody may not do. Everybody with an account may read.
+
+| Permission | Allows |
+|---|---|
+| `read` | see the project, live values, alarms and diagnostics (every role has it) |
+| `alarms.ack` | acknowledge alarms |
+| `plc.write` | ask for [PLC writes](writes.md) and confirm them, for the tags whose rules name the role |
+| `plc.approve` | approve the writes of somebody else, for the tags whose rules name the role |
+| `plc.maintain` | open and close maintenance windows, and cancel the waiting writes of others |
+| `project.edit` | change channels, devices, tags, streams, alarms and log groups, and import a project |
+| `writes.grant` | decide which tags can be written, how far and by which roles |
+| `devices.probe` | connect to a device to test, browse or check it, and look for devices |
+| `node.operate` | reload, pause and empty outboxes, reset totals, hand over to the other node of a pair |
+| `node.settings` | see and change the settings of the node, its connections, certificates and servers |
+| `users.manage` | manage accounts and roles |
+| `writes.switch` | switch PLC writes on for the whole node. In no built-in role, and given on the command line only |
+
+**In the web UI:** the page **Roles**. Give the role a name, tick what it may do, and choose it for an account on the page **Users**. `viewer`,
+`operator` and `admin` cannot be changed.
+
+**On the command line** of the computer:
+
+```bash
+opentag-engine role list
+opentag-engine role add tag-editor --may project.edit,devices.probe
+opentag-engine role set tag-editor --may project.edit
+opentag-engine user role bert tag-editor
+```
+
+**Over the API:** `GET` and `POST /api/v1/roles`, `PUT` and `DELETE /api/v1/roles/{name}`, for whoever has `users.manage`.
+
+- **Nobody gives what they do not have.** Somebody can make, change or hand out only roles whose permissions they have themselves. On the command
+  line of the computer there is no such limit.
+- **A changed role signs its accounts out,** so nobody goes on with what they no longer may do.
+- **For a write both have to agree:** the role needs `plc.write`, and the rules of the tag must name the role.
+- **The kill switch** can be pulled by whoever has any of the permissions for writes or for the node.
+- Permissions hold for the whole node, not for one channel or device.
 
 ### Forgotten passwords
 

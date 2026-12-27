@@ -68,18 +68,18 @@ The load refuses a pair that is not consistent, with a plain sentence.
 
 The standby **pulls the project of the active node** whenever their revisions differ (each heartbeat carries the revision of
 `project.json` and `scripts/`): at the start, and after every change made on the active node, through the UI, the API or
-by hand. What is copied is the project only; **`node.yaml` is never copied** (hosts, secrets, outbox paths, the pair's own
+the command line. What is copied is the project only; **`node.yaml` is never copied** (hosts, secrets, outbox paths, the pair's own
 settings differ by design). The copy travels over TCP on the redundancy port, signed with the pair's secret.
 
-- A project is **checked before it is written**: it is staged next to this node's own `node.yaml` and loaded by the ordinary
+- A project is **checked before it is written**: it is loaded with this node's own settings by the ordinary
   loader. One that does not load here (an unknown driver, a stream that names a connection this node lacks) is refused; the
   project that runs stays; `status.project_sync_error` says why, and clears when the active node's project loads here or the
   two agree again.
-- **Each node has its own [user accounts](users.md).** `users.json` is not copied. Make each change on both nodes, in the web UI of each or with
+- **Each node has its own [user accounts and roles](users.md).** `users.json` is not copied. Make each change on both nodes, in the web UI of each or with
   `opentag-engine user` on each computer; both remind you of it. A standby can change its own accounts. Somebody who has an account on one
   node only cannot sign in to the other one after a takeover.
 - **Each node has its own [kill switch](writes.md#4-the-kill-switch) for PLC writes.** To stop the writes in a plant, pull it on both nodes.
-- The project that was replaced is kept as `project.json.pre-sync`; a script the active node no longer has is removed.
+- The project that was replaced is a version in the [history](index.md#where-it-is-kept) of the standby; a script the active node no longer has is removed.
 - A change of the project **on a standby is refused**: `409`, naming the active node, because it would be overwritten. This is
   every route that edits channels, devices, tags, streams, alarms, log groups and derived tags, and an import. Per-node
   controls (reload, outboxes, pause a stream, test messages, browse) still work. After a takeover the new active node
