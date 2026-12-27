@@ -57,7 +57,7 @@
       userText: function () { return app().open ? tr("account.nobody") : app().name + " · " + app().role; },
       // The desktop app is signed in to the engine it brings along: there is no password and no signing out. Nor without accounts.
       hasMenu: function () { return !app().open && app().name !== "desktop"; },
-      roleText: function () { var role = app().role; return !role ? "" : ui.hasText("users.role_" + role) ? tr("users.role_" + role) : tr("account.role", { role: role }); },
+      roleText: function () { var role = app().role; return app().stations ? tr("account.stations", { list: ui.accessText(app().stations) }) : !role ? "" : ui.hasText("users.role_" + role) ? tr("users.role_" + role) : tr("account.role", { role: role }); },
       items: function () { return Array.prototype.slice.call(this.$root.querySelectorAll("[role=menuitem]")); },
       toggle: function () { this.open = !this.open; },
       close: function () { this.open = false; },

@@ -28,7 +28,7 @@
       // ---------------------------------------------------------------- opening and closing
       openWizard: function (kind) {
         var ch = kind === "device" ? this.newDeviceChannel() : "";
-        if (!this.canEdit() || (kind === "device" && !ch)) return;
+        if (!(kind === "device" ? this.canEdit() && ch : this.canEditAll())) return;
         var f = this.blankDevice();
         this.devDlg = { open: false, mode: "new", channel: ch, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: f.driver };
         var w = blankWz();

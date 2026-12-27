@@ -106,19 +106,23 @@ impl FromRequestParts<App> for At {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
         let Path(path) = Path::<String>::from_request_parts(parts, app).await.map_err(IntoResponse::into_response)?;
-        Self::new(&path).ok_or_else(|| unknown(&path).into_response())
+        let Ok(caller) = Caller::from_request_parts(parts, app).await;
+        // a device of a station that somebody has no access to is not there for them
+        let at = Self::new(&path).filter(|at| caller.sees(&at.id));
+        at.ok_or_else(|| unknown(&path).into_response())
     }
 }
 
 impl Part {
     /// 403 for a request that is no read and that the caller may not make. The guard leaves this to the handler: only here a path has
     /// been taken apart, and `%77rites` is `writes`.
-    fn is_for(&self, caller: &Caller) -> Result<(), Problem> {
-        caller.must_have(match self {
+    fn is_for(&self, caller: &Caller, id: &str) -> Result<(), Problem> {
+        let permission = match self {
             Part::ReadOnce | Part::Browse | Part::FieldCheck => Permission::ProbeDevices,
             Part::Writes | Part::WriteGrant(_) => Permission::GrantWrites,
             _ => Permission::EditProject,
-        })
+        };
+        caller.must_have_at(permission, id)
     }
 
     /// 405 for a method that is not one of [`Part::methods`].
@@ -141,6 +145,13 @@ impl Part {
     }
 }
 
+/// Leaves out of a list what is of a station that the caller does not see. `path`: the field that begins with its name.
+pub(super) fn keep_seen(caller: &Caller, list: &mut Value, path: &str) {
+    if let (Some(only), Value::Array(items)) = (caller.sees_only(), list) {
+        items.retain(|item| item[path].as_str().is_some_and(|path| only.show(path)));
+    }
+}
+
 /// 404 for a device the project does not have.
 pub(super) fn unknown(id: &str) -> Problem {
     Problem::new(StatusCode::NOT_FOUND, format!("unknown device {}", quoted(id)))
@@ -152,11 +163,12 @@ fn not_polled(id: &str) -> Problem {
 }
 
 /// `?channel=` and the parameters of a list.
-async fn list(State(app): State<App>, params: Params) -> Answer {
+async fn list(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     off_runtime(move || {
         let reader = app.reader()?;
         let query = params.collection()?;
         let mut found = reader.list_devices(params.get("channel"))?;
+        keep_seen(&caller, &mut found["devices"], "id");
         answer::page("devices", found["devices"].take(), &found["revision"], &query, &DEVICE_SORT)
     })
     .await
@@ -187,7 +199,7 @@ async fn act(
     edit: Edit,
     body: Bytes,
 ) -> Answer {
-    part.is_for(&caller)?;
+    part.is_for(&caller, &id)?;
     match part {
         Part::Tags => tags::create(edit, id, &body).await,
         Part::Generate => tags::generate(edit, id, &params, &body).await,
@@ -208,7 +220,7 @@ async fn change(
     edit: Edit,
     body: Bytes,
 ) -> Answer {
-    part.is_for(&caller)?;
+    part.is_for(&caller, &id)?;
     match part {
         Part::Device => change_device(edit, &method, id, &body).await,
         Part::Tag(name) => tags::change_one(edit, &method, id, name, &body).await,

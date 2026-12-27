@@ -70,6 +70,13 @@ impl Deed {
     }
 }
 
+/// Where the account has access, when that is not the whole node.
+fn name_stations(detail: &mut Map<String, Json>, role: Role) {
+    if let Some(stations) = role.stations() {
+        detail.insert("stations".into(), stations.to_json());
+    }
+}
+
 fn entry(action: &str, account: &str, detail: Map<String, Json>) -> Change {
     let detail = (!detail.is_empty()).then_some(Json::Object(detail));
     Change { action: action.into(), target: account.into(), detail, ..Change::default() }
@@ -118,7 +125,7 @@ impl By<'_> {
     /// Nobody gives, changes or takes away what they may not do themselves: otherwise managing the accounts would be a way to
     /// everything else.
     fn has_themselves(&self, role: Role) -> Result<(), Refused> {
-        let lacks = role.may().without(self.may());
+        let lacks = role.takes_to_give().without(self.may());
         if lacks == Permissions::NONE {
             Ok(())
         } else {
@@ -185,8 +192,10 @@ impl Users {
             person: 0,
         });
         self.keeps_an_admin(before)?;
-        let detail = json!({"role": new.role.as_str(), "change_password": change_password});
-        Ok(Deed::new("user.create", &new.name, detail))
+        let mut deed =
+            Deed::new("user.create", &new.name, json!({"role": new.role.as_str(), "change_password": change_password}));
+        name_stations(&mut deed.detail, role);
+        Ok(deed)
     }
 
     /// `None`: it is that way already.
@@ -212,6 +221,7 @@ impl Users {
             account.role = role;
             fields.push("role");
             detail.insert("role".into(), role.as_str().into());
+            name_stations(&mut detail, role);
         }
         if let Some(enabled) = patch.enabled.filter(|enabled| *enabled != account.enabled) {
             account.enabled = enabled;
@@ -272,6 +282,9 @@ impl Users {
 
     /// `role` as it is in the file: it may be another one by now than when it was looked up.
     fn role_now(&self, role: Role) -> Result<Role, Refused> {
+        if role.stations().is_some() {
+            return Ok(role); // it is the account's own, and in no list
+        }
         self.role(role.as_str()).ok_or_else(|| Refused::UnknownRole(role.as_str().into()))
     }
 

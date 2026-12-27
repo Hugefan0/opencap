@@ -51,9 +51,12 @@ the account is there.
 
 ### Users
 
-An admin has the page **Users** in the navigation: every account of this node with its role, whether it is enabled, and its last sign-in
-(from the audit log). **Add user…**, **Role…**, **Password…**, **Disable…**, **Enable…** and **Delete…** each open a dialog that says what
+An admin has the page **Users** in the navigation: every account of this node with its access, whether it is enabled, and its last sign-in
+(from the audit log). **Add user…**, **Access…**, **Password…**, **Disable…**, **Enable…** and **Delete…** each open a dialog that says what
 happens. A change is in force at once, without a reload, and signs that person out.
+
+**Access** is a table with a row for each station (a channel) and the boxes **Read**, **Write** and **Edit**, or a role for the whole node
+([Access by station](configuration/users.md#access-by-station)). Somebody with access by station sees only their stations, and no page about the node.
 
 ![The page Users](assets/ui/users-list.png)
 

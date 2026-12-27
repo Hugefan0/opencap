@@ -156,6 +156,47 @@ pub(crate) fn needs(method: &Method, path: &str) -> Needs {
     Needs::AllOfAnAdmin
 }
 
+/// What a request takes of whoever has access to some stations only: one of these permissions at one of their stations. `None`: it is
+/// about the whole node, and not for them. This is the list of the routes whose handlers look at the station and answer with nothing
+/// of another one, so a route that nobody has thought about is refused.
+pub(crate) fn needs_at_a_station(method: &Method, path: &str) -> Option<Permissions> {
+    use Permission::*;
+    const WRITERS: Permissions = Permissions::of(&[WritePlc, ApproveWrites]);
+    let of = |permission| Some(Permissions::of(&[permission]));
+    let parts: Vec<&str> = path.strip_prefix("/api/v1/")?.split('/').collect();
+    if is_read(method) {
+        return match parts[..] {
+            ["status" | "events" | "ws" | "channels" | "devices" | "drivers" | "alarms" | "history"]
+            | ["drivers", _]
+            | ["channels", _]
+            | ["channels", _, "devices"]
+            | ["alarms", "history"]
+            | ["history", "tags"]
+            | ["project", "status" | "pending" | "schema"]
+            | ["writes", "status"]
+            | ["devices", ..] => of(Read),
+            ["writes"] | ["writes", _] => Some(WRITERS),
+            _ => None,
+        };
+    }
+    match (method, &parts[..]) {
+        (_, ["devices", "test" | "browse"]) => of(ProbeDevices),
+        (_, ["devices", _, ..]) => Some(Permissions::of(&[EditProject, ProbeDevices])),
+        (&Method::PATCH, ["channels", _]) | (&Method::POST, ["channels", _, "devices"]) => of(EditProject),
+        // what somebody has changed is in force after it, and so is what others have
+        (&Method::POST, ["reload"]) => of(EditProject),
+        (&Method::POST, ["alarms", "ack-all"]) => of(AcknowledgeAlarms),
+        (&Method::POST, ["alarms", _, "ack"]) if acknowledges(method, path) => of(AcknowledgeAlarms),
+        // whoever sees that something is wrong stops it, for the whole node
+        (&Method::POST, ["writes", "off"]) => Some(WRITERS),
+        (&Method::POST, ["writes", "request" | "batch"]) => of(WritePlc),
+        (&Method::POST, ["writes", "batch", _, "confirm"]) => of(WritePlc),
+        (&Method::POST, ["writes", id, "confirm" | "cancel"]) if !["maintenance", "batch"].contains(id) => of(WritePlc),
+        (&Method::POST, ["writes", id, "approve"]) if !["maintenance", "batch"].contains(id) => of(ApproveWrites),
+        _ => None,
+    }
+}
+
 fn acknowledges(method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/api/v1/alarms/").filter(|_| *method == Method::POST) else { return false };
     match rest.split('/').collect::<Vec<_>>().as_slice() {

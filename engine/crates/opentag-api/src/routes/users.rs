@@ -23,8 +23,12 @@ pub(crate) fn routes() -> Router<App> {
 }
 
 fn row(account: &Account) -> Value {
-    json!({"name": account.name, "role": account.role.as_str(), "enabled": account.enabled,
-           "change_password": account.change_password})
+    let mut row = json!({"name": account.name, "role": account.role.as_str(), "enabled": account.enabled,
+                         "change_password": account.change_password});
+    if let Some(stations) = account.role.stations() {
+        row["stations"] = stations.to_json();
+    }
+    row
 }
 
 /// All accounts by name, and whether the API can change them or why not.
@@ -42,7 +46,8 @@ async fn list(State(app): State<App>) -> Answer {
     answer::json(body)
 }
 
-/// `{name, role, password, change_password}`. Without `change_password` the account has to choose its own at the first sign-in.
+/// `{name, role, password, change_password}`, or `stations` in the place of `role`: `{"<station>": ["read", "write", "edit"]}`, with
+/// `*` for all of them. Without `change_password` the account has to choose its own at the first sign-in.
 async fn create(
     State(app): State<App>,
     Extension(who): Extension<Who>,
@@ -64,7 +69,7 @@ async fn create(
     Ok((StatusCode::CREATED, Json(made)).into_response())
 }
 
-/// `{role, enabled, password, change_password}`, any of them.
+/// `{role or stations, enabled, password, change_password}`, any of them.
 async fn change(
     State(app): State<App>,
     Path(name): Path<String>,

@@ -18,7 +18,7 @@ This will be 3.0: the configuration files are not what the engine works on any m
 - **Every admin can switch PLC writes on** in the web UI and over the API. Until now that took somebody at the computer, so look at who is an admin.
 - **Scripts that write the files** (Ansible, a copy job): write them elsewhere and run `opentag-engine config import project.json node.yaml`, then reload.
 - **To go back to 2.x:** stop the engine, run `opentag-engine config export --out DIR` with the new version, and give the old version those two files. 2.x knows only the roles `viewer`,
-  `operator` and `admin`, so give every account one of these and delete the others first.
+  `operator` and `admin`, so give every account one of these and delete the others first; it does not know access by station either.
 - A configuration folder mounted read-only is read as files, as before.
 
 **What is new**
@@ -27,9 +27,11 @@ This will be 3.0: the configuration files are not what the engine works on any m
 - **History:** who changed what in the configuration, and going back to any of the last 500 versions.
 - **Roles:** make roles of your own out of twelve permissions and give them to accounts, on the new page **Roles**, over the API or with `opentag-engine role`
   ([Roles](configuration/users.md#roles)). `viewer`, `operator` and `admin` stay as they are.
+- **Access by station:** an admin gives a user **Read**, **Write** and **Edit** for each station (channel), on the page **Users**, over the API or with
+  `opentag-engine user access`. Other stations are not shown to them ([Access by station](configuration/users.md#access-by-station)). Accounts that are there keep what they have.
 - **Switching PLC writes on in the web UI,** with the password typed once more: for an admin, and for whoever an admin gives the permission to ([how](configuration/writes.md#2-the-layers-all-off-by-default)).
 - **Large projects** are faster to change: adding a tag to 200,000 takes 0.04 s instead of 1.5 s.
-- The API has `/node/settings`, `/config/versions`, `/roles` and `/writes/on`, and `x-permission` for every operation. The contract is 3.2.0.
+- The API has `/node/settings`, `/config/versions`, `/roles` and `/writes/on`, and `x-permission` for every operation. An account can have `stations`, and `x-station` says what is open to it. The contract is 3.3.0.
 - **PLC writes** for [Siemens S7](configuration/writes.md#siemens-s7) too. They are off by default and tested against a simulated PLC only.
 - An admin makes tags writable on the new page **Writes**, with a name for each value
   ([Making a tag writable](configuration/writes.md#making-a-tag-writable)). Until now that was only possible in `project.json`; set

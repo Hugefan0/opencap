@@ -11,10 +11,13 @@ use serde_json::{Map, Value as Json};
 
 use super::name;
 use super::password::Hash;
-use crate::config::{Permissions, Role};
+use crate::config::stations::STATIONS;
+use crate::config::{Permissions, Role, Stations};
 
-/// The version of a file with roles of its own. An older OpenTag does not know them and refuses the file.
-const VERSION: u64 = 2;
+/// The version of a file with an account that has access by station. An older OpenTag would not know that, and refuses the file.
+const VERSION: u64 = 3;
+/// The version of one with roles of its own.
+const WITHOUT_STATIONS: u64 = 2;
 /// The version of one without. It is written as long as there are none, so that an older OpenTag can read it.
 const WITHOUT_ROLES: u64 = 1;
 
@@ -138,8 +141,8 @@ impl Users {
                 "it was written by a newer version of OpenTag (its version is {version}, this one reads {VERSION})"
             ));
         }
-        if version != VERSION && version != WITHOUT_ROLES {
-            return Err(format!("its version is {version}, and there are only {WITHOUT_ROLES} and {VERSION}"));
+        if version < WITHOUT_ROLES {
+            return Err(format!("its version is {version}, and there are only {WITHOUT_ROLES} to {VERSION}"));
         }
         let document: Document = serde_json::from_str(text).map_err(|e| what_is_wrong(&e))?;
         let mut users = Self { tokens: document.tokens, done: document.done_by_command_line, ..Self::default() };
@@ -162,7 +165,17 @@ impl Users {
             let Some(password) = Hash::from_text(&row.password) else {
                 return Err(format!("the password of {} is no argon2id hash", row.name));
             };
-            let Some(role) = users.role(&row.role) else {
+            let role = match &row.stations {
+                Some(_) if row.role != STATIONS => {
+                    return Err(format!("the account {} has stations and the role {:?}", row.name, row.role));
+                }
+                Some(stations) => {
+                    let stations = Stations::from_json(stations);
+                    Some(Role::at(stations.map_err(|why| format!("the account {}: {why}", row.name))?))
+                }
+                None => users.role(&row.role),
+            };
+            let Some(role) = role else {
                 return Err(format!("the account {} has the role {:?}, and there is none", row.name, row.role));
             };
             users.accounts.push(Account {
@@ -186,9 +199,14 @@ impl Users {
             change_password: a.change_password,
             password: a.password.as_text().to_string(),
             token_env: a.token_env.clone(),
+            stations: a.role.stations().map(Stations::to_json),
         };
         let document = Document {
-            version: if self.roles.is_empty() { WITHOUT_ROLES } else { VERSION },
+            version: match () {
+                () if self.accounts.iter().any(|a| a.role.stations().is_some()) => VERSION,
+                () if !self.roles.is_empty() => WITHOUT_STATIONS,
+                () => WITHOUT_ROLES,
+            },
             roles: self.roles.iter().map(role_row).collect(),
             tokens: self.tokens.clone(),
             users: self.accounts.iter().map(row).collect(),
@@ -221,6 +239,8 @@ struct Row {
     password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stations: Option<Json>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -301,6 +321,14 @@ mod tests {
         ] {
             assert!(Users::from_text(&users.to_text().replace(what, with)).is_err(), "{what}");
         }
+        // an account with access by station: an OpenTag that does not know that must not read it as something else
+        let stations = Stations::from_json(&json!({"North": ["read"], "*": ["edit"]})).unwrap();
+        let users = Users { accounts: vec![account("sam", Role::at(stations))], ..users };
+        assert_eq!(Users::from_text(&users.to_text()).unwrap(), users);
+        assert!(users.to_text().contains("\"version\": 3"));
+        for (what, with) in [("\"role\": \"stations\"", "\"role\": \"admin\""), ("\"edit\"", "\"root\"")] {
+            assert!(Users::from_text(&users.to_text().replace(what, with)).is_err(), "{what}");
+        }
         let users = Users { roles: Vec::new(), accounts: vec![account("Anna", Role::Admin)], ..users };
         assert_eq!(Users::from_text(&Users::default().to_text()).unwrap(), Users::default());
         assert_eq!(users.find("aNNa").map(|a| a.name.as_str()), Some("Anna"), "the stored spelling, not the typed one");
@@ -327,7 +355,7 @@ mod tests {
             ("{}".into(), "missing field `version`"),
             (json!({"version": 1}).to_string(), "missing field `users`"),
             (json!({"version": 0, "users": []}).to_string(), "its version is 0"),
-            (json!({"version": 3, "people": {}}).to_string(), "a newer version of OpenTag"),
+            (json!({"version": 4, "people": {}}).to_string(), "a newer version of OpenTag"),
             (json!({"version": 1, "users": [], "groups": []}).to_string(), "unknown field `groups`"),
             (file(json!([user(json!({"locked": true}))])), "unknown field `locked`"),
             (file(json!([user(json!({"role": "root"}))])), "the role \"root\", and there is none"),

@@ -3,11 +3,15 @@
 //!
 //! A role is a value with its permissions in it, not a name that is looked up somewhere: an account whose role may do something else
 //! than before is another account, and what was open for it ends as after any other change.
+//!
+//! A role holds for the whole node, but for the one that [`Role::at`] makes: it holds at some [`Stations`].
 
 use std::fmt;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::stations::{Stations, STATIONS};
 
 /// One thing that somebody may do or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -171,12 +175,15 @@ impl fmt::Debug for Permissions {
 /// The longest name of a role.
 const LONGEST: usize = 32;
 
-/// A role: its name and what it may do. Two are the same when both are.
+/// A role: its name, what it may do, and where. Two are the same when all of it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Role {
     /// Filled up with zeros.
     name: [u8; LONGEST],
+    /// For the whole node.
     may: Permissions,
+    /// Where it may do more than that.
+    stations: Option<&'static Stations>,
 }
 
 const fn built_in(text: &str, may: &[Permission]) -> Role {
@@ -185,7 +192,7 @@ const fn built_in(text: &str, may: &[Permission]) -> Role {
         name[i] = text[i];
         i += 1;
     }
-    Role { name, may: Permissions::of(may) }
+    Role { name, may: Permissions::of(may), stations: None }
 }
 
 // written as the variants of the enumeration that this once was
@@ -197,6 +204,7 @@ impl Role {
     pub const Operator: Self = built_in("operator", &[Read, AcknowledgeAlarms, WritePlc, ApproveWrites]);
     /// Everything.
     pub const Admin: Self = built_in("admin", &Permission::ALL);
+    const OPERATOR: &'static str = "operator";
     pub const BUILT_IN: [Self; 3] = [Self::Viewer, Self::Operator, Self::Admin];
 
     /// A role that somebody makes. Whatever it may do, it reads.
@@ -205,7 +213,31 @@ impl Role {
         if Self::built_in(name).is_some() {
             return Err(format!("{name} is a role that is built in"));
         }
+        if name == STATIONS {
+            return Err(format!("{name} is the role of everybody whose access is given by station"));
+        }
         Ok(Self { may: may.with(Read), ..built_in(name, &[]) })
+    }
+
+    /// Access to these stations, and to nothing else of the node.
+    pub fn at(stations: Stations) -> Self {
+        let may = stations.everywhere();
+        Self { may, stations: Some(stations.shared()), ..built_in(STATIONS, &[]) }
+    }
+
+    /// Where it holds, when that is not the whole node.
+    pub const fn stations(&self) -> Option<&'static Stations> {
+        self.stations
+    }
+
+    /// The only stations it sees; `None` when it sees the whole node. What answers with something of the plant asks for it.
+    pub fn sees_only(&self) -> Option<&'static Stations> {
+        self.stations.filter(|_| !self.has(Read))
+    }
+
+    /// The stations where it may do `one`, as stations that can be read; `None` when it may do it everywhere.
+    pub fn only_where(&self, one: Permission) -> Option<&'static Stations> {
+        self.stations.filter(|_| !self.has(one)).map(|stations| stations.with(one).shared())
     }
 
     pub fn built_in(name: &str) -> Option<Self> {
@@ -221,8 +253,43 @@ impl Role {
         std::str::from_utf8(&self.name[..end]).expect("the name was checked")
     }
 
+    /// What it may do for the whole node.
     pub const fn may(&self) -> Permissions {
         self.may
+    }
+
+    /// What it may do at this station.
+    pub fn may_at(&self, station: &str) -> Permissions {
+        self.stations.map_or(self.may, |stations| stations.at(station))
+    }
+
+    pub fn has_at(&self, one: Permission, station: &str) -> bool {
+        self.may_at(station).has(one)
+    }
+
+    /// What it may do at one station at least.
+    pub fn somewhere(&self) -> Permissions {
+        self.stations.map_or(self.may, Stations::somewhere)
+    }
+
+    /// What somebody has to be able to do themselves to give this role: all that it allows anywhere. Who edits a station also puts it
+    /// into force, which takes a reload.
+    pub fn takes_to_give(&self) -> Permissions {
+        let all = self.somewhere();
+        if self.stations.is_some() && all.has(EditProject) {
+            all.with(OperateNode)
+        } else {
+            all
+        }
+    }
+
+    /// The name by which the grant of a tag knows it: whoever may write at a station writes there as an operator.
+    pub fn in_grants(&self) -> &str {
+        if self.stations.is_some() {
+            Self::OPERATOR
+        } else {
+            self.as_str()
+        }
     }
 
     pub const fn has(&self, one: Permission) -> bool {
@@ -255,7 +322,8 @@ impl Default for Role {
 
 impl fmt::Debug for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{:?}", self.as_str(), self.may)
+        write!(f, "{}{:?}", self.as_str(), self.may)?;
+        self.stations.map_or(Ok(()), |stations| write!(f, " at {}", stations.to_json()))
     }
 }
 

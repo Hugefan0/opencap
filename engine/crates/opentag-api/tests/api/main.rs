@@ -33,6 +33,7 @@ mod project;
 mod refusals;
 mod roles;
 mod setup;
+mod stations;
 mod streams;
 mod tag_groups;
 mod tags;

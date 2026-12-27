@@ -99,13 +99,17 @@ fn progress(write: Value) -> Response {
     (status, Json(write)).into_response()
 }
 
-async fn status(State(service): State<Service>) -> Answer {
-    answer::json(blocking("the state of the writes", move || service.status()).await?)
+async fn status(State(service): State<Service>, Writer(who): Writer) -> Answer {
+    let mut status = blocking("the state of the writes", move || service.status()).await?;
+    if let (Some(only), Some(windows)) = (who.role.sees_only(), status["maintenance_windows"].as_array_mut()) {
+        windows.retain(|window| window["device"].as_str().is_some_and(|device| only.show(device)));
+    }
+    answer::json(status)
 }
 
 /// `?state=`.
-async fn list(State(service): State<Service>, _: Writer, params: Params) -> Answer {
-    answer::json(json!({"items": service.list(params.get("state"))}))
+async fn list(State(service): State<Service>, Writer(who): Writer, params: Params) -> Answer {
+    answer::json(json!({"items": service.list_for(&who, params.get("state"))}))
 }
 
 /// Every tag that can be written, and whether the one who asks could write it now.
@@ -114,9 +118,9 @@ async fn tags(State(service): State<Service>, Writer(who): Writer) -> Answer {
     answer::json(json!({"items": items}))
 }
 
-async fn one(State(service): State<Service>, Path(id): Path<String>, _: Writer) -> Answer {
+async fn one(State(service): State<Service>, Path(id): Path<String>, Writer(who): Writer) -> Answer {
     let none = || Problem::new(StatusCode::NOT_FOUND, format!("unknown write request {id:?}"));
-    answer::json(service.get(&id).ok_or_else(none)?)
+    answer::json(service.get_for(&who, &id).ok_or_else(none)?)
 }
 
 /// Ask for `value` to be written to `tag` of `device`. The `Idempotency-Key` makes a repeated request the same one, and the

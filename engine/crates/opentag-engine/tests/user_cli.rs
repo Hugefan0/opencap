@@ -346,3 +346,32 @@ fn what_root_makes_can_be_read_by_the_user_of_the_engine_or_it_says_who_has_to()
         }
     }
 }
+
+#[test]
+fn access_is_given_by_station() {
+    let node = Node::new("stations", PLAIN);
+    let project =
+        r#"{"version": 2, "channels": [{"name": "North", "devices": []}, {"name": "South 2", "devices": []}]}"#;
+    fs::write(node.0.join("cfg/project.json"), project).unwrap();
+    node.ok(&["add", "anna", "--role", "admin", "--password-stdin"], "a good password\n");
+    let args = ["add", "ben", "--read", "North", "--write", "South 2", "--password-stdin", "--keep-password"];
+    node.ok(&args, "another password\n");
+    assert_eq!(node.users()["users"][1]["stations"], json!({"North": ["read"], "South 2": ["read", "write"]}));
+    assert!(node.ok(&["list"], "").contains("North: read; South 2: read, write"));
+    // all that it has from now on; a station that is not there is said, and may be made later
+    let (code, _, err) = node.run(&["access", "BEN", "--edit", "Nowhere"], "");
+    assert!(code == 0 && err.contains("no channel \"Nowhere\""), "{err}");
+    assert_eq!(node.users()["users"][1]["stations"], json!({"Nowhere": ["read", "edit"]}));
+    node.ok(&["access", "ben", "--read", "*"], "");
+    for wrong in [
+        vec!["access", "ben"],
+        vec!["access", "ben", "--read", "North/PLC"],
+        vec!["access", "nobody", "--read", "*"],
+        vec!["role", "ben", "stations"],
+    ] {
+        let (code, _, err) = node.run(&wrong, "");
+        assert!(code != 0 && !err.is_empty(), "{wrong:?}");
+    }
+    node.ok(&["role", "ben", "viewer"], "");
+    assert!(node.users()["users"][1].get("stations").is_none());
+}

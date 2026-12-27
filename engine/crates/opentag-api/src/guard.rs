@@ -21,7 +21,7 @@ use opentag_core::config::Role;
 use crate::answer::{quoted, Problem};
 use crate::auth::{is_our_origin, Address, Client, Credentials, Who};
 use crate::extract::Caller;
-use crate::paths;
+use crate::paths::{self, Needs};
 use crate::routes::{live, login, setup};
 use crate::state::App;
 
@@ -181,6 +181,25 @@ pub(crate) fn may_ask(method: &Method, path: &str, who: &Who) -> Result<(), Prob
     let needs = paths::needs(method, path);
     if needs.are_met_by(who.role()) {
         return Ok(());
+    }
+    if who.role().stations().is_some() {
+        // where, the handler finds out: only there the path and the body have been taken apart
+        return match paths::needs_at_a_station(method, path) {
+            Some(some) if who.role().somewhere().has_any(some) => Ok(()),
+            Some(some) => {
+                let text = format!(
+                    "{} has access to some stations: this needs {}",
+                    quoted(who.name()),
+                    Needs::AnyOf(some).text()
+                );
+                Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
+            }
+            None => {
+                let text =
+                    format!("{} has access to some stations, and this is about the whole node", quoted(who.name()));
+                Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
+            }
+        };
     }
     let text = format!("{} has the role {}: this needs {}", quoted(who.name()), who.role().as_str(), needs.text());
     Err(Problem::because(StatusCode::FORBIDDEN, "role", text))

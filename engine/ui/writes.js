@@ -111,7 +111,7 @@
         }).catch(function (e) { self.loadError = e.message; });
       },
 
-      mayWrite: function () { return ui.may("plc.write") || ui.may("plc.approve") || ui.may("plc.maintain"); },
+      mayWrite: function () { return ui.maySomewhere("plc.write") || ui.maySomewhere("plc.approve") || ui.mayAll("plc.maintain"); },
       // what stands in the way of every write on this node
       notice: function () {
         var w = this.writesInfo();
@@ -441,7 +441,7 @@
       wbGood: function () { return this.wbIs("result") && this.wb.req.state === "written"; },
 
       // ---- the writes panel: state of the write path, requests waiting for a second person, the stop switch
-      wpAllowed: function () { return ui.may("plc.write") || ui.may("plc.approve") || ui.may("plc.maintain"); },
+      wpAllowed: function () { return ui.maySomewhere("plc.write") || ui.maySomewhere("plc.approve") || ui.mayAll("plc.maintain"); },
       openWrites: function () {
         this.wp = Object.assign(blankRequests(), { open: true, loading: true });
         this.wpLoad(); this.startWp();
@@ -487,7 +487,7 @@
         rows.push([tr("writes.row_expires"), r.expires_at || "—"]);
         return rows;
       },
-      wpCanApprove: function (r) { return !this.wp.busy && !!r && r.state === "pending" && !this.wpMine(r) && ui.may("plc.approve"); },
+      wpCanApprove: function (r) { return !this.wp.busy && !!r && r.state === "pending" && !this.wpMine(r) && ui.may("plc.approve", r.device.split("/")[0]); },
       wpCanCancel: function (r) { return !this.wp.busy && !!r && (r.state === "pending") && (this.wpMine(r) || ui.may("plc.maintain")); },
       wpApprove: function () {
         var self = this, r = this.wpSelected();

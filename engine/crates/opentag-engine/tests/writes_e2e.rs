@@ -205,6 +205,55 @@ fn an_admin_gives_the_switch_away_and_it_takes_the_password() {
     assert!(n.audit_verify());
 }
 
+/// Access to one station: its values are read and written, and the other station is not there.
+#[test]
+fn somebody_with_access_to_one_station_writes_there_only() {
+    let mut project = project(true);
+    let mut other = project["channels"][0].clone();
+    other["name"] = json!("Other");
+    for device in other["devices"].as_array_mut().unwrap() {
+        let name = device["name"].as_str().unwrap().to_string();
+        device["id"] = json!(format!("Other/{name}"));
+        device["channel"] = json!("Other");
+        device["publish"]["sub_device_id"] = json!(format!("OTHER_{}", name.to_uppercase()));
+    }
+    project["channels"].as_array_mut().unwrap().push(other);
+    let n = Node::with_project("station", project, true);
+    let (station, tank) = TANK.split_once('/').unwrap();
+    let there = format!("Other/{tank}");
+    let give = |stations: Value| {
+        let (code, said) = n.http("PATCH", "/api/v1/users/omar", "ada", Some(&json!({"stations": stations})));
+        assert_eq!(code, 200, "{said}");
+        until("the engine to know the access", 15, || {
+            n.forget_session("omar");
+            n.http("GET", "/api/v1/whoami", "omar", None).1["stations"].is_object()
+        });
+    };
+    give(json!({station: ["write"]}));
+    assert_eq!(n.http("GET", "/api/v1/channels", "omar", None).1["channels"].as_array().unwrap().len(), 1);
+    let (code, said) = n.request("omar", "st1", &there, "Setpoint_pct", json!(75));
+    assert_eq!((code, &said["reason"]), (404, &json!("write.unknown_device")), "{said}");
+    let (code, p) = n.request("omar", "st2", TANK, "Setpoint_pct", json!(75));
+    assert_eq!((code, &p["state"]), (200, &json!("previewed")), "{p}");
+    let path = format!("/api/v1/writes/{}/confirm", p["request_id"].as_str().unwrap());
+    let (code, done) = n.http("POST", &path, "omar", Some(&json!({"token": p["token"], "value": 75})));
+    assert_eq!((code, &done["state"]), (200, &json!("written")), "{done}");
+    assert_eq!((n.value(TANK, "Setpoint_pct"), n.value(&there, "Setpoint_pct")), (json!(75.0), json!(70.0)));
+    // the requests of the other station are not heard of
+    assert_eq!(n.request("olga", "st3", &there, "Setpoint_pct", json!(80)).0, 200);
+    let list = n.http("GET", "/api/v1/writes", "omar", None).1;
+    assert!(!list.to_string().contains("Other/"), "{list}");
+    // one that waits is cancelled when the access goes
+    let (code, waits) = n.request("omar", "st4", PUMP, "RunHours", json!(1200));
+    assert_eq!((code, &waits["state"]), (202, &json!("pending")), "{waits}");
+    give(json!({"Other": ["write"]}));
+    let id = waits["request_id"].as_str().unwrap();
+    let approved = n.http("POST", &format!("/api/v1/writes/{id}/approve"), "ada", None);
+    assert_ne!(approved.1["state"], "written", "{approved:?}");
+    assert_ne!(n.value(PUMP, "RunHours"), json!(1200));
+    assert!(n.audit_verify());
+}
+
 #[test]
 fn writes_are_off_by_default_even_with_grants_in_the_project() {
     // the node does not enable them

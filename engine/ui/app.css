@@ -807,6 +807,9 @@ table.cn-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width
 .ws-modal.cover + .cover { z-index: 80; }
 .ws-dlg form { display: flex; flex-direction: column; min-height: 0; }
 .role-choice label.check { align-items: baseline; }
+.station-access { max-height: 22rem; overflow: auto; margin: .25rem 0 .75rem 1.6rem; }
+.station-access th:not(:first-child), .station-access td:not(:first-child) { text-align: center; width: 4.5rem; }
+.station-access ul { margin: .5rem 0 0; padding-left: 1.1rem; }
 .user-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .roles { max-width: 900px; margin: 0 0 8px; }
 .roles > div { display: flex; gap: 10px; padding: 2px 0; }

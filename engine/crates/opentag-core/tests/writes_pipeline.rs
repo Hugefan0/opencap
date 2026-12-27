@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::grants::{Confirm, DeviceWrites, TagWrite, WriteLimits, WritesCfg};
-use opentag_core::config::{DType, Device, Permission, Permissions, Role, Tag};
+use opentag_core::config::{station_of, DType, Device, Permission, Permissions, Role, Stations, Tag};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
 use opentag_core::writes::service::{
     BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
@@ -2166,4 +2166,55 @@ async fn only_who_may_switch_writes_on_takes_the_kill_switch_away() {
     // an admin too
     r.svc.kill(&op, "test").unwrap();
     assert!(r.svc.resume(&admin("ada")).unwrap());
+}
+
+/// Somebody with access to some stations; the device of the rig is at the station `station` of the test.
+fn at_stations(who: &str, stations: Json) -> Principal {
+    Principal { role: Role::at(Stations::from_json(&stations).unwrap()), ..operator(who) }
+}
+
+#[tokio::test]
+async fn access_to_a_station_writes_there_as_an_operator_and_nowhere_else() {
+    let r = rig("station", Confirm::None);
+    let station = station_of(&r.host.device.lock().unwrap().id).to_string();
+    let ask = async |who: &Principal| code(r.svc.request(who, r.req("SETPOINT", json!(70))).await);
+    // who has no access there does not learn that there is such a device
+    let elsewhere = at_stations("eva", json!({"Elsewhere": ["write"]}));
+    assert_eq!(ask(&elsewhere).await, Code::UnknownDevice);
+    assert_eq!(r.svc.writable_tags(&elsewhere).len(), 0);
+    // to read or to edit there is not to write there, though it may be somewhere else
+    for rights in ["read", "edit"] {
+        let who = at_stations(rights, json!({station.as_str(): [rights], "Elsewhere": ["write"]}));
+        assert_eq!(ask(&who).await, Code::Role, "{rights}");
+        assert_eq!(r.svc.writable_tags(&who)[0]["can_write"], false);
+    }
+    assert_eq!(r.sends(), 0);
+    let writer = at_stations("will", json!({station.as_str(): ["write"]}));
+    assert_eq!(r.svc.writable_tags(&writer)[0]["can_write"], true);
+    let done = r.svc.request(&writer, r.req("SETPOINT", json!(70))).await.unwrap();
+    assert_eq!((&done["state"], r.sends()), (&json!("written"), 1));
+    // the requests are heard of only there
+    let id = done["request_id"].as_str().unwrap();
+    assert!(r.svc.get_for(&writer, id).is_some() && r.svc.get_for(&elsewhere, id).is_none());
+    assert!(!r.svc.list_for(&writer, None).is_empty() && r.svc.list_for(&elsewhere, None).is_empty());
+    // a tag that only admins write is not theirs
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles = vec!["admin".into()];
+    assert_eq!(ask(&writer).await, Code::Role);
+    assert_eq!(r.sends(), 1);
+}
+
+#[tokio::test]
+async fn the_second_person_needs_the_station_too() {
+    let r = rig("station-two", Confirm::TwoPerson);
+    let station = station_of(&r.host.device.lock().unwrap().id).to_string();
+    let p = r.svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await.unwrap();
+    let id = p["request_id"].as_str().unwrap();
+    let elsewhere = at_stations("eva", json!({"Elsewhere": ["write"]}));
+    assert_eq!(code(r.svc.approve(&elsewhere, id).await), Code::State, "there is no such request for them");
+    let reader = at_stations("rita", json!({station.as_str(): ["read"], "Elsewhere": ["write"]}));
+    assert_eq!(code(r.svc.approve(&reader, id).await), Code::Role);
+    assert_eq!(r.sends(), 0);
+    let writer = at_stations("will", json!({station.as_str(): ["write"]}));
+    assert_eq!(r.svc.approve(&writer, id).await.unwrap()["state"], "written");
+    assert_eq!(r.sends(), 1);
 }

@@ -72,7 +72,7 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 
 Reads return the config `revision` (also as `ETag`). **Every write needs `If-Match: <revision>`**: 428 without it, 412 when
 the config changed since you read it. What a change needs is a permission of the caller's
-[role](../configuration/users.md#roles) (`x-permission` in the contract); "admin" below means the built-in role that has them all. `PUT` replaces, `PATCH` is a JSON merge patch (`null`
+[role](../configuration/users.md#roles) (`x-permission` in the contract); An account with [access by station](../configuration/users.md#access-by-station) gets what `x-station` says, at its stations only: another one answers 404. "admin" below means the built-in role that has them all. `PUT` replaces, `PATCH` is a JSON merge patch (`null`
 removes a key).
 
 | Method and path | What |

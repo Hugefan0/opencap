@@ -1,6 +1,8 @@
 //! What this node is and does: `/api/v1/about`, `/support`, `/auth-info`, `/whoami`, `/status`, `/events`,
 //! `/system/tags`, `/reload`, and its place in a pair, `/redundancy`.
 
+use std::collections::BTreeMap;
+
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -8,7 +10,7 @@ use axum::{Extension, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use opentag_core::config::{Permission, Role};
+use opentag_core::config::{Permission, Role, Stations};
 use opentag_core::eventlog::{rank, EventQuery};
 
 use crate::answer::{self, Answer, Problem};
@@ -17,6 +19,8 @@ use crate::extract::Caller;
 use crate::params::Params;
 use crate::state::{App, AppState};
 use crate::work::{blocking, off_runtime};
+
+use super::devices::keep_seen;
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -62,7 +66,7 @@ async fn whoami(State(app): State<App>, Extension(who): Extension<Who>, caller: 
     let (open, read_only) = (app.auth.is_open(), app.auth.open_read_only());
     let refused = match () {
         () if !app.has_config() => Some("the API runs without a config directory".to_string()),
-        () if caller.role.has(Permission::EditProject) => None,
+        () if caller.role.somewhere().has(Permission::EditProject) => None,
         () if open => Some(read_only),
         () => {
             let role = caller.role.as_str();
@@ -70,6 +74,8 @@ async fn whoami(State(app): State<App>, Extension(who): Extension<Who>, caller: 
         }
     };
     let writable = refused.is_none();
+    // what belongs to no single station
+    let whole = writable && caller.role.has(Permission::EditProject);
     let mut body = json!({
         "name": caller.name,
         "role": caller.role.as_str(),
@@ -77,9 +83,13 @@ async fn whoami(State(app): State<App>, Extension(who): Extension<Who>, caller: 
         "change_password": who.has_to_choose_a_password(),
         "open": open,
         "config_writable": writable,
-        "streams_writable": writable,
-        "import_writable": writable,
+        "streams_writable": whole,
+        "import_writable": whole,
     });
+    if let Some(stations) = caller.role.stations() {
+        body["stations"] = stations.to_json();
+        body["permissions_at"] = stations.permissions_json();
+    }
     if let Some(why) = refused {
         body["config_writable_reason"] = json!(why);
     }
@@ -90,7 +100,8 @@ async fn whoami(State(app): State<App>, Extension(who): Extension<Who>, caller: 
 
 /// What the caller can do with PLC writes (RFC 0002): `built` (the build has them), `enabled` (the node has turned them
 /// on), `kill_switch`, the node's `interfaces`, `can_write` (the role may ask for a write, and writes are on) and
-/// `can_maintain` (it may open a maintenance window). A tag still needs its own grant: whether one value may be written
+/// `can_maintain` (it may open a maintenance window). An account with access by station can write at one
+/// of them at least. A tag still needs its own grant: whether one value may be written
 /// only the pipeline says.
 fn plc_writes(app: &AppState, role: Role) -> Value {
     #[cfg(feature = "writes")]
@@ -98,7 +109,7 @@ fn plc_writes(app: &AppState, role: Role) -> Value {
         let status = service.status();
         let on = status["enabled"] == true && status["kill_switch"] == false;
         return json!({"built": true, "enabled": status["enabled"], "kill_switch": status["kill_switch"],
-                      "interfaces": status["interfaces"], "can_write": on && role.has(Permission::WritePlc),
+                      "interfaces": status["interfaces"], "can_write": on && role.somewhere().has(Permission::WritePlc),
                       "can_maintain": on && role.has(Permission::Maintain)});
     }
     let _ = (app, role);
@@ -107,17 +118,50 @@ fn plc_writes(app: &AppState, role: Role) -> Value {
 }
 
 /// The health, the channels and the state of the configuration in one answer: what the UI asks every few seconds.
-async fn status(State(app): State<App>) -> Answer {
+async fn status(State(app): State<App>, caller: Caller) -> Answer {
     off_runtime(move || {
         let engine = &app.view;
-        answer::json(json!({"health": engine.health(), "channels": engine.channels_summary(),
-                            "config": engine.config_status()}))
+        let (mut health, mut channels) = (engine.health(), engine.channels_summary());
+        if caller.sees_only().is_some() {
+            keep_seen(&caller, &mut channels, "name");
+            let mut states = BTreeMap::<&str, u64>::new();
+            for device in channels.as_array().into_iter().flatten().flat_map(|c| c["devices"].as_array()).flatten() {
+                *states.entry(device["state"].as_str().unwrap_or("offline")).or_default() += 1;
+            }
+            health["devices"] = json!(states);
+            health["channels"] = json!(channels.as_array().map_or(0, Vec::len));
+        }
+        answer::json(json!({"health": health, "channels": channels, "config": pending_for(&app, &caller)}))
     })
     .await
 }
 
+/// What a reload would change, without the names of the stations that the caller does not see.
+pub(super) fn pending_for(app: &AppState, caller: &Caller) -> Value {
+    let mut pending = app.view.config_status();
+    let Some(only) = caller.sees_only() else { return pending };
+    keep_names(only, &mut pending["channels"]);
+    pending["connections_changed"] = json!([]);
+    if pending["error"].is_string() {
+        pending["error"] = json!(ELSEWHERE);
+    }
+    pending
+}
+
+/// The error of the configuration, for whoever does not see all of it: it can name what is wrong anywhere.
+pub(super) const ELSEWHERE: &str = "the stored configuration does not load: an admin sees why";
+
+/// Of lists of channels by name, those that may be seen.
+fn keep_names(only: &Stations, lists: &mut Value) {
+    for list in lists.as_object_mut().into_iter().flat_map(|lists| lists.values_mut()) {
+        if let Value::Array(names) = list {
+            names.retain(|name| name.as_str().is_none_or(|name| only.show(name)));
+        }
+    }
+}
+
 /// `?since=&severity=&source=&limit=&before=` (G6): the log of the node, the newest first.
-async fn events(State(app): State<App>, params: Params) -> Answer {
+async fn events(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     let bad = |name: &str| Problem::new(StatusCode::UNPROCESSABLE_ENTITY, format!("bad {name}"));
     let number = |name: &str| params.get(name).map(str::parse::<u64>).transpose().map_err(|_| bad(name));
     let (limit, before) = (number("limit")?, number("before")?);
@@ -131,6 +175,7 @@ async fn events(State(app): State<App>, params: Params) -> Answer {
         since: since.map(|t| t.with_timezone(&Utc).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
         severity: severity.map(str::to_string),
         source: params.text("source").map(str::to_string),
+        only: caller.sees_only(),
         limit: limit.map(|n| n as usize),
         before,
     }))
@@ -144,9 +189,15 @@ async fn system_tags(State(app): State<App>, params: Params) -> Answer {
 /// Load the configuration on disk. One that does not load leaves the running one as it is.
 pub(super) async fn reload(State(app): State<App>, caller: Caller) -> Answer {
     let done = app.view.reload_by(&caller.name, caller.via).await;
-    answer::json(
-        done.map_err(|why| Problem::new(StatusCode::BAD_REQUEST, format!("reload failed, old config kept: {why}")))?,
-    )
+    let only = caller.sees_only();
+    let mut done = done.map_err(|why| {
+        let why = if only.is_some() { ELSEWHERE } else { &why };
+        Problem::new(StatusCode::BAD_REQUEST, format!("reload failed, old config kept: {why}"))
+    })?;
+    if let Some(only) = only {
+        keep_names(only, &mut done);
+    }
+    answer::json(done)
 }
 
 async fn pair(State(app): State<App>) -> Answer {

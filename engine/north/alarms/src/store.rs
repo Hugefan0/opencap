@@ -8,6 +8,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, Row};
 use serde_json::Value as Json;
 
 use opentag_core::config::alarms::ConditionKind;
+use opentag_core::config::Stations;
 
 use crate::machine::{AlarmState, Event};
 use crate::record::{HistoryRow, Record};
@@ -67,6 +68,8 @@ pub struct HistoryQuery {
     pub key: Option<String>,
     /// Substring of the tag path, ASCII case ignored.
     pub tag: Option<String>,
+    /// Only the alarms of tags of these stations; `None`: all there are.
+    pub only: Option<&'static Stations>,
     pub events: Vec<Event>,
     pub min_severity: Option<i64>,
     /// 1 to [`MAX_HISTORY_PAGE`]; 0 means 100.
@@ -257,6 +260,12 @@ impl Store {
             let marks = vec!["?"; q.events.len()].join(",");
             wheres.push(format!("event IN ({marks})"));
             args.extend(q.events.iter().map(|e| Sql::Text(e.as_str().into())));
+        }
+        if let Some(only) = q.only {
+            // the station is what stands before the first `/`
+            let marks = vec!["?"; only.names().count()].join(",");
+            wheres.push(format!("substr(tag, 1, instr(tag, '/') - 1) IN ({marks})"));
+            args.extend(only.names().map(|name| Sql::Text(name.into())));
         }
         let limit = if q.limit == 0 { 100 } else { q.limit.min(MAX_HISTORY_PAGE) };
         let filter = if wheres.is_empty() { String::new() } else { format!("WHERE {}", wheres.join(" AND ")) };

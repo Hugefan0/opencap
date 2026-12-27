@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use opentag_core::accounts::{Account, Accounts, By, Edited, Note, Record, Refused};
 use opentag_core::config::audit::{Actor, AuditLog, Change};
-use opentag_core::config::Role;
+use opentag_core::config::{Role, Stations};
 use opentag_core::sync::lock;
 
 use super::problems::try_later;
@@ -129,9 +129,17 @@ impl Auth {
         })
     }
 
-    /// The `role` of a document: the name of one that is there.
+    /// The `role` of a document, the name of one that is there, or its `stations`: access to them only.
     pub(crate) fn role_in(&self, fields: &mut Fields) -> Result<Option<Role>, Problem> {
-        fields.take("role", "the name of a role", |value| self.accounts.role(value.as_str()?))
+        let role = fields.take("role", "the name of a role", |value| self.accounts.role(value.as_str()?))?;
+        let Some(stations) = fields.take("stations", "an object", |value| Some(value.clone()))? else {
+            return Ok(role);
+        };
+        if role.is_some() {
+            return Err(Problem::invalid(&["body", "stations"], "an account has a role or stations, not both"));
+        }
+        let stations = Stations::from_json(&stations).map_err(|why| Problem::invalid(&["body", "stations"], why))?;
+        Ok(Some(Role::at(stations)))
     }
 
     /// `work` as this person, who is asked for again when nobody else can change the accounts any more.

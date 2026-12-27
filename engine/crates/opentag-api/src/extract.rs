@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use opentag_core::config::audit::{Actor, AuditLog, Change};
 use opentag_core::config::writes::{ConfigWriter, Outcome, WriteFailure};
-use opentag_core::config::{Permission, Role};
+use opentag_core::config::{station_of, Permission, Role, Stations};
 
 use crate::answer::{self, quoted, Answer, Problem};
 use crate::auth::{Client, Who};
@@ -62,6 +62,39 @@ impl Caller {
         let (name, role) = (quoted(&self.name), self.role.as_str());
         let text = format!("{name} has the role {role}: this needs the permission {}", permission.as_str());
         Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
+    }
+
+    /// Where they have access, when they do not see the whole node: an answer has nothing of another station then.
+    pub fn sees_only(&self) -> Option<&'static Stations> {
+        self.role.sees_only()
+    }
+
+    /// Does this device, this tag or this channel exist for them? `path` begins with the name of the station.
+    pub fn sees(&self, path: &str) -> bool {
+        self.role.has_at(Permission::Read, station_of(path))
+    }
+
+    /// 403 for whoever may not do this at the station that `path` begins with.
+    pub fn must_have_at(&self, permission: Permission, path: &str) -> Result<(), Problem> {
+        let station = station_of(path);
+        if self.role.has_at(permission, station) {
+            return Ok(());
+        }
+        if self.role.stations().is_none() {
+            return self.must_have(permission);
+        }
+        let (name, station) = (quoted(&self.name), quoted(station));
+        let text = format!("{name} lacks the permission {} at the station {station}", permission.as_str());
+        Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
+    }
+
+    /// 403 for whoever may do this at no station. For what belongs to none yet: a device that is not saved.
+    pub fn must_have_somewhere(&self, permission: Permission) -> Result<(), Problem> {
+        if self.role.somewhere().has(permission) {
+            Ok(())
+        } else {
+            self.must_have(permission)
+        }
     }
 
     /// The caller as the audit log names them.

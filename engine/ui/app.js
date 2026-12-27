@@ -298,7 +298,32 @@
   function openConnection(what) { window.dispatchEvent(new CustomEvent("opentag:connection", { detail: what })); }
 
   // ---------------------------------------------------------------- shared helpers (mixed into views)
-  function may(permission) { return Alpine.store("app").may.indexOf(permission) !== -1; }
+  // Somebody has a role for the whole node, or access to some stations (channels). The engine is the one to refuse; the page leaves out
+  // what it would refuse. `may` asks about `station`, or else the one that the page is at.
+  function may(permission, station) {
+    var s = Alpine.store("app"), at = s.at[station === undefined ? stationHere() : station] || [];
+    return mayAll(permission) || at.indexOf(permission) !== -1;
+  }
+  function mayAll(permission) { return Alpine.store("app").may.indexOf(permission) !== -1; }
+  function maySomewhere(permission) {
+    var at = Alpine.store("app").at;
+    return mayAll(permission) || Object.keys(at).some(function (name) { return at[name].indexOf(permission) !== -1; });
+  }
+  // sees only some stations, and nothing of the node
+  function isLimited() { var s = Alpine.store("app"); return !!s.stations && !mayAll("read"); }
+  // a page about the node, which somebody with access to some stations has no use for
+  function isNodePage(href) { return isLimited() && /^#\/(streams|logger|opcua|north|import|audit|check|tree\/(sys|aliases|advanced))\b/.test(href || ""); }
+  function stationHere() {
+    var r = Alpine.store("app").route, parts = (r.arg || "").split("/");
+    if (r.name === "tree") return ["ch", "dev", "tag"].indexOf(parts[0]) !== -1 ? parts[1] : "";
+    return ["channel", "device", "edit", "quick"].indexOf(r.name) !== -1 ? parts[0] : "";
+  }
+  // "North (Read, Write) · South (Read)"
+  function accessText(stations) {
+    return Object.keys(stations || {}).map(function (name) {
+      return (name === "*" ? tr("users.all_stations") : name) + " (" + stations[name].map(function (right) { return tr("users.right_" + right); }).join(", ") + ")";
+    }).join(" · ");
+  }
 
   var helpers = {
     // Each component's private handles (listeners, pollers, timers), declared here so every component owns them. Alpine writes an
@@ -320,9 +345,11 @@
     quickHref: function (id) { return href("quick", id); },
     trendHref: function (id, tag) { return "#/trends?tag=" + enc(id + "/" + tag); },
     channelHref: function (name) { return "#/channel/" + enc(name); },
-    // has the role of whoever is signed in this permission? The names are those of `/api/v1/roles`
-    may: may,
-    canEdit: function () { return Alpine.store("app").writable; },
+    // has whoever is signed in this permission here? The names are those of `/api/v1/roles`
+    may: may, mayAll: mayAll, maySomewhere: maySomewhere, isLimited: isLimited, accessText: accessText,
+    canEdit: function () { return Alpine.store("app").writable && may("project.edit"); },
+    // what belongs to no single station: another channel
+    canEditAll: function () { return Alpine.store("app").writable && mayAll("project.edit"); },
     // the import has an answer of its own in /api/v1/whoami (`import_writable`)
     canImport: function () { return Alpine.store("app").importWritable; },
     importBlockedText: function () {
@@ -343,6 +370,8 @@
     },
     editBlockedText: function () {
       var s = Alpine.store("app");
+      var notHere = !!stationHere() && !may("project.edit");
+      if (s.stations && s.writable) return tr(notHere ? "blocked.station" : "blocked.whole");
       if (!may("project.edit")) return tr(s.open ? "blocked.open" : "blocked.role", { role: s.role });
       return s.writable ? "" : tr("blocked.readonly", { reason: s.writableReason });
     },
@@ -787,7 +816,7 @@
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
                                        poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, cover: cover, uncover: uncover,
-                                       may: may }, more)) : {};
+                                       may: may, mayAll: mayAll, maySomewhere: maySomewhere, isLimited: isLimited, accessText: accessText }, more)) : {};
   }
 
   document.addEventListener("alpine:init", function () {
@@ -796,7 +825,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", may: [], open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, pair: null, flash: null, writes: null,
+    Alpine.store("app", { name: "", role: "", may: [], at: {}, stations: null, open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, pair: null, flash: null, writes: null,
                           // auth-info; the first login, where it can be done: what it needs, whether it is shown, whether somebody put it off
                           info: null, setup: null, setupNeeded: false, setupSkipped: false, changePassword: false });
 
@@ -848,7 +877,7 @@
         // the node's place in its active and standby pair (RFC 0003), when it has one
         loadPair: function () {
           var s = Alpine.store("app");
-          if (!isIn()) return;
+          if (!isIn() || isLimited()) return;
           call("GET", "/api/v1/redundancy").then(function (p) { s.pair = p && p.enabled && p.status ? p : null; }).catch(function () { /* keep */ });
         },
         pairShown: function () { return !!Alpine.store("app").pair; },
@@ -889,7 +918,7 @@
           if (p.restart_needed && p.restart_needed.length) text += " " + tr("pending.restart", { names: p.restart_needed.join(", ") });
           return text;
         },
-        canReload: function () { var p = Alpine.store("app").pending; return may("node.operate") && !!p && p.disk_valid !== false; },
+        canReload: function () { var p = Alpine.store("app").pending; return (mayAll("node.operate") || maySomewhere("project.edit")) && !!p && p.disk_valid !== false; },
         reload: function () {
           var self = this;
           call("POST", "/api/v1/reload").then(function (r) {
@@ -936,7 +965,7 @@
     function enter(me) {
       var s = Alpine.store("app");
       me = me || {};
-      s.name = me.name || ""; s.role = me.role || ""; s.may = me.permissions || []; s.open = !!me.open; s.changePassword = !!me.change_password;
+      s.name = me.name || ""; s.role = me.role || ""; s.may = me.permissions || []; s.at = me.permissions_at || {}; s.stations = me.stations || null; s.open = !!me.open; s.changePassword = !!me.change_password;
       s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
       s.setup = null; s.ready = true;
     }
@@ -1431,6 +1460,7 @@
         },
         loadSystem: function () {
           var self = this;
+          if (isLimited()) return Promise.resolve();
           return call("GET", "/api/v1/system/tags").then(function (r) {
             self.sys = (r.items || []).slice().sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
             self.sysLoaded = true;
@@ -1524,7 +1554,7 @@
           return null;
         },
         loadDiagnostics: function () {
-          var self = this, sc = this.diagScope();
+          var self = this, sc = isLimited() ? null : this.diagScope();
           if (!sc) { if (this.diag.scope) this.diag = { scope: "", items: {} }; return; }
           call("GET", "/api/v1/system/tags?prefix=" + enc(sc.prefix)).then(function (r) {
             var cur = self.diagScope();
@@ -1780,7 +1810,7 @@
             }
           }
           this.extraRows(out, row, searching);
-          return this.finishRows(out);
+          return this.finishRows(out.filter(function (r) { return !isNodePage(r.href); }));
         },
         // Aliases, Advanced Tags and the Event Log close the tree (KEPServerEX-style project layout)
         extraRows: function (out, row, searching) {
@@ -1903,7 +1933,7 @@
         },
         // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. For an admin, with a writable config.
         channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
-        canDeleteHere: function () { return this.canEdit() && (this.markedCount() > 0 || this.sel.kind === "channel" || this.sel.kind === "device" || (this.sel.kind === "tag" && !!this.tagConf(this.sel.id, this.sel.tag))); },
+        canDeleteHere: function () { return (this.sel.kind === "channel" ? this.canEditAll() : this.canEdit()) && (this.markedCount() > 0 || this.sel.kind === "channel" || this.sel.kind === "device" || (this.sel.kind === "tag" && !!this.tagConf(this.sel.id, this.sel.tag))); },
         // the device the selection stands for (a tag belongs to its device), and the channel a new device would join
         selDeviceId: function () { return this.sel.kind === "device" || this.sel.kind === "tag" ? this.sel.id : ""; },
         newDeviceChannel: function () {
@@ -1913,7 +1943,7 @@
         },
         // why an item is off: the reason the config cannot be changed, or what has to be selected first
         writeBlocked: function (key) {
-          if (!this.canEdit()) return this.editBlockedText();
+          if (!this.canEdit() || ((key === "new_channel" || (key === "delete" && this.sel.kind === "channel")) && !this.canEditAll())) return this.editBlockedText();
           if (key === "delete" && !this.canDeleteHere()) return tr("ws.pick_deletable");
           if (key === "new_device" && !this.newDeviceChannel()) return tr("ws.pick_channel");
           if (key === "edit_device" && !this.selDeviceId()) return tr("ws.pick_device");
@@ -2607,11 +2637,11 @@
         // Why the selected tag cannot be changed by this person now, or "" when it can. Every refusal the pipeline has
         // is the engine's to make; this only avoids offering what is certain to be refused, and says why.
         writeBlock: function (id, tagName) {
-          var w = Alpine.store("app").writes, role = Alpine.store("app").role;
+          var w = Alpine.store("app").writes, role = Alpine.store("app").stations ? "operator" : Alpine.store("app").role;     // access by station writes as an operator
           if (!w || !w.built) return tr("writes.not_built");
           if (!w.enabled) return tr("writes.off");
           if (w.kill_switch) return tr("writes.stopped");
-          if (!may("plc.write")) return tr("writes.role_needed");
+          if (!may("plc.write", this.channelOf(id))) return tr("writes.role_needed");
           var d = this.cfg[id], t = this.tagConf(id, tagName);
           if (!d || !t) return tr("writes.meta_pending");
           if (!d.writes || !d.writes.enabled) return tr("writes.device_off");
@@ -2640,7 +2670,7 @@
           var c = this.sel.kind === "tag" ? this.tagConf(this.sel.id, this.sel.tag) : null;
           return { key: "write_grant", label: tr(c && c.write ? "writes.menu_rules" : "writes.menu_grant"), disabled: !c, title: "" };
         },
-        wpAllowed: function () { return may("plc.write") || may("plc.approve") || may("plc.maintain"); },
+        wpAllowed: function () { return maySomewhere("plc.write") || maySomewhere("plc.approve") || mayAll("plc.maintain"); },
         readOnlyNote: function () { return tr(this.writesLive() ? (this.wpAllowed() ? "writes.note_on" : "writes.note_viewer") : this.writesInfo() && this.writesInfo().kill_switch ? "writes.note_stopped" : "tree.read_only"); },
         writesBadge: function () { var w = this.writesInfo(); return w && w.waiting ? tr("writes.badge", { n: w.waiting }) : ""; },
         canEditDlg: function () { return this.dlg.open && this.dlg.tab !== "about" && this.dlg.kind === "device" && this.canEdit(); },
@@ -2674,8 +2704,8 @@
         newItems: function (kind) {
           var out = [];
           if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
-            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
-            if (kind === "root") out.push({ key: "new_channel_empty", label: tr("wiz.menu_empty"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
+            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEditAll(), title: this.writeBlocked("new_channel") });
+            if (kind === "root") out.push({ key: "new_channel_empty", label: tr("wiz.menu_empty"), disabled: !this.canEditAll(), title: this.writeBlocked("new_channel") });
             if (kind === "channel") out = [this.newDeviceItem()].concat(this.dsItems());
             if (kind === "device" || kind === "tag" || kind === "group") {
               out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
@@ -2700,7 +2730,7 @@
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
-            if (kind === "tag" && may("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
+            if (kind === "tag" && mayAll("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
             if (kind === "tag") out.push({ key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("edit_tag") });
             if (kind === "tag") out.push({ key: "rename_tag", label: tr("grp.rename_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("rename_tag") });
@@ -2749,7 +2779,7 @@
               { key: "reload", label: tr("ws.reload_project"), disabled: !this.canReloadNow(), title: tr("ws.reload_hint") }] },
             { id: "help", label: tr("ws.menu_help"), items: [
               { key: "about", label: tr("ws.about") }] },
-          ];
+          ].map(function (m) { return Object.assign(m, { items: m.items.filter(function (i) { return !isNodePage(i.href); }) }); });
         },
         // Quick Client of the selected device (or all devices), as a page or in its own window
         quickTarget: function () { return this.sel.id && (this.sel.kind === "device" || this.sel.kind === "tag") ? href("quick", this.sel.id) : "#/quick"; },
@@ -2759,11 +2789,11 @@
           if (!w) { location.hash = this.quickTarget(); return; }      // pop-ups are blocked: open it in this window
           try { w.opener = null; } catch (e) { /* cross-origin: nothing to cut */ }
         },
-        canReloadNow: function () { var p = Alpine.store("app").pending; return may("node.operate") && !!(p && p.disk_valid !== false && p.pending_reload); },
+        canReloadNow: function () { var p = Alpine.store("app").pending; return (mayAll("node.operate") || maySomewhere("project.edit")) && !!(p && p.disk_valid !== false && p.pending_reload); },
         toolbarItems: function () {
           var dis = !this.hasProps();
           return [
-            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") },
+            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEditAll(), title: this.writeBlocked("new_channel") },
             { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") },
             { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") },
             { key: "gap", icon: "", label: "", gap: true },

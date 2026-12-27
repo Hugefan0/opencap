@@ -8135,3 +8135,13 @@ A change is refused over the API while the settings in force do not load, becaus
 - Blocks with a locked setting that differs stay as they are now, and the answer says so.
 - It makes a new version. Accounts, roles, secrets and scripts are not part of one.
 - The limit for what the web UI loads at first went from 290 kB to 300 kB, for the pages Roles, Settings and History.
+
+### D-764 Access by station
+RFC 0005 section 13. The owner asked for "an admin which can create users and give them access to simply read write edit. station wise access. no IP limiting".
+
+- **A station is a channel.** The project has nothing else that stands for a place, and every path of a device or a tag begins with it.
+- **Three ticks and not the twelve permissions,** in the place of a role and as the first choice for a new user. Roles stay for what holds for the whole node.
+- **Whoever edits may reload,** or a change would wait for somebody else. A reload takes in all that is saved.
+- **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
+- **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
+- **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.

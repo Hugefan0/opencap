@@ -38,18 +38,18 @@
     <a href="#/tree" :aria-current="active('tree') ? 'page' : null" x-text="t('common.project')"></a>
     <a href="#/dashboard" :aria-current="active('dashboard device') ? 'page' : null" x-text="t('common.dashboard')"></a>
     <a href="#/quick" :aria-current="active('quick') ? 'page' : null" x-text="t('common.quick_client')"></a>
-    <a href="#/streams" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
+    <a href="#/streams" x-show="!isLimited()" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
     <a href="#/writes" :aria-current="active('writes') ? 'page' : null" x-text="t('writes.panel_title')"></a>
     <a href="#/alarms" :aria-current="active('alarms') ? 'page' : null" x-text="t('alarms.nav')"></a>
-    <a href="#/logger" :aria-current="active('logger') ? 'page' : null" x-text="t('logger.nav')"></a>
+    <a href="#/logger" x-show="!isLimited()" :aria-current="active('logger') ? 'page' : null" x-text="t('logger.nav')"></a>
     <a href="#/trends" :aria-current="active('trends') ? 'page' : null" x-text="t('trends.nav')"></a>
-    <a href="#/opcua" :aria-current="active('opcua') ? 'page' : null" x-text="t('opcua.nav')"></a>
-    <a href="#/north" :aria-current="active('north') ? 'page' : null" x-text="t('north.nav')"></a>
+    <a href="#/opcua" x-show="!isLimited()" :aria-current="active('opcua') ? 'page' : null" x-text="t('opcua.nav')"></a>
+    <a href="#/north" x-show="!isLimited()" :aria-current="active('north') ? 'page' : null" x-text="t('north.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
-    <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
+    <a href="#/import" x-show="!isLimited()" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/settings" x-show="may('node.settings')" :aria-current="active('settings') ? 'page' : null" x-text="t('settings.nav')"></a>
-    <a href="#/history" x-show="may('project.edit') || may('node.settings')" :aria-current="active('history') ? 'page' : null" x-text="t('history.nav')"></a>
-    <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
+    <a href="#/history" x-show="mayAll('project.edit') || mayAll('node.settings')" :aria-current="active('history') ? 'page' : null" x-text="t('history.nav')"></a>
+    <a href="#/audit" x-show="!isLimited()" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
     <a href="#/users" x-show="may('users.manage')" :aria-current="active('users') ? 'page' : null" x-text="t('users.nav')"></a>
     <a href="#/roles" x-show="may('users.manage')" :aria-current="active('roles') ? 'page' : null" x-text="t('roles.nav')"></a>
   </nav>
@@ -264,7 +264,7 @@
           <button type="button" class="small" name="field-check" :disabled="!fcCanRun()" :title="fcBlocked()" @click="openFieldCheck()" x-text="t('fc.menu')"></button>
         </span>
         <a :class="trTagHref() ? 'button small' : 'button small off'" id="ws-tag-trend" x-show="isPane('tags') || isPane('advanced')" :href="trTagHref()" x-text="t('trends.tag_button')"></a>
-        <a :class="alTagHref() ? 'button small' : 'button small off'" id="ws-tag-alarms" x-show="isPane('tags') || isPane('advanced')" :href="alTagHref()" x-text="t('alarms.tag_button')"></a>
+        <a :class="alTagHref() ? 'button small' : 'button small off'" id="ws-tag-alarms" x-show="!isLimited() && (isPane('tags') || isPane('advanced'))" :href="alTagHref()" x-text="t('alarms.tag_button')"></a>
         <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay()" @click="drvNew()" x-text="t('derived.new')"></button>
         <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys') || isPane('advanced')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
@@ -1288,9 +1288,9 @@
   <div class="toolbar">
     <h1 x-text="t('config.configuration')"></h1>
     <div class="actions">
-      <a class="button" href="#/check" x-text="t('config.check_plan')"></a>
-      <button @click="exportConfig()" x-text="t('config.export')"></button>
-      <button x-show="may('node.operate')" class="primary" @click="reload()" x-text="t('config.reload')"></button>
+      <a class="button" href="#/check" x-show="!isLimited()" x-text="t('config.check_plan')"></a>
+      <button x-show="!isLimited()" @click="exportConfig()" x-text="t('config.export')"></button>
+      <button x-show="mayAll('node.operate') || maySomewhere('project.edit')" class="primary" @click="reload()" x-text="t('config.reload')"></button>
     </div>
   </div>
   <p class="error" x-show="loadError" x-text="loadError"></p>
@@ -1313,7 +1313,7 @@
     </table>
   </div>
   <p class="muted" x-show="summary && !has(channels)" x-rich="rich('config.no_channels')"></p>
-  <form id="channel-create" class="inline-form" x-show="canEdit()" @submit.prevent="addChannel()">
+  <form id="channel-create" class="inline-form" x-show="canEditAll()" @submit.prevent="addChannel()">
     <div class="error-box" x-show="has(general)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(g, i) in general" :key="i"><li x-text="g"></li></template></ul></div>
     <label><span x-text="t('config.new_channel')"></span> <input name="name" x-model="newChannel" :placeholder="t('config.plant_a')" required><span class="field-error" x-show="err('name')" x-text="err('name')"></span></label>
     <button type="submit" x-text="t('config.add_channel')"></button>
@@ -1334,7 +1334,7 @@
   <p class="crumbs"><a href="#/config" x-text="t('common.config')"></a> ›</p>
   <div class="toolbar">
     <h1 x-text="name"></h1>
-    <div class="actions" x-show="canEdit()"><button class="danger" @click="remove()" x-text="t('channel.delete_channel')"></button></div>
+    <div class="actions" x-show="canEditAll()"><button class="danger" @click="remove()" x-text="t('channel.delete_channel')"></button></div>
   </div>
   <p class="error" x-show="loadError" x-text="loadError"></p>
   <form id="channel-form" class="grid-form" @submit.prevent="save()" x-show="channel">
@@ -2077,7 +2077,7 @@
   <nav class="al-tabs" :aria-label="t('alarms.title')">
     <a href="#/alarms" id="al-tab-current" :aria-current="alSelected('current')" x-text="t('alarms.tab_current')"></a>
     <a href="#/alarms/history" id="al-tab-history" :aria-current="alSelected('history')" x-text="t('alarms.tab_history')"></a>
-    <a href="#/alarms/definitions" id="al-tab-definitions" :aria-current="alSelected('defs')" x-text="t('alarms.tab_definitions')"></a>
+    <a href="#/alarms/definitions" id="al-tab-definitions" x-show="!isLimited()" :aria-current="alSelected('defs')" x-text="t('alarms.tab_definitions')"></a>
   </nav>
 
   <div x-show="alTabCurrent()" id="al-current">
@@ -2855,12 +2855,12 @@
   <div x-show="isLoaded()">
     <div class="table-wrap">
       <table class="responsive" id="users-table">
-        <thead><tr><th x-text="t('common.name')"></th><th x-text="t('users.role')"></th><th x-text="t('common.state')"></th><th x-text="t('users.last_login')"></th><th x-show="writable" x-text="t('users.actions')"></th></tr></thead>
+        <thead><tr><th x-text="t('common.name')"></th><th x-text="t('users.access')"></th><th x-text="t('common.state')"></th><th x-text="t('users.last_login')"></th><th x-show="writable" x-text="t('users.actions')"></th></tr></thead>
         <tbody>
           <template x-for="u in rows()" :key="u.name">
             <tr :data-user="u.name">
               <td :data-label="t('common.name')"><span><strong x-text="u.name"></strong> <span class="badge small" x-show="isOwn(u)" x-text="t('users.you')"></span></span></td>
-              <td :data-label="t('users.role')" :title="roleText(u.role)" x-text="u.role"></td>
+              <td :data-label="t('users.access')" :title="roleText(u.role)" x-text="accessOf(u)"></td>
               <td :data-label="t('common.state')"><span><span :class="stateBadge(u)" x-text="enabledText(u)"></span> <span class="badge state-demoted" x-show="u.change_password" x-text="t('users.has_to_choose')"></span></span></td>
               <td :data-label="t('users.last_login')" :title="lastLogin(u)" x-text="lastLoginText(u)"></td>
               <td x-show="writable" :data-label="t('users.actions')"><span class="user-actions">
@@ -2897,7 +2897,23 @@
             <span class="muted small" id="users-name-hint" x-show="!err('name')" x-text="t('users.name_hint')"></span>
             <span class="field-error" id="users-name-error" x-show="err('name')" x-text="err('name')"></span></label>
           <fieldset class="role-choice" x-show="is('add role')">
-            <legend x-text="t('users.role')"></legend>
+            <legend x-text="t('users.access')"></legend>
+            <label class="check" x-show="!noAdmin()"><input type="radio" name="role" value="stations" x-model="dlg.role"> <span><strong x-text="t('users.by_station')"></strong> <span class="muted" x-text="t('users.role_stations')"></span></span></label>
+            <div class="station-access" x-show="isByStation()">
+              <table id="users-stations">
+                <thead><tr><th x-text="t('users.station')"></th><template x-for="right in rights()" :key="right"><th :title="rightHint(right)" x-text="rightText(right)"></th></template></tr></thead>
+                <tbody>
+                  <template x-for="s in stationRows()" :key="s">
+                    <tr :data-station="s">
+                      <td><strong x-show="isEverywhere(s)" x-text="t('users.all_stations')"></strong><span x-show="!isEverywhere(s)" x-text="s"></span> <span class="muted small" x-show="isGone(s)" x-text="t('users.station_gone')"></span></td>
+                      <template x-for="right in rights()" :key="right"><td><input type="checkbox" :name="right" :aria-label="tickLabel(s, right)" :checked="isTicked(s, right)" :disabled="isFixed(s, right)" @change="tick(s, right, $event)"></td></template>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <ul class="muted small"><template x-for="right in rights()" :key="right"><li><strong x-text="rightText(right)"></strong> <span x-text="rightHint(right)"></span></li></template></ul>
+              <span class="field-error" id="users-stations-error" role="alert" x-show="err('stations')" x-text="err('stations')"></span>
+            </div>
             <template x-for="r in roles()" :key="r">
               <label class="check"><input type="radio" name="role" :value="r" x-model="dlg.role"> <span><strong x-text="r"></strong> <span class="muted" x-text="roleText(r)"></span></span></label>
             </template>

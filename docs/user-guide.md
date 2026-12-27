@@ -66,7 +66,7 @@ You should see messages on topics such as `opentag/water_plant/tank1/data` (the 
 
 ![Health endpoint answering 200](assets/guide/t-health.png)
 
-**Open the web UI** at <http://localhost:8080/ui/> on the same computer. The first time it asks for a user name and a password for you, the first admin, and for the MQTT broker, and signs you in. (No browser there? `./opentag-engine user add anna --role admin --config config-sim` does it too.) Give others an account of their own later: [User accounts](configuration/users.md). The [web UI guide](web-ui.md) walks through the screens.
+**Open the web UI** at <http://localhost:8080/ui/> on the same computer. The first time it asks for a user name and a password for you, the first admin, and for the MQTT broker, and signs you in. (No browser there? `./opentag-engine user add anna --role admin --config config-sim` does it too.) Give others an account of their own later, with Read, Write or Edit for the stations they need: [User accounts](configuration/users.md). The [web UI guide](web-ui.md) walks through the screens.
 
 The web UI is laid out like an industrial configuration tool: a project tree on the left, a table for the selected node on the right, an event log at the bottom. [Web UI guide](web-ui.md) has the details and screenshots.
 

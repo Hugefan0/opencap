@@ -31,12 +31,12 @@
       dsDrivers: function () { return this.driverCat.filter(function (d) { return d.supports_discovery; }); },
       dsItems: function () {
         var why = this.writeBlocked("new_device");
-        return ui.may("devices.probe") && this.dsDrivers().length ? [{ key: "discover", label: tr("disc.menu"), disabled: !!why, title: why }] : [];
+        return ui.mayAll("devices.probe") && this.dsDrivers().length ? [{ key: "discover", label: tr("disc.menu"), disabled: !!why, title: why }] : [];
       },
 
       openDiscover: function () {
         var self = this, channel = this.newDeviceChannel(), b;
-        if (!ui.may("devices.probe") || !channel) return;
+        if (!ui.mayAll("devices.probe") || !channel) return;
         this.closeDiscover();
         this.ds = Object.assign(blank(), { open: true, channel: channel, driver: this.dsDrivers()[0].name });
         b = this.ds;

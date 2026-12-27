@@ -49,6 +49,7 @@ pub mod restore;
 pub mod roles;
 pub mod settings_edit;
 pub mod setup;
+pub mod stations;
 pub mod store;
 pub mod stream_edit;
 pub mod streams;
@@ -61,6 +62,7 @@ pub use drivers::{driver_info, driver_name_error, DriverInfo, KNOWN_DRIVERS};
 pub use loader::{is_v2, load_config, load_revision, read_config, ConfigError, LoadedConfig};
 pub use models::*;
 pub use roles::{Permission, Permissions, Role};
+pub use stations::{station_of, Right, Stations};
 
 use unicode_normalization::UnicodeNormalization;
 

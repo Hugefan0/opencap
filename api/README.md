@@ -97,6 +97,8 @@ The running server does not serve this document.
 - **Settings, history and roles** (since 3.2.0, D-760 to D-763): `/api/v1/node/settings`, `/api/v1/config/versions`, `/api/v1/roles` and `POST /api/v1/writes/on`.
   Every operation says in `x-permission` which permissions of the role of the caller open it (any one of the list); without it anybody who is signed in
   may, or everybody. "Admin" in this file means the built-in role that has all of them.
+- **Access by station** (since 3.3.0, D-764): a user has `stations` in the place of `role`, and `/whoami` answers with `stations` and `permissions_at`. `x-station` says what an
+  operation takes at one station; without it such an account gets 403. Another station answers 404 and is left out of the lists.
 - **Device settings** (D-243): channel and device writes answer 422, one `detail` entry per field, for a port, rate,
   timeout, retry or demotion value no device can run with, for `params` the driver refuses, and for a new device named like
   a REST path; tag writes refuse a negative `scan_ms`. Only what the write sets or changes is judged.

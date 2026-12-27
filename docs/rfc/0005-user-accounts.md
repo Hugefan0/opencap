@@ -286,4 +286,21 @@ operates a plant need not edit.
 - **Another set of permissions signs out** the accounts of the role and cancels their waiting writes, as another role does (section 6).
 - **They are kept in `users.json`,** with the accounts and not with the project, so going back to an older configuration never brings a permission back.
 - **A PLC write needs both:** `plc.write` and the name of the role in the grant of the tag. A role that is made later is in no grant.
-- **Not now:** permissions for one channel or device.
+- Permissions for some channels only: section 13.
+
+## 13. Access by station
+
+Added for release 3.0 on the request of the owner (D-764): an admin makes users and gives them read, write and edit, station by station. There are no limits by
+IP address.
+
+- **A station is a channel.** `*` is all of them, also later ones. An account has a role, or `stations`: `{"North": ["read", "write"]}`.
+- **Three rights,** each a fixed set of the permissions of section 12. Read: `read`. Write: `read`, `alarms.ack`, `plc.write`, `plc.approve`. Edit: `read`,
+  `project.edit`, `devices.probe`, and the reload.
+- **What holds for `*` holds for the node.** Everything else is refused for the node.
+- **Refused unless listed.** The contract marks what is open at a station (`x-station`). The guard has the same list, and refuses such an account everything that is not in
+  it, so a new route is closed until its handler looks at the station. Tests go through the contract both ways.
+- **Another station does not exist** for the account: 404 and not 403, no name of it in an answer, no live value. What is seen and not allowed is a 403.
+- **PLC writes:** the account counts as `operator` in the grant of a tag, and the pipeline looks at the station itself, again just before the write is sent.
+- **Nobody gives what they lack:** giving a right takes its permissions for the whole node.
+- **Other access signs out** and cancels waiting writes, as another role does.
+- `users.json` gets version 3 as soon as one account has stations; an older OpenTag refuses such a file.

@@ -44,7 +44,7 @@ A write goes through only when **all** of these are on, and the first one that i
 | the kill switch | no file `writes.disabled` in the configuration folder | (file absent) |
 | the device | `writes: {enabled: true, identity: ...}` in `project.json` | off |
 | the tag | its own `write` block ([grants](index.md#write-grants)): roles, `min`/`max`, `max_step`, interlocks, `confirm` | none |
-| the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles` | viewers never write |
+| the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles`. **Write** for the station of the device ([access by station](users.md#access-by-station)) counts as `operator` | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
 **The node switch.** An admin opens the page **Writes**, types their password once more and clicks *Switch writes on*. The audit log has it

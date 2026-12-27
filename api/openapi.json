@@ -4225,6 +4225,20 @@
             },
             "title": "Permissions",
             "description": "What the role of the caller may do"
+          },
+          "stations": {
+            "$ref": "#/components/schemas/Stations"
+          },
+          "permissions_at": {
+            "type": "object",
+            "title": "Permissions At",
+            "description": "Only for an account with access by station: what it may do at each of them. `permissions` is what it may do for the whole node, often nothing.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Permission"
+              }
+            }
           }
         },
         "required": [
@@ -9205,7 +9219,7 @@
           "role": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "description": "The name of a role that is there (`GET /api/v1/roles`)"
+            "description": "The name of a role that is there (`GET /api/v1/roles`), or `stations`: then `stations` says where the account has access"
           },
           "enabled": {
             "type": "boolean"
@@ -9213,6 +9227,9 @@
           "change_password": {
             "type": "boolean",
             "description": "It has to choose a password of its own at its next sign-in"
+          },
+          "stations": {
+            "$ref": "#/components/schemas/Stations"
           }
         }
       },
@@ -9255,7 +9272,6 @@
         "type": "object",
         "required": [
           "name",
-          "role",
           "password"
         ],
         "additionalProperties": false,
@@ -9281,8 +9297,12 @@
             "type": "boolean",
             "default": true,
             "description": "The account has to choose a password of its own at its first sign-in; false for one that a script uses"
+          },
+          "stations": {
+            "$ref": "#/components/schemas/Stations"
           }
-        }
+        },
+        "description": "An account with a `role` for the whole node, or with access to some `stations`: one of the two"
       },
       "UserPatch": {
         "title": "UserPatch",
@@ -9305,8 +9325,12 @@
           "change_password": {
             "type": "boolean",
             "description": "True when it is left out beside a `password`"
+          },
+          "stations": {
+            "$ref": "#/components/schemas/Stations"
           }
-        }
+        },
+        "description": "`role` and `stations` are not given together: each takes the place of what the account had"
       },
       "FirstLogin": {
         "title": "FirstLogin",
@@ -9788,6 +9812,24 @@
             "description": "of the configuration that `to_go_back` starts from: the `If-Match` of a restore"
           }
         }
+      },
+      "Stations": {
+        "title": "Stations",
+        "type": "object",
+        "description": "Access to some stations: a station is a channel, by its name, and `*` is all of them. Whoever may write or edit at one reads there too.",
+        "minProperties": 1,
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "edit"
+            ]
+          }
+        }
       }
     },
     "responses": {
@@ -9825,9 +9867,9 @@
     }
   },
   "info": {
-    "description": "Admin and configuration API of opentag (contract: api/README.md). Somebody who asks for more than the open routes signs in with a user account (RFC 0005): with a session of `POST /api/v1/login`, or with HTTP Basic.",
+    "description": "Admin and configuration API of opentag (contract: api/README.md). Somebody who asks for more than the open routes signs in with a user account (RFC 0005): with a session of `POST /api/v1/login`, or with HTTP Basic. An account has a role for the whole node, or access to some stations (section 13): `x-permission` is what an operation takes of a role, `x-station` what it takes of the latter at one station; without `x-station` they are refused with 403. An operation about a device, a tag or a channel of a station that somebody does not see answers 404, and the lists leave it out.",
     "title": "opentag",
-    "version": "3.2.0"
+    "version": "3.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10184,6 +10226,9 @@
         },
         "summary": "List Channels",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -10594,6 +10639,9 @@
         "summary": "Get Channel",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       },
       "patch": {
@@ -10765,6 +10813,9 @@
         "summary": "Patch Channel",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       }
     },
@@ -10849,6 +10900,9 @@
         },
         "summary": "List Channel Devices",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -11020,6 +11074,9 @@
         },
         "summary": "Create Device",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       }
@@ -12959,6 +13016,9 @@
         "summary": "List Devices",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -13053,6 +13113,9 @@
           "config"
         ],
         "x-permission": [
+          "devices.probe"
+        ],
+        "x-station": [
           "devices.probe"
         ]
       }
@@ -13161,6 +13224,9 @@
         },
         "summary": "Browse a device that is not saved",
         "x-permission": [
+          "devices.probe"
+        ],
+        "x-station": [
           "devices.probe"
         ]
       }
@@ -13290,6 +13356,9 @@
         },
         "summary": "Browse a device",
         "x-permission": [
+          "devices.probe"
+        ],
+        "x-station": [
           "devices.probe"
         ]
       },
@@ -13444,6 +13513,9 @@
         "summary": "Browse a device (POST)",
         "x-permission": [
           "devices.probe"
+        ],
+        "x-station": [
+          "devices.probe"
         ]
       }
     },
@@ -13595,6 +13667,9 @@
         },
         "summary": "Generate tags (pattern or browse)",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       }
@@ -13760,6 +13835,9 @@
         "description": "Delete a device. Refused (409, `detail` lists each with its `loc`, as for a tag) while an alarm, a derived tag's input, a column or a literal `select` entry of a stream or log group names a tag of the device: a reference is never left dangling and there is no `force`; change or delete what names the tags first. A `select` pattern that merely reaches a tag does not refuse. The device's own write grants go with it. A device nothing refers to is deleted as before.",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "get": {
@@ -13842,6 +13920,9 @@
         },
         "summary": "Get Device",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -14015,6 +14096,9 @@
         "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. The id (channel and name) cannot change.",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "put": {
@@ -14186,6 +14270,9 @@
         "summary": "Put Device",
         "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. The id (channel and name) cannot change: that is a 409 too.",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       }
@@ -14359,6 +14446,9 @@
         "summary": "List Tag Groups",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       },
       "post": {
@@ -14508,6 +14598,9 @@
         },
         "summary": "Create Tag Group",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       }
@@ -14663,6 +14756,9 @@
         "summary": "Delete Tag Group",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "get": {
@@ -14745,6 +14841,9 @@
         },
         "summary": "Get Tag Group",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -14906,6 +15005,9 @@
         "summary": "Patch Tag Group",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       }
     },
@@ -15001,6 +15103,9 @@
         },
         "summary": "Field check a device",
         "x-permission": [
+          "devices.probe"
+        ],
+        "x-station": [
           "devices.probe"
         ]
       }
@@ -15098,6 +15203,9 @@
         "summary": "Device Identity",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -15173,6 +15281,9 @@
         },
         "summary": "Device Dynamic Tags",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -15258,6 +15369,9 @@
         },
         "summary": "Device Plan",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -15358,6 +15472,9 @@
         "summary": "Read Once",
         "x-permission": [
           "devices.probe"
+        ],
+        "x-station": [
+          "devices.probe"
         ]
       }
     },
@@ -15442,6 +15559,9 @@
         },
         "summary": "Device Status",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -15614,6 +15734,9 @@
         },
         "summary": "List Tags",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -15798,6 +15921,9 @@
         "summary": "Create Tags",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "delete": {
@@ -15974,6 +16100,9 @@
         },
         "description": "Refused (409) when something of the project names one of the tags, as a delete of one tag is; nothing is removed.",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       },
@@ -16160,6 +16289,9 @@
         "summary": "Patch several tags in one change",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       }
     },
@@ -16333,6 +16465,9 @@
         "description": "Delete a tag. Refused (409, `detail` lists each with its `loc`) while an alarm, a derived tag's input, a column or a literal `select` entry of a stream or log group, or an interlock of another tag's write grant names the tag, as for a tag group: a reference is never left dangling and there is no `force`; change or delete what names the tag first. A `select` pattern that merely reaches the tag does not refuse. The tag's own write grant goes with it. A tag nothing refers to is deleted as before.",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "get": {
@@ -16424,6 +16559,9 @@
         },
         "summary": "Get Tag",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       },
@@ -16606,6 +16744,9 @@
         "description": "A change of `name` renames the tag and, in the same audited write, everything of the project that names it literally follows: an alarm's `tag`, a derived tag's input, a column of a wide log group and a `select` entry of a stream or log group that is the tag's path (answer: `references_updated`). A `select` pattern that reaches the tag is not rewritten; a warning says when the new name enters or leaves it. The rename is refused (409, `detail` lists each) when the tag has a write grant or an interlock of another grant reads it: no route of the API changes a write grant. A tag nothing refers to is renamed as before.",
         "x-permission": [
           "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       },
       "put": {
@@ -16786,6 +16927,9 @@
         "summary": "Put Tag",
         "description": "A change of `name` renames the tag and, in the same audited write, everything of the project that names it literally follows: an alarm's `tag`, a derived tag's input, a column of a wide log group and a `select` entry of a stream or log group that is the tag's path (answer: `references_updated`). A `select` pattern that reaches the tag is not rewritten; a warning says when the new name enters or leaves it. The rename is refused (409, `detail` lists each) when the tag has a write grant or an interlock of another grant reads it: no route of the API changes a write grant. A tag nothing refers to is renamed as before.",
         "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
           "project.edit"
         ]
       }
@@ -17568,6 +17712,9 @@
         "summary": "Device Values",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -17612,6 +17759,9 @@
         },
         "summary": "List Drivers",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -17688,6 +17838,9 @@
         },
         "summary": "Get Driver",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -17814,6 +17967,9 @@
           "runtime"
         ],
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -18568,6 +18724,9 @@
         "summary": "Project Pending",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -18726,6 +18885,9 @@
         "summary": "Project Schema",
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -18789,6 +18951,9 @@
         },
         "summary": "Project Status",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -18969,6 +19134,9 @@
         "summary": "Reload",
         "x-permission": [
           "node.operate"
+        ],
+        "x-station": [
+          "project.edit"
         ]
       }
     },
@@ -19192,6 +19360,9 @@
         },
         "summary": "Status",
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -19492,6 +19663,9 @@
           "subprotocol": "opentag.v1"
         },
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
@@ -20056,6 +20230,9 @@
         },
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -20107,6 +20284,10 @@
           "plc.write",
           "plc.approve",
           "plc.maintain"
+        ],
+        "x-station": [
+          "plc.write",
+          "plc.approve"
         ]
       }
     },
@@ -20168,6 +20349,10 @@
           "plc.write",
           "plc.approve",
           "plc.maintain"
+        ],
+        "x-station": [
+          "plc.write",
+          "plc.approve"
         ]
       }
     },
@@ -20345,6 +20530,9 @@
           }
         },
         "x-permission": [
+          "plc.write"
+        ],
+        "x-station": [
           "plc.write"
         ]
       }
@@ -20526,6 +20714,9 @@
         },
         "x-permission": [
           "plc.write"
+        ],
+        "x-station": [
+          "plc.write"
         ]
       }
     },
@@ -20673,6 +20864,9 @@
         },
         "x-permission": [
           "plc.write"
+        ],
+        "x-station": [
+          "plc.write"
         ]
       }
     },
@@ -20743,6 +20937,10 @@
           "plc.write",
           "plc.approve",
           "plc.maintain"
+        ],
+        "x-station": [
+          "plc.write",
+          "plc.approve"
         ]
       }
     },
@@ -20886,6 +21084,9 @@
         },
         "x-permission": [
           "plc.write"
+        ],
+        "x-station": [
+          "plc.write"
         ]
       }
     },
@@ -21008,6 +21209,9 @@
           }
         },
         "x-permission": [
+          "plc.approve"
+        ],
+        "x-station": [
           "plc.approve"
         ]
       }
@@ -21133,6 +21337,9 @@
         "x-permission": [
           "plc.write",
           "plc.maintain"
+        ],
+        "x-station": [
+          "plc.write"
         ]
       }
     },
@@ -21202,6 +21409,10 @@
           "node.operate",
           "node.settings",
           "writes.switch"
+        ],
+        "x-station": [
+          "plc.write",
+          "plc.approve"
         ]
       }
     },
@@ -22592,6 +22803,9 @@
         },
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -22748,6 +22962,9 @@
         },
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -22855,6 +23072,9 @@
         },
         "x-permission": [
           "alarms.ack"
+        ],
+        "x-station": [
+          "alarms.ack"
         ]
       }
     },
@@ -22929,6 +23149,9 @@
           }
         },
         "x-permission": [
+          "alarms.ack"
+        ],
+        "x-station": [
           "alarms.ack"
         ]
       }
@@ -23884,6 +24107,9 @@
         },
         "x-permission": [
           "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     },
@@ -24017,6 +24243,9 @@
           }
         },
         "x-permission": [
+          "read"
+        ],
+        "x-station": [
           "read"
         ]
       }
