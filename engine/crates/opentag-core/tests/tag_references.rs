@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, directory, project, with_sections, NODE};
+use common::{actor, directory, project, put, with_sections, NODE};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::writes::ConfigWriter;
 use opentag_core::config::{config_revision, load_config};
@@ -121,7 +121,7 @@ fn with_grants(d: &Path) {
     dev["tags"][3]["write"] = grant.clone(); // Spare has a grant
     dev["tags"][0]["write"] = grant;
     dev["tags"][0]["write"]["interlocks"] = json!(["Pump.Run == 1"]); // LEVEL reads Pump.Run
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     load_config(d).expect("the project with grants loads");
 }
 
@@ -130,7 +130,7 @@ fn a_write_grant_stops_a_rename_and_an_interlock_that_reads_the_tag_does_too() {
     let (d, w, audit) = setup("grant", json!({}));
     with_grants(&d);
     let rev = config_revision(&d);
-    let before = fs::read(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     // the tag has a grant
     let e = w.update_tag(&audit, &actor(), ID, "Spare", &json!({"name": "Spare2"}), true, Some(&rev)).unwrap_err();
     assert_eq!(e.status, 409, "{}", e.message);
@@ -159,7 +159,7 @@ fn a_write_grant_stops_a_rename_and_an_interlock_that_reads_the_tag_does_too() {
         assert_eq!(e.status, 409, "{}", e.message);
         assert_eq!(e.errors[0]["loc"], json!(["tags", "LEVEL", "write.interlocks"]));
     }
-    assert_eq!(fs::read(d.join("project.json")).unwrap(), before, "nothing was written");
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before, "nothing was written");
     // a tag with a grant can still be deleted; the grant goes with it, as it always did
     let o = w.delete_tag(&audit, &actor(), ID, "Spare", Some(&rev)).unwrap();
     assert!(o.warnings.iter().any(|x| x.contains("1 write grant(s) went with the deleted tags")), "{:?}", o.warnings);
@@ -173,7 +173,7 @@ fn a_write_grant_stops_a_rename_and_an_interlock_that_reads_the_tag_does_too() {
 fn a_delete_is_refused_while_a_literal_names_the_tag_and_a_pattern_does_not_count() {
     let (d, w, audit) = setup("delete", everything());
     let rev = config_revision(&d);
-    let before = fs::read(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     let e = w.delete_tag(&audit, &actor(), ID, "Pump.Speed", Some(&rev)).unwrap_err();
     assert_eq!(e.status, 409);
     let locs: Vec<String> = e.errors.iter().map(|x| x["loc"].to_string()).collect();
@@ -190,7 +190,7 @@ fn a_delete_is_refused_while_a_literal_names_the_tag_and_a_pattern_does_not_coun
     );
     assert!(e.errors.iter().all(|x| x["type"] == "reference"));
     assert!(e.message.contains("cannot be deleted") && e.message.contains("nothing was changed"), "{}", e.message);
-    assert_eq!(fs::read(d.join("project.json")).unwrap(), before);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before);
     // `Pump.Run` is only reached by `Pump.*` and the group: it goes
     w.delete_tag(&audit, &actor(), ID, "Pump.Run", Some(&rev)).unwrap();
     // a tag nothing names goes, and so does the whole list
@@ -203,7 +203,7 @@ fn a_delete_is_refused_while_a_literal_names_the_tag_and_a_pattern_does_not_coun
     f["derived"] = json!([]);
     f["streams"] = json!([]);
     f["log_groups"] = json!([]);
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     let rev = config_revision(&d);
     w.delete_tag(&audit, &actor(), ID, "Pump.Speed", Some(&rev)).unwrap();
     fs::remove_dir_all(&d).unwrap();

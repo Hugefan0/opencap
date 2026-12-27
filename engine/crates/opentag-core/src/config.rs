@@ -45,6 +45,7 @@ pub mod reader;
 pub mod redundancy;
 mod references;
 pub mod setup;
+pub mod store;
 pub mod stream_edit;
 pub mod streams;
 pub mod tag_edit;
@@ -61,14 +62,15 @@ use unicode_normalization::UnicodeNormalization;
 /// Version of the configuration schema (ADR-0003), `config_schema_version` in a support bundle.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The files of a project (ADR-0013): the revision covers these.
-pub const V2_FILES: [&str; 2] = ["project.json", "node.yaml"];
+/// The documents of a configuration (ADR-0013), by the names they have in an export: the revision covers these.
+pub const V2_FILES: [&str; 2] = [loader::PROJECT_FILE, loader::NODE_FILE];
 
-/// The revision of a config directory, what `If-Match` of a change is compared with: the first 16 hex digits of SHA-256
-/// over [`V2_FILES`] (`name NUL (0x01 bytes | 0x00) NUL` each, a missing file as 0x00), then the [`script_files`].
+/// The revision of a config directory, what `If-Match` of a change is compared with: that of the version in force in its
+/// database ([`store`]), and the [`script_files`]. While the documents are files, the first 16 hex digits of SHA-256 over
+/// them (`name NUL (0x01 bytes | 0x00) NUL` each, a missing file as 0x00), then the script files.
 pub fn config_revision(dir: &std::path::Path) -> String {
-    // read and hashed again only when a file changed (D-655)
-    let Ok(rev) = cache::revisions().get_or::<std::convert::Infallible>(dir, || Ok(hash_config_files(dir)));
+    // read and hashed again only when something changed (D-655)
+    let Ok(rev) = cache::revisions().get_or::<std::convert::Infallible>(dir, || Ok(revision_now(dir)));
     rev
 }
 
@@ -98,46 +100,63 @@ pub fn script_files(dir: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// What is in each of [`V2_FILES`].
+fn revision_now(dir: &std::path::Path) -> String {
+    if store::is_there(dir) {
+        // one that cannot be read has a revision that no change can name
+        let current = store::current(dir).map_or_else(|_| "unreadable".into(), |v| v.revision().to_string());
+        return with_scripts(dir, &current);
+    }
+    revision_of(dir, &read_files(dir))
+}
+
+/// What is in the files of [`V2_FILES`], while there is no database.
 type Files = [std::io::Result<Vec<u8>>; 2];
 
 fn read_files(dir: &std::path::Path) -> Files {
     V2_FILES.map(|name| std::fs::read(dir.join(name)))
 }
 
-fn hash_config_files(dir: &std::path::Path) -> String {
-    revision_of(dir, &read_files(dir))
-}
-
-/// [`config_revision`] of `dir` with `files` in it.
+/// The revision of `dir` with `files` in it.
 fn revision_of(dir: &std::path::Path, files: &Files) -> String {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     for (name, file) in V2_FILES.iter().zip(files) {
-        ctx.update(name.as_bytes());
-        ctx.update(b"\0");
-        match file {
-            Ok(bytes) => {
-                ctx.update(b"\x01");
-                ctx.update(bytes);
-            }
-            Err(_) => ctx.update(b"\0"),
-        }
-        ctx.update(b"\0");
+        add_file(&mut ctx, name, file.as_deref().ok());
     }
     // a project without script files has the revision it always had
-    for name in script_files(dir) {
-        ctx.update(name.as_bytes());
-        ctx.update(b"\0");
-        match std::fs::read(dir.join(&name)) {
-            Ok(bytes) => {
-                ctx.update(b"\x01");
-                ctx.update(&bytes);
-            }
-            Err(_) => ctx.update(b"\0"),
-        }
-        ctx.update(b"\0");
-    }
+    add_scripts(&mut ctx, dir, &script_files(dir));
     crate::text::hex(&ctx.finish().as_ref()[..8])
+}
+
+/// The revision of a project whose documents have the revision `documents`, with the script files that are there now.
+pub(crate) fn with_scripts(dir: &std::path::Path, documents: &str) -> String {
+    let scripts = script_files(dir);
+    if scripts.is_empty() {
+        return documents.to_string();
+    }
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(documents.as_bytes());
+    ctx.update(b"\0");
+    add_scripts(&mut ctx, dir, &scripts);
+    crate::text::hex(&ctx.finish().as_ref()[..8])
+}
+
+fn add_scripts(ctx: &mut ring::digest::Context, dir: &std::path::Path, names: &[String]) {
+    for name in names {
+        add_file(ctx, name, std::fs::read(dir.join(name)).ok().as_deref());
+    }
+}
+
+fn add_file(ctx: &mut ring::digest::Context, name: &str, content: Option<&[u8]>) {
+    ctx.update(name.as_bytes());
+    ctx.update(b"\0");
+    match content {
+        Some(bytes) => {
+            ctx.update(b"\x01");
+            ctx.update(bytes);
+        }
+        None => ctx.update(b"\0"),
+    }
+    ctx.update(b"\0");
 }
 
 /// MQTT-safe topic level: lowercase ASCII, runs of anything but `[a-z0-9._-]` -> `_`

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog};
-use super::change::Applied;
+use super::change::{About, Applied, Asked};
 use super::device_limits;
 use super::project_doc::{channels_mut, list_mut, locate, merge_patch, names};
 use super::references::{drop_check, tag_grants, tags_and_grants};
@@ -99,15 +99,19 @@ impl ConfigWriter {
             return Err(WriteFailure::invalid(format!("the id is derived from channel and name: {id:?}"), &["id"]));
         }
         let dev = placed(dev.clone(), &id, channel);
-        self.change_devices(audit, actor, "device.create", &id, if_match, |doc| {
-            if locate(doc, &id).is_ok() {
-                return Err(WriteFailure::new(409, format!("device {id:?} already exists")));
-            }
-            let ci = find_channel(doc, channel)?;
-            list_mut(&mut doc["channels"][ci], "devices").push(dev.clone());
-            self.check_new_device(&dev, channel, &[])?;
-            Ok(Applied::added(dev))
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "device.create", target: &id, if_match },
+            About::Device(&id),
+            |doc| {
+                if locate(doc, &id).is_ok() {
+                    return Err(WriteFailure::new(409, format!("device {id:?} already exists")));
+                }
+                let ci = find_channel(doc, channel)?;
+                list_mut(&mut doc["channels"][ci], "devices").push(dev.clone());
+                self.check_new_device(&dev, channel, &[])?;
+                Ok(Applied::added(dev.clone()))
+            },
+        )
     }
 
     /// `PUT` (`partial` false: the body replaces the device) or `PATCH` (a merge patch). A change of name or channel
@@ -123,7 +127,7 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         object(body, "device")?;
-        self.change_devices(audit, actor, "device.update", id, if_match, |doc| {
+        self.change_devices(&Asked { audit, actor, action: "device.update", target: id, if_match }, About::Device(id), |doc| {
             let (ci, di) = locate(doc, id)?;
             let old = doc["channels"][ci]["devices"][di].clone();
             let mut new = if partial {
@@ -179,14 +183,18 @@ impl ConfigWriter {
         id: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.change_devices(audit, actor, "device.delete", id, if_match, |doc| {
-            let (ci, di) = locate(doc, id)?;
-            let (tags, grants) = tags_and_grants(&doc["channels"][ci]["devices"][di]);
-            let lead = format!("device {id:?} cannot be deleted");
-            let warnings = drop_check(doc, &[(id.to_string(), tags)], false, &lead, grants)?;
-            let removed = list_mut(&mut doc["channels"][ci], "devices").remove(di);
-            Ok(Applied { warnings, ..Applied::removed(removed) })
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "device.delete", target: id, if_match },
+            About::Device(id),
+            |doc| {
+                let (ci, di) = locate(doc, id)?;
+                let (tags, grants) = tags_and_grants(&doc["channels"][ci]["devices"][di]);
+                let lead = format!("device {id:?} cannot be deleted");
+                let warnings = drop_check(doc, &[(id.to_string(), tags)], false, &lead, grants)?;
+                let removed = list_mut(&mut doc["channels"][ci], "devices").remove(di);
+                Ok(Applied { warnings, ..Applied::removed(removed) })
+            },
+        )
     }
 
     // -------------------------------------------------------------------------------------------- channels
@@ -219,16 +227,20 @@ impl ConfigWriter {
         }
         channel.insert("devices".into(), Json::Array(stored));
         let channel = Json::Object(channel);
-        self.change_devices(audit, actor, "channel.create", &name, if_match, |doc| {
-            if find_channel(doc, &name).is_ok() {
-                return Err(WriteFailure::new(409, format!("channel {name:?} already exists")));
-            }
-            channels_mut(doc).push(channel.clone());
-            for (i, dev) in channel["devices"].as_array().into_iter().flatten().enumerate() {
-                self.check_new_device(dev, &name, &["devices".to_string(), i.to_string()])?;
-            }
-            Ok(Applied::added(channel))
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "channel.create", target: &name, if_match },
+            About::Anything,
+            |doc| {
+                if find_channel(doc, &name).is_ok() {
+                    return Err(WriteFailure::new(409, format!("channel {name:?} already exists")));
+                }
+                channels_mut(doc).push(channel.clone());
+                for (i, dev) in channel["devices"].as_array().into_iter().flatten().enumerate() {
+                    self.check_new_device(dev, &name, &["devices".to_string(), i.to_string()])?;
+                }
+                Ok(Applied::added(channel.clone()))
+            },
+        )
     }
 
     /// `PATCH /channels/{name}`: switch a channel on or off.
@@ -259,20 +271,24 @@ impl ConfigWriter {
             Some(Json::Bool(b)) => Some(*b),
             Some(_) => return Err(WriteFailure::invalid("Input should be a valid boolean", &["enabled"])),
         };
-        self.change_devices(audit, actor, "channel.update", name, if_match, |doc| {
-            let ci = find_channel(doc, name)?;
-            let channel = &mut doc["channels"][ci];
-            // the audit entry and the answer show the channel's own settings, not its devices
-            let own = |c: &Json| {
-                let fields = c.as_object().into_iter().flatten().filter(|(k, _)| *k != "devices");
-                Json::Object(fields.map(|(k, v)| (k.clone(), v.clone())).collect())
-            };
-            let before = own(channel);
-            if let Some(e) = enabled {
-                channel["enabled"] = json!(e);
-            }
-            Ok(Applied::changed(before, own(channel)))
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "channel.update", target: name, if_match },
+            About::Anything,
+            |doc| {
+                let ci = find_channel(doc, name)?;
+                let channel = &mut doc["channels"][ci];
+                // the audit entry and the answer show the channel's own settings, not its devices
+                let own = |c: &Json| {
+                    let fields = c.as_object().into_iter().flatten().filter(|(k, _)| *k != "devices");
+                    Json::Object(fields.map(|(k, v)| (k.clone(), v.clone())).collect())
+                };
+                let before = own(channel);
+                if let Some(e) = enabled {
+                    channel["enabled"] = json!(e);
+                }
+                Ok(Applied::changed(before, own(channel)))
+            },
+        )
     }
 
     /// `DELETE /channels/{name}`: the same refusal as a device's delete, over every tag of every device in it (D-515).
@@ -283,18 +299,22 @@ impl ConfigWriter {
         name: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.change_devices(audit, actor, "channel.delete", name, if_match, |doc| {
-            let ci = find_channel(doc, name)?;
-            let (mut dropped, mut grants) = (Vec::new(), 0);
-            for dev in doc["channels"][ci]["devices"].as_array().into_iter().flatten() {
-                let (tags, g) = tags_and_grants(dev);
-                grants += g;
-                dropped.push((dev["id"].as_str().unwrap_or_default().to_string(), tags));
-            }
-            let lead = format!("channel {name:?} cannot be deleted");
-            let warnings = drop_check(doc, &dropped, false, &lead, grants)?;
-            Ok(Applied { warnings, ..Applied::removed(channels_mut(doc).remove(ci)) })
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "channel.delete", target: name, if_match },
+            About::Anything,
+            |doc| {
+                let ci = find_channel(doc, name)?;
+                let (mut dropped, mut grants) = (Vec::new(), 0);
+                for dev in doc["channels"][ci]["devices"].as_array().into_iter().flatten() {
+                    let (tags, g) = tags_and_grants(dev);
+                    grants += g;
+                    dropped.push((dev["id"].as_str().unwrap_or_default().to_string(), tags));
+                }
+                let lead = format!("channel {name:?} cannot be deleted");
+                let warnings = drop_check(doc, &dropped, false, &lead, grants)?;
+                Ok(Applied { warnings, ..Applied::removed(channels_mut(doc).remove(ci)) })
+            },
+        )
     }
 
     // -------------------------------------------------------------------------------------------- checks

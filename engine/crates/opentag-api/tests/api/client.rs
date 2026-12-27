@@ -39,6 +39,16 @@ pub const ADMIN: &str = "boss";
 pub const OPERATOR: &str = "shift";
 pub const VIEWER: &str = "wall";
 
+/// Give the node this `project.json` or `node.yaml`: the file while it has files, a new version once it has its database.
+pub fn put_document(dir: &Path, name: &str, text: impl AsRef<str>) {
+    use opentag_core::config::store;
+    if store::is_there(dir) {
+        drop(store::import(dir, name, text.as_ref(), &store::system("test")).unwrap());
+    } else {
+        std::fs::write(dir.join(name), text.as_ref()).unwrap();
+    }
+}
+
 /// Of anybody here: long enough to be found in a log that should not have it.
 pub fn password(name: &str) -> String {
     format!("secret-of-{name}")
@@ -119,6 +129,7 @@ impl Dir {
         let dir = Self::new();
         std::fs::write(dir.join("project.json"), serde_json::to_string_pretty(project).unwrap()).unwrap();
         std::fs::write(dir.join("node.yaml"), node).unwrap();
+        opentag_core::config::store::move_in(&dir).unwrap();
         dir
     }
 
@@ -131,7 +142,12 @@ impl Dir {
     }
 
     pub fn text(&self, name: &str) -> String {
-        std::fs::read_to_string(self.join(name)).unwrap_or_default()
+        opentag_core::config::store::text(self, name).unwrap_or_default()
+    }
+
+    /// How many versions of the configuration there are.
+    pub fn versions(&self) -> usize {
+        opentag_core::config::store::versions(self, None, 100).unwrap().len()
     }
 
     /// `project.json`.

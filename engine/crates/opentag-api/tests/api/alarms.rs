@@ -9,7 +9,7 @@ use opentag_core::config::load_config;
 use opentag_core::value::{TagValue, Value as Tv};
 use serde_json::{json, Value};
 
-use crate::client::{detail, people, revision, Api, Dir, ADMIN, OPERATOR, VIEWER};
+use crate::client::{detail, people, put_document, revision, Api, Dir, ADMIN, OPERATOR, VIEWER};
 
 const DEVICE: &str = "Plant A/PLC1";
 const DEFINITIONS: &str = "/api/v1/alarms/definitions";
@@ -186,7 +186,7 @@ async fn definitions_are_edited_with_the_rules_of_config_writes() {
     // a tag that disappears by hand leaves the definition listed with its problem, and the project still loads
     let mut project = d.project();
     project["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap().pop();
-    std::fs::write(d.join("project.json"), project.to_string()).unwrap();
+    put_document(&d, "project.json", project.to_string());
     assert_eq!(a.read(DEFINITIONS).await["problems"][0]["id"], "trip");
     assert!(load_config(&d).unwrap().warnings.iter().any(|w| w.contains("alarm trip")));
 }

@@ -131,7 +131,7 @@ async fn the_engine_reads_and_browses_a_twincat_device_and_only_reads() {
     node.stop();
 
     // the project file has no secret to hold: only the NetId
-    let project = std::fs::read_to_string(node.dir.join("cfg").join("project.json")).unwrap();
+    let project = opentag_core::config::store::text(&node.dir.join("cfg"), "project.json").unwrap();
     assert!(project.contains("127.0.0.1.1.1"), "{project}");
 
     // the command line

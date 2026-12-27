@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, directory, project, with_sections, NODE};
+use common::{actor, directory, project, put, with_sections, NODE};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::group_edit::{get_group, list_groups};
 use opentag_core::config::reader::ConfigReader;
@@ -295,7 +295,7 @@ fn a_rename_a_selection_would_not_follow_is_refused_with_the_list() {
                         "trigger": {"kind": "interval", "every_ms": 1000}, "destination": "files", "table": "pumps"}],
     });
     let (d, w, audit) = setup_with("select", extra);
-    let before = fs::read(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     let rev = config_revision(&d);
     let e = w.update_group(&audit, &actor(), ID, "Pump", &json!({"name": "P101"}), Some(&rev)).unwrap_err();
     assert_eq!(e.status, 409, "{}", e.message);
@@ -317,7 +317,7 @@ fn a_rename_a_selection_would_not_follow_is_refused_with_the_list() {
         e.errors[1]["msg"]
     );
     assert_eq!(e.errors[0]["type"], json!("selection"));
-    assert_eq!(fs::read(d.join("project.json")).unwrap(), before, "nothing was written");
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before, "nothing was written");
     assert!(
         !d.join("audit.jsonl").exists() || !fs::read_to_string(d.join("audit.jsonl")).unwrap().contains("group.rename")
     );
@@ -356,10 +356,10 @@ fn a_write_grant_refuses_the_rename_and_goes_with_a_deleted_tag() {
         dev["tags"][0]["write"] = grant.clone();
         dev["tags"][0]["write"]["interlocks"] = json!(["Pump.Run == 1"]);
     }
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     load_config(&d).expect("the project with grants loads");
     let rev = config_revision(&d);
-    let before = fs::read(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     let granted = device(&d)["tags"][4]["write"].clone();
 
     let e = w.update_group(&audit, &actor(), ID, "Valve", &json!({"name": "V1"}), Some(&rev)).unwrap_err();
@@ -376,7 +376,7 @@ fn a_write_grant_refuses_the_rename_and_goes_with_a_deleted_tag() {
         assert_eq!(e.errors[0]["loc"], json!(["tags", "LEVEL", "write.interlocks"]));
         assert!(e.errors[0]["msg"].as_str().unwrap().contains("\"Pump.Run\""), "{}", e.errors[0]["msg"]);
     }
-    assert_eq!(fs::read(d.join("project.json")).unwrap(), before);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before);
 
     // a group without a granted tag renames; the description of a group with one can be set; the grants stay as they are
     let o = w.update_group(&audit, &actor(), ID, "Pump.Motor", &json!({"name": "Drive"}), Some(&rev)).unwrap();
@@ -405,7 +405,7 @@ fn deleting_a_group_needs_the_choice_and_nothing_that_names_it() {
     });
     let (d, w, audit) = setup_with("delete", extra);
     let rev = config_revision(&d);
-    let before = fs::read(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     // not empty: the choice is asked for
     let e = w.delete_group(&audit, &actor(), ID, "Valve", false, Some(&rev)).unwrap_err();
     assert_eq!(e.status, 409);
@@ -419,7 +419,7 @@ fn deleting_a_group_needs_the_choice_and_nothing_that_names_it() {
     assert_eq!(e.status, 409);
     let locs: Vec<Value> = e.errors.iter().map(|x| x["loc"].clone()).collect();
     assert_eq!(locs, [json!(["alarms", "pump-run", "tag"]), json!(["streams", "s1", "select.include[0]"])]);
-    assert_eq!(fs::read(d.join("project.json")).unwrap(), before);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before);
     assert_eq!(w.delete_group(&audit, &actor(), ID, "Nope", true, Some(&rev)).unwrap_err().status, 404);
 
     // a wildcard that merely reaches the tags does not stand in the way
@@ -454,7 +454,7 @@ fn a_hand_written_group_object_is_checked_at_load() {
         if let Some(t) = tags {
             f["channels"][0]["devices"][0]["tags"] = t;
         }
-        fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+        put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
         load_config(&d).map(|l| l.warnings).map_err(|e| e.to_string())
     };
     // well formed: an empty group, a described one, one below a group nothing else names

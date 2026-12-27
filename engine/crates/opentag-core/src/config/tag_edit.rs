@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value as Json};
 
 use super::audit::{Actor, AuditLog};
-use super::change::Applied;
+use super::change::{About, Applied, Asked};
 use super::config_revision;
 use super::device_limits;
 use super::loader::from_json;
@@ -191,17 +191,21 @@ impl ConfigWriter {
             [tag] => format!("{id}#{}", name_of(tag)),
             _ => format!("{id} ({} tags)", tags.len()),
         };
-        self.change_devices(audit, actor, "tag.create", &target, if_match, |doc| {
-            let dev = device_mut(doc, id)?;
-            let existing: HashSet<String> = names(dev, "tags", "name").into_iter().collect();
-            let clash: Vec<&str> = tags.iter().map(name_of).filter(|n| existing.contains(*n)).collect();
-            if !clash.is_empty() {
-                return Err(WriteFailure::new(409, format!("device {id:?} already has tag(s) {clash:?}")));
-            }
-            list_mut(dev, "tags").extend(tags.iter().cloned());
-            self.check_tags_in(doc, id, &new)?;
-            Ok(Applied::added(body.clone()))
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.create", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let dev = device_mut(doc, id)?;
+                let existing: HashSet<String> = names(dev, "tags", "name").into_iter().collect();
+                let clash: Vec<&str> = tags.iter().map(name_of).filter(|n| existing.contains(*n)).collect();
+                if !clash.is_empty() {
+                    return Err(WriteFailure::new(409, format!("device {id:?} already has tag(s) {clash:?}")));
+                }
+                list_mut(dev, "tags").extend(tags.iter().cloned());
+                self.check_tags_in(doc, id, &new)?;
+                Ok(Applied::added(body.clone()))
+            },
+        )
     }
 
     // -------------------------------------------------------------------------------------------- change
@@ -226,37 +230,41 @@ impl ConfigWriter {
             return Err(WriteFailure::invalid("tag must be a JSON object", &[]));
         };
         let target = format!("{id}#{tag}");
-        self.change_devices(audit, actor, "tag.update", &target, if_match, |doc| {
-            let tags = list_mut(device_mut(doc, id)?, "tags");
-            let at = position(tags, id, tag)?;
-            let old = tags[at].clone();
-            let new = if partial {
-                patched(&old, body)
-            } else {
-                let mut new = fields.clone();
-                new.entry("name").or_insert_with(|| json!(tag));
-                // the API cannot touch a grant: a replacement that does not mention it keeps it
-                if !new.contains_key("write") {
-                    new.insert("write".into(), old["write"].clone());
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.update", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let tags = list_mut(device_mut(doc, id)?, "tags");
+                let at = position(tags, id, tag)?;
+                let old = tags[at].clone();
+                let new = if partial {
+                    patched(&old, body)
+                } else {
+                    let mut new = fields.clone();
+                    new.entry("name").or_insert_with(|| json!(tag));
+                    // the API cannot touch a grant: a replacement that does not mention it keeps it
+                    if !new.contains_key("write") {
+                        new.insert("write".into(), old["write"].clone());
+                    }
+                    without_null_fields(Json::Object(new))
+                };
+                checked(&new, Some(&old), &[])?;
+                let name = name_of(&new).to_string();
+                let mut applied = Applied::changed(old, new.clone());
+                if name != tag {
+                    if position(tags, id, &name).is_ok() {
+                        return Err(WriteFailure::new(409, format!("device {id:?} already has a tag {name:?}")));
+                    }
+                    // what names the tag follows it, or the change is refused with the list
+                    let followed = follow_rename(doc, id, &Subject::Tag(tag), &name)?;
+                    applied.warnings = followed.warnings;
+                    applied.references_updated = followed.updated;
                 }
-                without_null_fields(Json::Object(new))
-            };
-            checked(&new, Some(&old), &[])?;
-            let name = name_of(&new).to_string();
-            let mut applied = Applied::changed(old, new.clone());
-            if name != tag {
-                if position(tags, id, &name).is_ok() {
-                    return Err(WriteFailure::new(409, format!("device {id:?} already has a tag {name:?}")));
-                }
-                // what names the tag follows it, or the change is refused with the list
-                let followed = follow_rename(doc, id, &Subject::Tag(tag), &name)?;
-                applied.warnings = followed.warnings;
-                applied.references_updated = followed.updated;
-            }
-            list_mut(device_mut(doc, id)?, "tags")[at] = new;
-            self.check_tags_in(doc, id, &HashSet::from([name.as_str()]))?;
-            Ok(applied)
-        })
+                list_mut(device_mut(doc, id)?, "tags")[at] = new;
+                self.check_tags_in(doc, id, &HashSet::from([name.as_str()]))?;
+                Ok(applied)
+            },
+        )
     }
 
     /// `PATCH /devices/{id}/tags`, the body a list of merge patches each naming its tag (`{"name": "T1", "enabled":
@@ -282,20 +290,24 @@ impl ConfigWriter {
             }
         }
         let target = format!("{id} ({} tags)", patches.len());
-        self.change_devices(audit, actor, "tag.update", &target, if_match, |doc| {
-            let tags = list_mut(device_mut(doc, id)?, "tags");
-            let at = positions(tags);
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            for patch in patches {
-                let at = *at.get(name_of(patch)).ok_or_else(|| no_tag(id, name_of(patch)))?;
-                let new = patched(&tags[at], patch);
-                checked(&new, Some(&tags[at]), &[])?;
-                after.push(new.clone());
-                before.push(std::mem::replace(&mut tags[at], new));
-            }
-            self.check_tags_in(doc, id, &named)?;
-            Ok(Applied::changed(Json::Array(before), Json::Array(after)))
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.update", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let tags = list_mut(device_mut(doc, id)?, "tags");
+                let at = positions(tags);
+                let (mut before, mut after) = (Vec::new(), Vec::new());
+                for patch in patches {
+                    let at = *at.get(name_of(patch)).ok_or_else(|| no_tag(id, name_of(patch)))?;
+                    let new = patched(&tags[at], patch);
+                    checked(&new, Some(&tags[at]), &[])?;
+                    after.push(new.clone());
+                    before.push(std::mem::replace(&mut tags[at], new));
+                }
+                self.check_tags_in(doc, id, &named)?;
+                Ok(Applied::changed(Json::Array(before), Json::Array(after)))
+            },
+        )
     }
 
     // -------------------------------------------------------------------------------------------- delete
@@ -313,14 +325,18 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let target = format!("{id}#{tag}");
-        self.change_devices(audit, actor, "tag.delete", &target, if_match, |doc| {
-            let tags = list_mut(device_mut(doc, id)?, "tags");
-            let at = position(tags, id, tag)?;
-            let gone = tags[at].clone();
-            let warnings = delete_check(doc, id, &Subject::Tag(tag), std::slice::from_ref(&gone))?;
-            list_mut(device_mut(doc, id)?, "tags").remove(at);
-            Ok(Applied { warnings, ..Applied::removed(gone) })
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.delete", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let tags = list_mut(device_mut(doc, id)?, "tags");
+                let at = position(tags, id, tag)?;
+                let gone = tags[at].clone();
+                let warnings = delete_check(doc, id, &Subject::Tag(tag), std::slice::from_ref(&gone))?;
+                list_mut(device_mut(doc, id)?, "tags").remove(at);
+                Ok(Applied { warnings, ..Applied::removed(gone) })
+            },
+        )
     }
 
     /// `DELETE /devices/{id}/tags`, the body a list of tag names: all of them go in one write (and one audit entry). A
@@ -338,18 +354,22 @@ impl ConfigWriter {
         }
         let named = no_repeats(tags.iter().map(String::as_str), &["name"])?;
         let target = format!("{id} ({} tags)", tags.len());
-        self.change_devices(audit, actor, "tag.delete", &target, if_match, |doc| {
-            let of_device = list_mut(device_mut(doc, id)?, "tags");
-            let gone: Vec<Json> = of_device.iter().filter(|t| named.contains(name_of(t))).cloned().collect();
-            let found: HashSet<&str> = gone.iter().map(name_of).collect();
-            let missing: Vec<&String> = tags.iter().filter(|n| !found.contains(n.as_str())).collect();
-            if !missing.is_empty() {
-                return Err(WriteFailure::new(404, format!("device {id:?} has no tag(s) {missing:?}")));
-            }
-            let warnings = delete_check(doc, id, &Subject::Tags(tags), &gone)?;
-            list_mut(device_mut(doc, id)?, "tags").retain(|t| !named.contains(name_of(t)));
-            Ok(Applied { warnings, ..Applied::removed(Json::Array(gone)) })
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.delete", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let of_device = list_mut(device_mut(doc, id)?, "tags");
+                let gone: Vec<Json> = of_device.iter().filter(|t| named.contains(name_of(t))).cloned().collect();
+                let found: HashSet<&str> = gone.iter().map(name_of).collect();
+                let missing: Vec<&String> = tags.iter().filter(|n| !found.contains(n.as_str())).collect();
+                if !missing.is_empty() {
+                    return Err(WriteFailure::new(404, format!("device {id:?} has no tag(s) {missing:?}")));
+                }
+                let warnings = delete_check(doc, id, &Subject::Tags(tags), &gone)?;
+                list_mut(device_mut(doc, id)?, "tags").retain(|t| !named.contains(name_of(t)));
+                Ok(Applied { warnings, ..Applied::removed(Json::Array(gone)) })
+            },
+        )
     }
 
     // -------------------------------------------------------------------------------------------- generate
@@ -364,7 +384,7 @@ impl ConfigWriter {
     ) -> Result<GeneratePreview, WriteFailure> {
         let _g = lock(&self.lock);
         let revision = config_revision(&self.dir);
-        let (_, doc) = project_doc::read(&self.dir)?;
+        let doc = project_doc::read(&self.dir)?;
         Ok(GeneratePreview { rows: self.classify(&doc, id, tags, on_duplicate)?, revision })
     }
 
@@ -384,35 +404,41 @@ impl ConfigWriter {
         }
         no_repeats(tags.iter().filter_map(|t| t["name"].as_str()), &["name"])?;
         let target = format!("{id} ({} tags generated)", tags.len());
-        self.change_devices(audit, actor, "tag.generate", &target, if_match, |doc| {
-            let rows = self.classify(doc, id, tags, on_duplicate)?;
-            let of = |status: &str| -> Vec<&str> {
-                rows.iter().filter(|r| r.status == status).map(GeneratedRow::name).collect()
-            };
-            let clash = of("duplicate");
-            if on_duplicate == OnDuplicate::Fail && !clash.is_empty() {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("device {id:?} already has tag(s) {clash:?} (on_duplicate: skip or replace changes this)"),
-                ));
-            }
-            let list = list_mut(device_mut(doc, id)?, "tags");
-            let at = positions(list);
-            for row in rows.iter().filter(|r| r.goes_in()) {
-                match at.get(row.name()) {
-                    Some(&at) => list[at] = row.tag.clone(),
-                    None => list.push(row.tag.clone()),
+        self.change_devices(
+            &Asked { audit, actor, action: "tag.generate", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let rows = self.classify(doc, id, tags, on_duplicate)?;
+                let of = |status: &str| -> Vec<&str> {
+                    rows.iter().filter(|r| r.status == status).map(GeneratedRow::name).collect()
+                };
+                let clash = of("duplicate");
+                if on_duplicate == OnDuplicate::Fail && !clash.is_empty() {
+                    return Err(WriteFailure::new(
+                        409,
+                        format!(
+                            "device {id:?} already has tag(s) {clash:?} (on_duplicate: skip or replace changes this)"
+                        ),
+                    ));
                 }
-            }
-            let invalid: Vec<Json> = rows
-                .iter()
-                .filter(|r| r.status == "invalid")
-                .map(|r| json!({"name": r.name(), "reason": r.reason}))
-                .collect();
-            let data = json!({"added": of("new"), "replaced": of("replace"), "skipped": clash, "invalid": invalid});
-            let written = rows.iter().filter(|r| r.goes_in()).map(|r| r.tag.clone()).collect();
-            Ok(Applied { data, ..Applied::added(Json::Array(written)) })
-        })
+                let list = list_mut(device_mut(doc, id)?, "tags");
+                let at = positions(list);
+                for row in rows.iter().filter(|r| r.goes_in()) {
+                    match at.get(row.name()) {
+                        Some(&at) => list[at] = row.tag.clone(),
+                        None => list.push(row.tag.clone()),
+                    }
+                }
+                let invalid: Vec<Json> = rows
+                    .iter()
+                    .filter(|r| r.status == "invalid")
+                    .map(|r| json!({"name": r.name(), "reason": r.reason}))
+                    .collect();
+                let data = json!({"added": of("new"), "replaced": of("replace"), "skipped": clash, "invalid": invalid});
+                let written = rows.iter().filter(|r| r.goes_in()).map(|r| r.tag.clone()).collect();
+                Ok(Applied { data, ..Applied::added(Json::Array(written)) })
+            },
+        )
     }
 
     /// Sort proposed `tags` against the device `id`: which are new, which the device has, and which its driver cannot plan

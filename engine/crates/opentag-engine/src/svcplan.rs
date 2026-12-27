@@ -104,6 +104,15 @@ api:
 pub const STARTER_PROJECT_JSON: &str =
     "{\"version\":2,\"revision\":1,\"title\":\"\",\"channels\":[],\"excluded\":[]}\n";
 
+/// The configuration of a fresh install in `dir`.
+pub fn make_starter(dir: &std::path::Path) -> anyhow::Result<()> {
+    use opentag_core::config::store::{self, Documents, Note};
+    let documents =
+        Documents { project: Some(serde_json::from_str(STARTER_PROJECT_JSON)?), node: Some(STARTER_NODE_YAML.into()) };
+    let note = Note { actor: &store::system("installer"), action: "config.init", target: "a fresh install" };
+    Ok(store::make(dir, &documents, &note)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,8 +160,7 @@ mod tests {
     fn starter_config_loads_with_a_loopback_api() {
         let dir = std::env::temp_dir().join(format!("opentag-starter-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("node.yaml"), STARTER_NODE_YAML).unwrap();
-        std::fs::write(dir.join("project.json"), STARTER_PROJECT_JSON).unwrap();
+        make_starter(&dir).unwrap();
         let cfg = opentag_core::config::load_config(&dir).expect("the starter config loads");
         std::fs::remove_dir_all(&dir).ok();
         assert!(cfg.channels.is_empty());

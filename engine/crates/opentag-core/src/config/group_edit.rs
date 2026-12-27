@@ -22,7 +22,7 @@
 use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog};
-use super::change::Applied;
+use super::change::{About, Applied, Asked};
 use super::groups::{self, ancestors, is_under};
 use super::loader::{from_json, PROJECT_FILE};
 use super::models::{name_faults, Device};
@@ -282,26 +282,30 @@ impl ConfigWriter {
         check_path(&path, if obj.contains_key("path") { "path" } else { "name" })?;
         let props = props_of(obj)?;
         let target = format!("{id}#{path}");
-        self.change_devices(audit, actor, "group.create", &target, if_match, |doc| {
-            let dev = device_mut(doc, id)?;
-            if exists(dev, &path) {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("device {id:?} already has a tag group {path:?} (PATCH sets its description)"),
-                ));
-            }
-            if let Some(tag) = tag_clash(dev, &path) {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("device {id:?} has a tag {tag:?}: a name cannot be both a tag and a tag group"),
-                ));
-            }
-            // a group made on purpose is an object, whatever it says
-            list_mut(dev, "groups").push(json!({"path": path}));
-            set_props(dev, &path, &props);
-            let group = list_mut(dev, "groups").last().cloned().unwrap_or(Json::Null);
-            Ok(Applied { data: json!({"group": info(dev, &path)}), ..Applied::added(group) })
-        })
+        self.change_devices(
+            &Asked { audit, actor, action: "group.create", target: &target, if_match },
+            About::Device(id),
+            |doc| {
+                let dev = device_mut(doc, id)?;
+                if exists(dev, &path) {
+                    return Err(WriteFailure::new(
+                        409,
+                        format!("device {id:?} already has a tag group {path:?} (PATCH sets its description)"),
+                    ));
+                }
+                if let Some(tag) = tag_clash(dev, &path) {
+                    return Err(WriteFailure::new(
+                        409,
+                        format!("device {id:?} has a tag {tag:?}: a name cannot be both a tag and a tag group"),
+                    ));
+                }
+                // a group made on purpose is an object, whatever it says
+                list_mut(dev, "groups").push(json!({"path": path}));
+                set_props(dev, &path, &props);
+                let group = list_mut(dev, "groups").last().cloned().unwrap_or(Json::Null);
+                Ok(Applied { data: json!({"group": info(dev, &path)}), ..Applied::added(group) })
+            },
+        )
     }
 
     /// `PATCH /devices/{id}/groups/{path}`: set the `description` (`null` clears it), the switch `enabled` and the
@@ -338,7 +342,7 @@ impl ConfigWriter {
         let props = props_of(obj)?;
         let action = if new_path.is_some() { "group.rename" } else { "group.update" };
         let target = format!("{id}#{path}");
-        self.change_devices(audit, actor, action, &target, if_match, |doc| {
+        self.change_devices(&Asked { audit, actor, action, target: &target, if_match }, About::Device(id), |doc| {
             let dev = &*device_mut(doc, id)?;
             if !exists(dev, path) {
                 return Err(WriteFailure::new(404, format!("device {id:?} has no tag group {path:?}")));
@@ -391,7 +395,7 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let target = format!("{id}#{path}");
-        self.change_devices(audit, actor, "group.delete", &target, if_match, |doc| {
+        self.change_devices(&Asked { audit, actor, action: "group.delete", target: &target, if_match }, About::Device(id), |doc| {
             let dev = &*device_mut(doc, id)?;
             if !exists(dev, path) {
                 return Err(WriteFailure::new(404, format!("device {id:?} has no tag group {path:?}")));

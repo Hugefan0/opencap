@@ -1027,7 +1027,7 @@ fn what_one_start_says_is_so(case: &Case) -> Vec<((&'static str, &'static str), 
     let node = Node::new("said");
     let node_yaml = node.dir.join("node.yaml");
     fs::write(&node_yaml, format!("instance: plant-1\n{yaml}")).unwrap();
-    let api = load_node(&node_yaml).unwrap().api;
+    let api = load_node(&node.dir).unwrap().api;
     BEFORE[before].1(&node, &api, variable);
     let text = || fs::read_to_string(node.file()).unwrap_or_default();
     let (found, had_account) = (text(), lets_the_token_in(&node.open()));

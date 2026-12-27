@@ -43,7 +43,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let node = "api:\n  tokens: [{name: ops, role: admin, token_env: OPS}]\n";
         std::fs::write(dir.join("node.yaml"), node).unwrap();
-        let api = load_node(&dir.join("node.yaml")).unwrap().api;
+        let api = load_node(&dir).unwrap().api;
         let env = |name: &str| (name == "OPS").then(|| "a secret token".to_string());
         let said = || {
             let Said { error, warning } = check(&dir, &api, &env);

@@ -144,7 +144,7 @@ async fn the_next_export_of_the_same_plant_is_merged() {
     assert_eq!(done["files"], json!(["project.json", ".import-base.json"]));
     assert_eq!(engine.reloads.load(Ordering::SeqCst), 1);
     assert_ne!(revision(&done), revision(&staged));
-    assert!(d.join("project.json.bak").is_file());
+    assert!(d.versions() >= 2, "the version before is kept");
     assert!(d.text("project.json").contains("192.0.2.222"));
     let log = d.text("audit.jsonl");
     assert!(log.contains("config.import_kep") && log.contains("project_v2"), "{log}");

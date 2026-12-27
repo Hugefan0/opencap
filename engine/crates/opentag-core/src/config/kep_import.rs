@@ -46,6 +46,7 @@ use super::models::{
     RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
 };
 use super::reader::without_nulls;
+use super::store::{self, Document, Note};
 use crate::files::replace;
 use crate::pyfmt::{py_repr_json, py_repr_str, py_str, py_truthy};
 use crate::text::csv_field;
@@ -2119,13 +2120,13 @@ pub fn project_v2_text(project: &super::models::ProjectV2) -> String {
     super::project_doc::text(without_nulls(serde_json::to_value(project).unwrap_or(Json::Null)))
 }
 
-/// `opentag-engine import-kep` into an **empty** config directory: writes `project.json` (and a `node.yaml` when
-/// there is none), the base of the next import and the review reports. A directory that holds a project, or a file of
+/// `opentag-engine import-kep` into an **empty** config directory: saves the project (and the settings of a node when
+/// there are none), the base of the next import and the review reports. A directory that holds a project, or a file of
 /// the old layout, is refused: re-importing is the merge
 /// (`import-kep --into <dir>`, the API; D-412).
 pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_dir: &Path) -> io::Result<Vec<PathBuf>> {
     for name in [PROJECT_FILE].into_iter().chain(LEGACY_FILES) {
-        if config_dir.join(name).exists() {
+        if super::store::has(config_dir, name) {
             return Err(io::Error::other(format!(
                 "{} exists: an import writes a new project into an empty directory (to import into a project use `--into <dir>`, or the API)",
                 config_dir.join(name).display()
@@ -2137,17 +2138,18 @@ pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_di
     let v2 = v2_from_import(result);
     let mut written = Vec::new();
     let mut outputs = Map::new();
-    let node = config_dir.join(NODE_FILE);
-    if !node.exists() {
-        replace(&node, "# node.yaml: this node's settings. Written by `opentag-engine import-kep`.\n{}\n")?;
-        written.push(node);
-        outputs.insert("node".into(), json!("written"));
+    let project = without_nulls(serde_json::to_value(&v2.project)?);
+    let mut documents = vec![Document::Project(project)];
+    if store::has(config_dir, NODE_FILE) {
+        outputs.insert("node".into(), json!("existing settings kept"));
     } else {
-        outputs.insert("node".into(), json!("existing file kept"));
+        documents.push(Document::Node("# This node's settings. Written by `opentag-engine import-kep`.\n{}\n"));
+        outputs.insert("node".into(), json!("written"));
     }
-    let project = config_dir.join(PROJECT_FILE);
-    replace(&project, project_v2_text(&v2.project))?;
-    written.push(project);
+    let actor = store::system("cli");
+    let note = Note { actor: &actor, action: "config.import_kep", target: "a new project" };
+    let _saved = store::save(config_dir, documents, None, &note)?;
+    written.push(store::file(config_dir));
     outputs.insert("project_json".into(), json!("written"));
     // the base of the next import into this project (three-way merge, D-412): the import as it was written
     let base = config_dir.join(super::import_project::BASE_FILE);

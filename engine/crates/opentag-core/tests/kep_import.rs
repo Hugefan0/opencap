@@ -326,10 +326,9 @@ fn the_project_output_loads_and_names_its_stubs() {
     let mut r2 = import();
     let written = write_outputs_v2(&mut r2, &d2.join("config"), &d2.join("reports")).unwrap();
     let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
-    assert_eq!(names, ["node.yaml", "project.json", ".import-base.json", "same_address.csv", "import_summary.json"]);
+    assert_eq!(names, ["opentag.db", ".import-base.json", "same_address.csv", "import_summary.json"]);
     let loaded = load_config(&d2.join("config")).expect("the v2 import loads");
-    let project: Value =
-        serde_json::from_str(&std::fs::read_to_string(d2.join("config/project.json")).unwrap()).unwrap();
+    let project: Value = opentag_core::config::store::project(&d2.join("config")).unwrap();
     assert_eq!((project["version"].clone(), project["revision"].clone()), (json!(2), json!(1)));
     assert!(project.get("streams").is_none() && !project.to_string().contains("\"write\""), "no stream, no grant");
     assert_eq!(loaded.devices().count(), 10);
@@ -342,8 +341,8 @@ fn the_project_output_loads_and_names_its_stubs() {
     std::fs::write(d3.join("config/node.yaml"), "instance: mine\n").unwrap();
     let mut r3 = import();
     write_outputs_v2(&mut r3, &d3.join("config"), &d3.join("reports")).unwrap();
-    assert_eq!(std::fs::read_to_string(d3.join("config/node.yaml")).unwrap(), "instance: mine\n");
-    assert_eq!(r3.summary["outputs"]["node"], "existing file kept");
+    assert_eq!(opentag_core::config::store::node_text(&d3.join("config")).unwrap(), "instance: mine\n");
+    assert_eq!(r3.summary["outputs"]["node"], "existing settings kept");
     for d in [d2, d3] {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -359,7 +358,7 @@ fn the_v2_output_refuses_a_directory_that_has_a_config() {
         let mut r = import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).unwrap();
         let e = write_outputs_v2(&mut r, &d.join("config"), &d.join("reports")).unwrap_err().to_string();
         assert!(e.contains(existing) && e.contains("empty directory"), "{e}");
-        assert!(!d.join("config/node.yaml").exists(), "nothing was written");
+        assert!(!d.join("config/opentag.db").exists(), "nothing was written");
         let _ = std::fs::remove_dir_all(d);
     }
 }

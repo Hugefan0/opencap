@@ -28,6 +28,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use opentag_core::config::store::{self, Document, Note};
 use opentag_core::files;
 use opentag_core::sync::lock;
 use opentag_core::text::hex;
@@ -102,6 +103,7 @@ impl Mirror {
 // -------------------------------------------------------------------------------------------------- the project
 
 const PROJECT: &str = "project.json";
+const NODE: &str = "node.yaml";
 const SCRIPTS: &str = "scripts";
 pub const MAX_FILES: usize = 256;
 pub const MAX_FILE_BYTES: usize = 8 << 20;
@@ -131,7 +133,7 @@ impl Bundle {
     pub fn collect(dir: &Path) -> Result<Bundle, String> {
         let mut files = BTreeMap::new();
         let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-        files.insert(PROJECT.to_string(), read(&dir.join(PROJECT))?);
+        files.insert(PROJECT.to_string(), store::text(dir, PROJECT).map_err(|e| e.to_string())?.into_bytes());
         let mut stack = vec![(dir.join(SCRIPTS), SCRIPTS.to_string())];
         while let Some((path, rel)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&path) else { continue };
@@ -180,6 +182,17 @@ impl Bundle {
         revision_of(self.files.iter().flat_map(|(path, bytes)| [path.as_bytes(), bytes.as_slice()]))
     }
 
+    /// Does `dir` have this project, whatever the spaces and lines of its text?
+    pub fn is_in(&self, dir: &Path) -> bool {
+        let Ok(there) = Self::collect(dir) else { return false };
+        let json =
+            |b: &Self| b.files.get(PROJECT).and_then(|text| serde_json::from_slice::<serde_json::Value>(text).ok());
+        let scripts = |b: &Self| {
+            b.files.iter().filter(|(rel, _)| *rel != PROJECT).map(|(r, b)| (r.clone(), b.clone())).collect::<Vec<_>>()
+        };
+        json(self).is_some() && json(self) == json(&there) && scripts(self) == scripts(&there)
+    }
+
     /// Stage the bundle beside this node's own `node.yaml` and load it with the ordinary loader.
     pub fn validate(&self, config_dir: &Path) -> Result<(), String> {
         self.check_size()?;
@@ -187,8 +200,8 @@ impl Bundle {
             std::env::temp_dir().join(format!("opentag-projsync-{}-{}", std::process::id(), rand::random::<u32>()));
         let result = (|| {
             std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
-            let node = config_dir.join("node.yaml");
-            std::fs::copy(&node, stage.join("node.yaml")).map_err(|e| format!("{}: {e}", node.display()))?;
+            let node = store::node_text(config_dir).map_err(|e| format!("the settings of this node: {e}"))?;
+            std::fs::write(stage.join(NODE), node).map_err(|e| e.to_string())?;
             self.write_into(&stage)?;
             opentag_core::config::load_config(&stage).map(|_| ()).map_err(|e| e.to_string())
         })();
@@ -197,25 +210,20 @@ impl Bundle {
     }
 
     fn write_into(&self, dir: &Path) -> Result<(), String> {
-        for (rel, bytes) in &self.files {
-            let path = dir.join(rel);
-            files::replace(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        Ok(())
+        self.files.iter().try_for_each(|(rel, bytes)| write_file(dir, rel, bytes))
     }
 
-    /// Replace this node's project with the bundle: the previous `project.json` is kept as `project.json.pre-sync`, a
-    /// script the active node no longer has is removed. Validate first.
+    /// Replace this node's project with the bundle: a new version in its database, and the scripts, of which those go that the
+    /// active node no longer has. Validate first.
     pub fn apply(&self, dir: &Path) -> Result<(), String> {
-        let current = dir.join(PROJECT);
-        if let Ok(old) = std::fs::read(&current) {
-            if self.files.get(PROJECT) != Some(&old) {
-                if let Err(e) = files::replace(&dir.join("project.json.pre-sync"), old) {
-                    warn!(error = %e, "pair.old_project_not_kept");
-                }
-            }
+        for (rel, bytes) in self.files.iter().filter(|(rel, _)| *rel != PROJECT) {
+            write_file(dir, rel, bytes)?;
         }
-        self.write_into(dir)?;
+        let project = self.files.get(PROJECT).map(Vec::as_slice).unwrap_or_default();
+        let project = serde_json::from_slice(project).map_err(|e| format!("{PROJECT}: {e}"))?;
+        let note = Note { actor: &store::system("pair"), action: "pair.project_synced", target: "the active node" };
+        // it cannot be Stale: a standby takes no other changes, and what the active node has is what counts
+        store::save(dir, vec![Document::Project(project)], None, &note).map(drop).map_err(|e| e.to_string())?;
         let mut stack = vec![(dir.join(SCRIPTS), SCRIPTS.to_string())];
         while let Some((path, rel)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&path) else { continue };
@@ -233,8 +241,13 @@ impl Bundle {
     }
 }
 
-/// Path, modification time and size of each file of a project.
-type Stamp = Vec<(PathBuf, SystemTime, u64)>;
+fn write_file(dir: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(rel);
+    files::replace(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The version in force in the database, and path, modification time and size of each file of a project.
+type Stamp = (Option<i64>, Vec<(PathBuf, SystemTime, u64)>);
 
 /// The revision of the project in a directory, without reading it again while no file changed.
 #[derive(Default)]
@@ -262,7 +275,7 @@ impl RevisionCache {
             }
         }
         out.sort();
-        out
+        (store::current(dir).ok().map(|version| version.id), out)
     }
 
     /// `None` when the directory holds no project.
@@ -523,7 +536,7 @@ mod tests {
         let e = bad.validate(&node).unwrap_err();
         assert!(e.contains("project.json"), "{e}");
         // the running project was not touched by a refused bundle
-        assert_eq!(std::fs::read_to_string(node.join("project.json")).unwrap(), PROJECT_OK);
+        assert_eq!(opentag_core::config::store::text(&node, "project.json").unwrap(), PROJECT_OK);
         // a path that leaves the directory is refused outright
         let evil = Bundle {
             files: BTreeMap::from([
@@ -549,13 +562,16 @@ mod tests {
             ]),
         };
         b.apply(&node).unwrap();
-        assert_eq!(std::fs::read_to_string(node.join("project.json")).unwrap(), new_project);
-        assert_eq!(std::fs::read_to_string(node.join("project.json.pre-sync")).unwrap(), PROJECT_OK);
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(store::project(&node).unwrap(), json(&new_project));
+        let before = store::versions(&node, None, 10).unwrap()[1].id;
+        assert_eq!(store::documents(&node, before).unwrap().1.project, Some(json(PROJECT_OK)), "it can be had back");
         assert!(!node.join("scripts/old.js").exists());
         assert_eq!(std::fs::read_to_string(node.join("scripts/keep.js")).unwrap(), "kept, changed");
         assert!(node.join("scripts/new.js").exists());
-        assert!(node.join("node.yaml").exists(), "the node's own file is never touched");
-        assert_eq!(Bundle::collect(&node).unwrap(), b);
+        assert_eq!(store::node_text(&node).unwrap(), NODE, "the node's own settings are never touched");
+        let now = Bundle::collect(&node).unwrap();
+        assert_eq!(now.files.keys().collect::<Vec<_>>(), ["project.json", "scripts/keep.js", "scripts/new.js"]);
     }
 
     fn member(secret: &str, pair: &str, node: &str) -> Member {

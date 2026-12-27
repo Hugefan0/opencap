@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, directory, repo};
+use common::{actor, directory, project_before, put, repo};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::import_stage::{devices_file_diff, STAGED_FILE, STAGING_DIR};
 use opentag_core::config::writes::ConfigWriter;
@@ -37,7 +37,7 @@ fn staged_dirs(d: &Path) -> Vec<String> {
 fn stage_review_apply() {
     let (d, w, audit) = setup("flow");
     let rev0 = config_revision(&d);
-    let old_devices = fs::read_to_string(d.join("project.json")).unwrap();
+    let old_devices = opentag_core::config::store::text(&d, "project.json").unwrap();
     let r = w.stage_import(&sample(), Some("plant export.json"), "ops").unwrap();
     // the report the wizard shows
     let id = r["import_id"].as_str().unwrap().to_string();
@@ -56,7 +56,7 @@ fn stage_review_apply() {
     assert!(r["expires_at"].as_str().unwrap().ends_with('Z') && r["created_at"].is_string());
     assert!(r["excluded_devices"].is_array() && r["same_address"].is_array());
     // nothing was written to the config, only staged; the upload itself is gone
-    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), old_devices);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), old_devices);
     assert_eq!(config_revision(&d), rev0);
     assert_eq!(staged_dirs(&d), std::slice::from_ref(&id));
     let files: Vec<String> = fs::read_dir(d.join(STAGING_DIR).join(&id))
@@ -87,8 +87,8 @@ fn stage_review_apply() {
     assert_eq!((done["applied"].clone(), done["files"].clone()), (json!(true), r["files"].clone()), "{done}");
     assert_ne!(done["revision"], json!(rev0));
     assert_eq!(done["revision"], json!(config_revision(&d)));
-    // the project is replaced (with .bak), the base of the next import is kept beside it
-    assert_eq!(fs::read_to_string(d.join("project.json.bak")).unwrap(), old_devices);
+    // the project is replaced (the version before is kept), the base of the next import is kept beside it
+    assert_eq!(project_before(&d), serde_json::from_str::<Value>(&old_devices).unwrap());
     assert!(d.join(".import-base.json").exists());
     assert!(done["files"].as_array().unwrap().iter().any(|f| f == "project.json"), "{done}");
     // the staging is gone, a second apply is a 404, and the directory loads
@@ -109,7 +109,7 @@ fn stage_review_apply() {
     );
     assert!(line["files"].as_array().unwrap().iter().any(|f| f == "project.json"), "{line}");
     // the importer never writes a grant (RFC 0002): no tag of the new project.json has a `write` block
-    assert!(!fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
+    assert!(!opentag_core::config::store::text(&d, "project.json").unwrap().contains("\"write\""));
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -119,7 +119,7 @@ fn a_changed_config_makes_the_staged_import_stale() {
     let rev0 = config_revision(&d);
     let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
     // someone edits the node file after the upload
-    fs::write(d.join("node.yaml"), "instance: other\n").unwrap();
+    put(&d, "node.yaml", "instance: other\n");
     assert_eq!(w.apply_staged(&audit, &actor(), &id, Some(&rev0)).unwrap_err().status, 412);
     assert!(staged_dirs(&d).contains(&id), "a stale one is kept: discard or upload again");
     w.discard_staged(&id).unwrap();
@@ -168,12 +168,12 @@ fn an_unaudited_import_is_not_made() {
     let (d, w, _) = setup("audit");
     let rev0 = config_revision(&d);
     let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
-    let before = fs::read_to_string(d.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&d, "project.json").unwrap();
     fs::create_dir_all(d.join("broken-audit")).unwrap();
     let broken = AuditLog::new(Some(d.join("broken-audit")));
     let e = w.apply_staged(&broken, &actor(), &id, Some(&rev0)).unwrap_err();
     assert_eq!(e.status, 503);
-    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), before);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), before);
     assert!(!d.join(".import-base.json").exists(), "a file the import made is removed again");
     assert_eq!(config_revision(&d), rev0);
     assert!(staged_dirs(&d).contains(&id), "the staged import is kept for a retry");
@@ -235,11 +235,11 @@ fn importing_the_same_export_again_a_second_later_changes_nothing() {
     let rev0 = config_revision(&d);
     w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev0)).unwrap();
     let rev1 = config_revision(&d);
-    let text1 = fs::read_to_string(d.join("project.json")).unwrap();
+    let text1 = opentag_core::config::store::text(&d, "project.json").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let again = w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev1)).unwrap();
     assert_eq!(again["files"], json!([]), "{again}");
     assert_eq!(config_revision(&d), rev1);
-    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), text1);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), text1);
     fs::remove_dir_all(&d).unwrap();
 }

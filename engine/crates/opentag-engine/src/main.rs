@@ -670,8 +670,8 @@ fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: 
     use opentag_core::config::kep_import::{import_kep, write_outputs_v2};
     if opentag_core::config::is_v2(config) {
         bail!(
-            "{} exists: that is a project v2; to merge a new export into it use `import-kep <export> --into {}` (add --dry-run to look first)",
-            config.join(opentag_core::config::loader::PROJECT_FILE).display(),
+            "{} has a project; to merge a new export into it use `import-kep <export> --into {}` (add --dry-run to look first)",
+            config.display(),
             config.display()
         );
     }
@@ -701,7 +701,7 @@ fn cmd_import_kep_into(
     use opentag_core::config::writes::ConfigWriter;
     if !opentag_core::config::is_v2(dir) {
         bail!(
-            "{} has no project.json: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir>`)",
+            "{} has no project: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir>`)",
             dir.display()
         );
     }
@@ -715,7 +715,7 @@ fn cmd_import_kep_into(
         // the audit log cuts off an entry that is not finished, and says only in the log what it was
         logging::configure("WARNING", None, To::Stderr);
         // the node's audit log, when its config names one (relative to the working directory, as for `run`)
-        let audit_path = opentag_core::config::loader::load_node(&dir.join("node.yaml"))
+        let audit_path = opentag_core::config::loader::load_node(dir)
             .ok()
             .map(|n| n.api.audit_log)
             .filter(|p| !p.is_empty())

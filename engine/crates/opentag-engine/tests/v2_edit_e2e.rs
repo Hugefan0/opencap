@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 mod common;
 use common::{until, Node};
+use opentag_core::config::store;
 
 const DEV: &str = "Plant/Pump1";
 
@@ -16,7 +17,7 @@ fn values(n: &Node) -> Value {
 #[test]
 fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     let mut n = Node::from_init("v2edit");
-    let project = n.dir.join("cfg/project.json");
+    let project = n.dir.join("cfg");
     n.start();
 
     // the admin may change the configuration, the viewer may not
@@ -29,9 +30,9 @@ fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     assert_eq!(n.http("POST", "/api/v1/channels", "ada", Some(&chan)).0, 428);
     let stale = [("If-Match", "\"0000\"".to_string())];
     assert_eq!(n.try_http("POST", "/api/v1/channels", Some("ada"), &stale, Some(&chan)).unwrap().0, 412);
-    let before = std::fs::read(&project).unwrap();
+    let before = store::project(&project).unwrap();
     assert_eq!(n.change("POST", "/api/v1/channels", Some(&json!({"name": ""}))).0, 422);
-    assert_eq!(std::fs::read(&project).unwrap(), before, "nothing is written when a change is refused");
+    assert_eq!(store::project(&project).unwrap(), before, "nothing is written when a change is refused");
 
     // channel, device, tags
     let (st, c) = n.change("POST", "/api/v1/channels", Some(&chan));
@@ -42,7 +43,7 @@ fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     assert_eq!((st, c["data"]["id"].clone()), (201, json!(DEV)), "{c}");
     let tag = json!({"name": "Speed", "address": "RAMP(1000, 0, 1450)", "dtype": "float32"});
     assert_eq!(n.change("POST", "/api/v1/devices/Plant%2FPump1/tags", Some(&tag)).0, 201);
-    assert!(project.with_extension("json.bak").exists(), "the file before the change is kept");
+    assert_eq!(n.versions()[0].action, "tag.create", "the version before the change is kept");
 
     // the running node says a reload is pending; the reload brings the device in
     assert_eq!(n.http("GET", "/api/v1/project/pending", "ada", None).1["pending_reload"], json!(true));
@@ -57,7 +58,7 @@ fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     );
     assert_eq!(n.change("PATCH", "/api/v1/devices/Plant%2FPump1", Some(&json!({"scan_ms": 2000}))).0, 200);
     assert_eq!(n.change("DELETE", "/api/v1/devices/Plant%2FPump1/tags/Speed", None).0, 200);
-    let on_disk: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    let on_disk: Value = store::project(&project).unwrap();
     let tags = on_disk["channels"][0]["devices"][0]["tags"].as_array().unwrap();
     assert_eq!(tags.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!("Level")]);
     assert_eq!(on_disk["channels"][0]["devices"][0]["scan_ms"], json!(2000));
@@ -78,7 +79,7 @@ fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     // delete the device and the channel
     assert_eq!(n.change("DELETE", "/api/v1/devices/Plant%2FPump1", None).0, 200);
     assert_eq!(n.change("DELETE", "/api/v1/channels/Plant", None).0, 200);
-    let on_disk: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    let on_disk: Value = store::project(&project).unwrap();
     assert_eq!(on_disk["channels"], json!([]));
     assert_eq!(on_disk["version"], json!(2));
 }

@@ -10,7 +10,7 @@ use opentag_testkit::wait::until;
 use serde_json::{json, Value};
 
 mod common;
-use common::Node;
+use common::{put, Node};
 
 const TANK: &str = "Water Plant/Tank1";
 const PUMP: &str = "Water Plant/Pump1";
@@ -316,7 +316,7 @@ fn an_admin_makes_a_tag_writable_over_the_api_and_an_operator_writes_it() {
 #[test]
 fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     let mut n = node("editgrants", true, true);
-    let file = n.dir.join("cfg/project.json");
+    let file = n.dir.join("cfg");
     let grants = |v: &Value| -> Vec<Value> {
         v["channels"][0]["devices"]
             .as_array()
@@ -337,7 +337,7 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
             })
             .collect()
     };
-    let read = |f: &Path| -> Value { serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap() };
+    let read = |dir: &Path| -> Value { opentag_core::config::store::project(dir).unwrap() };
     let before = read(&file);
     assert_eq!(grants(&before).len(), 3, "the three grants of the quickstart project");
 
@@ -387,14 +387,14 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     // but dropping one on purpose is refused, and the file stays as it was
     let mut dropped = whole.clone();
     dropped["tags"][4]["write"] = Value::Null;
-    let snapshot = std::fs::read(&file).unwrap();
+    let snapshot = read(&file);
     let (code, out) = n.change("PUT", dev_path, Some(&dropped));
     assert_eq!(
         (code, out.to_string().contains("grant")),
         (422, true),
         "a grant cannot be dropped by an edit of the device: {out}"
     );
-    assert_eq!(std::fs::read(&file).unwrap(), snapshot, "nothing was written by a refused edit");
+    assert_eq!(read(&file), snapshot, "nothing was written by a refused edit");
 
     // the node still runs on the grants: reload, then a write goes through, on a value that was read after the reload
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
@@ -410,12 +410,12 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     let (code, p) = n.request("olga", "e2", TANK, "Setpoint_pct", json!(75));
     assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "grants survive a restart: {p}");
 
-    // a grant can also be edited in project.json on the node: check it, reload, and the new limit is in force
+    // a grant can also be imported on the node: check it, reload, and the new limit is in force
     let mut doc = read(&file);
     let tags = doc["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap();
     let sp = tags.iter_mut().find(|t| t["name"] == "Setpoint_pct").unwrap();
     sp["write"]["max"] = json!(90);
-    std::fs::write(&file, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    put(&file, "project.json", doc.to_string());
     let (code, text) = n.cli(&["check"]);
     assert_eq!(code, 0, "check: {text}");
     assert_eq!(

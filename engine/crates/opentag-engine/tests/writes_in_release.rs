@@ -9,7 +9,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 mod common;
-use common::Node;
+use common::{put, Node};
 
 fn repo(path: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(path).canonicalize().unwrap_or_default();
@@ -85,7 +85,7 @@ const TANK: &str = "Water Plant/Tank1";
 fn default_node(name: &str, project: Value) -> Node {
     let n = Node::prepare(name, project, false);
     set_writes_section(&n, "");
-    assert!(!std::fs::read_to_string(n.dir.join("cfg/node.yaml")).unwrap().contains("writes"));
+    assert!(!opentag_core::config::store::node_text(&n.dir.join("cfg")).unwrap().contains("writes"));
     n
 }
 
@@ -138,8 +138,7 @@ fn a_default_configuration_is_off_and_each_layer_is_needed_before_a_write_is_all
 
     // 3. node switch and interface, but the device has no `writes` switch
     n.stop();
-    std::fs::write(n.dir.join("cfg/project.json"), project(false, Some(json!(["operator", "admin"]))).to_string())
-        .unwrap();
+    put(&n.dir.join("cfg"), "project.json", project(false, Some(json!(["operator", "admin"]))).to_string());
     set_writes_section(&n, "writes:\n  enabled: true\n  interfaces: [rest]\n");
     n.start();
     let r = ask(&n, "olga", "d4");
@@ -147,14 +146,14 @@ fn a_default_configuration_is_off_and_each_layer_is_needed_before_a_write_is_all
 
     // 4. the device switch, but no grant on the tag
     n.stop();
-    std::fs::write(n.dir.join("cfg/project.json"), project(true, None).to_string()).unwrap();
+    put(&n.dir.join("cfg"), "project.json", project(true, None).to_string());
     n.start();
     let r = ask(&n, "olga", "d5");
     assert_eq!((r.0, reason(&r)), (403, "write.no_grant".into()), "{:?}", r.1);
 
     // 5. a grant, but for admins only: an operator is refused, a viewer never writes
     n.stop();
-    std::fs::write(n.dir.join("cfg/project.json"), project(true, Some(json!(["admin"]))).to_string()).unwrap();
+    put(&n.dir.join("cfg"), "project.json", project(true, Some(json!(["admin"]))).to_string());
     n.start();
     let r = ask(&n, "olga", "d6");
     assert_eq!((r.0, reason(&r)), (403, "write.role".into()), "{:?}", r.1);
@@ -163,8 +162,7 @@ fn a_default_configuration_is_off_and_each_layer_is_needed_before_a_write_is_all
 
     // 6. everything present: the grant lists the role. The request now gets a preview, and the confirmation writes
     n.stop();
-    std::fs::write(n.dir.join("cfg/project.json"), project(true, Some(json!(["operator", "admin"]))).to_string())
-        .unwrap();
+    put(&n.dir.join("cfg"), "project.json", project(true, Some(json!(["operator", "admin"]))).to_string());
     n.start();
     let who = n.http("GET", "/api/v1/whoami", "olga", None).1["writes"].clone();
     assert_eq!((who["enabled"].clone(), who["can_write"].clone()), (json!(true), json!(true)));

@@ -45,7 +45,7 @@ fn project(port1: u16, port2: u16) -> Value {
 }
 
 fn sha(node: &Node) -> String {
-    let bytes = std::fs::read(node.dir.join("cfg/project.json")).unwrap();
+    let bytes = opentag_core::config::store::text(&node.dir.join("cfg"), "project.json").unwrap();
     format!("{:x}", Sha256::digest(bytes))
 }
 

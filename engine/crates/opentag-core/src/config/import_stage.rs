@@ -29,10 +29,11 @@ use super::audit::{Actor, AuditLog};
 use super::config_revision;
 use super::import_merge::Prefer;
 use super::kep_import::{import_kep, v2_from_import, ImportResult, V2Import};
-use super::loader::{is_v2, NODE_FILE};
+use super::loader::is_v2;
 use super::models::{DevicesFile, PollerConfig};
 use super::project_doc::no_project;
 use super::reader::without_nulls;
+use super::store;
 use super::writer::check_if_match;
 use super::writes::{ConfigWriter, WriteFailure};
 use crate::files;
@@ -329,7 +330,7 @@ impl ConfigWriter {
     /// is the one the summary shows), read once, and removed before this returns.
     pub(super) fn run_importer(&self, raw: &[u8], filename: Option<&str>, work: &Path) -> Result<Kep, WriteFailure> {
         classify(raw)?;
-        let defaults = fs::read_to_string(self.dir.join(NODE_FILE))
+        let defaults = store::node_text(&self.dir)
             .ok()
             .and_then(|t| serde_yaml_ng::from_str::<Json>(&t).ok())
             .and_then(|j| super::loader::from_json::<PollerConfig>(if j.is_null() { json!({}) } else { j }).ok())

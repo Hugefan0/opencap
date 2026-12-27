@@ -2,41 +2,22 @@
 //! side, the typed project the engine runs, is [`loader`](super::loader).
 
 use std::collections::hash_map::RandomState;
-use std::fs;
 use std::hash::BuildHasher;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::{json, Value as Json};
 
-use super::loader::PROJECT_FILE;
+use super::store;
 use super::writes::WriteFailure;
 
-/// The project in `dir`: its text as it is on disk, and the document in it (always an object).
-pub(super) fn read(dir: &Path) -> Result<(String, Json), WriteFailure> {
-    let by_hand =
-        |why: String| WriteFailure::new(409, format!("{PROJECT_FILE} is invalid; fix it by hand first: {why}"));
-    let raw = fs::read(dir.join(PROJECT_FILE)).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => no_project(),
-        _ => WriteFailure::new(503, format!("cannot read {PROJECT_FILE}: {e}")),
-    })?;
-    let text = String::from_utf8(raw).map_err(|e| by_hand(e.to_string()))?;
-    let doc: Json =
-        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(|e| by_hand(e.to_string()))?;
-    if !doc.is_object() {
-        return Err(WriteFailure::new(409, format!("{PROJECT_FILE} is not an object; fix it by hand first")));
-    }
-    Ok((text, doc))
+/// The project in `dir` as a document (always an object).
+pub(super) fn read(dir: &Path) -> Result<Json, WriteFailure> {
+    store::project(dir).map_err(WriteFailure::from)
 }
 
 /// 409: an edit has nothing to change where there is no project.
 pub(super) fn no_project() -> WriteFailure {
-    WriteFailure::new(
-        409,
-        format!(
-            "there is no project here ({PROJECT_FILE} is missing): `opentag-engine init --config <dir>` creates one"
-        ),
-    )
+    WriteFailure::new(409, "there is no project here: `opentag-engine init --config <dir>` creates one")
 }
 
 /// The text of a project: indented by 2, one line per tag (a plant has tens of thousands, and a diff of the file should

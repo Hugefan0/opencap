@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, empty_directory, repo};
+use common::{actor, empty_directory, project_before, put, repo};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::import_merge::Prefer;
 use opentag_core::config::import_project::BASE_FILE;
@@ -50,11 +50,11 @@ fn world(name: &str, export: &Value) -> World {
 }
 
 fn project(cfg: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(cfg.join("project.json")).unwrap()).unwrap()
+    serde_json::from_str(&opentag_core::config::store::text(cfg, "project.json").unwrap()).unwrap()
 }
 
 fn save(cfg: &Path, p: &Value) {
-    fs::write(cfg.join("project.json"), serde_json::to_string_pretty(p).unwrap()).unwrap();
+    put(cfg, "project.json", serde_json::to_string_pretty(p).unwrap());
 }
 
 fn device<'a>(p: &'a Value, id: &str) -> &'a Value {
@@ -262,8 +262,7 @@ fn a_changed_export_merges_with_the_operators_edits_and_everything_else_survives
     let after = project(&x.cfg);
     assert_eq!(after["revision"], json!(p["revision"].as_i64().unwrap() + 1));
     assert_ne!(config_revision(&x.cfg), rev0);
-    assert!(x.cfg.join("project.json.bak").is_file(), "the old revision is kept");
-    assert_eq!(fs::read_to_string(x.cfg.join("project.json.bak")).unwrap(), serde_json::to_string_pretty(&p).unwrap());
+    assert_eq!(project_before(&x.cfg), p, "the old revision is kept");
     // what the operator did survives
     assert_eq!(device(&after, &keep_id)["publish"]["sub_device_id"], "CONFIRMED_ID");
     assert_eq!(device(&after, &keep_id)["host"], "10.200.0.1", "yours wins the host conflict");
@@ -284,7 +283,7 @@ fn a_changed_export_merges_with_the_operators_edits_and_everything_else_survives
     let changed = device(&after, &keep_id)["tags"].as_array().unwrap().iter().find(|t| t["address"] == "CHANGED_ADDR");
     assert!(changed.is_some(), "an address the operator did not touch is taken from the export");
     // devices nobody touched keep their exact text (the file is not reformatted)
-    let text = fs::read_to_string(x.cfg.join("project.json")).unwrap();
+    let text = opentag_core::config::store::text(&x.cfg, "project.json").unwrap();
     assert!(text.contains("\"CONFIRMED_ID\""));
     // loads, and no grant was created
     let loaded = load_config(&x.cfg).expect("the merged project loads");
@@ -320,7 +319,9 @@ fn apply_needs_the_current_revision_and_writes_nothing_when_refused() {
     // an unaudited import is not made
     fs::create_dir_all(x.cfg.join("broken-audit")).unwrap();
     let broken = AuditLog::new(Some(x.cfg.join("broken-audit")));
-    let live = |d: &Path| (fs::read(d.join("project.json")).unwrap(), fs::read(d.join(BASE_FILE)).unwrap());
+    let live = |d: &Path| {
+        (opentag_core::config::store::text(d, "project.json").unwrap(), fs::read(d.join(BASE_FILE)).unwrap())
+    };
     let before = live(&x.cfg);
     let rev = config_revision(&x.cfg);
     let e = x.w.import_now(&broken, &actor(), &bytes(&next), None, Some(&rev)).unwrap_err();
@@ -339,11 +340,11 @@ fn a_failing_base_write_puts_the_project_back() {
     // the base path is a directory: it cannot be replaced
     fs::remove_file(x.cfg.join(BASE_FILE)).unwrap();
     fs::create_dir(x.cfg.join(BASE_FILE)).unwrap();
-    let before = fs::read_to_string(x.cfg.join("project.json")).unwrap();
+    let before = opentag_core::config::store::text(&x.cfg, "project.json").unwrap();
     let rev = config_revision(&x.cfg);
     let e = x.w.import_now(&x.audit, &actor(), &bytes(&next), None, Some(&rev)).unwrap_err();
     assert_eq!(e.status, 500, "{e:?}");
-    assert_eq!(fs::read_to_string(x.cfg.join("project.json")).unwrap(), before);
+    assert_eq!(opentag_core::config::store::text(&x.cfg, "project.json").unwrap(), before);
     assert_eq!(config_revision(&x.cfg), rev);
 }
 

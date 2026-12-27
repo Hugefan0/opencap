@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, empty_directory, repo};
+use common::{actor, empty_directory, put, repo};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::import_project::BASE_FILE;
 use opentag_core::config::kep_import::{import_kep, v2_from_import, write_outputs_v2};
@@ -48,11 +48,11 @@ fn group_named<'a>(export: &'a mut Value, name: &str) -> &'a mut Value {
 }
 
 fn project(cfg: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(cfg.join("project.json")).unwrap()).unwrap()
+    serde_json::from_str(&opentag_core::config::store::text(cfg, "project.json").unwrap()).unwrap()
 }
 
 fn save(cfg: &Path, p: &Value) {
-    fs::write(cfg.join("project.json"), serde_json::to_string_pretty(p).unwrap()).unwrap();
+    put(cfg, "project.json", serde_json::to_string_pretty(p).unwrap());
 }
 
 fn log_group<'a>(p: &'a Value, id: &str) -> Option<&'a Value> {
@@ -189,7 +189,7 @@ fn no_credential_and_no_data_source_name_reaches_an_output() {
         if f.file_name().is_some_and(|n| n == "export.json") {
             continue;
         }
-        let t = fs::read_to_string(&f).unwrap().to_lowercase();
+        let t = String::from_utf8_lossy(&fs::read(&f).unwrap()).to_lowercase();
         // the DSN, its user and its password, and the path of the store-and-forward directory, are all canaries
         assert!(!t.contains("canary"), "{} leaks a secret of the export", f.display());
     }
@@ -282,11 +282,7 @@ fn a_reimport_adds_new_groups_updates_untouched_ones_keeps_yours_and_never_remov
     let export = synthetic();
     let x = world("merge", &export);
     // the operator defines the destination in the node file, enables and edits one group, deletes one, adds one of their own
-    fs::write(
-        x.cfg.join("node.yaml"),
-        "logger:\n  destinations:\n    kep-dsn-1:\n      type: odbc\n      dsn: PlantHistorian\n      user_env: OPENTAG_KEP_DSN_1_USER\n",
-    )
-    .unwrap();
+    put(&x.cfg, "node.yaml", "logger:\n  destinations:\n    kep-dsn-1:\n      type: odbc\n      dsn: PlantHistorian\n      user_env: OPENTAG_KEP_DSN_1_USER\n");
     let mut p = project(&x.cfg);
     {
         let g = p["log_groups"].as_array_mut().unwrap();

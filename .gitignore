@@ -43,3 +43,8 @@ opentag.ui.env.lock
 # the user accounts of a node (RFC 0005)
 users.json
 users.json.lock
+
+# the configuration database of a node that was started in the tree, and the files it took in
+opentag.db
+opentag.db-journal
+*.imported

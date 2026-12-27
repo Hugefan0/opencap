@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, directory, project, with_sections, NODE};
+use common::{actor, directory, project, put, with_sections, NODE};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::writes::ConfigWriter;
 use opentag_core::config::{config_revision, load_config};
@@ -41,8 +41,8 @@ fn setup(name: &str, extra: Value) -> (PathBuf, ConfigWriter, AuditLog) {
 }
 
 /// What a refusal may not touch: the project file and the audit log (which may not exist yet).
-fn state(d: &Path) -> (Vec<u8>, Option<Vec<u8>>) {
-    (fs::read(d.join("project.json")).unwrap(), fs::read(d.join("audit.jsonl")).ok())
+fn state(d: &Path) -> (String, Option<Vec<u8>>) {
+    (opentag_core::config::store::text(d, "project.json").unwrap(), fs::read(d.join("audit.jsonl")).ok())
 }
 
 fn locs(e: &opentag_core::config::writes::WriteFailure) -> Vec<String> {
@@ -170,7 +170,7 @@ fn a_channel_is_not_deleted_while_a_tag_of_any_device_in_it_is_named() {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "a2", "tag": "Plant A/PLC3/Q", "type": "digital", "state": true}));
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     let rev = config_revision(&d);
     let e = w.delete_channel(&audit, &actor(), "Plant A", Some(&rev)).unwrap_err();
     // in the order of the devices: PLC1's reference, then PLC3's
@@ -196,7 +196,7 @@ fn a_channel_nothing_refers_to_is_deleted_as_before() {
     // once the alarm is gone the other channel goes too
     let mut f = project(&d);
     f["alarms"] = json!([]);
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     let rev = config_revision(&d);
     w.delete_channel(&audit, &actor(), "Plant B", Some(&rev)).unwrap();
     assert!(project(&d)["channels"].as_array().unwrap().is_empty());
@@ -242,7 +242,7 @@ fn a_replacement_that_leaves_out_a_named_tag_is_refused_and_one_that_keeps_it_is
     f["alarms"] = json!([]);
     f["streams"] = json!([]);
     f["log_groups"] = json!([]);
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     let rev2 = config_revision(&d);
     assert_ne!(rev, rev2);
     let mut body = device_body(&d, A);
@@ -312,7 +312,7 @@ fn with_grants(d: &Path) {
     dev["tags"][3]["write"] = grant.clone(); // Spare
     dev["tags"][0]["write"] = grant; // LEVEL
     dev["tags"][0]["write"]["interlocks"] = json!(["Pump.Run == 1", "Spare == 0"]);
-    fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put(d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     load_config(d).expect("the project with grants loads");
 }
 

@@ -161,7 +161,7 @@ fn a_folder_that_is_no_configuration_gets_no_accounts() {
     let node = Node::new("folder", PLAIN);
     fs::remove_file(node.0.join("cfg/node.yaml")).unwrap();
     let (code, _, err) = node.run(&["add", "anna", "--role", "admin", "--password-stdin"], "a good password");
-    assert!(code == 1 && err.contains("has no node.yaml") && err.contains("--config"), "{err}");
+    assert!(code == 1 && err.contains("has no configuration") && err.contains("--config"), "{err}");
     assert_eq!(fs::read_dir(node.0.join("cfg")).unwrap().count(), 0);
 
     fs::write(node.0.join("cfg/node.yaml"), "api: {usersfile: x}\n").unwrap();

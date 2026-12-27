@@ -12,10 +12,10 @@ use serde_json::{json, Map, Value as Json};
 
 use super::cache::DirCache;
 use super::history_tags::HistoryTags;
-use super::loader::{is_v2, load_project, PROJECT_FILE};
+use super::loader::{is_v2, load_project, ConfigError, PROJECT_FILE};
 use super::logger_edit::history_sources;
 use super::writes::WriteFailure;
-use super::{config_revision, KNOWN_DRIVERS, V2_FILES};
+use super::{config_revision, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
 use super::{Channel, DType, Device, ProjectV2};
 use crate::pyfmt::py_repr_str as r;
 
@@ -191,12 +191,15 @@ impl ConfigReader {
     }
 
     fn parse(&self) -> Result<State, ReadError> {
+        let invalid = |e: ConfigError| ReadError::new(409, format!("{PROJECT_FILE} is invalid: {e}"));
+        if let Some(now) = store::in_force(&self.dir).map_err(invalid)? {
+            return Ok(State { revision: with_scripts(&self.dir, &now.revision), project: now.project });
+        }
         let revision = self.revision();
         if !is_v2(&self.dir) {
             return Ok(State { revision, project: None });
         }
-        let project = load_project(&self.dir.join(PROJECT_FILE))
-            .map_err(|e| ReadError::new(409, format!("{PROJECT_FILE} is invalid: {e}")))?;
+        let project = load_project(&self.dir).map_err(invalid)?;
         Ok(State { revision, project: Some(Arc::new(project)) })
     }
 
@@ -284,8 +287,7 @@ impl ConfigReader {
         let names: &[&str] = &V2_FILES;
         let mut files = Map::new();
         for name in names {
-            if let Ok(bytes) = std::fs::read(self.dir.join(name)) {
-                let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned();
+            if let Ok(text) = store::text(&self.dir, name) {
                 files.insert((*name).to_string(), Json::String(text));
             }
         }

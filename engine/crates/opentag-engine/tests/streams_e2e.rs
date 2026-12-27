@@ -546,7 +546,7 @@ fn a_connection_made_over_the_api_sends_with_the_secret_that_was_typed_last() {
 
     let events = n.events();
     let said = format!("{made} {changed} {tried} {:?} {events:?}", n.audit_lines());
-    let node_yaml = std::fs::read_to_string(n.dir.join("cfg/node.yaml")).unwrap();
+    let node_yaml = opentag_core::config::store::text(&n.dir.join("cfg"), "node.yaml").unwrap();
     for token in ["first-token", "second-token"] {
         assert!(!said.contains(token) && !node_yaml.contains(token), "{said}");
     }

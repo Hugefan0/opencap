@@ -278,7 +278,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-core/tests/writes_pipeline.rs::a_preview_of_the_configuration_before_a_reload_is_void_after_it`
 - `crates/opentag-core/tests/writes_pipeline.rs::every_line_about_a_write_has_the_revision_whose_address_it_names`
 - `crates/opentag-core/tests/writes_pipeline.rs::an_address_and_its_revision_belong_together_whenever_a_reload_comes`
-- `crates/opentag-core/src/config/loader.rs::a_project_that_is_saved_while_it_is_loaded_never_goes_by_the_revision_of_another_one`
+- `crates/opentag-core/src/config/loader.rs::a_version_that_is_saved_while_another_is_loaded_never_goes_by_its_revision`
 - `crates/opentag-engine/src/runtime/tests.rs::a_project_that_is_saved_while_the_engine_starts_is_a_pending_change`
 - `crates/opentag-engine/src/runtime/write_tests.rs::what_somebody_was_shown_is_void_when_a_reload_came_while_the_request_waited_for_the_device`
 - `crates/opentag-engine/src/runtime/write_tests.rs::what_somebody_was_shown_while_a_reload_had_not_put_its_devices_in_place_is_void_after_it`

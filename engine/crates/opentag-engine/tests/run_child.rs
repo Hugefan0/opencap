@@ -1,6 +1,7 @@
 //! `opentag-engine run --child`: what a program that starts the engine can rely on (ADR-0023). The real engine, started
 //! with the real parent's end of it.
 
+use opentag_core::config::store;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -47,9 +48,9 @@ impl Folder {
     }
 
     fn node(&self, text: &str) {
-        let path = self.0.join("config/node.yaml");
-        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-        writeln!(file, "{text}").unwrap();
+        let dir = self.0.join("config");
+        let node = store::node_text(&dir).unwrap() + text + "\n";
+        drop(store::import(&dir, "node.yaml", &node, &store::system("test")).unwrap());
     }
 }
 
@@ -143,10 +144,11 @@ fn one_engine_works_in_a_folder() {
 #[test]
 fn it_listens_on_this_computer_only_and_wants_a_secret() {
     let folder = Folder::new("bind");
-    let node = folder.0.join("config/node.yaml");
-    let text = fs::read_to_string(&node).unwrap();
+    let config = folder.0.join("config");
+    let text = store::node_text(&config).unwrap();
     assert!(text.contains("bind: 127.0.0.1"), "{text}");
-    fs::write(&node, text.replace("bind: 127.0.0.1", "bind: 0.0.0.0")).unwrap();
+    let open = text.replace("bind: 127.0.0.1", "bind: 0.0.0.0");
+    drop(store::import(&config, "node.yaml", &open, &store::system("test")).unwrap());
     let engine = folder.start(0).unwrap();
     assert!(folder.log().contains(&format!("\"bind\":\"127.0.0.1\",\"port\":{}", engine.port)), "{}", folder.log());
     assert!(engine.stop().clean);

@@ -11,6 +11,7 @@ use anyhow::{bail, Context as _, Result};
 use clap::{Args, Subcommand};
 use opentag_core::accounts::{name, password, Account, Accounts, By, Cost, Edited, NewAccount, Patch, Place, Refused};
 use opentag_core::config::loader::{load_node, NODE_FILE, PROJECT_FILE};
+use opentag_core::config::store;
 use opentag_core::config::Role;
 
 /// More than any password has, so that a wrong file does not fill the memory.
@@ -76,10 +77,10 @@ pub fn command(config_dir: &Path, cmd: UserCmd) -> i32 {
 
 fn run(config_dir: &Path, cmd: UserCmd) -> Result<()> {
     // a mistyped folder must not get accounts that no engine reads
-    if ![NODE_FILE, PROJECT_FILE].iter().any(|file| config_dir.join(file).exists()) {
-        bail!("{} has no {NODE_FILE}: --config is the configuration folder of the engine", config_dir.display());
+    if ![NODE_FILE, PROJECT_FILE].iter().any(|document| store::has(config_dir, document)) {
+        bail!("{} has no configuration: --config is the configuration folder of the engine", config_dir.display());
     }
-    let node = load_node(&config_dir.join(NODE_FILE))?;
+    let node = load_node(config_dir)?;
     let place = Place::new(config_dir, node.api.users_file.as_deref());
     let is_new = !place.file().exists();
     let accounts = Accounts::open(place, node.api.manage_users, Cost::STANDARD);

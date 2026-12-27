@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use super::facts::Facts;
 use super::start::{account_of, DEFAULT_TOKEN};
 use super::Accounts;
-use crate::config::loader::{read_yaml, NODE_FILE};
+use crate::config::loader::{node_settings, NODE_FILE};
 use crate::config::ui_env::{self, UI_ENV_FILE};
 use crate::config::ApiCfg;
 use crate::secrets;
@@ -99,7 +99,7 @@ pub(super) fn names_the_default_token(config_dir: &Path) -> bool {
 
 /// The names of the API tokens that are written in `node.yaml`.
 pub(super) fn named(config_dir: &Path) -> Vec<String> {
-    let node = read_yaml(&config_dir.join(NODE_FILE)).unwrap_or_default();
+    let node = node_settings(config_dir).unwrap_or_default();
     let rows = node.get("api").and_then(|api| api.get("tokens")).and_then(Json::as_array);
     let listed = rows.into_iter().flatten().filter_map(|token| token.get("name")?.as_str());
     let default = names_the_default_token(config_dir).then_some(DEFAULT_TOKEN);
@@ -208,7 +208,7 @@ fn variables<'a>(tokens: impl Iterator<Item = (&'a str, &'a str)>, env: Env<'_>)
 
 /// The settings about tokens that are written in `node.yaml`, whether or not they say what the default is.
 fn settings(config_dir: &Path) -> Vec<&'static str> {
-    let node = read_yaml(&config_dir.join(NODE_FILE)).unwrap_or_default();
+    let node = node_settings(config_dir).unwrap_or_default();
     let is_there = |key: &str| node.get("api").and_then(|api| api.get(key)).is_some_and(|v| !v.is_null());
     [("token_env", TOKEN_ENV), ("tokens", TOKENS)]
         .into_iter()

@@ -9,7 +9,7 @@ use opentag_api::EngineView;
 use opentag_core::config::load_config;
 use serde_json::{json, Value};
 
-use crate::client::{revision, Api, Dir, ADMIN, OPERATOR, VIEWER};
+use crate::client::{put_document, revision, Api, Dir, ADMIN, OPERATOR, VIEWER};
 
 /// A device that is "polled": `GET …/values` answers, so a group named `values` can be told from it.
 struct Polled;
@@ -231,9 +231,9 @@ async fn a_rename_that_would_change_a_selection_or_touch_a_grant_is_refused_with
         dev["tags"][4]["write"] =
             json!({"roles": ["operator"], "interfaces": ["rest"], "confirm": "single", "max_per_minute": 6});
     }
-    std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put_document(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     load_config(&d).expect("the project with a grant loads");
-    let text = std::fs::read(d.join("project.json")).unwrap();
+    let text = opentag_core::config::store::text(&d, "project.json").unwrap();
 
     let r = a.edit("PATCH", &format!("{DEV}/groups/Pump"), json!({"name": "P101"})).await.expect(409);
     assert!(r["message"].as_str().unwrap().contains("cannot be renamed"), "{r}");
@@ -246,7 +246,7 @@ async fn a_rename_that_would_change_a_selection_or_touch_a_grant_is_refused_with
     assert_eq!(r["detail"][0]["loc"], json!(["tags", "Valve.Open", "write"]));
     assert_eq!(r["detail"][0]["type"], "write_grant");
     // nothing was written and nothing audited
-    assert_eq!(std::fs::read(d.join("project.json")).unwrap(), text);
+    assert_eq!(opentag_core::config::store::text(&d, "project.json").unwrap(), text);
     assert!(d.audited().is_empty());
     // the description of the group with the granted tag can be set: the grant is not touched
     a.edit("PATCH", &format!("{DEV}/groups/Valve"), json!({"description": "inlet"})).await.expect(200);
@@ -524,7 +524,7 @@ async fn a_device_or_channel_that_something_names_is_not_deleted_and_a_put_canno
     for k in ["alarms", "derived", "log_groups"] {
         f[k] = json!([]);
     }
-    std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    put_document(&d, "project.json", serde_json::to_string_pretty(&f).unwrap());
     let o = a.edit("DELETE", "/api/v1/channels/Plant A", None).await.expect(200);
     assert_eq!(o["action"], "channel.delete");
     assert!(d.project()["channels"].as_array().unwrap().is_empty());

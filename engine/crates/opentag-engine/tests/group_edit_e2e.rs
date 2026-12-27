@@ -23,7 +23,6 @@ fn group_paths(n: &Node) -> Vec<String> {
 #[test]
 fn a_renamed_group_keeps_its_tags_polling_under_the_new_names() {
     let mut n = Node::from_init("groupedit");
-    let project = n.dir.join("cfg/project.json");
     n.start();
     assert_eq!(n.change("POST", "/api/v1/channels", Some(&json!({"name": "Plant"}))).0, 201);
     let dev = json!({"name": "Pump1", "driver": "simulator", "host": "sim", "port": 0, "scan_ms": 1000,
@@ -51,7 +50,7 @@ fn a_renamed_group_keeps_its_tags_polling_under_the_new_names() {
         (200, json!("group.rename"), json!(2)),
         "{o}"
     );
-    assert!(project.with_extension("json.bak").exists(), "the file before the change is kept");
+    assert_eq!(n.versions()[0].action, "group.rename", "the version before the change is kept");
     // the running node still polls what it loaded, and says a reload is pending
     assert_eq!(n.http("GET", "/api/v1/project/pending", "ada", None).1["pending_reload"], json!(true));
     assert!(values(&n)["Pump.Speed"]["value"].is_number(), "nothing changes in the poll before the reload");
@@ -96,7 +95,7 @@ fn a_renamed_group_keeps_its_tags_polling_under_the_new_names() {
         assert_eq!(actions.iter().filter(|x| *x == a).count(), 1, "{a} is audited once: {actions:?}");
     }
     assert!(n.audit_verify());
-    let on_disk: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    let on_disk: Value = opentag_core::config::store::project(&n.dir.join("cfg")).unwrap();
     assert_eq!(
         on_disk["channels"][0]["devices"][0]["groups"],
         json!([{"path": "Spare", "description": "for the second pump"}])

@@ -17,6 +17,16 @@ logger:
     files: {type: csv, directory: data/logs}
 ";
 
+/// Give the node this `project.json` or `node.yaml`: the file while it has files, a new version once it has its database.
+pub fn put(dir: &Path, name: &str, text: impl AsRef<str>) {
+    use opentag_core::config::store;
+    if store::is_there(dir) {
+        drop(store::import(dir, name, text.as_ref(), &store::system("test")).unwrap());
+    } else {
+        std::fs::write(dir.join(name), text.as_ref()).unwrap();
+    }
+}
+
 pub fn actor() -> Actor {
     Actor { who: "ops".into(), role: "admin".into(), via: "api".into() }
 }
@@ -39,6 +49,7 @@ pub fn directory(name: &str, project: &Value, node: &str) -> (PathBuf, ConfigWri
     let d = empty_directory(name);
     fs::write(d.join("project.json"), serde_json::to_string_pretty(project).unwrap()).unwrap();
     fs::write(d.join("node.yaml"), node).unwrap();
+    opentag_core::config::store::move_in(&d).unwrap();
     let audit = AuditLog::new(Some(d.join("audit.jsonl")));
     (d.clone(), ConfigWriter::new(d), audit)
 }
@@ -59,12 +70,19 @@ pub fn broken_audit(d: &Path) -> AuditLog {
 }
 
 pub fn project_text(d: &Path) -> String {
-    fs::read_to_string(d.join("project.json")).unwrap()
+    opentag_core::config::store::text(d, "project.json").unwrap()
 }
 
 /// The project as it is on disk.
 pub fn project(d: &Path) -> Value {
     serde_json::from_str(&project_text(d)).unwrap()
+}
+
+/// The project as it was before the last change.
+pub fn project_before(d: &Path) -> Value {
+    use opentag_core::config::store;
+    let before = store::versions(d, None, 2).unwrap()[1].id;
+    store::documents(d, before).unwrap().1.project.unwrap()
 }
 
 /// The `action` of every entry of the audit log, oldest first.

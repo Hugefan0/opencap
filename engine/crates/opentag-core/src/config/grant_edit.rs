@@ -8,7 +8,7 @@
 use serde_json::{json, Value as Json};
 
 use super::audit::{Actor, AuditLog};
-use super::change::{through_the_model, Applied, Asked};
+use super::change::{through_the_model, About, Applied, Asked};
 use super::grants::{ManageGrants, WritesCfg};
 use super::project_doc::{device_mut, list_mut};
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
@@ -26,7 +26,7 @@ impl ConfigWriter {
     ) -> Result<Outcome, WriteFailure> {
         let target = format!("{id}#{tag}");
         let action = if grant.is_some() { "write_grant.set" } else { "write_grant.remove" };
-        self.set_block(&Asked { audit, actor, action, target: &target, if_match }, "write", grant, |doc| {
+        self.set_block(&Asked { audit, actor, action, target: &target, if_match }, id, "write", grant, |doc| {
             let tags = list_mut(device_mut(doc, id)?, "tags");
             tags.iter_mut()
                 .find(|t| t["name"].as_str() == Some(tag))
@@ -45,7 +45,7 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let action = if writes.is_some() { "device_writes.set" } else { "device_writes.remove" };
-        self.set_block(&Asked { audit, actor, action, target: id, if_match }, "writes", writes, |doc| {
+        self.set_block(&Asked { audit, actor, action, target: id, if_match }, id, "writes", writes, |doc| {
             device_mut(doc, id)
         })
     }
@@ -54,15 +54,17 @@ impl ConfigWriter {
     fn set_block(
         &self,
         asked: &Asked<'_>,
+        id: &str,
         key: &str,
         block: Option<&Json>,
-        find: impl FnOnce(&mut Json) -> Result<&mut Json, WriteFailure>,
+        find: impl Fn(&mut Json) -> Result<&mut Json, WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
         if block.is_some_and(|b| !b.is_object()) {
             return Err(WriteFailure::invalid(format!("{key} must be a JSON object"), &["body"]));
         }
         self.change(
             asked,
+            About::Device(id),
             String::new(),
             |doc| {
                 let thing = find(doc)?;
@@ -74,8 +76,8 @@ impl ConfigWriter {
                 through_the_model(doc)?;
                 Ok(Applied::changed(before.unwrap_or(Json::Null), json!(block)))
             },
-            |text| {
-                let loaded = self.load_with(text, "channels", "")?;
+            |doc| {
+                let loaded = self.load_with(doc, "channels", "")?;
                 if block.is_some() {
                     may_be_given(&loaded.poller.writes)?;
                 }

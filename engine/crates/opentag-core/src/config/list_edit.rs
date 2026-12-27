@@ -14,7 +14,7 @@ use serde_json::{json, Value as Json};
 
 use super::audit::{Actor, AuditLog};
 use super::cache;
-use super::change::{refused_in, Applied, Asked};
+use super::change::{refused_in, About, Applied, Asked};
 use super::config_revision;
 use super::loader::{from_json, is_v2, LoadedConfig, PROJECT_FILE};
 use super::project_doc::{list_mut, merge_patch};
@@ -170,7 +170,7 @@ impl ConfigWriter {
         let new = to_json(&parse::<T>(body, Some(id))?)?;
         self.change_list::<T>(audit, actor, "update", id, if_match, |list| {
             let at = find::<T>(list, id)?;
-            Ok(Applied::changed(std::mem::replace(&mut list[at], new.clone()), new))
+            Ok(Applied::changed(std::mem::replace(&mut list[at], new.clone()), new.clone()))
         })
     }
 
@@ -228,11 +228,12 @@ impl ConfigWriter {
         verb: &str,
         id: &str,
         if_match: Option<&str>,
-        edit: impl FnOnce(&mut Vec<Json>) -> Result<Applied, WriteFailure>,
+        edit: impl Fn(&mut Vec<Json>) -> Result<Applied, WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
         let action = format!("{}.{verb}", T::AUDIT);
         self.change(
             &Asked { audit, actor, action: &action, target: id, if_match },
+            About::Anything,
             format!("{}[{id}]", T::KEY),
             |doc| {
                 let list = list_mut(doc, T::KEY);
@@ -242,8 +243,8 @@ impl ConfigWriter {
                 }
                 Ok(applied)
             },
-            |text| {
-                let project = self.load_with(text, T::KEY, id)?;
+            |doc| {
+                let project = self.load_with(doc, T::KEY, id)?;
                 match T::problem_in(&project, id) {
                     Some(why) => Err(refused_in(T::KEY, why, id)),
                     None => Ok(project),
