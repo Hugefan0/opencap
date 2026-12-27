@@ -134,7 +134,7 @@ async function main() {
     const state = async (id) => (await card(id).locator(".n-state").first().innerText()).trim();
 
     check((await page.innerText("#north-note")).includes("read-only"), "the page says the servers are read-only");
-    check((await page.innerText("#north-note")).includes("node.yaml"), "and that their settings are in node.yaml");
+    check((await page.innerText("#north-note")).includes("page Settings"), "and that their settings are on the page Settings");
     await waitFor(async () => (await state("modbus")) === "Listening", "the Modbus card to say it listens", 15000);
     check((await state("iec104")) === "Listening", "the IEC 104 card says it listens");
     check((await fact("modbus", "listen")) === `127.0.0.1:${mbPort}`, "the Modbus card has its address and port");

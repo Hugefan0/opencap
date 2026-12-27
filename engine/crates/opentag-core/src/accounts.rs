@@ -23,7 +23,7 @@ mod start;
 pub mod tokens_left;
 
 pub use edit::{By, NewAccount, Patch};
-pub use file::Account;
+pub use file::{Account, OwnRole};
 pub use note::Note;
 pub use password::Cost;
 pub use place::{Place, LOCK_WAIT, USERS_FILE};

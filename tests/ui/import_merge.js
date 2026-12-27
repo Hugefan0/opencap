@@ -10,6 +10,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { stored, store } = require("./stored.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const { spawnSync } = require("child_process");
 const engine = path.resolve(process.argv[2]);
@@ -51,8 +52,7 @@ async function main() {
   if (r.status !== 0) throw new Error("the first import failed: " + r.stdout + r.stderr);
   check(fs.existsSync(path.join(cfg, ".import-base.json")), "the first import records its base");
   // the operator's work
-  const pf = path.join(cfg, "project.json");
-  const p = readJson(pf);
+  const p = stored(engine, cfg, "project.json");
   const dev = (id) => p.channels.flatMap((c) => c.devices).find((d) => d.id === id);
   dev("SITE MODBUS/Device1").tags.find((t) => t.name === "FLOW_1").address = "400050";
   dev("SITE M800/8 PUMP").host = "10.20.0.5";
@@ -64,16 +64,16 @@ async function main() {
   p.channels.find((c) => c.name === "SITE LOGIX").devices.push(mine);
   p.alarms = [{ id: "s7-flow-high", tag: "SITE S7/PLC/FLOW_1", type: "limit", limits: { hi: { value: 80 } } }];
   p.title = "Plant A";
-  fs.writeFileSync(pf, JSON.stringify(p, null, 2));
+  store(engine, cfg, "project.json", p);
   const port = await w.freePort();
-  fs.writeFileSync(path.join(cfg, "node.yaml"),
+  store(engine, cfg, "node.yaml",
     `instance: ui-import\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-import}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n`);
   w.writeAccounts(cfg, { ada: "admin", vera: "viewer" });
   w.spawnLogged(engine, ["run", "--config", cfg], { cwd: dir }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p2, who, body) => (await http(port, method, p2, who || ADMIN, body));
   await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
-  const project = () => readJson(pf);
+  const project = () => stored(engine, cfg, "project.json");
   const revision = () => project().revision;
 
   const browser = await w.launch();
@@ -111,11 +111,11 @@ async function main() {
       if (!pseudo) await shot(page, "02-upload");
 
       // ---- the review of the first pass: a merge, nothing written yet
-      const before = fs.readFileSync(pf, "utf8");
+      const before = JSON.stringify(stored(engine, cfg, "project.json"));
       await page.setInputFiles("#import-form input[type=file]", path.join(dir, pseudo ? "export-1.json" : "export-2.json"));
       await page.click("#import-form button[type=submit]");
       await page.waitForSelector("#import-merge");
-      check(fs.readFileSync(pf, "utf8") === before, "the review writes nothing");
+      check(JSON.stringify(stored(engine, cfg, "project.json")) === before, "the review writes nothing");
       if (!pseudo) {
         const cards = await page.innerText("#import-merge-cards");
         check(/Added\s+2/i.test(cards), "two devices are added (the new pump and the renamed melsec): " + cards.replace(/\n/g, " "));
@@ -133,7 +133,7 @@ async function main() {
         check(await page.locator("#import-stubs").count() === 1, "a new device gets a SubDeviceId to confirm");
         check(await page.isDisabled("#import-result >> text=Apply import"), "apply waits for that confirmation");
       }
-      check((await page.locator("#view-import p.small code").allInnerTexts()).includes("project.json"), "the SubDeviceId note shows project.json in monospace");
+      if (!pseudo) check((await page.innerText("#view-import")).includes("added to the project with a generated SubDeviceId"), "the SubDeviceId note says where the devices go");
       await translated("#view-import", "the merge review");
       if (!pseudo) await shot(page, "03-merge-review");
 
@@ -156,9 +156,10 @@ async function main() {
         check(d("SITE LOGIX/STP").tags.some((t) => t.name === "MY_TAG"), "the operator's tag stays");
         check(after.alarms.length === 1 && after.title === "Plant A", "alarms and the title are untouched");
         check(after.revision === p.revision + 1, "one new revision");
-        check(fs.existsSync(pf + ".bak"), "the old revision is kept");
+        check((await http(port, "GET", "/api/v1/config/versions", ADMIN)).json.versions.length > 2, "the version before is kept");
         const aud = (await api("GET", "/api/v1/audit?action=config.import_kep")).json;
-        check(aud.entries.length === 1 && JSON.stringify(aud.entries[0]).includes("project_v2"), "the audit log has the import");
+        const mine = aud.entries.filter((e) => e.who === "ada");
+        check(mine.length === 1 && JSON.stringify(mine[0]).includes("project_v2"), "the audit log has the import: " + JSON.stringify(aud.entries).slice(0, 600));
         // the same file again changes nothing
         await page.click("#import-result >> text=Import another file");
         await page.setInputFiles("#import-form input[type=file]", path.join(dir, "export-2.json"));

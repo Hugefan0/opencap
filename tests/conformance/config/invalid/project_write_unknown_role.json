@@ -1,6 +1,6 @@
 {
   "document": "project",
-  "expected_error": "unknown role",
+  "expected_error": "reads only",
   "semantic": true,
   "data": {
     "version": 2,

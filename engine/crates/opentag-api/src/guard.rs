@@ -16,7 +16,6 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
-
 use opentag_core::config::Role;
 
 use crate::answer::{quoted, Problem};
@@ -127,7 +126,7 @@ async fn admit(app: &App, parts: &mut Parts, body: Body, client: Client) -> Resu
         return if has_body { Err(too_large("this request takes no body").into()) } else { Ok(Body::empty()) };
     }
 
-    let is_open_read = paths::is_read(method) && !paths::is_for_admins_to_read(path);
+    let is_open_read = paths::is_read(method) && paths::needs(method, path).are_met_by(Role::Viewer);
     let credentials = Credentials::of(&parts.headers);
     let is_basic = matches!(credentials, Credentials::Basic { .. });
     // a browser that a proxy has asked for a password sends it with the request of any page
@@ -170,7 +169,7 @@ async fn admit(app: &App, parts: &mut Parts, body: Body, client: Client) -> Resu
     Ok(body)
 }
 
-/// May they ask for this? It depends on the role, and on whether they have to choose a password first.
+/// May they ask for this? It depends on what the role may do, and on whether they have to choose a password first.
 pub(crate) fn may_ask(method: &Method, path: &str, who: &Who) -> Result<(), Problem> {
     if paths::is_for_everybody(method, path) {
         return Ok(());
@@ -179,18 +178,11 @@ pub(crate) fn may_ask(method: &Method, path: &str, who: &Who) -> Result<(), Prob
         let text = "choose a password of your own first (PUT /api/v1/account/password)";
         return Err(Problem::because(StatusCode::FORBIDDEN, "change_password", text));
     }
-    let is_for_all_roles = paths::is_read(method) && !paths::is_for_admins_to_read(path);
-    let is_for_operators = paths::is_for_operators(method, path);
-    let may = match who.role() {
-        Role::Admin => true,
-        Role::Operator => is_for_all_roles || is_for_operators,
-        Role::Viewer => is_for_all_roles,
-    };
-    if may {
+    let needs = paths::needs(method, path);
+    if needs.are_met_by(who.role()) {
         return Ok(());
     }
-    let needed = if is_for_operators { "operator or admin" } else { "admin" };
-    let text = format!("{} has the role {}: this needs the role {needed}", quoted(who.name()), who.role().as_str());
+    let text = format!("{} has the role {}: this needs {}", quoted(who.name()), who.role().as_str(), needs.text());
     Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
 }
 

@@ -18,6 +18,7 @@ use axum::Router;
 use serde_json::Value;
 
 use opentag_core::config::reader::DEVICE_SORT;
+use opentag_core::config::Permission;
 
 use crate::answer::{self, quoted, Answer, Problem};
 use crate::extract::{Caller, Edit, JsonBody};
@@ -110,6 +111,16 @@ impl FromRequestParts<App> for At {
 }
 
 impl Part {
+    /// 403 for a request that is no read and that the caller may not make. The guard leaves this to the handler: only here a path has
+    /// been taken apart, and `%77rites` is `writes`.
+    fn is_for(&self, caller: &Caller) -> Result<(), Problem> {
+        caller.must_have(match self {
+            Part::ReadOnce | Part::Browse | Part::FieldCheck => Permission::ProbeDevices,
+            Part::Writes | Part::WriteGrant(_) => Permission::GrantWrites,
+            _ => Permission::EditProject,
+        })
+    }
+
     /// 405 for a method that is not one of [`Part::methods`].
     fn refuses(&self) -> Problem {
         let methods = self.methods();
@@ -176,6 +187,7 @@ async fn act(
     edit: Edit,
     body: Bytes,
 ) -> Answer {
+    part.is_for(&caller)?;
     match part {
         Part::Tags => tags::create(edit, id, &body).await,
         Part::Generate => tags::generate(edit, id, &params, &body).await,
@@ -188,7 +200,15 @@ async fn act(
 }
 
 /// `PUT` replaces, `PATCH` changes some fields, `DELETE` removes.
-async fn change(At { id, part }: At, method: Method, params: Params, edit: Edit, body: Bytes) -> Answer {
+async fn change(
+    At { id, part }: At,
+    method: Method,
+    params: Params,
+    caller: Caller,
+    edit: Edit,
+    body: Bytes,
+) -> Answer {
+    part.is_for(&caller)?;
     match part {
         Part::Device => change_device(edit, &method, id, &body).await,
         Part::Tag(name) => tags::change_one(edit, &method, id, name, &body).await,

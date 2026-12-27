@@ -37,7 +37,7 @@ use super::validate::{validate, Validated};
 use super::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 use crate::config::audit::{Actor, AuditFilter, AuditLog, Change};
 use crate::config::grants::{Confirm, TagWrite, WritesCfg};
-use crate::config::{Device, Tag};
+use crate::config::{Device, Permission, Permissions, Role, Tag};
 use crate::files::sync_dir;
 use crate::sync::{lock, rlock, wlock};
 use crate::value::{now_utc, Clock, Quality, TagValue, Value};
@@ -52,12 +52,12 @@ pub const BATCH_STOPPED: &str = "an earlier value of the batch was not written";
 const KEEP_FINISHED: usize = 500;
 
 /// Who asks: the name of the account as it is stored, which of those who had that name one after the other
-/// ([`Account::person`](crate::accounts::Account::person)), its role (`operator` or `admin`) and where from.
+/// ([`Account::person`](crate::accounts::Account::person)), its role and where from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Principal {
     pub name: String,
     pub person: u64,
-    pub role: String,
+    pub role: Role,
     pub client: String,
 }
 
@@ -408,7 +408,7 @@ impl WriteService {
     // --- audit ------------------------------------------------------------------
 
     fn actor(p: &Principal) -> Actor {
-        Actor { who: p.name.clone(), role: p.role.clone(), via: "rest".into() }
+        Actor { who: p.name.clone(), role: p.role.as_str().into(), via: "rest".into() }
     }
 
     /// Write one audit line; `Err` when it cannot be written (the caller stops, fail closed).
@@ -452,7 +452,8 @@ impl WriteService {
     }
 
     fn system_principal() -> Principal {
-        Principal { name: "system".into(), person: 0, role: "system".into(), client: "-".into() }
+        let role = Role::new("system", Permissions::NONE).expect("a name for a role");
+        Principal { name: "system".into(), person: 0, role, client: "-".into() }
     }
 
     // --- the checks -------------------------------------------------------------
@@ -471,7 +472,7 @@ impl WriteService {
             return refuse(
                 Code::Killswitch,
                 "the kill switch is on (writes.disabled exists or cannot be looked at); \
-                 only the node can turn writes back on",
+                 it takes the permission writes.switch, or deleting the file, to turn writes back on",
             );
         }
         Ok(())
@@ -776,7 +777,8 @@ impl WriteService {
         // before the first check: what stops all writes says so first, and cancels after that
         let stopped = lock(&self.inner).stopped;
         let now = self.admit(who, &req.idempotency_key, req.client_time)?;
-        let c = self.checks(&[&who.role], &who.name, &req.device, &req.tag, &req.value, Ahead::default()).await?;
+        let c =
+            self.checks(&[who.role.as_str()], &who.name, &req.device, &req.tag, &req.value, Ahead::default()).await?;
         self.reserve(&req.idempotency_key, now)?;
         let (confirm, cfg) = (c.grant.confirm, self.cfg());
         let (state, ttl_s) = match confirm {
@@ -810,8 +812,8 @@ impl WriteService {
         client_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, Refusal> {
         let now = self.now();
-        if !matches!(who.role.as_str(), "operator" | "admin") {
-            return refuse(Code::Role, format!("role {} may not write", who.role));
+        if !who.role.has(Permission::WritePlc) {
+            return refuse(Code::Role, format!("role {} may not write", who.role.as_str()));
         }
         if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
             return refuse(Code::BadRequest, "the Idempotency-Key header is required (1 to 200 characters)");
@@ -979,7 +981,7 @@ impl WriteService {
         for (n, i) in items.iter().enumerate() {
             let to_the_device = items[..n].iter().filter(|b| b.device == i.device).count() as i64;
             let ahead = Ahead { to_the_device, all: n as i64 };
-            let c = self.checks(&[&who.role], &who.name, &i.device, &i.tag, &i.value, ahead).await;
+            let c = self.checks(&[who.role.as_str()], &who.name, &i.device, &i.tag, &i.value, ahead).await;
             let c = c.and_then(|c| match c.grant.confirm {
                 Confirm::TwoPerson => refuse(
                     Code::BadRequest,
@@ -1198,8 +1200,8 @@ impl WriteService {
 
     async fn approve_inner(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
         let now = self.now();
-        if !matches!(who.role.as_str(), "operator" | "admin") {
-            return refuse(Code::Role, format!("role {} may not approve writes", who.role));
+        if !who.role.has(Permission::ApproveWrites) {
+            return refuse(Code::Role, format!("role {} may not approve writes", who.role.as_str()));
         }
         if self.expire_if_due(id, now) {
             return refuse(Code::Expired, "the request expired");
@@ -1225,7 +1227,7 @@ impl WriteService {
         self.execute(id, &taken?, Some(who)).await
     }
 
-    /// The requester (or an admin) cancels a waiting request, and with one value of a batch all of it.
+    /// The requester (or somebody who may maintain) cancels a waiting request, and with one value of a batch all of it.
     pub fn cancel(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
         let now = self.now();
         if self.expire_if_due(id, now) {
@@ -1236,8 +1238,11 @@ impl WriteService {
             let Some(r) = inner.records.iter().find(|r| r.id == id) else {
                 return refuse(Code::State, format!("unknown request {id:?}"));
             };
-            if r.principal.name != who.name && who.role != "admin" {
-                return refuse(Code::NotRequester, "only the requester or an admin may cancel");
+            if r.principal.name != who.name && !who.role.has(Permission::Maintain) {
+                return refuse(
+                    Code::NotRequester,
+                    "only the requester or somebody with the permission plc.maintain may cancel",
+                );
             }
             if !r.state.waiting() {
                 return refuse(Code::State, format!("the request is {}, nothing to cancel", r.state.as_str()));
@@ -1276,7 +1281,8 @@ impl WriteService {
                 Code::Account,
                 format!(
                     "{} has no enabled account with the role {} any more, or somebody else has changed it meanwhile",
-                    who.name, who.role
+                    who.name,
+                    who.role.as_str()
                 ),
             ),
         }
@@ -1528,7 +1534,10 @@ impl WriteService {
             for tag in &device.tags {
                 let Some(grant) = tag.write.as_deref() else { continue };
                 let blocked = node.clone().and_then(|()| {
-                    granted(&[&who.role], &device, &tag.name)?;
+                    granted(&[who.role.as_str()], &device, &tag.name)?;
+                    if !who.role.has(Permission::WritePlc) {
+                        return refuse(Code::Role, format!("role {} may not write", who.role.as_str()));
+                    }
                     self.host.address_refusal(&device, tag).map_or(Ok(()), Err)?;
                     self.current(&device, tag, now)?;
                     self.conditions(&device, &tag.name, grant, now).map(drop)
@@ -1629,7 +1638,7 @@ impl WriteService {
 
     /// The kill switch (RFC 0002 §13): creates `writes.disabled`, cancels what is waiting, refuses new requests.
     /// A frame that is already on the wire finishes and is audited; a write that still waits for the wire is refused by its last
-    /// look. There is no call that turns writes back on.
+    /// look. [`resume`](Self::resume) takes it away again, and so does deleting the file.
     pub fn kill(&self, who: &Principal, reason: &str) -> Result<Json, Refusal> {
         let text = format!("{} at {} : {}\n", who.name, iso(self.now()), reason);
         let persistent = match engage(&self.kill_file, &text) {
@@ -1658,13 +1667,41 @@ impl WriteService {
         Ok(out)
     }
 
+    /// Take the kill switch away, for whoever may turn writes on. It is in the audit log before it is done, or it is not done. `false`:
+    /// it was not on.
+    pub fn resume(&self, who: &Principal) -> Result<bool, Refusal> {
+        if !who.role.has(Permission::SwitchWrites) {
+            return refuse(Code::Role, "turning PLC writes on needs the permission writes.switch");
+        }
+        if !self.kill_file_exists() {
+            return Ok(false);
+        }
+        self.audit_line(who, self.host.config_revision(), "write.killswitch_off", "node", Map::new()).map_err(|e| {
+            Refusal::new(
+                Code::AuditUnavailable,
+                format!("the audit log cannot be written, so the kill switch stays on: {e}"),
+            )
+        })?;
+        match fs::remove_file(&self.kill_file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return refuse(
+                    Code::Killswitch,
+                    format!("the kill switch stays on: {}: {e}", self.kill_file.display()),
+                );
+            }
+            _ => self.killed.store(false, std::sync::atomic::Ordering::SeqCst),
+        }
+        tracing::warn!(event = "write.killswitch_off", who = %who.name, "the write kill switch was taken away");
+        Ok(true)
+    }
+
     /// Open a maintenance window on a device (admin): at most `maintenance_max_hours`.
     pub fn open_window(&self, who: &Principal, device: &str, hours: f64, reason: &str) -> Result<Json, Refusal> {
         let cfg = self.cfg();
         let now = self.now();
         let r = (|| {
-            if who.role != "admin" {
-                return refuse(Code::Role, "only an admin opens a maintenance window");
+            if !who.role.has(Permission::Maintain) {
+                return refuse(Code::Role, "opening a maintenance window needs the permission plc.maintain");
             }
             if !cfg.enabled {
                 return refuse(Code::NodeDisabled, "writes are not enabled on this node");
@@ -1703,12 +1740,12 @@ impl WriteService {
     }
 
     pub fn close_window(&self, who: &Principal, device: &str) -> Result<Json, Refusal> {
-        if who.role != "admin" {
+        if !who.role.has(Permission::Maintain) {
             return Err(self.refused_by(
                 who,
                 device,
                 "-",
-                Refusal::new(Code::Role, "only an admin closes a maintenance window"),
+                Refusal::new(Code::Role, "closing a maintenance window needs the permission plc.maintain"),
             ));
         }
         let was = lock(&self.inner).windows.remove(device);

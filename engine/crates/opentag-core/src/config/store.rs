@@ -1,4 +1,4 @@
-//! Where the configuration of a node is kept: `opentag.db`, an SQLite file in its config directory (ADR-0017).
+//! Where the configuration of a node is kept: `opentag.db`, an SQLite file in its config directory (ADR-0024).
 //!
 //! It holds two documents, the project and the node's settings, which go by the names they have in an export
 //! ([`PROJECT_FILE`] and [`NODE_FILE`]), and every version of them that was saved, with who saved it and why.
@@ -622,7 +622,9 @@ pub fn make(dir: &Path, documents: &Documents, note: &Note<'_>) -> Result<()> {
              PRAGMA user_version = {FORMAT};
              CREATE TABLE object (name TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE version (id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, who TEXT NOT NULL,
-                 role TEXT NOT NULL, via TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, root TEXT NOT NULL);"
+                 role TEXT NOT NULL, via TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, root TEXT NOT NULL);
+             CREATE TABLE audited (version INTEGER NOT NULL);
+             INSERT INTO audited VALUES (0);"
         ))?;
         let objects = Objects(&first);
         let root = Root {
@@ -658,6 +660,26 @@ pub fn make(dir: &Path, documents: &Documents, note: &Note<'_>) -> Result<()> {
 fn owner_for(dir: &Path) -> Option<Owner> {
     let of = |path: &Path| Owner::of(path).filter(|owner| !owner.is_root());
     of(&dir.join(NODE_FILE)).or_else(|| of(&dir.join(PROJECT_FILE))).or_else(|| of(dir))
+}
+
+/// The versions that no running engine made, oldest first, which are not in the audit log yet.
+pub fn not_audited(dir: &Path) -> Result<Vec<Version>> {
+    if !is_there(dir) {
+        return Ok(Vec::new());
+    }
+    let db = open(&file(dir), false)?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM version WHERE via IN ('cli', 'engine') AND id > (SELECT max(version) FROM audited) ORDER BY id"
+    );
+    let mut rows = db.prepare(&sql)?;
+    let found = rows.query_map([], version_of)?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The versions up to `id` are in the audit log.
+pub fn set_audited(dir: &Path, id: i64) -> Result<()> {
+    open(&file(dir), true)?.execute("UPDATE audited SET version = ?1", [id])?;
+    Ok(())
 }
 
 /// Go back to the newest version that is whole. The version it is, `None` when the newest one is.

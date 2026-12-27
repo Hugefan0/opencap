@@ -149,7 +149,7 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
     ));
     let (health, open_mode, people) = (poller.health(), auth.is_open(), accounts.overview().accounts);
     info!(bind = %address.ip(), port = address.port(), open_mode, accounts = people, health = %health["status"], "api_started");
-    let accounts_watched = accounts::watch(auth, audit);
+    let accounts_watched = accounts::watch(auth, audit, args.config.clone());
     ready(address.port());
 
     let signal = until(stop, &poller).await;

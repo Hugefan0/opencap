@@ -175,7 +175,7 @@
       alSelected: function (name) { return this.tab === name ? "page" : null; },
 
       // ---- who may do what
-      alMayAck: function () { var role = Alpine.store("app").role; return role === "admin" || role === "operator"; },
+      alMayAck: function () { return ui.may("alarms.ack"); },
       alMayDefine: function () { return !!Alpine.store("app").streamsWritable; },
 
       // ---- the current alarms

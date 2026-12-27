@@ -15,7 +15,7 @@
 //!   `excluded`, `log_groups` (added or updated, never removed, D-572), `revision` (+1) and `generated_*` replaced.
 //!   Devices and log groups that did not change keep their text.
 //! * **Writing** is the normal one: `If-Match` (428/412), one lock, the new file validated by loading the whole directory
-//!   with it in place, an atomic write that keeps `project.json.bak`, an audit entry (`config.import_kep`); an unaudited
+//!   with it in place, a save that makes a version, an audit entry (`config.import_kep`); an unaudited
 //!   or half-written import is put back. The base is written after the project and the project is put back when that
 //!   fails, so a crash can leave a base that is one import behind (the next import then reports more conflicts, it never
 //!   loses an edit) but never a new base with an old project.

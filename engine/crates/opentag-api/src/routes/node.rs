@@ -8,7 +8,7 @@ use axum::{Extension, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use opentag_core::config::Role;
+use opentag_core::config::{Permission, Role};
 use opentag_core::eventlog::{rank, EventQuery};
 
 use crate::answer::{self, Answer, Problem};
@@ -60,17 +60,20 @@ async fn auth_info(State(app): State<App>, Extension(client): Extension<Client>,
 /// Who asks and what they may change, so that a client can leave out what would be refused.
 async fn whoami(State(app): State<App>, Extension(who): Extension<Who>, caller: Caller) -> Answer {
     let (open, read_only) = (app.auth.is_open(), app.auth.open_read_only());
-    let refused = match caller.role {
-        _ if !app.has_config() => Some("the API runs without a config directory"),
-        Role::Admin => None,
-        _ if open => Some(read_only.as_str()),
-        Role::Operator => Some("this account has the operator role: configuration changes need the admin role"),
-        Role::Viewer => Some("this account has the viewer role: configuration changes need the admin role"),
+    let refused = match () {
+        () if !app.has_config() => Some("the API runs without a config directory".to_string()),
+        () if caller.role.has(Permission::EditProject) => None,
+        () if open => Some(read_only),
+        () => {
+            let role = caller.role.as_str();
+            Some(format!("this account has the {role} role: changes of the project need the permission project.edit"))
+        }
     };
     let writable = refused.is_none();
     let mut body = json!({
         "name": caller.name,
         "role": caller.role.as_str(),
+        "permissions": caller.role.may().names(),
         "change_password": who.has_to_choose_a_password(),
         "open": open,
         "config_writable": writable,
@@ -95,8 +98,8 @@ fn plc_writes(app: &AppState, role: Role) -> Value {
         let status = service.status();
         let on = status["enabled"] == true && status["kill_switch"] == false;
         return json!({"built": true, "enabled": status["enabled"], "kill_switch": status["kill_switch"],
-                      "interfaces": status["interfaces"], "can_write": on && role != Role::Viewer,
-                      "can_maintain": on && role == Role::Admin});
+                      "interfaces": status["interfaces"], "can_write": on && role.has(Permission::WritePlc),
+                      "can_maintain": on && role.has(Permission::Maintain)});
     }
     let _ = (app, role);
     json!({"built": cfg!(feature = "writes"), "enabled": false, "kill_switch": false, "interfaces": [],

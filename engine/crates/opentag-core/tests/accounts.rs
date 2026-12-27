@@ -372,7 +372,7 @@ fn a_file_that_cannot_be_understood_lets_nobody_in_and_is_left_as_it_is() {
     for (bad, why) in [
         ("", "the end is missing"),
         (&good[..good.len() / 2], "cannot understand"),
-        (r#"{"version": 2, "people": []}"#, "a newer version of OpenTag"),
+        (r#"{"version": 3, "people": []}"#, "a newer version of OpenTag"),
     ] {
         fs::write(node.file(), bad).unwrap();
         fs::remove_file(node.dir.join("users.json.lock")).unwrap_or_default();

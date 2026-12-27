@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::grants::{Confirm, DeviceWrites, TagWrite, WriteLimits, WritesCfg};
-use opentag_core::config::{DType, Device, Tag};
+use opentag_core::config::{DType, Device, Permission, Permissions, Role, Tag};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
 use opentag_core::writes::service::{
     BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
@@ -258,11 +258,14 @@ struct Rig {
     n: AtomicUsize,
 }
 
+fn role(name: &str) -> Role {
+    Role::built_in(name).unwrap()
+}
 fn operator(name: &str) -> Principal {
-    Principal { name: name.into(), person: 1, role: "operator".into(), client: "192.0.2.50".into() }
+    Principal { name: name.into(), person: 1, role: role("operator"), client: "192.0.2.50".into() }
 }
 fn admin(name: &str) -> Principal {
-    Principal { name: name.into(), person: 1, role: "admin".into(), client: "192.0.2.51".into() }
+    Principal { name: name.into(), person: 1, role: role("admin"), client: "192.0.2.51".into() }
 }
 
 fn dir(name: &str) -> PathBuf {
@@ -465,8 +468,8 @@ async fn two_person_needs_a_second_principal() {
     assert_eq!(code(r.svc.approve(&op, &id).await), Code::SamePrincipal);
     // the same person with another token is another name: allowed only if that name is another person,
     // but one name can never approve itself
-    assert_eq!(code(r.svc.approve(&Principal { role: "admin".into(), ..op.clone() }, &id).await), Code::SamePrincipal);
-    assert_eq!(code(r.svc.approve(&Principal { role: "viewer".into(), ..operator("v") }, &id).await), Code::Role);
+    assert_eq!(code(r.svc.approve(&Principal { role: role("admin"), ..op.clone() }, &id).await), Code::SamePrincipal);
+    assert_eq!(code(r.svc.approve(&Principal { role: role("viewer"), ..operator("v") }, &id).await), Code::Role);
     assert_eq!(r.sends(), 0);
     let done = r.svc.approve(&admin("ada"), &id).await.unwrap();
     assert_eq!(done["state"], "written");
@@ -1996,7 +1999,7 @@ async fn a_layer_that_is_off_refuses_a_batch_once() {
     let r = batch_rig("batch-kill", [Confirm::None; 3], cfg());
     r.svc.kill(&op, "test").unwrap();
     assert_eq!(r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap_err().refusal.code, Code::Killswitch);
-    let viewer = Principal { role: "viewer".into(), ..op };
+    let viewer = Principal { role: role("viewer"), ..op };
     assert_eq!(r.svc.request_batch(&viewer, r.batch(&ABC)).await.unwrap_err().refusal.code, Code::Role);
     assert_eq!(r.sends(), 0);
 }
@@ -2107,4 +2110,57 @@ async fn a_batch_whose_audit_lines_cannot_be_written_is_not_accepted() {
     std::fs::remove_dir_all(r.dir.join("audit.jsonl")).unwrap();
     batch.client_time = *r.clock.lock().unwrap();
     assert_eq!(r.svc.request_batch(&operator("olga"), batch).await.unwrap()["state"], "written");
+}
+
+/// Somebody with a role of the node's own, which may do this.
+fn own_role(who: &str, role: &str, may: &[Permission]) -> Principal {
+    Principal { role: Role::new(role, Permissions::of(may)).unwrap(), ..operator(who) }
+}
+
+#[tokio::test]
+async fn a_write_takes_the_permission_and_the_grant_of_the_tag() {
+    let grant = |r: &Rig, role: &str| {
+        r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles = vec![role.into()];
+    };
+    let r = rig("own-role", Confirm::None);
+    let fitter = own_role("fred", "fitter", &[Permission::Read, Permission::WritePlc]);
+    // the permission alone, while the grant of the tag names other roles
+    assert_eq!(code(r.svc.request(&fitter, r.req("SETPOINT", json!(70))).await), Code::Role);
+    // the grant alone, for a role that lost the permission
+    grant(&r, "fitter");
+    let without = own_role("fred", "fitter", &[Permission::Read, Permission::EditProject, Permission::GrantWrites]);
+    assert_eq!(code(r.svc.request(&without, r.req("SETPOINT", json!(70))).await), Code::Role);
+    assert_eq!(r.sends(), 0);
+    // both
+    assert_eq!(r.svc.request(&fitter, r.req("SETPOINT", json!(70))).await.unwrap()["state"], "written");
+    assert_eq!(r.sends(), 1);
+
+    // and so for the second person
+    let r = rig("own-role-two", Confirm::TwoPerson);
+    grant(&r, "fitter");
+    let p = r.svc.request(&fitter, r.req("SETPOINT", json!(70))).await.unwrap();
+    let id = p["request_id"].as_str().unwrap();
+    let another = Principal { name: "gina".into(), ..fitter };
+    assert_eq!(code(r.svc.approve(&another, id).await), Code::Role, "who may write may not approve for that");
+    assert_eq!(r.sends(), 0);
+    let lead = own_role("lena", "fitter", &[Permission::Read, Permission::ApproveWrites]);
+    assert_eq!(r.svc.approve(&lead, id).await.unwrap()["state"], "written");
+    assert_eq!(r.sends(), 1);
+}
+
+#[tokio::test]
+async fn only_who_may_switch_writes_on_takes_the_kill_switch_away() {
+    let r = rig("resume", Confirm::None);
+    let op = operator("olga");
+    let chief = own_role("carl", "chief", &[Permission::Read, Permission::SwitchWrites]);
+    assert!(!r.svc.resume(&chief).unwrap(), "it was not on");
+    r.svc.kill(&op, "test").unwrap();
+    for who in [&op, &admin("ada")] {
+        assert_eq!(code(r.svc.resume(who)), Code::Role, "{}", who.name);
+        assert_eq!(code(r.svc.request(&op, r.req("SETPOINT", json!(70))).await), Code::Killswitch);
+    }
+    assert!(r.svc.resume(&chief).unwrap());
+    assert_eq!(r.actions().last().unwrap(), "write.killswitch_off");
+    assert_eq!(r.svc.request(&op, r.req("SETPOINT", json!(70))).await.unwrap()["state"], "written");
+    assert_eq!(r.sends(), 1);
 }

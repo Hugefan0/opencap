@@ -138,6 +138,7 @@ fn what_is_refused_says_why_and_ends_with_1() {
     refused(&["password", "anna", "--password-stdin"], good, "has this password already");
     refused(&["password", "zoe", "--password-stdin"], good, "there is no account \"zoe\"");
     refused(&["role", "zoe", "admin"], "", "there is no account \"zoe\"");
+    refused(&["role", "anna", "root"], "", "there is no role \"root\"");
     refused(&["remove", "zoe"], "", "there is no account \"zoe\"");
     refused(&["remove", "anna"], "", "the only enabled admin");
     refused(&["disable", "anna"], "", "the only enabled admin");
@@ -151,9 +152,47 @@ fn what_is_refused_says_why_and_ends_with_1() {
     assert_eq!(fs::read_to_string(node.0.join("cfg/users.json")).unwrap(), "{\"version\": 7}");
 
     // clap has the word for what is no command
-    for args in [&["role", "anna", "root"][..], &["add"], &["add", "eve", "a password"], &["rename", "anna", "eve"]] {
+    for args in [&["add"][..], &["add", "eve", "a password"], &["rename", "anna", "eve"]] {
         assert_eq!(node.run(args, "").0, 2, "{args:?}");
     }
+}
+
+/// The only way to a role that turns PLC writes on: nobody in the web UI has the permission to begin with.
+#[test]
+fn a_role_is_made_changed_given_and_deleted() {
+    let node = Node::new("roles", PLAIN);
+    let role = |args: &[&str]| {
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_opentag-engine"))
+            .arg("role")
+            .args(args)
+            .arg("--config")
+            .arg(node.0.join("cfg"))
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (done.status.code().unwrap(), text(&done.stdout), text(&done.stderr))
+    };
+    let good = "a secret password\n";
+    node.ok(&["add", "anna", "--role", "admin", "--password-stdin"], good);
+    let made = role(&["add", "lead", "--may", "plc.write,writes.switch", "--description", "of a shift"]);
+    assert_eq!((made.0, made.1.as_str()), (0, "the role lead is made: read, plc.write, writes.switch\n"), "{}", made.2);
+    node.ok(&["add", "zoe", "--role", "lead", "--password-stdin"], good);
+    let set = role(&["set", "lead", "--add", "alarms.ack", "--remove", "plc.write"]);
+    assert_eq!(set.1, "the role lead has now: read, alarms.ack, writes.switch\n", "{}", set.2);
+    let list = role(&["list"]).1;
+    assert!(list.lines().count() == 5 && list.contains("read,alarms.ack,writes.switch"), "{list}");
+    assert!(role(&["permissions"]).1.contains("node.settings"));
+    for (args, why) in [
+        (&["remove", "lead"][..], "accounts have this role: zoe"),
+        (&["add", "admin"], "built in"),
+        (&["add", "x", "--may", "root"], "no permission \"root\""),
+        (&["set", "nobody", "--add", "read"], "no role \"nobody\""),
+    ] {
+        let (code, _, err) = role(args);
+        assert!(code == 1 && err.starts_with("role: ") && err.contains(why), "{args:?}: {err}");
+    }
+    node.ok(&["role", "zoe", "viewer"], "");
+    assert_eq!(role(&["remove", "lead"]).0, 0);
 }
 
 #[test]

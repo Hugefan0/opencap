@@ -181,7 +181,7 @@ checks:
       as: olga
       steps:
         - open: "#/users"
-        - see: Only an admin can see and change the user accounts.
+        - see: Your role may not see or change the user accounts.
         - not_see: ["#users-table", ".nav a[href='#/users']"]
 
   Looking around:
@@ -320,12 +320,12 @@ checks:
         - open: "#/tree/dev/Water Plant/Tank1"
         - see: {in: "#ws-tags", text: Setpoint}
         - disabled: [".tb-btn[title='New Tag'], .tb-btn[aria-label='New Tag']"]
-        - see: "[title='Your role is viewer: only an admin can change this.']"
+        - see: "[title='Your role is viewer, which may not change the project.']"
     - check: An operator is told so by the name of their own role
       as: olga
       steps:
         - open: "#/tree/dev/Water Plant/Tank1"
-        - see: "[title='Your role is operator: only an admin can change this.']"
+        - see: "[title='Your role is operator, which may not change the project.']"
         - not_see: "[title*='role is viewer']"
     - check: Who is no admin does not look for devices
       as: olga

@@ -88,6 +88,7 @@
     return fetch(BASE + path, { method: method, headers: headers, body: body, cache: "no-store" }).then(function (resp) {
       return resp.text().then(function (text) {
         var data = null;
+        if (resp.ok && opts.asText) return text;
         if (text) { try { data = JSON.parse(text); } catch (e) { data = { detail: text }; } }
         if (resp.ok) return data;
         var e = new ApiError(resp.status, data, resp.headers.get("Retry-After"));
@@ -297,6 +298,8 @@
   function openConnection(what) { window.dispatchEvent(new CustomEvent("opentag:connection", { detail: what })); }
 
   // ---------------------------------------------------------------- shared helpers (mixed into views)
+  function may(permission) { return Alpine.store("app").may.indexOf(permission) !== -1; }
+
   var helpers = {
     // Each component's private handles (listeners, pollers, timers), declared here so every component owns them. Alpine writes an
     // undeclared property to the OUTERMOST scope, which every view shares: the Project view then overwrote the Alarms view's
@@ -317,13 +320,14 @@
     quickHref: function (id) { return href("quick", id); },
     trendHref: function (id, tag) { return "#/trends?tag=" + enc(id + "/" + tag); },
     channelHref: function (name) { return "#/channel/" + enc(name); },
-    isAdmin: function () { return Alpine.store("app").role === "admin"; },
-    canEdit: function () { var s = Alpine.store("app"); return s.role === "admin" && s.writable; },
+    // has the role of whoever is signed in this permission? The names are those of `/api/v1/roles`
+    may: may,
+    canEdit: function () { return Alpine.store("app").writable; },
     // the import has an answer of its own in /api/v1/whoami (`import_writable`)
-    canImport: function () { var s = Alpine.store("app"); return s.role === "admin" && s.importWritable; },
+    canImport: function () { return Alpine.store("app").importWritable; },
     importBlockedText: function () {
       var s = Alpine.store("app");
-      if (s.role !== "admin") return tr(s.open ? "blocked.open" : "blocked.role", { role: s.role });
+      if (!may("project.edit")) return tr(s.open ? "blocked.open" : "blocked.role", { role: s.role });
       return s.importWritable ? "" : tr("blocked.readonly", { reason: s.writableReason });
     },
     // a tag's scale in words ("linear 0…100 → 0…10 bar, clamped"), for the tag table and the tag's properties
@@ -339,7 +343,7 @@
     },
     editBlockedText: function () {
       var s = Alpine.store("app");
-      if (s.role !== "admin") return tr(s.open ? "blocked.open" : "blocked.role", { role: s.role });
+      if (!may("project.edit")) return tr(s.open ? "blocked.open" : "blocked.role", { role: s.role });
       return s.writable ? "" : tr("blocked.readonly", { reason: s.writableReason });
     },
     fmt: function (v) {
@@ -783,7 +787,7 @@
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
                                        poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, cover: cover, uncover: uncover,
-                                       isAdmin: function () { return Alpine.store("app").role === "admin"; } }, more)) : {};
+                                       may: may }, more)) : {};
   }
 
   document.addEventListener("alpine:init", function () {
@@ -792,7 +796,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, pair: null, flash: null, writes: null,
+    Alpine.store("app", { name: "", role: "", may: [], open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, pair: null, flash: null, writes: null,
                           // auth-info; the first login, where it can be done: what it needs, whether it is shown, whether somebody put it off
                           info: null, setup: null, setupNeeded: false, setupSkipped: false, changePassword: false });
 
@@ -859,7 +863,7 @@
         },
         canSwitch: function () {
           var p = Alpine.store("app").pair;
-          return !!p && this.isAdmin() && this.pairRole() === "active" && p.witness !== "none" && !!(p.status && p.status.peer_up);
+          return !!p && may("node.operate") && this.pairRole() === "active" && p.witness !== "none" && !!(p.status && p.status.peer_up);
         },
         switchover: function () {
           var self = this;
@@ -885,7 +889,7 @@
           if (p.restart_needed && p.restart_needed.length) text += " " + tr("pending.restart", { names: p.restart_needed.join(", ") });
           return text;
         },
-        canReload: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!p && p.disk_valid !== false; },
+        canReload: function () { var p = Alpine.store("app").pending; return may("node.operate") && !!p && p.disk_valid !== false; },
         reload: function () {
           var self = this;
           call("POST", "/api/v1/reload").then(function (r) {
@@ -932,7 +936,7 @@
     function enter(me) {
       var s = Alpine.store("app");
       me = me || {};
-      s.name = me.name || ""; s.role = me.role || ""; s.open = !!me.open; s.changePassword = !!me.change_password;
+      s.name = me.name || ""; s.role = me.role || ""; s.may = me.permissions || []; s.open = !!me.open; s.changePassword = !!me.change_password;
       s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
       s.setup = null; s.ready = true;
     }
@@ -966,10 +970,13 @@
     Alpine.data("signInAgain", function () { return Object.assign({}, helpers, mixin("signInAgain", signin)); });
     Alpine.data("accountMenu", function () { return Object.assign({}, helpers, mixin("accountMenu", signin)); });
     Alpine.data("ownPassword", function () { return Object.assign({}, helpers, mixin("ownPassword", signin)); });
+    Alpine.data("rolesView", function () { return Object.assign({}, helpers, mixin("roles", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
+    Alpine.data("settingsView", function () { return Object.assign({}, helpers, mixin("settings", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
+    Alpine.data("historyView", function () { return Object.assign({}, helpers, mixin("history", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
-    Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
+    Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { shellFlash: shellFlash, routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
     Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ dashboard
@@ -1432,7 +1439,7 @@
         loadConfig: function () {
           var self = this, asked = changes;
           // the menus of an admin ask which drivers can look for devices
-          if (this.isAdmin()) this.loadDrivers();
+          if (may("project.edit") || may("devices.probe")) this.loadDrivers();
           return Promise.all([call("GET", "/api/v1/devices"), call("GET", "/api/v1/channels")]).then(function (r) {
             if (asked !== changes) return self.loadConfig();
             var devs = {}, chs = {};
@@ -2604,7 +2611,7 @@
           if (!w || !w.built) return tr("writes.not_built");
           if (!w.enabled) return tr("writes.off");
           if (w.kill_switch) return tr("writes.stopped");
-          if (role !== "operator" && role !== "admin") return tr("writes.role_needed");
+          if (!may("plc.write")) return tr("writes.role_needed");
           var d = this.cfg[id], t = this.tagConf(id, tagName);
           if (!d || !t) return tr("writes.meta_pending");
           if (!d.writes || !d.writes.enabled) return tr("writes.device_off");
@@ -2631,9 +2638,9 @@
         openGrant: function () { if (this.sel.kind === "tag") window.opentagWrites.ask({ what: "grant", device: this.sel.id, tag: this.sel.tag }); },
         grantItem: function () {
           var c = this.sel.kind === "tag" ? this.tagConf(this.sel.id, this.sel.tag) : null;
-          return { key: "write_grant", label: tr(c && c.write ? "writes.menu_rules" : "writes.menu_grant"), disabled: !c || !this.canEdit(), title: this.writeBlocked("edit_tag") };
+          return { key: "write_grant", label: tr(c && c.write ? "writes.menu_rules" : "writes.menu_grant"), disabled: !c, title: "" };
         },
-        wpAllowed: function () { var r = Alpine.store("app").role; return r === "operator" || r === "admin"; },
+        wpAllowed: function () { return may("plc.write") || may("plc.approve") || may("plc.maintain"); },
         readOnlyNote: function () { return tr(this.writesLive() ? (this.wpAllowed() ? "writes.note_on" : "writes.note_viewer") : this.writesInfo() && this.writesInfo().kill_switch ? "writes.note_stopped" : "tree.read_only"); },
         writesBadge: function () { var w = this.writesInfo(); return w && w.waiting ? tr("writes.badge", { n: w.waiting }) : ""; },
         canEditDlg: function () { return this.dlg.open && this.dlg.tab !== "about" && this.dlg.kind === "device" && this.canEdit(); },
@@ -2693,7 +2700,7 @@
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
-            if (kind === "tag" && this.isAdmin() && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
+            if (kind === "tag" && may("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
             if (kind === "tag") out.push({ key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("edit_tag") });
             if (kind === "tag") out.push({ key: "rename_tag", label: tr("grp.rename_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("rename_tag") });
@@ -2752,7 +2759,7 @@
           if (!w) { location.hash = this.quickTarget(); return; }      // pop-ups are blocked: open it in this window
           try { w.opener = null; } catch (e) { /* cross-origin: nothing to cut */ }
         },
-        canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid !== false && p.pending_reload); },
+        canReloadNow: function () { var p = Alpine.store("app").pending; return may("node.operate") && !!(p && p.disk_valid !== false && p.pending_reload); },
         toolbarItems: function () {
           var dis = !this.hasProps();
           return [
@@ -3694,8 +3701,8 @@
           return tr("streams.run_delivery", { dropped: drop, dead: dead });
         },
         runPaused: function (s) { var r = this.runOf(s); return !!r && r.state === "paused"; },
-        // pause, resume and test message: admin only, and only for a stream the engine is running
-        mayAct: function (s) { var r = this.runOf(s); return this.mayEdit() && !!r && (r.state === "running" || r.state === "idle" || r.state === "paused"); },
+        // pause, resume and test message: `node.operate`, and only for a stream the engine is running
+        mayAct: function (s) { var r = this.runOf(s); return may("node.operate") && !!r && (r.state === "running" || r.state === "idle" || r.state === "paused"); },
         pauseText: function (s) { return tr(this.runPaused(s) ? "streams.resume" : "streams.pause"); },
         pauseToggle: function (s) {
           var self = this, op = this.runPaused(s) ? "resume" : "pause";

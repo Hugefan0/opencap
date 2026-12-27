@@ -2,7 +2,7 @@
 //! one device. Every other change refuses to touch them ([`change`](super::change)), so a grant never comes along with an edit of
 //! something else. A request names one tag: there is no form for several (RFC 0002 section 14.2).
 //!
-//! Giving one, or changing one, takes a node that has writes on (`writes.enabled` in `node.yaml`, which no route changes) and leaves its
+//! Giving one, or changing one, takes a node that has writes on (`writes.enabled`, which takes `writes.switch`) and leaves its
 //! grants to the API (`writes.manage_grants`). Taking one away is always possible.
 
 use serde_json::{json, Value as Json};
@@ -96,7 +96,7 @@ fn may_be_given(node: &WritesCfg) -> Result<(), WriteFailure> {
     match node.manage_grants {
         ManageGrants::Api => Ok(()),
         ManageGrants::File => refuse(
-            "this node keeps its write grants out of the API (writes.manage_grants: file); set them in project.json on the node",
+            "this node keeps its write grants out of the API (writes.manage_grants: file); set them on its computer with opentag-engine config import",
         ),
     }
 }

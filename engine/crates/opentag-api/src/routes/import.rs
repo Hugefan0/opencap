@@ -8,6 +8,7 @@ use axum::Router;
 use serde_json::{json, Value};
 
 use opentag_core::config::import_merge::Prefer;
+use opentag_core::config::Permission;
 
 use crate::answer::{self, Answer};
 use crate::extract::{Caller, Edit};
@@ -72,7 +73,7 @@ async fn import(State(app): State<App>, caller: Caller, params: Params, edit: Ed
 
 /// The report of a staged import. For an admin: staging is a step of a change.
 async fn staged(State(app): State<App>, Path(id): Path<String>, caller: Caller, edit: Edit) -> Answer {
-    caller.must_be_admin("staged imports need the admin role")?;
+    caller.must_have(Permission::EditProject)?;
     let outcome = edit.run("the import", move |writer, _, _, _| writer.staged_report(&id)).await?;
     report(&app, outcome, false, None).await
 }

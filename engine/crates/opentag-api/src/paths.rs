@@ -3,6 +3,7 @@
 //! nobody has thought about.
 
 use axum::http::Method;
+use opentag_core::config::{Permission, Permissions, Role};
 
 /// Answered to everybody, whatever they send to say who they are: health and metrics, what the login page needs, the web UI. The first
 /// login and the login take a small body; the others take none.
@@ -45,22 +46,114 @@ pub(crate) fn is_for_everybody(method: &Method, path: &str) -> bool {
     }
 }
 
-/// A read that is not for every role: who has an account, and what a search for devices found in the network of the plant.
-pub(crate) fn is_for_admins_to_read(path: &str) -> bool {
-    is_at_or_below(path, "/api/v1/users") || is_discovery(path)
-}
-
 /// The search for devices of one channel (D-755). It asks the network from this node and changes nothing in the project.
 fn is_discovery(path: &str) -> bool {
     let rest = path.strip_prefix("/api/v1/channels/");
     rest.and_then(|rest| rest.split_once('/')).is_some_and(|(_, rest)| rest == "discover")
 }
 
-/// What an `operator` may do besides reading: acknowledge an alarm, and ask for the write of a value (where the pipeline
-/// decides, RFC 0002). Everything else that is not a read takes an admin.
-pub(crate) fn is_for_operators(method: &Method, path: &str) -> bool {
-    let writes = cfg!(feature = "writes") && is_at_or_below(path, "/api/v1/writes");
-    writes || acknowledges(method, path)
+/// What a request takes: any one of these permissions lets it through to its handler. A route that nobody has thought about here
+/// takes all that an admin has; the test below goes through the contract and says what each of its operations takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Needs {
+    AnyOf(Permissions),
+    AllOfAnAdmin,
+}
+
+impl Needs {
+    pub fn are_met_by(self, role: Role) -> bool {
+        match self {
+            Self::AnyOf(some) => role.may().has_any(some),
+            Self::AllOfAnAdmin => role.is_admin(),
+        }
+    }
+
+    /// For the text of a refusal.
+    pub fn text(self) -> String {
+        match self {
+            Self::AnyOf(some) => match some.names()[..] {
+                [one] => format!("the permission {one}"),
+                ref several => format!("one of the permissions {}", several.join(", ")),
+            },
+            Self::AllOfAnAdmin => "the role admin".into(),
+        }
+    }
+}
+
+const fn one(permission: Permission) -> Needs {
+    Needs::AnyOf(Permissions::of(&[permission]))
+}
+
+pub(crate) fn needs(method: &Method, path: &str) -> Needs {
+    use Permission::*;
+    let below = |collection: &str| is_at_or_below(path, collection);
+    let is_read = is_read(method);
+    // first what is not for everybody to read
+    if below("/api/v1/users") {
+        return one(ManageUsers);
+    }
+    if below("/api/v1/roles") {
+        // whoever makes a grant chooses from them
+        return if is_read { Needs::AnyOf(Permissions::of(&[ManageUsers, GrantWrites])) } else { one(ManageUsers) };
+    }
+    if is_discovery(path) {
+        return one(ProbeDevices);
+    }
+    if below("/api/v1/node") {
+        return one(NodeSettings);
+    }
+    if below("/api/v1/config") {
+        // the versions of the configuration; the handler looks at what they have of the node, and at what going back to one changes
+        return Needs::AnyOf(Permissions::of(&[EditProject, NodeSettings]));
+    }
+    if below("/api/v1/writes") && path != "/api/v1/writes/status" && is_read {
+        return Needs::AnyOf(Permissions::of(&[WritePlc, ApproveWrites, Maintain]));
+    }
+    if is_read {
+        return one(Read);
+    }
+    if below("/api/v1/writes") {
+        return match path["/api/v1/writes".len()..].split('/').skip(1).collect::<Vec<_>>()[..] {
+            // whoever sees that something is wrong stops it
+            ["on"] => one(SwitchWrites),
+            ["off"] => Needs::AnyOf(Permissions::of(&[
+                WritePlc,
+                ApproveWrites,
+                Maintain,
+                GrantWrites,
+                OperateNode,
+                NodeSettings,
+                SwitchWrites,
+            ])),
+            ["maintenance", ..] => one(Maintain),
+            [_, "approve"] => one(ApproveWrites),
+            [_, "cancel"] => Needs::AnyOf(Permissions::of(&[WritePlc, Maintain])),
+            _ => one(WritePlc),
+        };
+    }
+    if acknowledges(method, path) {
+        return one(AcknowledgeAlarms);
+    }
+    if below("/api/v1/devices") || below("/devices") {
+        // the handler knows which of them it takes: it has the path as the router reads it
+        return match path {
+            "/api/v1/devices/test" | "/api/v1/devices/browse" => one(ProbeDevices),
+            _ if below("/devices") => one(ProbeDevices),
+            _ => Needs::AnyOf(Permissions::of(&[EditProject, ProbeDevices, GrantWrites])),
+        };
+    }
+    if is_project_edit(method, path) || (*method == Method::POST && path.ends_with("/_preview")) {
+        return one(EditProject);
+    }
+    if below("/api/v1/connections") || below("/api/v1/opcua-server") {
+        return one(NodeSettings);
+    }
+    let operates =
+        ["/api/v1/reload", "/reload", "/api/v1/redundancy", "/api/v1/north", "/api/v1/streams", "/api/v1/derived"];
+    if operates.into_iter().any(below) {
+        return one(OperateNode);
+    }
+    Needs::AllOfAnAdmin
 }
 
 fn acknowledges(method: &Method, path: &str) -> bool {
@@ -100,6 +193,7 @@ pub(crate) fn is_project_edit(method: &Method, path: &str) -> bool {
     }
     (below("/api/v1/channels") && !is_discovery(path))
         || below("/api/v1/project/import")
+        || below("/api/v1/config")
         || below("/api/v1/alarms/definitions")
         || below("/api/v1/logger/groups")
 }
@@ -140,48 +234,77 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_accounts_are_for_an_admin_to_read() {
-        assert!(is_for_admins_to_read("/api/v1/users") && is_for_admins_to_read("/api/v1/users/anna"));
-        assert!(!is_for_admins_to_read("/api/v1/usersx") && !is_for_admins_to_read("/api/v1/audit"));
+    /// What an operation needs, as the contract writes its path.
+    fn needed(operation: &str) -> Needs {
+        let (method, path) = operation.split_once(' ').unwrap();
+        needs(&method.to_uppercase().parse().unwrap(), path)
     }
 
     #[test]
-    fn a_search_for_devices_is_for_an_admin_to_read_and_no_edit_of_its_channel() {
+    fn a_search_for_devices_is_no_edit_of_its_channel() {
         // the router takes an empty name for a name too
         for path in
             ["/api/v1/channels/Line%201/discover", "/api/v1/channels/discover/discover", "/api/v1/channels//discover"]
         {
-            assert!(is_for_admins_to_read(path), "{path}");
-            assert!(!is_project_edit(&Method::POST, path) && !is_project_edit(&Method::DELETE, path), "{path}");
+            for method in [Method::GET, Method::POST, Method::DELETE] {
+                assert_eq!(needs(&method, path), one(Permission::ProbeDevices), "{path}");
+                assert!(!is_project_edit(&method, path), "{path}");
+            }
         }
         for path in [
             "/api/v1/channels/discover",
             "/api/v1/channels/discover/devices",
             "/api/v1/channels/Line%201/discover/x",
             "/api/v1/channels/Line%201/discoverx",
-            "/api/v1/devices/Line%201/discover",
         ] {
-            assert!(!is_for_admins_to_read(path) && is_project_edit(&Method::DELETE, path), "{path}");
+            assert_eq!(needs(&Method::GET, path), one(Permission::Read), "{path}");
+            assert_eq!(needs(&Method::DELETE, path), one(Permission::EditProject), "{path}");
         }
     }
 
     #[test]
-    fn only_the_two_acknowledgements_of_the_alarms_are_open_to_an_operator() {
-        for path in ["/api/v1/alarms/ack-all", "/api/v1/alarms/level:hi/ack"] {
-            assert!(is_for_operators(&Method::POST, path), "{path}");
-            assert!(!is_for_operators(&Method::DELETE, path), "{path}");
-        }
-        for path in [
-            "/api/v1/alarms",
-            "/api/v1/alarms/definitions",
-            "/api/v1/alarms/definitions/ack",
-            "/api/v1/alarms/definitions/x/ack",
-            "/api/v1/alarms//ack",
-            "/api/v1/streams/x/ack",
-            "/api/v1/reload",
+    fn a_name_is_no_action() {
+        for (operation, permission) in [
+            ("post /api/v1/alarms/level:hi/ack", Permission::AcknowledgeAlarms),
+            ("post /api/v1/alarms/definitions", Permission::EditProject),
+            ("delete /api/v1/streams/pause", Permission::EditProject),
+            ("put /api/v1/connections/_test", Permission::NodeSettings),
+            ("get /api/v1/usersx", Permission::Read),
         ] {
-            assert!(!is_for_operators(&Method::POST, path), "{path}");
+            assert_eq!(needed(operation), one(permission), "{operation}");
+        }
+        for odd in
+            ["post /api/v1/alarms//ack", "delete /api/v1/alarms/x/ack", "post /api/v1/new-thing", "post /api/v1/usersx"]
+        {
+            assert_eq!(needed(odd), Needs::AllOfAnAdmin, "{odd}");
+        }
+    }
+
+    /// `x-permission` of an operation in the contract is what it takes, any one of them. That the handlers agree is for
+    /// `tests/api/roles.rs`, which asks all of them.
+    #[test]
+    fn the_guard_takes_what_the_contract_says() {
+        let contract = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../api/openapi.json");
+        let contract: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(contract).unwrap()).unwrap();
+        for (path, operations) in contract["paths"].as_object().unwrap() {
+            for (method, operation) in operations.as_object().unwrap().iter().filter(|(key, _)| *key != "parameters") {
+                let http: Method = method.to_uppercase().parse().unwrap();
+                let Some(said) = operation["x-permission"].as_array() else {
+                    assert!(is_open(path) || is_for_everybody(&http, path), "{method} {path} says nothing");
+                    continue;
+                };
+                let said = Permissions::named(said.iter().map(|name| name.as_str().unwrap())).unwrap();
+                let Needs::AnyOf(taken) = needs(&http, path) else {
+                    panic!("{method} {path}: nobody has thought about it")
+                };
+                // of one device the handler takes only one of what the guard lets through, and of its reads the ones that ask it
+                let is_of_a_device = path.starts_with("/api/v1/devices/{device_id}");
+                let is_of_an_import = path == "/api/v1/project/import/{import_id}";
+                if (is_of_a_device && taken.has_all(said)) || (is_read(&http) && (is_of_a_device || is_of_an_import)) {
+                    continue;
+                }
+                assert_eq!(taken, said, "{method} {path}");
+            }
         }
     }
 
@@ -207,12 +330,14 @@ mod tests {
 
     /// What the contract has besides reads and changes of the project: it acts on this node only, so a standby does it too.
     /// An operation that is in neither list would be taken by a standby and lost at the next copy of the project.
-    const ON_THIS_NODE: [&str; 47] = [
+    const ON_THIS_NODE: [&str; 53] = [
         "delete /api/v1/channels/{channel}/discover",
         "delete /api/v1/connections/{name}",
         "delete /api/v1/opcua-server/certificates/{thumbprint}",
+        "delete /api/v1/roles/{name}",
         "delete /api/v1/streams/{id}/dead",
         "delete /api/v1/users/{name}",
+        "patch /api/v1/node/settings",
         "patch /api/v1/users/{name}",
         "post /api/v1/alarms/ack-all",
         "post /api/v1/alarms/{key}/ack",
@@ -235,6 +360,7 @@ mod tests {
         "post /api/v1/opcua-server/certificates/{thumbprint}/trust",
         "post /api/v1/redundancy/switchover",
         "post /api/v1/reload",
+        "post /api/v1/roles",
         "post /api/v1/setup",
         "post /api/v1/streams/_preview",
         "post /api/v1/streams/{id}/pause",
@@ -246,6 +372,7 @@ mod tests {
         "post /api/v1/writes/maintenance",
         "post /api/v1/writes/maintenance/close",
         "post /api/v1/writes/off",
+        "post /api/v1/writes/on",
         "post /api/v1/writes/request",
         "post /api/v1/writes/{id}/approve",
         "post /api/v1/writes/{id}/cancel",
@@ -253,9 +380,10 @@ mod tests {
         "post /devices/{device_id}/read-once",
         "post /reload",
         "put /api/v1/account/password",
-        // `node.yaml` is each node's own, and so are the accounts
         "put /api/v1/connections/{name}",
+        "put /api/v1/node/settings",
         "put /api/v1/opcua-server/limits",
+        "put /api/v1/roles/{name}",
     ];
 
     #[test]

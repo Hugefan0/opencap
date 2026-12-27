@@ -41,14 +41,19 @@ impl From<Refused> for Problem {
         let status = match &refused {
             Refused::SignedOut => return unauthorized("session_ended", text),
             Refused::BadName(_) => return Self::invalid(&["body", "name"], text),
+            Refused::BadRole(_) => return Self::invalid(&["body", "name"], text),
             Refused::BadPassword(_) => return Self::invalid(&["body", "password"], text),
-            Refused::Role | Refused::CommandLineOnly => StatusCode::FORBIDDEN,
-            Refused::Unknown(_) => StatusCode::NOT_FOUND,
+            Refused::Role | Refused::CommandLineOnly | Refused::NotTheirs(_) => StatusCode::FORBIDDEN,
+            Refused::Unknown(_) | Refused::UnknownRole(_) => StatusCode::NOT_FOUND,
             Refused::NameTaken(_)
             | Refused::NotTheFirst
             | Refused::LastAdmin
             | Refused::FirstAdmin
-            | Refused::OwnAccount => StatusCode::CONFLICT,
+            | Refused::OwnAccount
+            | Refused::RoleTaken(_)
+            | Refused::BuiltIn(_)
+            | Refused::RoleInUse(_)
+            | Refused::OwnRole => StatusCode::CONFLICT,
             Refused::WrongCurrent => StatusCode::UNPROCESSABLE_ENTITY,
             Refused::Unreadable(_) | Refused::ReadOnly(_) | Refused::Busy(_) | Refused::NotRecorded(_) => {
                 StatusCode::SERVICE_UNAVAILABLE

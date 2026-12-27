@@ -64,7 +64,7 @@ pub struct Outcome {
     pub changes: Vec<Json>,
     pub warnings: Vec<String>,
     pub data: Json,
-    /// YAML files whose comments could not be kept (the old text is in `<name>.bak`).
+    /// YAML files whose comments could not be kept (the version before has the old text).
     pub comments_lost: Vec<String>,
     /// What a rename of a tag rewrote elsewhere in the project (D-512): `{kind, id, field, from, to}` each. Empty
     /// (and left out of the answer) for every other change.

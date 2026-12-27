@@ -57,7 +57,7 @@ const ADMINS: &str = "*S-1-5-32-544";
 ///   and SYSTEM full control, the service account read and execute only. `opentag.env` (secrets) lives
 ///   here, so the service reads it but cannot rewrite it, as on Linux (`/etc/opentag/opentag.env`);
 /// - `config`, `data`, `logs`: the same, but the service account may modify (the API rewrites the project
-///   files with `.bak` copies, the outbox and the log grow).
+///   database, the outbox and the log grow).
 ///
 /// Ordinary users get nothing: they configure through the API with tokens, not through the files.
 pub fn icacls_calls(root: &str, account: &Account) -> Vec<Vec<String>> {

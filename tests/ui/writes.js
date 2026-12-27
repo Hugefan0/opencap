@@ -6,12 +6,13 @@
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
 const { fs, path, check, shot, http, person, problems, waitFor } = w;
+const { stored } = require("./stored.js");
 const { shows, visible, hidden, node, visitor } = require("./accounts_world.js");
 
 const OTTO = person("otto"), VERA = person("vera"), ADMIN = w.ADMIN;
 const PLC = "Sim/S1", WRITES = "writes: {enabled: true, interfaces: [rest]}\n";
 const row = (tag) => `tr[data-tag="${PLC}#${tag}"]`;
-const project = (n) => JSON.parse(fs.readFileSync(path.join(n.dir, "project.json"), "utf8")).channels[0].devices[0];
+const project = (n) => stored(path.resolve(process.argv[2]), n.dir, "project.json").channels[0].devices[0];
 const tagOf = (n, name) => project(n).tags.find((t) => t.name === name);
 
 async function open(browser, pseudo, n, who, label, size) {

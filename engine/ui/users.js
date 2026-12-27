@@ -1,4 +1,4 @@
-// The page Users (RFC 0005): the accounts of this node, for an admin. The accounts are a file of the node, not of the project, so a
+// The page Users (RFC 0005): the accounts of this node, for whoever may manage them. The accounts are a file of the node, not of the project, so a
 // change is in force at once and needs no reload. This file is a mixin: app.js calls `window.opentagMixins.users(ui)`. `ui` is the
 // little of app.js it needs.
 //
@@ -7,7 +7,6 @@
 (function () {
   "use strict";
   var REFRESH_MS = 10000, ROWS = 200, LOGINS = 1000;
-  var ROLES = ["viewer", "operator", "admin"];
 
   window.opentagMixins = window.opentagMixins || {};
 
@@ -20,7 +19,15 @@
       var key = "users.refused_" + reason;
       return hasText(key) ? tr("users.refused_" + reason, { reason: text, name: name }) : text;
     }
-    function isEnabledAdmin(u) { return u.enabled && u.role === "admin"; }
+    // every role there is, by name, as the engine told the last time
+    var roles = {};
+    function lacks(role) { return ((roles[role] || {}).permissions || []).some(function (p) { return !ui.may(p); }); }
+    // a role that may do all that an admin can
+    function isAdmin(role) {
+      var may = (roles[role] || {}).permissions || [], all = (roles.admin || {}).permissions || [];
+      return role === "admin" || (all.length > 0 && all.every(function (p) { return may.indexOf(p) !== -1; }));
+    }
+    function isEnabledAdmin(u) { return u.enabled && isAdmin(u.role); }
 
     return Object.assign(window.opentagMixins.newPassword(ui), {
       list: null, writable: false, why: "", whyText: "", logins: {}, q: "", loadError: "",
@@ -38,15 +45,18 @@
 
       load: function () {
         var self = this;
-        if (!ui.isAdmin()) { this.list = null; this.loadError = ""; this.close(); return Promise.resolve(); }
-        return call("GET", "/api/v1/users").then(function (r) {
+        if (!ui.may("users.manage")) { this.list = null; this.loadError = ""; this.close(); return Promise.resolve(); }
+        return Promise.all([call("GET", "/api/v1/users"), call("GET", "/api/v1/roles")]).then(function (both) {
+          var r = both[0];
+          roles = {};
+          both[1].roles.forEach(function (x) { roles[x.name] = x; });
           self.list = r.users; self.writable = r.writable; self.why = r.reason || ""; self.whyText = r.writable_reason || ""; self.loadError = "";
-        }).catch(function (e) { self.loadError = ui.isAdmin() ? e.message : ""; });
+        }).catch(function (e) { self.loadError = ui.may("users.manage") ? e.message : ""; });
       },
       // The accounts do not say when they were used: the audit log does, once an hour for the same account and address.
       loadLogins: function () {
         var self = this;
-        if (!ui.isAdmin()) return;
+        if (!ui.may("users.manage")) return;
         call("GET", "/api/v1/audit?action=session.login&limit=" + LOGINS).then(function (r) {
           var last = {};
           r.entries.forEach(function (e) { var name = e.target.toLowerCase(); if (!last[name] || last[name] < e.ts) last[name] = e.ts; });
@@ -64,8 +74,8 @@
       rows: function () { return this.found().slice(0, ROWS); },
       moreRows: function () { return Math.max(0, this.found().length - ROWS); },
       // An admin may become something else while the page is open: the accounts, and a dialog about one, are not for them any more.
-      isLoaded: function () { return ui.isAdmin() && this.list !== null; },
-      isAsking: function () { return ui.isAdmin() && this.dlg.open; },
+      isLoaded: function () { return ui.may("users.manage") && this.list !== null; },
+      isAsking: function () { return ui.may("users.manage") && this.dlg.open; },
       nobody: function () { return this.isLoaded() && !this.list.length; },
       isOwn: function (u) { return u.name === Alpine.store("app").name; },
       // the desktop app is an admin without an account: there may be none among the accounts, and then the first change makes one
@@ -75,14 +85,16 @@
         if (!this.writable) return false;
         if (what === "add") return true;
         if (this.isOwn(u)) return false;
-        if (this.noAdmin()) return what === "role" ? u.enabled : what === "enable" && u.role === "admin";
+        if (this.noAdmin()) return what === "role" ? u.enabled : what === "enable" && isAdmin(u.role);
+        // nobody changes the account of somebody who may do more; locking it out is always possible
+        if (lacks(u.role)) return what === "disable" && u.enabled && !this.isLastAdmin(u);
         if (what === "password") return true;
         return !this.isLastAdmin(u) && (what === "enable" ? !u.enabled : what === "disable" ? u.enabled : true);
       },
       rowNote: function (u) {
-        return this.isOwn(u) ? tr("users.own_note") : this.isLastAdmin(u) ? tr("users.last_admin_note") : "";
+        return this.isOwn(u) ? tr("users.own_note") : this.isLastAdmin(u) ? tr("users.last_admin_note") : lacks(u.role) ? tr("users.beyond") : "";
       },
-      roleText: function (role) { return tr("users.role_" + role); },
+      roleText: function (role) { return hasText("users.role_" + role) ? tr("users.role_" + role) : (roles[role] || {}).description || ""; },
       stateBadge: function (u) { return "badge state-" + (u.enabled ? "ok" : "disabled"); },
       enabledText: function (u) { return tr(u.enabled ? "users.enabled" : "users.disabled"); },
       blockedText: function () {
@@ -103,8 +115,8 @@
       title: function () { return this.dlg.what ? tr("users.title_" + this.dlg.what, { name: this.dlg.name }) : ""; },
       buttonText: function () { return this.dlg.what ? tr("users.do_" + this.dlg.what) : ""; },
       effectText: function () { return this.dlg.what ? tr("users.effect_" + this.dlg.what, { name: this.dlg.name }) : ""; },
-      roles: function () { return this.noAdmin() ? ["admin"] : ROLES; },
-      allRoles: function () { return ROLES; },
+      roles: function () { var all = Object.keys(roles).filter(function (r) { return !lacks(r); }); return this.noAdmin() ? all.filter(isAdmin) : all; },
+      allRoles: function () { return this.list ? Object.keys(roles) : []; },
       isDanger: function () { return this.is("disable delete"); },
       submit: function () {
         var self = this, d = this.dlg, name = d.name.trim(), send;

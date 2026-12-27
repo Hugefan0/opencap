@@ -252,12 +252,12 @@ impl Grants {
     }
 }
 
-fn thing_name(device: &str, tag: Option<&str>) -> String {
+pub(super) fn thing_name(device: &str, tag: Option<&str>) -> String {
     tag.map_or_else(|| device.to_string(), |tag| format!("{device}#{tag}"))
 }
 
 /// Every device (no tag) and tag of the project, with its grant (`null` where it has none).
-fn each_thing(doc: &Json, mut f: impl FnMut(&str, Option<&str>, &Json)) {
+pub(super) fn each_thing(doc: &Json, mut f: impl FnMut(&str, Option<&str>, &Json)) {
     let devices = doc["channels"].as_array().into_iter().flatten().flat_map(|c| c["devices"].as_array());
     for dev in devices.flatten() {
         let id = dev["id"].as_str().unwrap_or_default();

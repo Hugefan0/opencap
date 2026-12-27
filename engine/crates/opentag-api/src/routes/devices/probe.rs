@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
+use opentag_core::config::Permission;
 use opentag_core::driver::{BrowseRequest, BROWSE_LIMIT, BROWSE_MAX_DEPTH};
 use opentag_core::sync::lock;
 
@@ -83,7 +84,7 @@ impl Identities {
 /// What the device says it is, over the open connection. The answer is kept for [`IDENTITY_TTL`]; `refresh` asks again.
 pub(super) async fn identity(app: App, caller: &Caller, id: String, refresh: bool) -> Answer {
     if refresh {
-        caller.must_be_admin("refreshing the identity needs the admin role")?;
+        caller.must_have(Permission::ProbeDevices)?;
     }
     let mut said = app.identities.of(&id).lock_owned().await;
     if let Some(said) = said.as_ref().filter(|said| !refresh && said.at.elapsed() < said.keep) {
@@ -159,7 +160,7 @@ fn browse_request(get: impl Fn(&str) -> Option<Value>) -> Result<BrowseRequest, 
 }
 
 async fn nodes(app: App, caller: &Caller, target: BrowseTarget, request: BrowseRequest) -> Answer {
-    caller.must_be_admin("browsing a device needs the admin role")?;
+    caller.must_have(Permission::ProbeDevices)?;
     let id = match &target {
         BrowseTarget::Device(id) => id.clone(),
         BrowseTarget::Unsaved(_) => String::new(),
@@ -203,7 +204,7 @@ fn mark_present(app: &App, id: &str, nodes: &mut [Value]) {
 /// device, as `opentag-engine field-check` does it. The answer has the whole report, its Markdown and the lines of its
 /// progress.
 pub(super) async fn field_check(app: &App, caller: &Caller, id: &str, body: &[u8]) -> Answer {
-    caller.must_be_admin("running a field check needs the admin role")?;
+    caller.must_have(Permission::ProbeDevices)?;
     let body = optional(body)?;
     let cycles = match &body["cycles"] {
         Value::Null => 10,

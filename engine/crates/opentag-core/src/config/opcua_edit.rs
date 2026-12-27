@@ -1,10 +1,10 @@
 //! The OPC UA server settings page (`GET /opcua-server`, `PUT /opcua-server/limits`). The limits (how many sessions,
 //! subscriptions and monitored items the server accepts, the intervals and queue sizes) can be changed through the
 //! API by an admin with `If-Match`; the security settings (endpoint, policies, anonymous, users, certificates) are
-//! node settings that stay in the file (D-399): no route can open a port, switch anonymous on or name a user. The new
+//! settings of the node that this route leaves alone: they take the permission `node.settings` (`settings_edit`, D-762). The new
 //! values are written into the `opcua_server:` block of `node.yaml`, validated by loading the new text as the engine
-//! would, and take effect at the next reload (`POST /reload`, which the pending banner offers). Comments in the file are
-//! lost by the rewrite, and the answer says so (`comments_lost`, the old text in `node.yaml.bak`).
+//! would, and take effect at the next reload (`POST /reload`, which the pending banner offers). Comments in the block are
+//! lost by the rewrite, and the answer says so (`comments_lost`; the version before has them).
 
 use std::path::Path;
 

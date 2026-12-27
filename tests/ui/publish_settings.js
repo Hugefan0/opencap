@@ -11,6 +11,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { stored } = require("./stored.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -32,7 +33,7 @@ async function main() {
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p, body) => (await http(port, method, p, ADMIN, body)).json;
-  const onDisk = () => JSON.parse(fs.readFileSync(file, "utf8")).channels[0].devices;
+  const onDisk = () => stored(engine, path.dirname(file), "project.json").channels[0].devices;
   await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
 
   const browser = await w.launch();
@@ -78,9 +79,9 @@ async function main() {
       if (!pseudo) await shot(page, "publish-section");
 
       // ---- opening and closing changes nothing; neither does saving a device whose publishing was left alone
-      const before = fs.readFileSync(file, "utf8");
+      const before = JSON.stringify(stored(engine, path.dirname(file), "project.json"));
       await page.keyboard.press("Escape");
-      check(fs.readFileSync(file, "utf8") === before, "opening and closing the dialog changes nothing");
+      check(JSON.stringify(stored(engine, path.dirname(file), "project.json")) === before, "opening and closing the dialog changes nothing");
 
       if (!pseudo) {
         await edit("Sim/S2");
@@ -96,11 +97,11 @@ async function main() {
 
         // ---- the page's own refusals, before any request
         await edit("Sim/S1");
-        const snapshot = fs.readFileSync(file, "utf8");
+        const snapshot = JSON.stringify(stored(engine, path.dirname(file), "project.json"));
         await page.fill(f("interval"), "ten");
         await save();
         await waitFor(async () => (await page.locator("#ws-ddlg").innerText()).includes("Whole number"), "the page's refusal of a text interval", 10000);
-        check(fs.readFileSync(file, "utf8") === snapshot, "a refused form writes nothing");
+        check(JSON.stringify(stored(engine, path.dirname(file), "project.json")) === snapshot, "a refused form writes nothing");
         await page.fill(f("interval"), "");
         await page.selectOption(f("mode"), "on_change");
         await page.fill(f("deadband"), "abc");
@@ -145,11 +146,11 @@ async function main() {
 
       if (!pseudo) {
         // ---- the page refuses an interval below the publisher's floor, and nothing is written
-        const keep = fs.readFileSync(file, "utf8");
+        const keep = JSON.stringify(stored(engine, path.dirname(file), "project.json"));
         await page.fill(f("interval"), "0");
         await save();
         await waitFor(async () => (await page.locator("#ws-ddlg").innerText()).includes("At least 50 ms"), "the page's refusal of an interval of 0", 10000);
-        check(fs.readFileSync(file, "utf8") === keep, "a refused save leaves the file as it was");
+        check(JSON.stringify(stored(engine, path.dirname(file), "project.json")) === keep, "a refused save leaves the file as it was");
         await page.keyboard.press("Escape");
 
         // ---- an empty field takes the default again: the key leaves the file

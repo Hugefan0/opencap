@@ -1,7 +1,6 @@
 //! The fields of a small JSON document, for the routes that have no model in the configuration: the login, the accounts and the
 //! search for devices. No answer from here says what was in a field, which can be a password.
 
-use opentag_core::config::Role;
 use serde_json::{Map, Value};
 
 use crate::answer::Problem;
@@ -40,10 +39,6 @@ impl Fields {
 
     pub fn flag(&mut self, name: &str) -> Result<Option<bool>, Problem> {
         self.take(name, "true or false", Value::as_bool)
-    }
-
-    pub fn role(&mut self, name: &str) -> Result<Option<Role>, Problem> {
-        self.take(name, "viewer, operator or admin", |value| serde_json::from_value(value.clone()).ok())
     }
 
     /// Every field has been taken: one that nobody knows could be a typing error in what matters.

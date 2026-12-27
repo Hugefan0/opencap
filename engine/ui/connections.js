@@ -96,7 +96,7 @@
 
       // the tab of the page is in its address: #/streams/connections
       cnTab: function () { return Alpine.store("app").route.arg === "connections"; },
-      cnMayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+      cnMayEdit: function () { return ui.may("node.settings"); },
 
       cnLoad: function () {
         var self = this;

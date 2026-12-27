@@ -10,7 +10,7 @@ use opentag_testkit::wait::until;
 use serde_json::{json, Value};
 
 mod common;
-use common::{put, Node};
+use common::{password, put, Node};
 
 const TANK: &str = "Water Plant/Tank1";
 const PUMP: &str = "Water Plant/Pump1";
@@ -157,14 +157,45 @@ fn the_kill_switch_stops_writes_and_survives_a_restart() {
     assert_eq!(n.request("olga", "a3", TANK, "Setpoint_pct", json!(80)).1["reason"], "write.killswitch");
     assert_eq!(n.value(TANK, "Setpoint_pct"), json!(70.0), "nothing was written");
     assert!(n.audit_lines().iter().any(|l| l["action"] == "write.killswitch" && l["who"] == "omar"));
-    // there is no route to turn writes on again
-    for path in ["/api/v1/writes/on", "/api/v1/writes/enable"] {
-        let code = n.http("POST", path, "ada", None).0;
-        assert!(matches!(code, 404 | 405), "{path} answered {code}");
-    }
-    // only deleting the file on the node does
+    // no built-in role turns writes on again
+    let (code, r) = n.http("POST", "/api/v1/writes/on", "ada", Some(&json!({"password": password("ada")})));
+    assert_eq!((code, &r["reason"]), (403, &json!("role")), "{r}");
+    // deleting the file on the node does
     std::fs::remove_file(n.dir.join("cfg/writes.disabled")).unwrap();
     assert_eq!(n.request("olga", "a4", TANK, "Setpoint_pct", json!(80)).0, 200);
+    assert!(n.audit_verify());
+}
+
+/// Whoever has `writes.switch`, which only the command line gives, turns writes on: with their password once more.
+#[test]
+fn a_role_from_the_command_line_switches_writes_on_with_the_password() {
+    let n = node("switch", true, false);
+    let (code, said) = n.cli(&["role", "add", "chief", "--may", "writes.switch,node.operate"]);
+    assert_eq!(code, 0, "{said}");
+    let (code, said) = n.cli(&["user", "role", "omar", "chief"]);
+    assert_eq!(code, 0, "{said}");
+    until("the engine to know the role", 15, || {
+        n.forget_session("omar"); // another role signs them out
+        n.http("GET", "/api/v1/whoami", "omar", None).1["role"] == "chief"
+    });
+    let on = |body: Value| n.http("POST", "/api/v1/writes/on", "omar", Some(&body));
+    assert_eq!(on(json!({})).0, 422);
+    assert_eq!(on(json!({"password": "not it"})).1["reason"], "wrong_current");
+    assert_eq!(n.http("GET", "/api/v1/writes/status", "vera", None).1["enabled"], false);
+    let (code, done) = on(json!({"password": password("omar")}));
+    assert_eq!((code, &done["needs_reload"]), (200, &json!(true)), "{done}");
+    assert_eq!(n.http("POST", "/api/v1/reload", "omar", None).0, 200);
+    assert_eq!(n.request("olga", "s1", TANK, "Setpoint_pct", json!(75)).0, 200, "the grants say what can be written");
+    // and the kill switch goes the same way
+    assert_eq!(n.http("POST", "/api/v1/writes/off", "olga", Some(&json!({"reason": "e2e"}))).0, 200);
+    let (code, done) = on(json!({"password": password("omar")}));
+    assert_eq!((code, &done["kill_switch_removed"], &done["needs_reload"]), (200, &json!(true), &json!(false)));
+    assert!(!n.dir.join("cfg/writes.disabled").exists());
+    let lines = n.audit_lines();
+    for action in ["writes.switch_on", "write.killswitch_off"] {
+        assert!(lines.iter().any(|l| l["action"] == action && l["who"] == "omar"), "{action}");
+    }
+    assert!(!format!("{lines:?}").contains(&password("omar")), "no password in the audit log");
     assert!(n.audit_verify());
 }
 

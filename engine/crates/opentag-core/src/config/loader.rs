@@ -412,6 +412,12 @@ pub fn load_with(config_dir: &Path, project: &Json) -> Result<LoadedConfig, Conf
     load_from(config_dir, node, || project_of(Path::new(PROJECT_FILE), project.clone()).map(Arc::new))
 }
 
+/// The same for both documents.
+pub fn load_documents(config_dir: &Path, project: &Json, node: &str) -> Result<LoadedConfig, ConfigError> {
+    let node = node_from_text(node)?;
+    load_from(config_dir, node, || project_of(Path::new(PROJECT_FILE), project.clone()).map(Arc::new))
+}
+
 /// The same for `node` as the text of its settings.
 pub fn load_with_node(config_dir: &Path, node: &str) -> Result<LoadedConfig, ConfigError> {
     let node = node_from_text(node)?;

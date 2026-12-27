@@ -8,6 +8,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no Logix simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { stored } = require("./stored.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const { execFileSync } = require("child_process");
 const engine = path.resolve(process.argv[2]);
@@ -87,7 +88,7 @@ async function main() {
         await waitFor(async () => (await api("GET", "/api/v1/opcua-server")).settings.max_sessions === 12, "the change in node.yaml", 15000);
         const saved = await api("GET", "/api/v1/opcua-server");
         check(saved.settings.max_queue_size === 50, "both changed limits are written");
-        check(fs.readFileSync(path.join(dir, "cfg/node.yaml"), "utf8").includes("max_sessions: 12"), "node.yaml holds the new limit");
+        check(stored(engine, path.join(dir, "cfg"), "node.yaml").includes("max_sessions: 12"), "node.yaml holds the new limit");
         check((await page.locator("#ua-counters tr[data-id=sessions] .ua-max").innerText()).trim() === "7", "the running server keeps the old limit until the reload");
         check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload");
         await waitFor(async () => (await page.locator("#ua-counters tr[data-id=sessions] .ua-max").innerText()).trim() === "12", "the new limit after the reload", 30000);

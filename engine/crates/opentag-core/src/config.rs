@@ -11,6 +11,7 @@ pub mod derived;
 mod derived_edit;
 mod device_edit;
 pub mod device_limits;
+pub mod diff;
 pub mod dnp3_server;
 pub mod drivers;
 pub mod dtype_support;
@@ -44,6 +45,9 @@ mod project_doc;
 pub mod reader;
 pub mod redundancy;
 mod references;
+pub mod restore;
+pub mod roles;
+pub mod settings_edit;
 pub mod setup;
 pub mod store;
 pub mod stream_edit;
@@ -56,6 +60,7 @@ pub mod writes;
 pub use drivers::{driver_info, driver_name_error, DriverInfo, KNOWN_DRIVERS};
 pub use loader::{is_v2, load_config, load_revision, read_config, ConfigError, LoadedConfig};
 pub use models::*;
+pub use roles::{Permission, Permissions, Role};
 
 use unicode_normalization::UnicodeNormalization;
 

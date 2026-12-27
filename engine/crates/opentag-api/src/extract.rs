@@ -19,9 +19,9 @@ use serde_json::Value;
 
 use opentag_core::config::audit::{Actor, AuditLog, Change};
 use opentag_core::config::writes::{ConfigWriter, Outcome, WriteFailure};
-use opentag_core::config::Role;
+use opentag_core::config::{Permission, Role};
 
-use crate::answer::{self, Answer, Problem};
+use crate::answer::{self, quoted, Answer, Problem};
 use crate::auth::{Client, Who};
 use crate::refusals::UNKNOWN;
 use crate::state::App;
@@ -54,12 +54,14 @@ impl Caller {
         Self { name: UNKNOWN.into(), role: Role::Viewer, person: 0, via: "api", client: UNKNOWN.into() }
     }
 
-    /// 403 with this text for everybody but an admin. A read is for every role; a few reads ask a device, and those are not.
-    pub fn must_be_admin(&self, text: &str) -> Result<(), Problem> {
-        match self.role {
-            Role::Admin => Ok(()),
-            Role::Operator | Role::Viewer => Err(Problem::because(StatusCode::FORBIDDEN, "role", text)),
+    /// 403 for whoever may not do this. For what the guard cannot tell from the method and the path.
+    pub fn must_have(&self, permission: Permission) -> Result<(), Problem> {
+        if self.role.has(permission) {
+            return Ok(());
         }
+        let (name, role) = (quoted(&self.name), self.role.as_str());
+        let text = format!("{name} has the role {role}: this needs the permission {}", permission.as_str());
+        Err(Problem::because(StatusCode::FORBIDDEN, "role", text))
     }
 
     /// The caller as the audit log names them.
