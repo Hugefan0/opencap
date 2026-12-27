@@ -146,11 +146,24 @@ pub fn is_there(dir: &Path) -> bool {
     file(dir).is_file()
 }
 
+fn is_half_written(e: &rusqlite::Error) -> bool {
+    let code = e.sqlite_error().map(|e| e.extended_code);
+    code == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+}
+
 fn open(path: &Path, writes: bool) -> Result<Connection> {
     let access = if writes { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
     let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     db.busy_timeout(BUSY)?;
-    let application: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    let application = || db.query_row("PRAGMA application_id", [], |row| row.get::<_, i32>(0));
+    let application = match application() {
+        // whoever wrote last was cut off in the middle, and only somebody who may write takes back what is half written
+        Err(e) if is_half_written(&e) && !writes => {
+            drop(open(path, true)?);
+            application()?
+        }
+        answer => answer?,
+    };
     let format: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if application != APPLICATION {
         return Err(StoreError::Altered("it is another program's database".into()));

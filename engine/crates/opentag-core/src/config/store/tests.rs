@@ -284,3 +284,29 @@ fn a_part_has_the_tags_that_something_names_and_no_others() {
     gone["channels"][0]["devices"].as_array_mut().unwrap().remove(2);
     assert_eq!(part.whole_again(gone), None);
 }
+
+/// The power goes while a change is being written: the file has some of it, and the journal beside it has what was there before.
+#[test]
+fn a_change_that_was_cut_off_is_taken_back_by_whoever_reads_next() {
+    let (whole, cut) = (Folder::with(&plant(), NODE), Folder::new());
+    move_in(&whole.0).unwrap();
+    let before = current(&whole.0).unwrap();
+    let db = Connection::open(file(&whole.0)).unwrap();
+    db.execute_batch(
+        "PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN IMMEDIATE;
+         UPDATE version SET who = 'half';
+         CREATE TABLE filler (x);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO filler SELECT randomblob(4000) FROM n;",
+    )
+    .unwrap();
+    for name in ["opentag.db", "opentag.db-journal"] {
+        fs::copy(whole.0.join(name), cut.0.join(name)).unwrap();
+    }
+    let read_only = Connection::open_with_flags(file(&cut.0), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let refused = read_only.query_row("PRAGMA application_id", [], |row| row.get::<_, i32>(0)).unwrap_err();
+    assert!(is_half_written(&refused), "the copy is as after a power cut: {refused}");
+    drop(read_only);
+    assert_eq!(current(&cut.0).unwrap(), before);
+    assert_eq!(cut.names(), ["opentag.db"]);
+    assert_eq!(project(&cut.0).unwrap(), plant());
+}

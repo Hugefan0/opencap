@@ -17,7 +17,7 @@ grants included, without a trace. The owner asked for a database, for speed and 
    version names the root. An edit writes the objects that changed, versions share the others, and two versions are compared by their hashes.
    The revision of the API (`If-Match`) comes from the root.
 3. **Every save is a transaction.** It is checked as the engine would load it first. The journal is the rollback journal and not WAL, so there is one file
-   to copy while nothing runs.
+   to copy while nothing runs. A save that the power cut off is taken back by whoever opens the file next, also to read.
 4. **The engine refuses content that does not fit its hash,** and `opentag-engine config repair` goes back to the newest version that does.
 5. **JSON and YAML are for bringing in and taking out:** `opentag-engine config import` and `export`, the page History, and the first start, which moves the
    files of version 2 into the database and keeps them as `*.imported`. A folder that cannot be written is read as files.
