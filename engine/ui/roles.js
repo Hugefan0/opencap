@@ -4,11 +4,11 @@
 // `window.opentagMixins.roles(ui)`.
 (function () {
   "use strict";
-  var REFRESH_MS = 10000, SWITCH = "writes.switch";
+  var REFRESH_MS = 10000;
   // the order of the table
   var GROUPS = [
     { key: "see", all: ["read"] },
-    { key: "plc", all: ["plc.write", "plc.approve", "plc.maintain", "writes.grant", SWITCH] },
+    { key: "plc", all: ["plc.write", "plc.approve", "plc.maintain", "writes.grant", "writes.switch"] },
     { key: "edit", all: ["project.edit", "devices.probe"] },
     { key: "operate", all: ["alarms.ack", "node.operate"] },
     { key: "admin", all: ["node.settings", "users.manage"] }
@@ -95,7 +95,7 @@
       lockText: function (p) { 
         if (!this.isLocked(p)) return "";
         if (p === "read") return tr("roles.always");
-        return p === SWITCH ? tr("writes.lacks_switch") : tr("roles.lacks");
+        return tr("roles.lacks");
       },
       chosen: function () { var on = this.dlg.on; return Object.keys(on).filter(function (p) { return on[p]; }); },
       submit: function () {

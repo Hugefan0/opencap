@@ -157,8 +157,8 @@ fn the_kill_switch_stops_writes_and_survives_a_restart() {
     assert_eq!(n.request("olga", "a3", TANK, "Setpoint_pct", json!(80)).1["reason"], "write.killswitch");
     assert_eq!(n.value(TANK, "Setpoint_pct"), json!(70.0), "nothing was written");
     assert!(n.audit_lines().iter().any(|l| l["action"] == "write.killswitch" && l["who"] == "omar"));
-    // no built-in role turns writes on again
-    let (code, r) = n.http("POST", "/api/v1/writes/on", "ada", Some(&json!({"password": password("ada")})));
+    // an operator does not turn writes on again
+    let (code, r) = n.http("POST", "/api/v1/writes/on", "omar", Some(&json!({"password": password("omar")})));
     assert_eq!((code, &r["reason"]), (403, &json!("role")), "{r}");
     // deleting the file on the node does
     std::fs::remove_file(n.dir.join("cfg/writes.disabled")).unwrap();
@@ -166,14 +166,15 @@ fn the_kill_switch_stops_writes_and_survives_a_restart() {
     assert!(n.audit_verify());
 }
 
-/// Whoever has `writes.switch`, which only the command line gives, turns writes on: with their password once more.
+/// Whoever has `writes.switch` turns writes on, with their password once more: an admin, and who got it from one.
 #[test]
-fn a_role_from_the_command_line_switches_writes_on_with_the_password() {
+fn an_admin_gives_the_switch_away_and_it_takes_the_password() {
     let n = node("switch", true, false);
-    let (code, said) = n.cli(&["role", "add", "chief", "--may", "writes.switch,node.operate"]);
-    assert_eq!(code, 0, "{said}");
-    let (code, said) = n.cli(&["user", "role", "omar", "chief"]);
-    assert_eq!(code, 0, "{said}");
+    let chief = json!({"name": "chief", "permissions": ["writes.switch", "node.operate"]});
+    let (code, said) = n.http("POST", "/api/v1/roles", "ada", Some(&chief));
+    assert_eq!(code, 201, "{said}");
+    let (code, said) = n.http("PATCH", "/api/v1/users/omar", "ada", Some(&json!({"role": "chief"})));
+    assert_eq!(code, 200, "{said}");
     until("the engine to know the role", 15, || {
         n.forget_session("omar"); // another role signs them out
         n.http("GET", "/api/v1/whoami", "omar", None).1["role"] == "chief"
@@ -191,6 +192,11 @@ fn a_role_from_the_command_line_switches_writes_on_with_the_password() {
     let (code, done) = on(json!({"password": password("omar")}));
     assert_eq!((code, &done["kill_switch_removed"], &done["needs_reload"]), (200, &json!(true), &json!(false)));
     assert!(!n.dir.join("cfg/writes.disabled").exists());
+    // the same for the admin
+    assert_eq!(n.http("POST", "/api/v1/writes/off", "olga", Some(&json!({"reason": "e2e"}))).0, 200);
+    let ada = |body: Value| n.http("POST", "/api/v1/writes/on", "ada", Some(&body));
+    assert_eq!(ada(json!({"password": "not it"})).1["reason"], "wrong_current");
+    assert_eq!(ada(json!({"password": password("ada")})).1["kill_switch_removed"], true);
     let lines = n.audit_lines();
     for action in ["writes.switch_on", "write.killswitch_off"] {
         assert!(lines.iter().any(|l| l["action"] == action && l["who"] == "omar"), "{action}");

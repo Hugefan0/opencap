@@ -79,7 +79,12 @@ async function writeSwitch(browser, pseudo, n) {
   await ada.goto(n.base + "/ui/#/writes");
   await w.signIn(ada, ADMIN);
   await shows(ada, "#wr-notice", "writes.off_how");
-  check(!(await ada.isVisible("#wr-switch")), "an admin does not turn writes on");
+  await visible(ada, "#wr-switch");
+  await ada.goto(n.base + "/ui/#/settings");
+  await visible(ada, ".set-block[data-block=writes]");
+  await ada.fill("#view-settings input[name=filter]", "writes.enabled");
+  const locked = ada.locator('.set-row[data-setting="writes.enabled"]');
+  check((await locked.innerText()).replace(/[⟦⟧]/g, "").includes(words("writes.locked_password")), "an admin turns writes on on the page Writes, and not among the settings");
   await ada.context().close();
   cli(n, "role", "add", "chief", "--may", "writes.switch,writes.grant,node.operate,plc.write");
   cli(n, "user", "add", "zoe", "--role", "chief", "--password-stdin", "--keep-password");

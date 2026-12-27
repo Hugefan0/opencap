@@ -2416,7 +2416,6 @@
  "writes.hint_plc_write": "Where the rules of a tag list the role; also stops all of it in an emergency",
  "writes.hint_writes_grant": "Which tags of which devices, by whom and in which limits",
  "writes.hint_writes_switch": "No built-in role has this. It is first given on the computer of the engine",
- "writes.lacks_switch": "You do not have this yourself. Give it on the computer of the engine, with opentag-engine role.",
  "writes.may_plc_approve": "Approve what others ask for",
  "writes.may_plc_maintain": "Maintenance windows",
  "writes.may_plc_write": "Set values",
@@ -2430,5 +2429,7 @@
  "writes.switch_on": "Switch writes on",
  "writes.switch_password": "Your password",
  "writes.switch_reload": "Writes are on once somebody loads the configuration.",
- "writes.switch_wrong": "The password is not right."
+ "writes.switch_wrong": "The password is not right.",
+ "writes.locked_password": "Switch writes on on the page Writes, with your password.",
+ "writes.locked_grants": "Only on the computer of the engine: this node leaves its writing rules to the command line."
 }

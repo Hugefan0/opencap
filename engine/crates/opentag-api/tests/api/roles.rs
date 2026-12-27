@@ -16,7 +16,7 @@ fn project() -> Value {
     json!({"version": 2, "channels": [{"name": "Line 1", "driver": "simulator", "devices": [device]}]})
 }
 
-/// Somebody with a role that the command line made: also with what no admin can give.
+/// Somebody with a role that the command line made: whatever it may do.
 pub fn add(d: &Dir, name: &str, may: Permissions) {
     let accounts = accounts_in(d);
     let by = By::CommandLine { user: "root", now: chrono::Utc::now() };
@@ -153,14 +153,17 @@ async fn an_admin_makes_roles_and_gives_them_to_people() {
 
 #[tokio::test]
 async fn what_a_role_cannot_be_is_said() {
-    let (a, _d) = node();
+    let d = Dir::with_project(&project(), "instance: t\n");
+    drop(people_in(&d));
+    add(&d, "hr", Permissions::named(["users.manage"]).unwrap());
+    let a = Api::with(Arc::new(Engine::default()), auth_in(&d), &d);
     let ask = |body: Value| a.post(ROLES).by(ADMIN).json(body);
-    for (body, status, reason) in [
-        (json!({"name": "x", "permissions": ["writes.switch"]}), 403, "not_yours"),
-        (json!({"name": "admin", "permissions": ["read"]}), 409, "built_in"),
-    ] {
-        assert_eq!(ask(body).await.expect(status)["reason"], reason);
-    }
+    let built_in = json!({"name": "admin", "permissions": ["read"]});
+    assert_eq!(ask(built_in).await.expect(409)["reason"], "built_in");
+    // an admin gives the switch of the writes, and whoever lacks it does not
+    a.post(ROLES).by(ADMIN).json(json!({"name": "chief", "permissions": ["writes.switch"]})).await.expect(201);
+    let refused = a.post(ROLES).by("hr").json(json!({"name": "x", "permissions": ["writes.switch"]})).await.expect(403);
+    assert_eq!(refused["reason"], "not_yours");
     for body in [
         json!({"name": "A B", "permissions": []}),
         json!({"name": "x", "permissions": ["root"]}),

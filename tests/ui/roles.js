@@ -1,5 +1,5 @@
 "use strict";
-// The page Roles in a browser (RFC 0005 section 10): the table of what each role may do, making, changing and deleting one, and what
+// The page Roles in a browser (RFC 0005 section 12): the table of what each role may do, making, changing and deleting one, and what
 // somebody with such a role sees of the rest of the UI and may do through the API, with a session and with user:password alike.
 //
 //   node tests/ui/roles.js <opentag-engine> [screenshot-dir]
@@ -22,7 +22,7 @@ async function rolesPage(browser, pseudo, n) {
   await page.click(".nav a[href='#/roles']");
   await visible(page, "#roles-table td[data-role=admin]");
   check((await cell("project.edit", "admin")) === "✓" && (await cell("project.edit", "operator")) === "–" && (await cell("plc.write", "operator")) === "✓", "the table says what the built-in roles may do");
-  for (const r of ["viewer", "operator", "admin"]) check((await cell("read", r)) === "✓" && (await cell("writes.switch", r)) === "–", r + " reads, and cannot turn writes on for the node");
+  for (const r of ["viewer", "operator", "admin"]) check((await cell("read", r)) === "✓" && (await cell("writes.switch", r)) === (r === "admin" ? "✓" : "–"), r + " reads, and only an admin turns writes on for the node");
   await shows(page, "#roles-none", "roles.none");
   await page.translated("#view-roles", "the page Roles");
   await shot(page, "roles");
@@ -30,7 +30,7 @@ async function rolesPage(browser, pseudo, n) {
   // ---- add
   await page.click("#roles-add");
   await visible(page, "#roles-dlg");
-  check(await page.isDisabled("#roles-dlg input[name='writes.switch']") && await page.isDisabled("#roles-dlg input[name=read]") && await page.isChecked("#roles-dlg input[name=read]"), "what an admin cannot give is locked, and every role reads");
+  check(await page.isEnabled("#roles-dlg input[name='writes.switch']") && await page.isDisabled("#roles-dlg input[name=read]") && await page.isChecked("#roles-dlg input[name=read]"), "an admin can give everything, and every role reads");
   await readable(page, "#roles-dlg", "adding a role");
   await page.translated("#roles-dlg", "adding a role");
   await fill(page, "#roles-dlg", { "role-name": "tag-editor", "role-description": "" });

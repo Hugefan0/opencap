@@ -36,7 +36,7 @@ pub enum Permission {
     NodeSettings,
     /// Accounts and roles, as far as they have no permission that whoever changes them lacks.
     ManageUsers,
-    /// Turn PLC writes on for the node. No role has it that is built in, so it begins on the command line.
+    /// Turn PLC writes on for the node, with the password once more.
     SwitchWrites,
 }
 
@@ -195,23 +195,8 @@ impl Role {
     pub const Viewer: Self = built_in("viewer", &[Read]);
     /// Acknowledges alarms too, and may ask for the write of a value to a tag whose grant lists the role (RFC 0002).
     pub const Operator: Self = built_in("operator", &[Read, AcknowledgeAlarms, WritePlc, ApproveWrites]);
-    /// Everything but turning PLC writes on for the node.
-    pub const Admin: Self = built_in(
-        "admin",
-        &[
-            Read,
-            AcknowledgeAlarms,
-            WritePlc,
-            ApproveWrites,
-            Maintain,
-            EditProject,
-            GrantWrites,
-            ProbeDevices,
-            OperateNode,
-            NodeSettings,
-            ManageUsers,
-        ],
-    );
+    /// Everything.
+    pub const Admin: Self = built_in("admin", &Permission::ALL);
     pub const BUILT_IN: [Self; 3] = [Self::Viewer, Self::Operator, Self::Admin];
 
     /// A role that somebody makes. Whatever it may do, it reads.
@@ -293,11 +278,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_built_in_roles_hold_one_another_and_none_turns_plc_writes_on() {
+    fn the_built_in_roles_hold_one_another_and_an_admin_may_do_everything() {
         let [viewer, operator, admin] = Role::BUILT_IN.map(|role| role.may());
         assert!(admin.has_all(operator) && operator.has_all(viewer) && !viewer.has_all(operator));
-        assert_eq!(Permissions::ALL.without(admin).names(), ["writes.switch"]);
-        assert!(!operator.has(EditProject) && !operator.has(Maintain));
+        assert_eq!(admin, Permissions::ALL);
+        assert!(!operator.has(EditProject) && !operator.has(Maintain) && !operator.has(SwitchWrites));
     }
 
     #[test]

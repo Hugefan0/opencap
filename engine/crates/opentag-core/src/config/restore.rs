@@ -159,7 +159,7 @@ impl ConfigWriter {
         }
         for block in locked_blocks(rights, &now, &then)? {
             keep_block(&now, &mut then, &block)?;
-            notes.push(format!("{block} stays as it is now: it has settings that change on the command line only"));
+            notes.push(format!("{block} stays as it is now: it has settings that are not changed this way"));
         }
         let asked = Asked { audit, actor, rights, action: "config.restore", target: format!("version {id}") };
         self.replace(&asked, &on, &now, then, revision, notes)
@@ -217,7 +217,7 @@ impl ConfigWriter {
         }
         if now.node != then.node {
             asked.rights.need(Permission::NodeSettings, "a change of the settings of the node")?;
-            may_change(asked.rights, &before, &after)?;
+            may_change(asked.rights, &before, &after, false)?;
         }
         if found.writes.iter().any(|place| place != "writes") {
             asked.rights.need(Permission::GrantWrites, "a change of what can be written")?;

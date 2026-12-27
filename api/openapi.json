@@ -9396,7 +9396,7 @@
           "users.manage",
           "writes.switch"
         ],
-        "description": "`read`: everything the node shows but the accounts and its settings; every role has it. `alarms.ack`: acknowledge alarms. `plc.write`: ask for a value to be written, where the grant of the tag lists the role, and confirm it. `plc.approve`: be the second person of a write that takes two. `plc.maintain`: maintenance windows, and cancelling the writes of others. `project.edit`: channels, devices, tags, alarms, streams, derived tags, log groups and imports. `writes.grant`: which tags may be written. `devices.probe`: test, browse, read once, field check and search. `node.operate`: reload, outboxes, streams, totals, switchover. `node.settings`: the settings, connections, certificates and servers of the node. `users.manage`: accounts and roles, as far as they have no permission that the caller lacks. `writes.switch`: turn PLC writes on for the node; no built-in role has it."
+        "description": "`read`: everything the node shows but the accounts and its settings; every role has it. `alarms.ack`: acknowledge alarms. `plc.write`: ask for a value to be written, where the grant of the tag lists the role, and confirm it. `plc.approve`: be the second person of a write that takes two. `plc.maintain`: maintenance windows, and cancelling the writes of others. `project.edit`: channels, devices, tags, alarms, streams, derived tags, log groups and imports. `writes.grant`: which tags may be written. `devices.probe`: test, browse, read once, field check and search. `node.operate`: reload, outboxes, streams, totals, switchover. `node.settings`: the settings, connections, certificates and servers of the node. `users.manage`: accounts and roles, as far as they have no permission that the caller lacks. `writes.switch`: turn PLC writes on for the node."
       },
       "Role": {
         "title": "Role",
@@ -9605,6 +9605,8 @@
               "secret",
               "file",
               "address",
+              "password",
+              "grants",
               null
             ],
             "description": "why it changes on the computer of the engine only"
@@ -27349,7 +27351,7 @@
       "put": {
         "operationId": "replace_node_settings_api_v1_node_settings_put",
         "summary": "Replace Node Settings",
-        "description": "Replace the whole text of the settings (YAML). `locked`: the setting changes on the computer of the engine only (where the accounts and the audit log are, names of variables with secrets, files and folders, the connections and destinations, the address of a broker whose password is set). A change of the `writes` block needs `writes.switch` too. Audited as `node.settings.update`. In force after a reload; some blocks need a restart (`GET /config/pending`).",
+        "description": "Replace the whole text of the settings (YAML). `locked`: the setting changes on the computer of the engine only (where the accounts and the audit log are, names of variables with secrets, files and folders, the connections and destinations, the address of a broker whose password is set). A change of the `writes` block needs `writes.switch` too, and `writes.enabled` is turned on with `POST /writes/on` only. Audited as `node.settings.update`. In force after a reload; some blocks need a restart (`GET /config/pending`).",
         "parameters": [
           {
             "in": "header",
@@ -28046,7 +28048,7 @@
       "post": {
         "operationId": "writes_on_api_v1_writes_on_post",
         "summary": "Writes On",
-        "description": "Turn PLC writes on for this node, and take the kill switch away. Needs `writes.switch`, which no built-in role has and which is first given on the command line of the node, and the password of the caller once more. Which tags can be written is for their grants to say. The setting is in force after a reload (`needs_reload`); the kill switch goes at once. Audited as `writes.switch_on` and `write.killswitch_off`.",
+        "description": "Turn PLC writes on for this node, and take the kill switch away. Needs `writes.switch` and the password of the caller once more. Which tags can be written is for their grants to say. The setting is in force after a reload (`needs_reload`); the kill switch goes at once. Audited as `writes.switch_on` and `write.killswitch_off`.",
         "requestBody": {
           "required": true,
           "content": {

@@ -8114,8 +8114,9 @@ Recipes and sets of setpoints are several values that belong together. Asking an
 RFC 0005 section 12. The owner asked for "a full RBAC for this read write and edit", with a page, and with the same user name and password for the API.
 
 - **Only an admin's role can be handed out by an admin as before,** and roles of one's own on top. Changing a role signs its accounts out.
-- **`writes.switch` is in no built-in role.** The owner was asked whether the switch of the node stays on the command line, and has not answered; this is the
-  cautious reading, which can be opened for one role with one command.
+- **An admin has every permission, `writes.switch` too, and can give it to anybody.** The owner decided so. It was in no built-in role at first.
+  Two things keep its weight: PLC writes are turned on by `POST /writes/on` only, with the password once more, never by the settings or by going back to an older version;
+  and `writes.manage_grants: file` is not taken back over the API, so a site that leaves its grants to the command line keeps that.
 
 ### D-762 The settings of the node can be changed over the API, except some
 This changes D-399 and the like, which left settings such as `opcua_server.anonymous`, `endpoint` and `bind` to the file. With the file gone that would have meant
@@ -8124,7 +8125,7 @@ the command line for everything. Now whoever has `node.settings` changes them, a
 - `api.tokens`, `token_env`, `users_file`, `manage_users` and `audit_log`: they say who can sign in and where it is recorded;
 - every name of a variable (`*_env`), or a secret of the computer could be sent to a server of one's choice; for the same reason `mqtt.host`, `port`, `tls` and `username` while a password is set;
 - files and folders, and the destinations of the data logger. The connections of streams have routes with rules of their own;
-- the block `writes` takes `writes.switch` besides.
+- the block `writes` takes `writes.switch` besides, `writes.enabled` is turned on with its own route only, and `writes.manage_grants: file` stays (D-761).
 
 A change is refused over the API while the settings in force do not load, because then nothing can be compared.
 

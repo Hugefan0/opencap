@@ -201,7 +201,7 @@ Only when writes are on for the node ([how](configuration/writes.md#2-the-layers
 - **Two-person tags:** the request waits as *Waiting for approval*. A second operator or admin approves it in **Tools,
   Writes…**; you cannot approve your own request, but you can cancel it.
 - **Writes panel:** state of the write path, counters, open maintenance windows, requests waiting and recent results, and
-  **Stop all writes** (kill switch). The UI cannot turn writes on again: the node's operator does that on the node. When the engine cannot
+  **Stop all writes** (kill switch). An admin, or whoever has the permission `writes.switch`, turns them on again on the page **Writes**, with their password. When the engine cannot
   write its configuration folder, the stop ends with the next restart, and the window says so
   ([the kill switch](configuration/writes.md#4-the-kill-switch)).
 - **Roles:** operators and admins request, confirm, approve and cancel; viewers see the state only.

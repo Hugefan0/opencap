@@ -34,7 +34,12 @@ fn actor() -> Actor {
 }
 
 const ADMIN: Rights = Rights { may: Role::Admin.may(), is_local: false };
-const ALL: Rights = Rights { may: Permissions::ALL, is_local: false };
+
+/// Somebody who may change the settings and the grants, and not turn PLC writes on.
+fn without_the_switch() -> Rights {
+    let may = Permissions::named(["project.edit", "writes.grant", "node.settings"]).unwrap();
+    Rights { may, is_local: false }
+}
 
 impl Node {
     fn new(name: &str, node: &str) -> Self {
@@ -122,15 +127,17 @@ fn what_only_the_command_line_changes_is_refused_and_does_not_get_in_as_text_eit
             json!({"x": {"type": "nats", "servers": ["tls://203.0.113.9"], "auth": "token_env", "token_env": "PATH"}}),
         ),
     ] {
-        let refused = n.change(ALL, json!({path: value})).unwrap_err();
+        let refused = n.change(ADMIN, json!({path: value})).unwrap_err();
         assert!(
-            refused.status == 403 && refused.message.contains("on the computer of the engine"),
+            refused.status == 403
+                && (refused.message.contains("on the computer of the engine")
+                    || path == "connections" && refused.message.contains("/api/v1/connections")),
             "{path}: {}",
             refused.message
         );
     }
     for text in [String::new(), before.replace("accounts.json", "others.json"), before.replace("NO_SECRET", "OTHER")] {
-        assert_eq!(n.text(ALL, &text).unwrap_err().status, 403, "{text}");
+        assert_eq!(n.text(ADMIN, &text).unwrap_err().status, 403, "{text}");
     }
     assert_eq!(n.node(), before);
     n.change(Rights::COMMAND_LINE, json!({"mqtt.password_env": "OPENTAG_OTHER"})).unwrap();
@@ -144,7 +151,7 @@ fn a_secret_that_is_set_goes_to_the_server_it_was_set_for() {
     let n = Node::new("address", &NODE.replace("OPENTAG_TEST_NO_SECRET", "PATH"));
     for (path, value) in [("mqtt.host", json!("203.0.113.9")), ("mqtt.tls", json!(true)), ("mqtt.username", json!("x"))]
     {
-        assert_eq!(n.change(ALL, json!({path: value})).unwrap_err().status, 403, "{path}");
+        assert_eq!(n.change(ADMIN, json!({path: value})).unwrap_err().status, 403, "{path}");
     }
     let shown = read_settings(&n.dir).unwrap();
     let field = |path: &str| shown["settings"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap().clone();
@@ -156,24 +163,41 @@ fn a_secret_that_is_set_goes_to_the_server_it_was_set_for() {
 }
 
 #[test]
-fn turning_writes_on_takes_a_permission_that_an_admin_does_not_have() {
+fn writes_are_turned_on_by_who_may_and_only_where_the_password_is_asked_for() {
     let n = Node::new("switch", NODE);
-    for refused in [
-        n.change(ADMIN, json!({"writes.enabled": true, "writes.interfaces": ["rest"]})),
-        n.text(ADMIN, &format!("{NODE}\nwrites: {{enabled: true, interfaces: [rest]}}\n")),
-    ] {
-        let refused = refused.unwrap_err();
-        assert!(refused.status == 403 && refused.message.contains("writes.switch"), "{}", refused.message);
+    let on = json!({"writes.enabled": true, "writes.interfaces": ["rest"]});
+    let text = format!("{NODE}\nwrites: {{enabled: true, interfaces: [rest]}}\n");
+    for (rights, says) in [(without_the_switch(), "writes.switch"), (ADMIN, "/api/v1/writes/on")] {
+        for refused in [n.change(rights, on.clone()), n.text(rights, &text)] {
+            let refused = refused.unwrap_err();
+            assert!(refused.status == 403 && refused.message.contains(says), "{}", refused.message);
+        }
     }
-    assert_eq!(n.writer.switch_writes_on(&n.audit, &actor(), ADMIN).unwrap_err().status, 403);
-    n.writer.switch_writes_on(&n.audit, &actor(), ALL).unwrap();
+    assert_eq!(n.writer.switch_writes_on(&n.audit, &actor(), without_the_switch()).unwrap_err().status, 403);
+    n.writer.switch_writes_on(&n.audit, &actor(), ADMIN).unwrap();
     assert!(
         n.node().ends_with("writes:\n  enabled: true\n  interfaces:\n  - rest\n  manage_grants: api\n"),
         "{}",
         n.node()
     );
+    // the rest of the block is an admin's, and so is turning them off
+    n.change(ADMIN, json!({"writes.confirm_ttl_s": 45})).unwrap();
+    assert_eq!(n.change(without_the_switch(), json!({"writes.confirm_ttl_s": 46})).unwrap_err().status, 403);
+    n.change(ADMIN, json!({"writes.enabled": false})).unwrap();
     let log = std::fs::read_to_string(n.dir.join("audit.jsonl")).unwrap();
     assert!(log.contains("writes.switch_on") && log.contains("\"ada\""));
+}
+
+#[test]
+fn an_admin_does_not_take_the_grants_back_from_the_command_line() {
+    let n = Node::new("file", &format!("{NODE}writes: {{enabled: true, interfaces: [rest], manage_grants: api}}\n"));
+    let open = n.version();
+    n.change(ADMIN, json!({"writes.manage_grants": "file"})).unwrap();
+    let refused = n.change(ADMIN, json!({"writes.manage_grants": "api"})).unwrap_err();
+    assert!(refused.status == 403 && refused.message.contains("command line"), "{}", refused.message);
+    n.restore(ADMIN, open, Some(Writes::AsThen)).unwrap();
+    assert!(n.node().contains("manage_grants: file"), "{}", n.node());
+    n.change(Rights::COMMAND_LINE, json!({"writes.manage_grants": "api"})).unwrap();
 }
 
 #[test]
@@ -208,7 +232,10 @@ fn going_back_keeps_the_switch_the_accounts_and_the_secrets_of_now() {
         .unwrap();
     let asked = n.restore(ADMIN, first, None).unwrap_err();
     assert_eq!((asked.status, &asked.errors[0]["loc"]), (409, &json!(["writes"])));
-    assert_eq!(n.restore(ADMIN, first, Some(Writes::AsThen)).unwrap_err().status, 403, "only with writes.switch");
+    let done = n.restore(ADMIN, first, Some(Writes::AsThen)).unwrap();
+    assert!(done.warnings.iter().any(|w| w.starts_with("writes stays as it is now")), "{:?}", done.warnings);
+    assert!(n.node().contains("enabled: false"), "writes come back with the password only: {}", n.node());
+    n.change(cli, json!({"log_level": "DEBUG"})).unwrap();
     let done = n.restore(ADMIN, first, Some(Writes::AsNow)).unwrap();
     let now = n.node();
     assert!(

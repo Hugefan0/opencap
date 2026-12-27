@@ -47,29 +47,22 @@ A write goes through only when **all** of these are on, and the first one that i
 | the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles` | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
-**The node switch** is set on the computer of the engine:
+**The node switch.** An admin opens the page **Writes**, types their password once more and clicks *Switch writes on*. The audit log has it
+(`writes.switch_on`). This also takes the kill switch away. The page **Settings** and going back to an older version never switch writes on.
+
+An admin can let somebody else do it: make a [role](users.md#roles) with the permission `writes.switch` and give it to them. Over the API it is
+`POST /api/v1/writes/on` with `{"password": "..."}`, and on the computer of the engine:
 
 ```bash
 sudo opentag-engine config set writes.interfaces '[rest]' --config /etc/opentag
 sudo opentag-engine config set writes.enabled true --config /etc/opentag         # then reload
 ```
 
-No built-in role can do it, `admin` included. If somebody is to switch writes on in the web UI, give them a [role](users.md#roles) with the permission
-`writes.switch`. That role can only be made on the computer, because nobody can give away a permission that they do not have:
-
-```bash
-sudo opentag-engine role add chief --may writes.switch,writes.grant,node.operate,plc.write --config /etc/opentag
-sudo opentag-engine user role anna chief --config /etc/opentag
-```
-
-Whoever has it finds *Switch writes on* on the page **Writes**, types their password once more, and the audit log has it (`writes.switch_on`). Over the
-API it is `POST /api/v1/writes/on` with `{"password": "..."}`. It also takes the kill switch away.
-
 Everything about the device and the tag is set by an admin in the web UI ([below](#making-a-tag-writable)).
 
 **Who makes tags writable.** With writes on, an admin decides that in the web UI, and can give the right to write to their own role. The audit
 log has every such change. If that is not enough on your site, set `writes.manage_grants` to `file`: then the rules can only be changed
-in a `project.json` that is taken in with `opentag-engine config import`, by somebody who can log on to the computer (D-757). Taking a rule away is always possible.
+in a `project.json` that is taken in with `opentag-engine config import`, by somebody who can log on to the computer (D-757), and an admin cannot set it back in the web UI. Taking a rule away is always possible.
 
 **Who makes accounts.** An admin can make two operators and be both, and so get past the two-person rule, or past a grant that leaves admins
 out. The audit log shows the accounts being made. If that is not enough on your site, set `api.manage_users: command_line`: then only

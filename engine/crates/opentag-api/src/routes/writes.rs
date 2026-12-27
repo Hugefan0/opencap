@@ -4,8 +4,7 @@
 //! tag and the role each need their grant.
 //!
 //! `POST /api/v1/writes/off` is the kill switch. `POST /api/v1/writes/on` takes it away and turns writes on, for whoever has the permission
-//! `writes.switch` and types their password again. No built-in role has it: it is first given on the command line of the node (RFC 0005
-//! section 10).
+//! `writes.switch` and types their password again. An admin has it and can give it to others (RFC 0005 section 12).
 //!
 //! What of it somebody may use is for their role to say ([`paths::needs`](crate::paths::needs)); everybody may read
 //! `/api/v1/writes/status`.
@@ -223,8 +222,8 @@ async fn off(State(service): State<Service>, Writer(who): Writer, body: Bytes) -
     answer::json(service.kill(&who, reason.unwrap_or("kill switch through the API"))?)
 }
 
-/// `{password}`: writes are on for this node, and the kill switch is off. It takes the permission `writes.switch`, which no built-in role
-/// has, and the password once more. The settings are in force after the next reload; the kill switch goes at once.
+/// `{password}`: writes are on for this node, and the kill switch is off. It takes the permission `writes.switch`
+/// and the password once more. The settings are in force after the next reload; the kill switch goes at once.
 async fn on(
     State(app): State<App>,
     Extension(service): Extension<Service>,

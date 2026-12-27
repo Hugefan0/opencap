@@ -39,7 +39,7 @@ async fn settings_are_changed_one_by_one_or_as_text_and_a_version_brings_them_ba
     assert!(locked.to_string().contains("on the computer of the engine only"), "{locked}");
     let switch = json!({"text": "instance: t\nwrites: {enabled: true, interfaces: [rest]}\n"});
     let refused = a.put(SETTINGS).by(ADMIN).at(revision).json(switch).await.expect(403);
-    assert!(refused.to_string().contains("writes.switch"), "{refused}");
+    assert!(refused.to_string().contains("/api/v1/writes/on"), "{refused}");
     a.put(SETTINGS).by(ADMIN).at(revision).json(json!({"text": "instance: [\n"})).await.expect(422);
     let text = json!({"text": "instance: other\n"});
     let done = a.put(SETTINGS).by(ADMIN).at(revision).json(text).await.expect(200);

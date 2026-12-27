@@ -2155,7 +2155,7 @@ async fn only_who_may_switch_writes_on_takes_the_kill_switch_away() {
     let chief = own_role("carl", "chief", &[Permission::Read, Permission::SwitchWrites]);
     assert!(!r.svc.resume(&chief).unwrap(), "it was not on");
     r.svc.kill(&op, "test").unwrap();
-    for who in [&op, &admin("ada")] {
+    for who in [&op, &own_role("eve", "editor", &[Permission::Read, Permission::GrantWrites, Permission::Maintain])] {
         assert_eq!(code(r.svc.resume(who)), Code::Role, "{}", who.name);
         assert_eq!(code(r.svc.request(&op, r.req("SETPOINT", json!(70))).await), Code::Killswitch);
     }
@@ -2163,4 +2163,7 @@ async fn only_who_may_switch_writes_on_takes_the_kill_switch_away() {
     assert_eq!(r.actions().last().unwrap(), "write.killswitch_off");
     assert_eq!(r.svc.request(&op, r.req("SETPOINT", json!(70))).await.unwrap()["state"], "written");
     assert_eq!(r.sends(), 1);
+    // an admin too
+    r.svc.kill(&op, "test").unwrap();
+    assert!(r.svc.resume(&admin("ada")).unwrap());
 }

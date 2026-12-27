@@ -512,10 +512,11 @@ mod tests {
         let anna = node.accounts[0].clone();
         let admin = signed_in(&anna);
         for by in [&admin, &DESKTOP] {
-            let refused = node.clone().create_role(&own("x", &[Permission::SwitchWrites]), by);
-            assert_eq!(refused, Err(lacks(&["writes.switch"])), "it begins on the command line");
+            assert!(
+                node.clone().create_role(&own("x", &[Permission::SwitchWrites]), by).is_ok(),
+                "an admin gives everything"
+            );
         }
-        assert!(node.create_role(&own("x", &[Permission::SwitchWrites]), &CLI).is_ok());
     }
 
     #[test]

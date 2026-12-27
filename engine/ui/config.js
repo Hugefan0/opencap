@@ -65,6 +65,7 @@
       name: function (s) { return s.title || s.path; },
       id: function (s) { return "set-" + s.path.replace(/\./g, "-"); },
       lock: function (s) {
+        if (s.locked && s.path.indexOf("writes.") === 0) return tr("writes.locked_" + s.locked);
         if (s.locked) return hasText("settings.locked_" + s.locked) ? tr("settings.locked_" + s.locked) : s.locked;
         if (s.path.indexOf("writes.") === 0 && !ui.may("writes.switch")) return tr("writes.settings_locked");
         return s.kind === "other" ? tr("settings.in_text") : "";

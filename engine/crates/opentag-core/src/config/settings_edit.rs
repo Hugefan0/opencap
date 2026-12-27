@@ -12,6 +12,7 @@ use super::audit::Actor;
 use super::change::{record, Asked};
 use super::config_revision;
 use super::diff::Differences;
+use super::grants::ManageGrants;
 use super::loader::{load_with_node, node_from_text, NODE_FILE};
 use super::models::PollerConfig;
 use super::node_text;
@@ -43,7 +44,7 @@ impl Rights {
     }
 }
 
-/// Why a setting changes on the command line only.
+/// Why a setting does not change with the others over the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locked {
     Accounts,
@@ -54,6 +55,10 @@ pub enum Locked {
     File,
     /// Of a server that a secret goes to.
     Address,
+    /// PLC writes are turned on with the password once more ([`ConfigWriter::switch_writes_on`]).
+    Password,
+    /// The node leaves its write grants to the command line, so nobody takes that back over the API.
+    Grants,
 }
 
 impl Locked {
@@ -65,6 +70,8 @@ impl Locked {
             Self::Secret => "secret",
             Self::File => "file",
             Self::Address => "address",
+            Self::Password => "password",
+            Self::Grants => "grants",
         }
     }
 
@@ -76,6 +83,8 @@ impl Locked {
             Self::Secret => "it names a secret of the computer",
             Self::File => "it names a file or a folder of the computer",
             Self::Address => "a secret that is set would go to another server",
+            Self::Password => "PLC writes are turned on with /api/v1/writes/on and the password",
+            Self::Grants => "the write grants of this node are left to the command line",
         }
     }
 }
@@ -110,6 +119,8 @@ fn locked(path: &str, now: &PollerConfig) -> Option<Locked> {
         _ if last.ends_with("_env") => Some(Locked::Secret),
         _ if FILES.contains(&last) => Some(Locked::File),
         ("mqtt", second) if MQTT_ADDRESS.contains(&second) && mqtt_has_a_secret() => Some(Locked::Address),
+        ("writes", "enabled") if !now.writes.enabled => Some(Locked::Password),
+        ("writes", "manage_grants") if now.writes.manage_grants == ManageGrants::File => Some(Locked::Grants),
         _ => None,
     }
 }
@@ -217,6 +228,8 @@ pub enum NewSettings<'a> {
     Values(&'a Map<String, Json>),
 }
 
+const SWITCH_ON: &str = "writes.switch_on";
+
 impl ConfigWriter {
     pub fn change_settings(
         &self,
@@ -235,7 +248,7 @@ impl ConfigWriter {
     }
 
     /// Turn PLC writes on for the node. Which tags can be written, and by whom, is for their grants to say. Where the settings leave out
-    /// who may ask and where grants are made, both get the API.
+    /// who may ask and where grants are made, both get the API. Over the API the caller has asked for the password once more.
     pub fn switch_writes_on(
         &self,
         audit: &super::audit::AuditLog,
@@ -245,7 +258,7 @@ impl ConfigWriter {
         rights.need(Permission::SwitchWrites, "turning PLC writes on")?;
         // whoever turns them on has not looked at the rest of the configuration, so no revision is asked for
         let revision = config_revision(&self.dir);
-        let asked = Asked { audit, actor, action: "writes.switch_on", target: "node", if_match: Some(&revision) };
+        let asked = Asked { audit, actor, action: SWITCH_ON, target: "node", if_match: Some(&revision) };
         let mut on = Map::new();
         self.save_settings(&asked, rights, |now| {
             on.insert("writes.enabled".into(), json!(true));
@@ -300,7 +313,7 @@ impl ConfigWriter {
             }
             Err(_) => PollerConfig::default(),
         };
-        may_change(rights, &before, &after)?;
+        may_change(rights, &before, &after, asked.action == SWITCH_ON)?;
         let loaded = load_with_node(&self.dir, &new).map_err(|e| WriteFailure::invalid(e.to_string(), &["body"]))?;
         let found = Differences::between(&settings_of(&old).unwrap_or_else(|_| json!({})), &settings_of(&new)?);
         done.changes = found.list;
@@ -320,18 +333,27 @@ impl ConfigWriter {
     }
 }
 
-/// 403 for the first setting that somebody with these `rights` cannot change.
-pub(super) fn may_change(rights: Rights, before: &PollerConfig, after: &PollerConfig) -> Result<(), WriteFailure> {
+/// 403 for the first setting that somebody with these `rights` cannot change. `with_password`: they typed it once more to turn writes on.
+pub(super) fn may_change(
+    rights: Rights,
+    before: &PollerConfig,
+    after: &PollerConfig,
+    with_password: bool,
+) -> Result<(), WriteFailure> {
     if before.writes != after.writes {
         rights.need(Permission::SwitchWrites, "a change of the writes settings")?;
     }
     if rights.is_local {
         return Ok(());
     }
-    match locked_changes(before, after).first() {
+    let is_locked = |(_, why): &(String, Locked)| !(with_password && *why == Locked::Password);
+    match locked_changes(before, after).into_iter().find(is_locked) {
         None => Ok(()),
         Some((path, why)) => {
-            let message = format!("{path} changes on the computer of the engine only: {}", why.text());
+            let message = match why {
+                Locked::Password | Locked::Connection => format!("{path} is not changed here: {}", why.text()),
+                _ => format!("{path} changes on the computer of the engine only: {}", why.text()),
+            };
             let errors = vec![json!({"loc": ["body", path], "msg": message, "type": "locked"})];
             Err(WriteFailure { status: 403, message, errors })
         }

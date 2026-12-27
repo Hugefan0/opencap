@@ -8,7 +8,7 @@ on the command line. (API tokens are gone. A node that had some goes on working 
 |---|---|
 | `viewer` | read everything but the accounts and the devices that a [search](../api/index.md#looking-for-devices) found: the project, live values, alarms, diagnostics |
 | `operator` | also acknowledge alarms and ask for [PLC writes](writes.md), where these are switched on |
-| `admin` | everything else: change the project and the settings, reload, look for devices, and manage the accounts and roles. Only [switching PLC writes on](writes.md#2-the-layers-all-off-by-default) for the node is left out |
+| `admin` | everything: change the project and the settings, reload, look for devices, [switch PLC writes on](writes.md#2-the-layers-all-off-by-default), and manage the accounts and roles |
 
 When these three do not fit, make [roles of your own](#roles).
 
@@ -94,7 +94,7 @@ only leaves out what somebody may not do. Everybody with an account may read.
 | `node.operate` | reload, pause and empty outboxes, reset totals, hand over to the other node of a pair |
 | `node.settings` | see and change the settings of the node, its connections, certificates and servers |
 | `users.manage` | manage accounts and roles |
-| `writes.switch` | switch PLC writes on for the whole node. In no built-in role, and given on the command line only |
+| `writes.switch` | switch PLC writes on for the whole node, with the password typed once more |
 
 **In the web UI:** the page **Roles**. Give the role a name, tick what it may do, and choose it for an account on the page **Users**. `viewer`,
 `operator` and `admin` cannot be changed.
