@@ -207,7 +207,7 @@ mod tests {
 
     /// What the contract has besides reads and changes of the project: it acts on this node only, so a standby does it too.
     /// An operation that is in neither list would be taken by a standby and lost at the next copy of the project.
-    const ON_THIS_NODE: [&str; 45] = [
+    const ON_THIS_NODE: [&str; 47] = [
         "delete /api/v1/channels/{channel}/discover",
         "delete /api/v1/connections/{name}",
         "delete /api/v1/opcua-server/certificates/{thumbprint}",
@@ -241,6 +241,8 @@ mod tests {
         "post /api/v1/streams/{id}/resume",
         "post /api/v1/streams/{id}/test-publish",
         "post /api/v1/users",
+        "post /api/v1/writes/batch",
+        "post /api/v1/writes/batch/{id}/confirm",
         "post /api/v1/writes/maintenance",
         "post /api/v1/writes/maintenance/close",
         "post /api/v1/writes/off",

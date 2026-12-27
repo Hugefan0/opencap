@@ -1706,6 +1706,15 @@
           "title": "Maintenance Max Hours",
           "type": "integer"
         },
+        "manage_grants": {
+          "default": "api",
+          "enum": [
+            "api",
+            "file"
+          ],
+          "title": "Manage Grants",
+          "type": "string"
+        },
         "two_person_ttl_s": {
           "default": 300,
           "title": "Two Person Ttl S",

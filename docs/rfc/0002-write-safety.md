@@ -108,6 +108,9 @@ writes on somewhere else (T3). `node.yaml` is per node and is never synced or ex
 
 ## 4. Per-tag permission model and config schema
 
+> Amended by D-757: an admin may set a grant and the device switch in the web UI, each through a route of its own that is audited, and a grant may name its
+> values (`labels`). `writes.manage_grants: file` keeps them in the file. The master switch of the node stays in `node.yaml`.
+
 A tag is writable only with an explicit `write` block. **No wildcard grants:** there are no
 groups, patterns or "all tags of this device".
 

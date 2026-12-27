@@ -2150,6 +2150,13 @@
           "title": "Interlocks",
           "type": "array"
         },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/ValueLabel"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
         "maintenance_only": {
           "default": false,
           "title": "Maintenance Only",
@@ -2550,6 +2557,24 @@
       "required": [
         "start"
       ]
+    },
+    "ValueLabel": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "title": "ValueLabel",
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/OpenTag/schema/project.schema.json",

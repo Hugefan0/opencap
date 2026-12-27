@@ -16,6 +16,7 @@ pub mod drivers;
 pub mod dtype_support;
 mod file_dirs;
 pub mod generate;
+pub mod grant_edit;
 pub mod grants;
 pub mod group_edit;
 pub mod groups;

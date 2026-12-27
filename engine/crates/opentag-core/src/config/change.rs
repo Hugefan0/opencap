@@ -147,7 +147,7 @@ pub(super) fn record(audit: &AuditLog, actor: &Actor, entry: &Change, undo: impl
 }
 
 /// The channels as the model writes them; a device or a tag the model refuses is a 422 that names the field.
-fn through_the_model(doc: &mut Json) -> Result<(), WriteFailure> {
+pub(super) fn through_the_model(doc: &mut Json) -> Result<(), WriteFailure> {
     let devices = json!({
         "version": 1,
         "channels": doc.get_mut("channels").map(Json::take).unwrap_or_else(|| json!([])),
@@ -161,7 +161,7 @@ fn through_the_model(doc: &mut Json) -> Result<(), WriteFailure> {
 
 /// The write grants of a project: device id → its `writes`, `device id#tag` → the tag's `write`.
 ///
-/// RFC 0002 §14.2: no route of the API adds, changes or drops a grant; they are set in `project.json` on the node.
+/// RFC 0002 §14.2: an edit of something else adds, changes or drops no grant. What does is [`grant_edit`](super::grant_edit).
 /// Deleting a device, tag or channel takes its grants with it.
 struct Grants(BTreeMap<String, Json>);
 
@@ -181,7 +181,7 @@ impl Grants {
         if let Some((key, _)) = after.iter().find(|(key, grant)| self.0.get(*key) != Some(grant)) {
             return Err(WriteFailure::invalid(
                 format!(
-                    "{key}: write grants cannot be added or changed through the API; set them in project.json on the node"
+                    "{key}: this change cannot add or change a write grant; use the route of the grant (/writes of a device, /write-grants of a tag)"
                 ),
                 &["body"],
             ));
@@ -199,7 +199,7 @@ impl Grants {
         }
         match stripped {
             Some(key) => Err(WriteFailure::invalid(
-                format!("{key}: write grants cannot be removed through the API; set them in project.json on the node"),
+                format!("{key}: this change cannot remove a write grant; use the route of the grant (/writes of a device, /write-grants of a tag)"),
                 &["body"],
             )),
             None => Ok(()),

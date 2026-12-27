@@ -17,7 +17,7 @@ engine="$bin/opentag-engine"
 export UI_TRACE_DIR="$out/traces"
 
 # name:simulator ("-" when the test needs only the engine)
-tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- trend_math:- trends:- trends_truth:- trends_use:- derived:- signing_in:- users:- import_merge:- opcua_server:- north_servers:- outbox:- streams:- connections:- tag_types_arrays:- tag_groups:- project_view:- redundancy:- dynamic_tags:- field_check:- discover:enip_sim publish_settings:- desktop_window:- launcher:- stop_writes:- checklist:modbus_slave"
+tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- trend_math:- trends:- trends_truth:- trends_use:- derived:- signing_in:- users:- import_merge:- opcua_server:- north_servers:- outbox:- streams:- connections:- tag_types_arrays:- tag_groups:- project_view:- redundancy:- dynamic_tags:- field_check:- discover:enip_sim publish_settings:- desktop_window:- launcher:- stop_writes:- writes:- checklist:modbus_slave"
 # a test that nobody lists would never run. Not tests: a measurement, and what the tests share
 for file in "$here"/*.js; do
   name="$(basename "$file" .js)"

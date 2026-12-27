@@ -29,6 +29,12 @@
                   "min": 0,
                   "max": 85,
                   "max_step": 10,
+                  "labels": [
+                    {
+                      "value": 0,
+                      "label": "Stopped"
+                    }
+                  ],
                   "max_per_minute": 6,
                   "confirm": "single",
                   "interlocks": [

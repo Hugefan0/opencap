@@ -66,7 +66,7 @@ Every key is optional; a missing file means all defaults. `opentag-engine init` 
 | `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
 | `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
 | `opcua_server.dynamic_tags_anonymous` | `false` | may an anonymous OPC UA session make or read a dynamic tag (a device's `dynamic_tags`, [OPC UA server](../northbound/opcua-server/index.md#dynamic-tags))? Off: `BadUserAccessDenied`; a user name or certificate session is served. Left out of the file while `false` |
-| `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
+| `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `manage_grants` (`api`: an admin sets the grants in the web UI, or `file`: only in `project.json`), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 | `connections.<name>` | none | where the output streams send, by a name (a slug); can be changed [over the API](streams.md#connections-over-the-api) too |
 | `streams.*` | on | the limits of the [output streams](streams.md#configuration): `enabled`, `max_streams`, `outbox_dir`, … |
@@ -184,7 +184,7 @@ follows in the same change, or the change is refused (409) with the list of what
 | tag of a field in a stream's `fields` shape (a row of all tags) | rewritten | refused |
 | stream or log group `select` entry that names the tag or the group (`Channel/Device/Pump.Speed`, `group:Channel/Device/Pump`) | rewritten | refused |
 | `select` entry that reaches the tags through a wildcard | not rewritten. Refused when the stream or log group would lose tags of the group, or pick up ones it excluded; allowed with a warning when it would pick up more | not refused: the wildcard just matches fewer tags |
-| a [write grant](#write-grants) on a tag of the group | refused: the API never adds, changes or drops a grant | the grant goes with its tag, as when a tag or device is deleted (the answer counts them) |
+| a [write grant](#write-grants) on a tag of the group | refused: change the grant first | the grant goes with its tag, as when a tag or device is deleted (the answer counts them) |
 | an interlock of another tag's write grant that reads a tag of the group | refused | refused |
 | text of a stream's template or script that mentions the tag | not rewritten; a warning names the stream | not checked |
 | device publish settings | name no tag; nothing to do | nothing to do |
@@ -260,12 +260,13 @@ true.
 | `write.interfaces` | at least one of `rest`, `opcua_server`, `modbus_server`, `dnp3`, `iec104`, `sparkplug`; must be listed in the node's `writes.interfaces` once the node enables writes |
 | `write.min`, `write.max` | required for numbers, inclusive, engineering units; an unscaled integer must fit its dtype |
 | `write.max_step`, `write.allowed`, `write.max_length` | step limit per write; allowed values of the tag's type; a string needs `max_length` or `allowed` |
+| `write.labels` | names of values, `[{"value": 0, "label": "Off"}, …]`: what people see and pick instead of the value. At most 200, of up to 64 characters, each value and each name once; a value must be one that the grant allows. A name allows nothing by itself: that is `allowed` |
 | `write.max_per_minute` | 1 to 600, default 6 |
 | `write.confirm` | `none`, `single` (default) or `two_person`; `two_person` only for `rest` (the other interfaces cannot hold a write for confirmation) |
 | `write.interlocks` | `TAG == value` or `TAG != value`, joined with `&&`, on other tags of the same device |
 | `write.maintenance_only`, `write.read_back` | default `false`, `true` |
 
-A grant is refused at load on a disabled tag, on a driver without write support (it is there for `modbus_tcp`,
+A grant is set in the web UI ([making a tag writable](writes.md#making-a-tag-writable)) or by hand. It is refused at load on a disabled tag, on a driver without write support (it is there for `modbus_tcp`,
 `modbus_rtu`, `ab_logix`, `melsec_mc` and `simulator`), and on a tag whose scale cannot be inverted (square-root, empty range).
 
 ## Output streams

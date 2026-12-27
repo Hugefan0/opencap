@@ -968,6 +968,10 @@
     Alpine.data("ownPassword", function () { return Object.assign({}, helpers, mixin("ownPassword", signin)); });
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
+    // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
+    Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
+    Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
+
     // ------------------------------------------------------------ dashboard
     Alpine.data("dashboardView", function () {
       return Object.assign({}, helpers, {
@@ -1334,8 +1338,6 @@
         wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", errors: [], fieldError: "", info: "" },
         gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", enabled: true, scan: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
-        wd: { open: false, step: "", device: "", tag: "", conf: null, grant: null, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 },
-        wp: { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "", warn: "" },
         tagDlg: { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false },
         dtypeNames: DTYPES,
         driverCat: [], driversLoaded: false, drvInfo: {}, drvLoading: {}, theme: "", paneFilter: "",
@@ -1372,7 +1374,6 @@
           this.endDrag();
           this.drvDestroy();
           this.closeDiscover();
-          if (this._wpStop) this._wpStop();
           if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
@@ -1891,7 +1892,7 @@
         // a key must not act on the page behind a dialog
         dialogOpen: function () {
           var self = this;
-          return ["dlg", "wr", "gd", "devDlg", "tagDlg", "wz", "br", "gn", "ah", "fc", "ds", "dd", "wd", "wp"].some(function (k) { return self[k].open; });
+          return ["dlg", "wr", "gd", "devDlg", "tagDlg", "wz", "br", "gn", "ah", "fc", "ds", "dd"].some(function (k) { return self[k].open; }) || window.opentagWrites.isOpen();
         },
         // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. For an admin, with a writable config.
         channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
@@ -2619,241 +2620,20 @@
           var why = tag ? this.writeBlock(id, tag) : tr("writes.pick_tag");
           return { key: "write_tag", label: tr("writes.menu_write"), disabled: !!why, title: why };
         },
-        dtypeKind: function (dtype) { return dtype === "bool" ? "bool" : dtype === "string" ? "string" : "number"; },
-        // the value as the person typed it, as the JSON value to send; errors by field
-        writeParse: function (text, conf, errs, key) {
-          var g = conf.write, kind = this.dtypeKind(conf.dtype), v;
-          if (Array.isArray(g.allowed) && g.allowed.length) {
-            var i = parseInt(text, 10);
-            if (isNaN(i) || i < 0 || i >= g.allowed.length) { errs[key] = tr("writes.pick_value"); return undefined; }
-            return g.allowed[i];
-          }
-          if (kind === "bool") {
-            if (text !== "true" && text !== "false") { errs[key] = tr("writes.pick_value"); return undefined; }
-            return text === "true";
-          }
-          if (kind === "string") {
-            if (g.max_length && String(text).length > g.max_length) { errs[key] = tr("writes.too_long", { n: g.max_length }); return undefined; }
-            return String(text);
-          }
-          var t = String(text === undefined ? "" : text).trim();
-          if (!t || isNaN(Number(t)) || !isFinite(Number(t))) { errs[key] = tr("writes.need_number"); return undefined; }
-          v = Number(t);
-          if (conf.dtype.indexOf("int") === 0 && Math.floor(v) !== v) { errs[key] = tr("writes.need_integer"); return undefined; }
-          if (g.min !== undefined && g.min !== null && v < g.min || g.max !== undefined && g.max !== null && v > g.max) { errs[key] = tr("writes.out_of_range", { min: g.min, max: g.max }); return undefined; }
-          return v;
-        },
-        wdOptions: function () {
-          var c = this.wd.conf, g = c && c.write;
-          if (!g) return [];
-          if (Array.isArray(g.allowed) && g.allowed.length) return g.allowed.map(function (a, i) { return { v: String(i), text: String(a) }; });
-          if (this.dtypeKind(c.dtype) === "bool") return [{ v: "true", text: tr("writes.true") }, { v: "false", text: tr("writes.false") }];
-          return [];
-        },
-        wdHasOptions: function () { return this.wdOptions().length > 0; },
-        wdRange: function () {
-          var g = this.wd.conf && this.wd.conf.write;
-          if (!g) return "";
-          var parts = [];
-          if (g.min !== undefined && g.min !== null) parts.push(tr("writes.range", { min: g.min, max: g.max, units: this.wdUnits() }));
-          if (g.max_step !== undefined && g.max_step !== null) parts.push(tr("writes.max_step", { n: g.max_step }));
-          if (g.maintenance_only) parts.push(tr("writes.maintenance_only"));
-          return parts.join(" · ");
-        },
-        wdUnits: function () { var c = this.wd.conf; return c && c.scale && c.scale.units ? c.scale.units : ""; },
-        wdConfirmMode: function () { var g = this.wd.conf && this.wd.conf.write; return g ? tr("writes.confirm_" + (g.confirm || "single")) : ""; },
-        wdTitle: function () { return tr("writes.title", { tag: this.wd.tag, device: this.wd.device }); },
-        wdIs: function (step) { return this.wd.step === step; },
         openWrite: function () {
           var id = this.selDeviceId(), tag = this.sel.kind === "tag" ? this.sel.tag : "";
           var why = tag ? this.writeBlock(id, tag) : tr("writes.pick_tag");
           if (why) { this.say(why); return; }
-          var conf = this.tagConf(id, tag);
-          this.wd = { open: true, step: "form", device: id, tag: tag, conf: conf, grant: conf.write, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 };
           this.dlg = { open: false, tab: "general", kind: "" };
-          focusDialog("ws-wrdlg");
+          window.opentagWrites.ask({ what: "write", device: id, tag: tag, conf: this.tagConf(id, tag) });
         },
-        closeWrite: function () {
-          var w = this.wd;
-          if (this._wdTimer) { clearInterval(this._wdTimer); this._wdTimer = null; }
-          // a preview nobody confirmed is cancelled, so its token is not left waiting
-          if (w.open && w.req && w.req.state === "previewed") call("POST", "/api/v1/writes/" + enc(w.req.request_id) + "/cancel").catch(function () { /* it expires by itself */ }).then(function () { loadWritesInfo(); });
-          this.wd = { open: false, step: "", device: "", tag: "", conf: null, grant: null, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 };
+        openWrites: function () { window.opentagWrites.ask({ what: "requests" }); },
+        openGrant: function () { if (this.sel.kind === "tag") window.opentagWrites.ask({ what: "grant", device: this.sel.id, tag: this.sel.tag }); },
+        grantItem: function () {
+          var c = this.sel.kind === "tag" ? this.tagConf(this.sel.id, this.sel.tag) : null;
+          return { key: "write_grant", label: tr(c && c.write ? "writes.menu_rules" : "writes.menu_grant"), disabled: !c || !this.canEdit(), title: this.writeBlocked("edit_tag") };
         },
-        wdInput: function () { return this.wdHasOptions() ? this.wd.pick : this.wd.text; },
-        wdCanSubmit: function () { return !this.wd.busy && String(this.wdInput() === undefined ? "" : this.wdInput()).trim() !== ""; },
-        wdFail: function (e) {
-          var reason = e.data && e.data.reason ? e.data.reason : "";
-          var text = e.status === 403 && !reason ? tr("writes.forbidden") : e.message;
-          return reason ? text + " (" + reason + ")" : text;
-        },
-        // step 1: ask the engine for a preview (or, for a two-person write, to queue the request)
-        submitWriteRequest: function () {
-          var self = this, w = this.wd, errs = {};
-          if (!this.wdCanSubmit()) return;
-          var v = this.writeParse(this.wdInput(), w.conf, errs, "value");
-          w.errors = errs; w.error = "";
-          if (v === undefined) return;
-          w.busy = true; w.requested = v;
-          call("POST", "/api/v1/writes/request", { body: { device: w.device, tag: w.tag, value: v },
-            headers: { "Idempotency-Key": newKey(), "X-Request-Date": new Date().toUTCString() } }).then(function (r) {
-            var cur = self.wd; cur.busy = false; cur.req = r; cur.token = r.token || "";
-            cur.step = r.state === "previewed" ? "confirm" : "result";
-            if (cur.step === "confirm") self.wdTick(); loadWritesInfo();
-          }).catch(function (e) { var cur = self.wd; cur.busy = false; cur.error = self.wdFail(e); loadWritesInfo(); });
-        },
-        wdTick: function () {
-          var self = this;
-          if (this._wdTimer) clearInterval(this._wdTimer);
-          function tick() {
-            var r = self.wd.req, t = r && r.expires_at ? Date.parse(r.expires_at) : 0;
-            self.wd.left = t ? Math.max(0, Math.round((t - Date.now()) / 1000)) : 0;
-          }
-          tick();
-          this._wdTimer = setInterval(tick, 500);
-        },
-        wdExpired: function () { return this.wd.step === "confirm" && this.wd.left <= 0; },
-        wdCanConfirm: function () { return !this.wd.busy && !this.wdExpired() && String(this.wd.again).trim() !== ""; },
-        // step 2: the value typed again, with the preview's token
-        confirmWrite: function () {
-          var self = this, w = this.wd, errs = {};
-          if (!this.wdCanConfirm()) return;
-          var typed = this.wdHasOptions() ? w.pickAgain : w.again;
-          var v = this.writeParse(typed, w.conf, errs, "again");
-          w.errors = errs; w.error = "";
-          if (v === undefined) return;
-          if (JSON.stringify(v) !== JSON.stringify(w.requested)) { w.errors = { again: tr("writes.again_differs") }; return; }
-          w.busy = true;
-          call("POST", "/api/v1/writes/" + enc(w.req.request_id) + "/confirm", { body: { token: w.token, value: v } }).then(function (r) {
-            var cur = self.wd; cur.busy = false; cur.req = r; cur.step = "result";
-            if (self._wdTimer) { clearInterval(self._wdTimer); self._wdTimer = null; }
-            changed(); loadWritesInfo();
-          }).catch(function (e) { var cur = self.wd; cur.busy = false; cur.error = self.wdFail(e); loadWritesInfo(); });
-        },
-        wdPreviewRows: function () {
-          var r = this.wd.req, p = r && r.preview;
-          if (!p) return [];
-          var cur = p.current || {}, rows = [];
-          var id = p.device && p.device.identity ? p.device.identity : null;
-          rows.push([tr("writes.row_device"), p.device ? p.device.id : this.wd.device]);
-          if (id) rows.push([tr("writes.row_identity"), Object.keys(id).map(function (k) { return k + ": " + id[k]; }).join(", ") || tr("writes.identity_none")]);
-          rows.push([tr("writes.row_tag"), p.tag + " (" + p.address + ")"]);
-          rows.push([tr("writes.row_current"), this.fmtWrite(cur.value) + (p.units ? " " + p.units : "") + " · " + cur.quality + (cur.age_s !== null && cur.age_s !== undefined ? " · " + tr("writes.age", { s: Math.round(cur.age_s * 10) / 10 }) : "")]);
-          rows.push([tr("writes.row_requested"), this.fmtWrite(p.requested) + (p.units ? " " + p.units : "")]);
-          if (p.raw !== undefined && JSON.stringify(p.raw) !== JSON.stringify(p.requested)) rows.push([tr("writes.row_raw"), this.fmtWrite(p.raw)]);
-          rows.push([tr("writes.row_confirm"), tr("writes.confirm_" + p.confirm)]);
-          if (p.interlocks && p.interlocks.length) rows.push([tr("writes.row_interlocks"), p.interlocks.map(function (i) { return typeof i === "string" ? i : JSON.stringify(i); }).join("; ")]);
-          return rows;
-        },
-        fmtWrite: function (v) { return v === null || v === undefined ? "—" : (typeof v === "object" ? JSON.stringify(v) : String(v)); },
-        // the outcome of a request, as rows
-        wdResultRows: function () {
-          var r = this.wd.req;
-          return r ? this.writeResultRows(r) : [];
-        },
-        writeResultRows: function (r) {
-          var rows = [[tr("writes.row_state"), tr("writes.state_" + r.state)]], x = r.result;
-          if (r.requested_by) rows.push([tr("writes.row_by"), r.requested_by]);
-          if (r.approver) rows.push([tr("writes.row_approver"), r.approver]);
-          if (x) {
-            if (x.wire_status) rows.push([tr("writes.row_wire"), x.wire_status]);
-            if (x.read_back) rows.push([tr("writes.row_read_back"), this.fmtWrite(x.read_back.value) + " · " + x.read_back.quality + " · " + tr(x.read_back.matches ? "writes.matches" : "writes.differs")]);
-            if (x.latency_ms !== undefined && x.latency_ms !== null) rows.push([tr("writes.row_latency"), tr("writes.ms", { n: x.latency_ms })]);
-            if (x.note) rows.push([tr("writes.row_note"), x.note]);
-            if (x.reason) rows.push([tr("writes.row_reason"), x.reason + (x.message ? ": " + x.message : "")]);
-          }
-          if (r.expires_at && (r.state === "pending")) rows.push([tr("writes.row_expires"), r.expires_at]);
-          rows.push([tr("writes.row_id"), r.request_id]);
-          return rows;
-        },
-        wdResultNote: function () {
-          var r = this.wd.req;
-          if (!r) return "";
-          if (r.state === "pending") return tr("writes.pending_note");
-          if (r.state === "written") return tr("writes.written_note");
-          if (r.state === "unknown") return tr("writes.unknown_note");
-          if (r.state === "read_back_mismatch") return tr("writes.mismatch_note");
-          return "";
-        },
-        wdResultClass: function () { var r = this.wd.req; return r && (r.state === "written" || r.state === "pending") ? "ok" : (r && (r.state === "unknown" || r.state === "read_back_mismatch") ? "warn" : "error"); },
-
-        // ---- the writes panel: state of the write path, requests waiting for a second person, the stop switch
         wpAllowed: function () { var r = Alpine.store("app").role; return r === "operator" || r === "admin"; },
-        openWrites: function () {
-          this.wp = { open: true, items: [], loading: true, error: "", sel: "", busy: false, kill: false, reason: "", note: "", warn: "" };
-          this.wpLoad(); this.startWp();
-          focusDialog("ws-wpdlg");
-        },
-        startWp: function () { var self = this; if (this._wpStop) this._wpStop(); this._wpStop = poll(function () { return self.wpLoad(); }, 3000); },
-        closeWrites: function () { if (this._wpStop) { this._wpStop(); this._wpStop = null; } this.wp = { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "", warn: "" }; },
-        wpLoad: function () {
-          var self = this;
-          return loadWritesInfo().then(function (w) {
-            if (!w || !w.built || !self.wpAllowed()) { self.wp.loading = false; self.wp.items = []; return null; }
-            return call("GET", "/api/v1/writes").then(function (r) { self.wp.items = r.items || []; self.wp.loading = false; self.wp.error = ""; });
-          }).catch(function (e) { self.wp.loading = false; self.wp.error = self.wdFail(e); });
-        },
-        wpStatusLines: function () {
-          var w = Alpine.store("app").writes;
-          if (!w || !w.built) return [tr("writes.not_built_long")];
-          var out = [tr("writes.panel_state", { state: tr(!w.enabled ? "writes.state_off" : w.kill_switch ? "writes.state_stopped" : "writes.state_on") })];
-          if (w.kill_switch) out.push(tr("writes.stopped_long"));
-          out.push(tr("writes.panel_interfaces", { list: (w.interfaces || []).join(", ") || "—" }));
-          var c = w.counters || {};
-          out.push(tr("writes.panel_counters", { requests: c.requests || 0, written: c.written || 0, refused: c.refused || 0, unknown: c.unknown || 0, failed: c.failed || 0 }));
-          if (!w.audit_available) out.push(tr("writes.audit_missing"));
-          (w.maintenance_windows || []).forEach(function (m) { out.push(tr("writes.window", { device: m.device, until: m.until, by: m.opened_by, reason: m.reason })); });
-          return out;
-        },
-        wpBuilt: function () { var w = Alpine.store("app").writes; return !!(w && w.built); },
-        wpWaiting: function () { return this.wp.items.filter(function (r) { return r.state === "pending"; }); },
-        wpRecent: function () { return this.wp.items.filter(function (r) { return r.state !== "pending" && r.state !== "previewed"; }).slice(-8).reverse(); },
-        wpValue: function (r) { var p = r.preview; return p ? this.fmtWrite(p.requested) + (p.units ? " " + p.units : "") : "—"; },
-        wpMine: function (r) { return r.requested_by === Alpine.store("app").name; },
-        wpSelected: function () { var id = this.wp.sel, f = this.wp.items.filter(function (r) { return r.request_id === id; }); return f[0] || null; },
-        wpPick: function (r) { this.wp.sel = r.request_id; this.wp.note = ""; this.wp.error = ""; },
-        wpSelRows: function () {
-          var r = this.wpSelected();
-          if (!r) return [];
-          var self = this, rows = [], p = r.preview || {}, cur = p.current || {};
-          rows.push([tr("writes.row_device"), r.device]);
-          rows.push([tr("writes.row_tag"), r.tag + (p.address ? " (" + p.address + ")" : "")]);
-          rows.push([tr("writes.row_by"), r.requested_by]);
-          rows.push([tr("writes.row_current"), self.fmtWrite(cur.value) + (p.units ? " " + p.units : "") + " · " + (cur.quality || "")]);
-          rows.push([tr("writes.row_requested"), self.wpValue(r)]);
-          rows.push([tr("writes.row_expires"), r.expires_at || "—"]);
-          return rows;
-        },
-        wpCanApprove: function (r) { return !this.wp.busy && !!r && r.state === "pending" && !this.wpMine(r); },
-        wpCanCancel: function (r) { return !this.wp.busy && !!r && (r.state === "pending") && this.wpMine(r); },
-        wpApprove: function () {
-          var self = this, r = this.wpSelected();
-          if (!this.wpCanApprove(r)) return;
-          this.wp.busy = true; this.wp.error = ""; this.wp.note = "";
-          call("POST", "/api/v1/writes/" + enc(r.request_id) + "/approve").then(function (res) {
-            self.wp.busy = false; self.wp.note = tr("writes.approve_done", { state: tr("writes.state_" + res.state) }); self.wpLoad(); changed();
-          }).catch(function (e) { self.wp.busy = false; self.wp.error = self.wdFail(e); self.wpLoad(); });
-        },
-        wpCancel: function () {
-          var self = this, r = this.wpSelected();
-          if (!this.wpCanCancel(r)) return;
-          this.wp.busy = true; this.wp.error = ""; this.wp.note = "";
-          call("POST", "/api/v1/writes/" + enc(r.request_id) + "/cancel").then(function () {
-            self.wp.busy = false; self.wp.note = tr("writes.cancel_done"); self.wp.sel = ""; self.wpLoad();
-          }).catch(function (e) { self.wp.busy = false; self.wp.error = self.wdFail(e); self.wpLoad(); });
-        },
-        wpCanStop: function () { var w = Alpine.store("app").writes; return !!(w && w.built && w.enabled && !w.kill_switch && this.wpAllowed()); },
-        wpAskStop: function () { this.wp.kill = true; this.wp.reason = ""; },
-        wpStop: function () {
-          var self = this;
-          this.wp.busy = true; this.wp.error = "";
-          call("POST", "/api/v1/writes/off", { body: { reason: String(this.wp.reason || "").trim() || tr("writes.stop_default_reason") } }).then(function (r) {
-            self.wp.busy = false; self.wp.kill = false; self.wp.note = tr("writes.stop_done", { n: r.cancelled || 0 });
-            if (r.persistent === false) self.wp.warn = tr("writes.stop_until_restart");
-            self.wpLoad(); changed();
-          }).catch(function (e) { self.wp.busy = false; self.wp.error = self.wdFail(e); });
-        },
-        wpIsMine: function (r) { return this.wpMine(r); },
         readOnlyNote: function () { return tr(this.writesLive() ? (this.wpAllowed() ? "writes.note_on" : "writes.note_viewer") : this.writesInfo() && this.writesInfo().kill_switch ? "writes.note_stopped" : "tree.read_only"); },
         writesBadge: function () { var w = this.writesInfo(); return w && w.waiting ? tr("writes.badge", { n: w.waiting }) : ""; },
         canEditDlg: function () { return this.dlg.open && this.dlg.tab !== "about" && this.dlg.kind === "device" && this.canEdit(); },
@@ -2913,6 +2693,7 @@
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
+            if (kind === "tag" && this.isAdmin() && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
             if (kind === "tag") out.push({ key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("edit_tag") });
             if (kind === "tag") out.push({ key: "rename_tag", label: tr("grp.rename_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("rename_tag") });
@@ -3039,6 +2820,7 @@
           else if (kind === "gen_tags") this.openGenerate();
           else if (kind === "address_help") this.openAddressHelp("");
           else if (kind === "write_tag") this.openWrite();
+          else if (kind === "write_grant") this.openGrant();
           else if (kind === "writes_panel") this.openWrites();
           else if (kind === "delete") this.openDelete();
           else if (kind === "toggle_channel") this.toggleChannel();

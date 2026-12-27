@@ -296,3 +296,9 @@ CPU the PLC reports (`cpu_type`). **This is not a real PLC.** This page's proced
 
 Not covered: a real PLC (nothing is validated on one; on-site commissioning is the owner's), UDP, a PLC whose Ethernet module refuses writes.
 
+### Simulator run: Siemens S7 on the wire
+
+The same checks run on every PR for S7 (D-758), against a simulated PLC behind the counting proxy (`S7Sim`, `CountingProxy::start_s7`):
+`engine/crates/opentag-engine/tests/writes_s7_e2e.rs` and `engine/drivers/s7/tests/s7_write.rs`. The device pins its identity to the order
+code. **This is not a real PLC**, and nobody has run this page's procedure on one. Not covered: a real S7-300, 400, 1200 or 1500, a CPU
+without PUT/GET access, a protected or optimized data block.

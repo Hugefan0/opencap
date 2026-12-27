@@ -225,6 +225,92 @@ fn node(name: &str, grants: bool, writes_enabled: bool) -> Node {
     Node::with_project(name, project(grants), writes_enabled)
 }
 
+/// Several values in one request (D-759): one preview and one confirmation; one that is refused refuses them all.
+#[test]
+fn several_values_are_written_with_one_confirmation() {
+    let mut project = project(true);
+    for d in project["channels"].as_array_mut().unwrap().iter_mut().flat_map(|c| c["devices"].as_array_mut().unwrap()) {
+        for t in d["tags"].as_array_mut().unwrap().iter_mut().filter(|t| t["name"] == "RunHours") {
+            t["write"]["confirm"] = json!("none");
+        }
+    }
+    let n = Node::with_project("batch", project, true);
+    let ask = |who: &str, key: &str, items: Value| {
+        let date = Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let headers = [("Idempotency-Key", key.to_string()), ("Date", date)];
+        n.try_http("POST", "/api/v1/writes/batch", Some(who), &headers, Some(&json!({"items": items}))).expect("http")
+    };
+    let items = |level: i64| json!([{"device": PUMP, "tag": "RunHours", "value": 1200}, {"device": TANK, "tag": "Setpoint_pct", "value": level}]);
+    assert_eq!(ask("vera", "b0", items(75)).0, 403, "a viewer cannot write");
+    let hours = n.value(PUMP, "RunHours");
+    let (code, r) = ask("olga", "b1", items(101));
+    assert_eq!((code, r["reason"].clone()), (422, json!("write.range")), "{r}");
+    assert_eq!((&r["items"][0]["reason"], &r["items"][1]["reason"]), (&Value::Null, &json!("write.range")), "{r}");
+    assert_eq!(ask("olga", "b2", json!([])).1["reason"], "write.bad_request");
+    for (key, wrong) in [("b3", json!("x")), ("b4", json!([{"device": TANK, "tag": "Setpoint_pct"}]))] {
+        assert_eq!(ask("olga", key, wrong).0, 422, "{key}");
+    }
+
+    let (code, p) = ask("olga", "b5", items(75));
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");
+    assert_eq!((n.value(PUMP, "RunHours"), n.value(TANK, "Setpoint_pct")), (hours, json!(70.0)), "nothing is written");
+    let path = format!("/api/v1/writes/batch/{}/confirm", p["batch_id"].as_str().unwrap());
+    let confirm = |values: Value| n.http("POST", &path, "olga", Some(&json!({"token": p["token"], "values": values})));
+    assert_eq!(confirm(json!([1200, 76])).1["reason"], "write.token");
+    let (code, done) = confirm(json!([1200, 75]));
+    assert_eq!((code, &done["state"], &done["written"]), (200, &json!("written"), &json!(2)), "{done}");
+    assert_eq!((n.value(PUMP, "RunHours"), n.value(TANK, "Setpoint_pct")), (json!(1200), json!(75.0)));
+    assert_eq!(confirm(json!([1200, 75])).0, 409, "a token works once");
+    assert!(n.audit_verify(), "the audit chain verifies");
+}
+
+/// A tag is made writable without touching a file (D-757): an admin sets its grant and switches the device on, an operator
+/// then sees it in the list and writes it, and the admin makes it read-only again.
+#[test]
+fn an_admin_makes_a_tag_writable_over_the_api_and_an_operator_writes_it() {
+    let mut n = node("setgrant", false, true);
+    let device = "/api/v1/devices/Water%20Plant%2FTank1";
+    let (grant_path, switch_path) = (format!("{device}/write-grants/Setpoint_pct"), format!("{device}/writes"));
+    let grant = json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 100, "confirm": "single",
+        "allowed": [70, 75], "labels": [{"value": 70, "label": "Normal"}, {"value": 75, "label": "Rain"}]});
+    assert_eq!(n.http("GET", "/api/v1/writes/tags", "olga", None), (200, json!({"items": []})));
+    for who in ["olga", "vera"] {
+        assert_eq!(n.http("PUT", &grant_path, who, Some(&grant)).0, 403, "{who} is no admin");
+        assert_eq!(n.http("DELETE", &switch_path, who, None).0, 403, "{who} is no admin");
+    }
+    assert_eq!(n.http("GET", "/api/v1/writes/tags", "vera", None).0, 403, "a viewer writes nothing");
+
+    let (code, out) = n.change("PUT", &grant_path, Some(&grant));
+    assert_eq!(code, 200, "{out}");
+    let (code, out) = n.change("PUT", &switch_path, Some(&json!({"enabled": true, "identity": "none"})));
+    assert_eq!(code, 200, "{out}");
+    assert_ne!(n.request("olga", "g1", TANK, "Setpoint_pct", json!(75)).0, 200, "not before the reload");
+    assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    let tag = |n: &Node| n.http("GET", "/api/v1/writes/tags", "olga", None).1["items"][0].clone();
+    until("the tag can be written", 30, || tag(&n)["can_write"] == true);
+    let listed = tag(&n);
+    assert_eq!((&listed["device"], &listed["tag"]), (&json!(TANK), &json!("Setpoint_pct")));
+    assert_eq!(listed["write"]["labels"][1]["label"], "Rain");
+
+    let (_, refused) = n.request("olga", "g2", TANK, "Setpoint_pct", json!(80));
+    assert_ne!(refused["state"], "previewed", "80 is not one of the values: {refused}");
+    let (code, p) = n.request("olga", "g3", TANK, "Setpoint_pct", json!(75));
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");
+    let path = format!("/api/v1/writes/{}/confirm", p["request_id"].as_str().unwrap());
+    let (code, w) = n.http("POST", &path, "olga", Some(&json!({"token": p["token"], "value": 75})));
+    assert_eq!((code, w["state"].clone()), (200, json!("written")), "{w}");
+    until("the engine reads the new value", 30, || n.value(TANK, "Setpoint_pct") == json!(75.0));
+
+    let (code, out) = n.change("DELETE", &grant_path, None);
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    until("the list is empty again", 30, || {
+        n.http("GET", "/api/v1/writes/tags", "olga", None).1 == json!({"items": []})
+    });
+    assert_ne!(n.request("olga", "g4", TANK, "Setpoint_pct", json!(70)).0, 200);
+    n.stop();
+}
+
 /// A project v2 with grants, edited over the config API as the UI does (D-417, D-420): an edit that leaves the grants
 /// alone keeps them and writes still work; an edit that adds, changes or drops one is refused and the file is unchanged.
 #[test]
@@ -289,7 +375,7 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
         &level,
         Some(&json!({"write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 100}})),
     );
-    assert_eq!(code, 422, "a grant cannot be added over the API: {out}");
+    assert_eq!(code, 422, "a grant cannot be added by an edit of the tag: {out}");
     let mut stripped = whole.clone();
     for t in stripped["tags"].as_array_mut().unwrap() {
         t.as_object_mut().unwrap().remove("write");
@@ -303,7 +389,11 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     dropped["tags"][4]["write"] = Value::Null;
     let snapshot = std::fs::read(&file).unwrap();
     let (code, out) = n.change("PUT", dev_path, Some(&dropped));
-    assert_eq!((code, out.to_string().contains("grant")), (422, true), "a grant cannot be dropped over the API: {out}");
+    assert_eq!(
+        (code, out.to_string().contains("grant")),
+        (422, true),
+        "a grant cannot be dropped by an edit of the device: {out}"
+    );
     assert_eq!(std::fs::read(&file).unwrap(), snapshot, "nothing was written by a refused edit");
 
     // the node still runs on the grants: reload, then a write goes through, on a value that was read after the reload
@@ -320,7 +410,7 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     let (code, p) = n.request("olga", "e2", TANK, "Setpoint_pct", json!(75));
     assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "grants survive a restart: {p}");
 
-    // the way a grant is authored: edit project.json on the node, check it, reload; the new limit is in force
+    // a grant can also be edited in project.json on the node: check it, reload, and the new limit is in force
     let mut doc = read(&file);
     let tags = doc["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap();
     let sp = tags.iter_mut().find(|t| t["name"] == "Setpoint_pct").unwrap();

@@ -1,9 +1,10 @@
 //! Write grants (RFC 0002 §4, `docs/plan/writes-phase1-design.md` §3): the `write` block of a tag and the `writes`
 //! block of a device in a project, and the node's `writes` section. This is **schema and validation only**, and in every
 //! build, so a project that carries grants loads the same without the `writes` feature, which the write path
-//! (`crate::writes`) needs (the load then adds one warning per grant, see [`grant_warnings`]). A grant is only ever written into
-//! `project.json` by a person on the node: an import never makes one, and the API refuses a change that adds, changes
-//! or drops one, except by deleting the tag or the device that has it (§14.2).
+//! (`crate::writes`) needs (the load then adds one warning per grant, see [`grant_warnings`]). A grant is made by a person, for one tag
+//! at a time: an admin through [`grant_edit`](super::grant_edit) (the web UI, D-757) or somebody who edits `project.json` on the node.
+//! An import never makes one, and every other change of the API refuses to add, change or drop one, except by deleting the tag or
+//! the device that has it (§14.2).
 //!
 //! Rules that need the driver or the node are checked where both are known (`finalize_project`):
 //! the interfaces of a grant against the node's `writes.interfaces`.
@@ -14,9 +15,9 @@ use serde_json::Value as Json;
 use super::models::{Channel, DType, Device, ScaleType, Tag};
 
 /// Drivers that implement the `Writer` capability (the simulator is the test double): Modbus TCP and Logix from phase 1,
-/// Modbus RTU and MELSEC MC from phase 3 (D-590, D-591, D-592). A grant on any other driver is refused. Keep in step with the
+/// Modbus RTU, MELSEC MC and S7 from phase 3 (D-590, D-591, D-592, D-758). A grant on any other driver is refused. Keep in step with the
 /// `Writer` implementations (`opentag-drivers/tests/writers.rs` fails when they disagree).
-pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "simulator"];
+pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "s7", "simulator"];
 /// Roles a tag may list (RFC 0005 does not exist yet: `admin` stands in for `engineer`, D-116).
 pub const WRITE_ROLES: &[&str] = &["operator", "admin"];
 /// Interfaces a grant may name (RFC 0002 §9). Only `rest` takes writes: the other names are accepted and nothing serves
@@ -25,6 +26,8 @@ pub const WRITE_INTERFACES: &[&str] = &["rest", "opcua_server", "modbus_server",
 /// The interfaces that can hold a request for confirmation.
 const CONFIRMING_INTERFACES: &[&str] = &["rest"];
 const MAX_PER_MINUTE_LIMIT: i64 = 600;
+const MAX_LABELS: usize = 200;
+const MAX_LABEL_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +58,9 @@ pub struct TagWrite {
     pub max_length: Option<i64>,
     #[serde(default)]
     pub allowed: Option<Vec<Json>>,
+    /// What a value is called for the person who writes it (`1` is "Auto"). A name allows nothing: that is `allowed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ValueLabel>,
     #[serde(default = "d_per_minute")]
     pub max_per_minute: i64,
     #[serde(default)]
@@ -74,6 +80,25 @@ fn d_per_minute() -> i64 {
 
 fn d_true() -> bool {
     true
+}
+
+/// The name of one value of a tag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueLabel {
+    pub value: Json,
+    pub label: String,
+}
+
+/// Who may make a tag writable, change its rules, or switch the writes of a device on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManageGrants {
+    /// An admin, in the web UI or through the API, while `writes.enabled` is on.
+    #[default]
+    Api,
+    /// Only somebody who can edit `project.json` on the node.
+    File,
 }
 
 /// The `writes` block of a device: the device-level switch and the pinned identity.
@@ -97,6 +122,8 @@ pub struct WritesCfg {
     pub enabled: bool,
     #[serde(default)]
     pub interfaces: Vec<String>,
+    #[serde(default)]
+    pub manage_grants: ManageGrants,
     #[serde(default = "d_retention")]
     pub audit_retention_days: i64,
     #[serde(default = "d_window")]
@@ -157,6 +184,18 @@ fn d_suspension() -> i64 {
     10
 }
 
+impl WriteLimits {
+    /// The same limits when this many writes that are not counted yet go first.
+    pub fn with_room_for(&self, to_the_device: i64, all: i64) -> Self {
+        Self {
+            per_device_per_min: self.per_device_per_min - to_the_device,
+            per_principal_per_min: self.per_principal_per_min - all,
+            per_node_per_min: self.per_node_per_min - all,
+            ..self.clone()
+        }
+    }
+}
+
 impl Default for WriteLimits {
     fn default() -> Self {
         Self {
@@ -174,6 +213,7 @@ impl Default for WritesCfg {
         Self {
             enabled: false,
             interfaces: Vec::new(),
+            manage_grants: ManageGrants::default(),
             audit_retention_days: d_retention(),
             maintenance_max_hours: d_window(),
             limits: WriteLimits::default(),
@@ -392,15 +432,11 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
         if allowed.is_empty() {
             return at("allowed must not be empty when given".into());
         }
-        let ok = |v: &Json| match tag.dtype {
-            DType::Bool => v.is_boolean(),
-            DType::String => v.is_string(),
-            _ => v.is_number(),
-        };
-        if let Some(v) = allowed.iter().find(|v| !ok(v)) {
+        if let Some(v) = allowed.iter().find(|v| !fits(tag.dtype, v)) {
             return at(format!("allowed value {v} does not match dtype {}", tag.dtype.as_str()));
         }
     }
+    labels_problem(tag, w).or_else(at)?;
     for text in &w.interlocks {
         for term in parse_interlock(text).or_else(|e| at(e).map(|()| Vec::new()))? {
             if term.tag == tag.name {
@@ -408,6 +444,57 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
             }
             if !dev.tags.iter().any(|t| t.name == term.tag) {
                 return at(format!("interlock {text:?}: device {} has no tag {:?}", dev.id, term.tag));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Is it a value of this dtype, as JSON has them?
+fn fits(dtype: DType, v: &Json) -> bool {
+    match dtype {
+        DType::Bool => v.is_boolean(),
+        DType::String => v.is_string(),
+        _ => v.is_number(),
+    }
+}
+
+/// `1` and `1.0` are one value.
+fn same_value(a: &Json, b: &Json) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Each label names a value that can be written, and neither a value nor a name is there twice: a person who picks a name must
+/// get the one value it stands for.
+fn labels_problem(tag: &Tag, w: &TagWrite) -> Result<(), String> {
+    if w.labels.len() > MAX_LABELS {
+        return Err(format!("at most {MAX_LABELS} labels (got {})", w.labels.len()));
+    }
+    for (i, ValueLabel { value, label }) in w.labels.iter().enumerate() {
+        let name = label.trim();
+        if name.is_empty() || name.chars().count() > MAX_LABEL_CHARS {
+            return Err(format!("the label of {value} must have 1 to {MAX_LABEL_CHARS} characters"));
+        }
+        if !fits(tag.dtype, value) {
+            return Err(format!("labelled value {value} does not match dtype {}", tag.dtype.as_str()));
+        }
+        if let (Some(n), Some(min), Some(max)) = (value.as_f64(), w.min, w.max) {
+            if n < min || n > max {
+                return Err(format!("labelled value {value} is not within min and max"));
+            }
+        }
+        if w.allowed.as_ref().is_some_and(|allowed| !allowed.iter().any(|a| same_value(a, value))) {
+            return Err(format!("labelled value {value} is not in allowed"));
+        }
+        for earlier in &w.labels[..i] {
+            if same_value(&earlier.value, value) {
+                return Err(format!("value {value} has two labels"));
+            }
+            if earlier.label.trim() == name {
+                return Err(format!("the label {name:?} stands for two values"));
             }
         }
     }
@@ -578,6 +665,40 @@ mod tests {
     }
 
     #[test]
+    fn a_label_names_one_value_that_can_be_written() {
+        let with = |g: &Json, labels: Json, allowed: Json| {
+            let mut g = g.clone();
+            (g["labels"], g["allowed"]) = (labels, allowed);
+            g
+        };
+        let (n, b) = (good(), json!({"roles": ["operator"], "interfaces": ["rest"]}));
+        let three =
+            json!([{"value": 0, "label": "Stopped"}, {"value": 1, "label": "Slow"}, {"value": 2, "label": "Fast"}]);
+        check(with(&n, three.clone(), json!([0, 1, 2])), "int16").unwrap();
+        check(with(&n, three.clone(), json!(null)), "float32").unwrap();
+        check(
+            with(&b, json!([{"value": true, "label": "Open"}, {"value": false, "label": "Closed"}]), json!(null)),
+            "bool",
+        )
+        .unwrap();
+        check(with(&b, json!([{"value": "A", "label": "Recipe A"}]), json!(["A", "B"])), "string").unwrap();
+        for (labels, allowed, needle) in [
+            (json!([{"value": 1, "label": " "}]), json!(null), "must have 1 to"),
+            (json!([{"value": true, "label": "x"}]), json!(null), "does not match dtype"),
+            (json!([{"value": 86, "label": "x"}]), json!(null), "within min and max"),
+            (three, json!([0, 1]), "is not in allowed"),
+            (json!([{"value": 1, "label": "x"}, {"value": 1.0, "label": "y"}]), json!(null), "two labels"),
+            (json!([{"value": 1, "label": "x"}, {"value": 2, "label": "x"}]), json!(null), "stands for two values"),
+        ] {
+            let e = check(with(&n, labels, allowed), "float32").unwrap_err();
+            assert!(e.contains(needle), "{needle}: {e}");
+        }
+        // a grant without labels is written as it was before there were any
+        let w: TagWrite = serde_json::from_value(good()).unwrap();
+        assert!(serde_json::to_value(w).unwrap().get("labels").is_none());
+    }
+
+    #[test]
     fn interlocks_name_tags_of_the_same_device_only() {
         for (text, needle) in [
             ("REMOTE", "each term is"),
@@ -635,7 +756,7 @@ mod tests {
     /// looks like, is refused both a tag grant and the device switch.
     #[test]
     fn only_the_listed_drivers_take_a_grant_or_a_device_switch() {
-        assert_eq!(WRITE_DRIVERS, ["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "simulator"]);
+        assert_eq!(WRITE_DRIVERS, ["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "s7", "simulator"]);
         let mut refused = 0;
         for driver in crate::config::KNOWN_DRIVERS {
             if WRITE_DRIVERS.contains(&driver) {

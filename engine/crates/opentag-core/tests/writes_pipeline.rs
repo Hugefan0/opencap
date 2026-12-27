@@ -15,7 +15,9 @@ use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::grants::{Confirm, DeviceWrites, TagWrite, WriteLimits, WritesCfg};
 use opentag_core::config::{DType, Device, Tag};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
-use opentag_core::writes::service::{NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED};
+use opentag_core::writes::service::{
+    BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
+};
 use opentag_core::writes::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 #[cfg(target_os = "linux")]
 use opentag_testkit::wait::until;
@@ -105,6 +107,9 @@ impl WriteHost for Fake {
         }
         answer
     }
+    fn devices_with_grants(&self) -> Vec<String> {
+        vec![DEV.into()]
+    }
     fn tag_value(&self, device: &str, tag: &str) -> Option<TagValue> {
         (device == DEV).then(|| self.tv(tag)).flatten()
     }
@@ -175,6 +180,9 @@ impl WriteHost for Slow {
     fn running(&self, id: &str) -> (String, Option<Device>) {
         self.inner.running(id)
     }
+    fn devices_with_grants(&self) -> Vec<String> {
+        self.inner.devices_with_grants()
+    }
     fn tag_value(&self, d: &str, t: &str) -> Option<TagValue> {
         self.inner.tag_value(d, t)
     }
@@ -211,6 +219,7 @@ fn grant(confirm: Confirm) -> TagWrite {
         max_step: Some(60.0),
         max_length: None,
         allowed: None,
+        labels: Vec::new(),
         max_per_minute: 6,
         confirm,
         interlocks: vec!["REMOTE == true && FAULT == false".into()],
@@ -1815,4 +1824,287 @@ fn whoever_asks_for_the_status_while_the_disk_hangs_holds_up_nobody_else() {
     assert_eq!(status.join().unwrap()["counters"]["requests"], 0);
     other.join().unwrap().unwrap();
     assert_eq!(answered, Ok(0), "the other one waited for the disk too");
+}
+
+/// The list for the page Writes says of each tag with a grant what a request would be told first, and changes nothing.
+#[tokio::test]
+async fn the_list_of_writable_tags_says_who_can_write_what_now() {
+    let r = rig("list", Confirm::None);
+    let one = |who: &Principal| {
+        let mut items = r.svc.writable_tags(who);
+        assert_eq!(items.len(), 1, "only the tag with a grant: {items:?}");
+        items.remove(0)
+    };
+    let olga = operator("olga");
+    let item = one(&olga);
+    assert_eq!((&item["device"], &item["tag"], &item["dtype"]), (&json!(DEV), &json!("SETPOINT"), &json!("int16")));
+    assert_eq!((&item["value"], &item["quality"], &item["write"]["max"]), (&json!(50), &json!("good"), &json!(100.0)));
+    assert_eq!((&item["can_write"], &item["reason"], &item["last"]), (&json!(true), &json!(null), &json!(null)));
+
+    // each layer that is off is the reason, and is the one the request gets too
+    let off = |why: &str| {
+        let item = one(&olga);
+        assert_eq!((&item["can_write"], &item["reason"]), (&json!(false), &json!(why)), "{item}");
+        assert!(item["message"].as_str().is_some_and(|m| !m.is_empty()));
+    };
+    r.host.set("REMOTE", Value::Bool(false));
+    off("write.interlock");
+    assert_eq!(code(r.svc.request(&olga, r.req("SETPOINT", json!(55))).await), Code::Interlock);
+    r.host.set("REMOTE", Value::Bool(true));
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().maintenance_only = true;
+    off("write.maintenance_closed");
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().maintenance_only = false;
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles = vec!["admin".into()];
+    off("write.role");
+    assert_eq!(one(&admin("ada"))["can_write"], true, "it depends on who asks");
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles.push("operator".into());
+    r.host.device.lock().unwrap().writes.as_mut().unwrap().enabled = false;
+    off("write.device_disabled");
+    r.host.device.lock().unwrap().writes.as_mut().unwrap().enabled = true;
+    *r.host.active.lock().unwrap() = false;
+    off("write.standby");
+    *r.host.active.lock().unwrap() = true;
+
+    // the last request, and looking at the list was no request and no refusal
+    let refused = r.svc.status()["counters"]["refused"].clone();
+    r.svc.request(&olga, r.req("SETPOINT", json!(60))).await.unwrap();
+    let last = one(&olga)["last"].clone();
+    assert_eq!(
+        (&last["state"], &last["requested"], &last["requested_by"]),
+        (&json!("written"), &json!(60), &json!("olga"))
+    );
+    std::fs::write(r.dir.join("writes.disabled"), "").unwrap();
+    off("write.killswitch");
+    assert_eq!(r.svc.status()["counters"]["refused"], refused);
+    assert_eq!(r.sends(), 1);
+}
+
+// --- several values together (D-759) --------------------------------------------------------------------------------------
+
+/// The device with the settings `A`, `B` and `C` as well, each with its own confirmation. They take 0 to 100 and are 50.
+fn batch_rig(name: &str, confirm: [Confirm; 3], node: WritesCfg) -> Rig {
+    let r = rig_with(name, Confirm::Single, node, true);
+    for (n, (tag, confirm)) in ["A", "B", "C"].into_iter().zip(confirm).enumerate() {
+        let mut t = Tag::new(tag, &format!("4010{n}"), DType::Int16);
+        t.write = Some(Box::new(grant(confirm)));
+        r.host.device.lock().unwrap().tags.push(t);
+        r.host.set(tag, Value::Int(50));
+    }
+    r
+}
+
+impl Rig {
+    fn batch(&self, values: &[(&str, i64)]) -> NewBatch {
+        let one = self.req("-", Json::Null);
+        let item = |(tag, v): &(&str, i64)| BatchItem { device: DEV.into(), tag: (*tag).into(), value: json!(v) };
+        NewBatch {
+            items: values.iter().map(item).collect(),
+            idempotency_key: one.idempotency_key,
+            client_time: one.client_time,
+        }
+    }
+    fn written(&self) -> Vec<(String, Value)> {
+        self.host.frames.lock().unwrap().clone()
+    }
+}
+
+fn states(batch: &Json) -> Vec<&str> {
+    batch["items"].as_array().unwrap().iter().map(|i| i["state"].as_str().unwrap()).collect()
+}
+
+const ABC: [(&str, i64); 3] = [("C", 1), ("A", 2), ("B", 3)];
+
+fn abc() -> Vec<(String, Value)> {
+    ABC.iter().map(|(tag, v)| ((*tag).to_string(), Value::Int(*v))).collect()
+}
+
+#[tokio::test]
+async fn a_batch_is_previewed_and_confirmed_as_one_and_written_in_its_order() {
+    let r = batch_rig("batch", [Confirm::Single, Confirm::None, Confirm::Single], cfg());
+    let op = operator("olga");
+    let p = r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap();
+    assert_eq!((p["state"].as_str().unwrap(), states(&p)), ("previewed", vec!["previewed"; 3]));
+    assert!(r.written().is_empty(), "a preview puts nothing on the wire, also of a tag without a confirmation");
+    let (id, token) = (p["batch_id"].as_str().unwrap(), p["token"].as_str().unwrap());
+    let one = p["items"][0]["request_id"].as_str().unwrap();
+    assert!(p["items"][0].get("token").is_none());
+    // one value of it cannot go alone, nor can somebody else, another token, or other values
+    assert_eq!(code(r.svc.confirm(&op, one, token, &json!(1)).await), Code::State);
+    let values = [json!(1), json!(2), json!(3)];
+    assert_eq!(code(r.svc.confirm_batch(&operator("omar"), id, token, &values).await), Code::NotRequester);
+    assert_eq!(code(r.svc.confirm_batch(&op, id, "nonsense", &values).await), Code::Token);
+    assert_eq!(code(r.svc.confirm_batch(&op, id, token, &values[..2]).await), Code::Token);
+    assert_eq!(code(r.svc.confirm_batch(&op, id, token, &[json!(2), json!(1), json!(3)]).await), Code::Token);
+    assert_eq!(code(r.svc.confirm_batch(&op, "b_none", token, &values).await), Code::State);
+    assert!(r.written().is_empty());
+
+    let done = r.svc.confirm_batch(&op, id, token, &values).await.unwrap();
+    assert_eq!((done["state"].as_str().unwrap(), done["written"].clone()), ("written", json!(3)), "{done}");
+    assert_eq!(done["items"][1]["result"]["read_back"]["matches"], json!(true));
+    assert_eq!(r.written(), abc());
+    assert_eq!(code(r.svc.confirm_batch(&op, id, token, &values).await), Code::State, "once");
+    // every value has the lines of a request of its own, with the batch in them
+    let lines = r.audit.tail(100, 0, &AuditFilter::default());
+    for action in ["write.request", "write.sending", "write.done"] {
+        let of: Vec<&Json> = lines.iter().filter(|l| l["action"] == action).collect();
+        assert!(of.len() == 3 && of.iter().all(|l| l["detail"]["batch_id"] == json!(id)), "{action}: {of:?}");
+    }
+    assert!(r.audit.verify().ok());
+}
+
+#[tokio::test]
+async fn a_batch_nobody_has_to_confirm_is_written_at_once() {
+    let r = batch_rig("batch-none", [Confirm::None; 3], cfg());
+    let request = r.batch(&ABC);
+    let done = r.svc.request_batch(&operator("olga"), request.clone()).await.unwrap();
+    assert_eq!((done["state"].as_str().unwrap(), done.get("token")), ("written", None));
+    assert_eq!(r.written(), abc());
+    let again = r.svc.request_batch(&operator("olga"), request).await.unwrap_err();
+    assert_eq!(again.refusal.code, Code::Replay);
+    assert_eq!(r.sends(), 3);
+}
+
+#[tokio::test]
+async fn one_value_that_is_refused_refuses_the_batch_and_every_reason_is_given() {
+    let g = WritesCfg { limits: WriteLimits { refusals_before_suspension: 2, ..cfg().limits }, ..cfg() };
+    let r = batch_rig("batch-refused", [Confirm::None, Confirm::None, Confirm::TwoPerson], g);
+    let op = operator("olga");
+    let e = r.svc.request_batch(&op, r.batch(&[("A", 60), ("B", 500), ("READONLY", 1), ("C", 1)])).await.unwrap_err();
+    assert_eq!(e.refusal.code, Code::Range);
+    assert!(e.refusal.message.contains("plant/pump#B"), "{}", e.refusal.message);
+    let reasons: Vec<&Json> = e.items.iter().map(|i| &i["reason"]).collect();
+    assert_eq!(reasons, [&Json::Null, &json!("write.range"), &json!("write.no_grant"), &json!("write.bad_request")]);
+    assert_eq!(r.sends(), 0, "not even the good one");
+    assert_eq!(r.svc.list(None).len(), 0);
+    assert_eq!(r.actions(), ["write.refused"; 3]);
+    // that was one refusal of the two that suspend somebody
+    assert!(r.svc.request_batch(&op, r.batch(&[("A", 60), ("B", 60)])).await.is_ok());
+
+    for (what, items) in [("none", vec![]), ("twice", vec![("A", 1), ("A", 2)]), ("too many", vec![("A", 1); 51])] {
+        let r = batch_rig("batch-shape", [Confirm::None; 3], cfg());
+        let e = r.svc.request_batch(&op, r.batch(&items)).await.unwrap_err();
+        assert_eq!((e.refusal.code, r.sends()), (Code::BadRequest, 0), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_layer_that_is_off_refuses_a_batch_once() {
+    let op = operator("olga");
+    let r = batch_rig("batch-off", [Confirm::None; 3], WritesCfg { enabled: false, ..cfg() });
+    let e = r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap_err();
+    assert_eq!((e.refusal.code, r.actions()), (Code::NodeDisabled, vec!["write.refused".to_string()]));
+    let r = batch_rig("batch-kill", [Confirm::None; 3], cfg());
+    r.svc.kill(&op, "test").unwrap();
+    assert_eq!(r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap_err().refusal.code, Code::Killswitch);
+    let viewer = Principal { role: "viewer".into(), ..op };
+    assert_eq!(r.svc.request_batch(&viewer, r.batch(&ABC)).await.unwrap_err().refusal.code, Code::Role);
+    assert_eq!(r.sends(), 0);
+}
+
+#[tokio::test]
+async fn a_batch_that_would_run_into_a_limit_does_not_begin() {
+    for (which, expect) in [("device", Code::RateDevice), ("principal", Code::RatePrincipal), ("node", Code::RateNode)]
+    {
+        let mut limits = cfg().limits;
+        match which {
+            "device" => limits.per_device_per_min = 2,
+            "principal" => limits.per_principal_per_min = 2,
+            _ => limits.per_node_per_min = 2,
+        }
+        let r = batch_rig("batch-rate", [Confirm::None; 3], WritesCfg { limits, ..cfg() });
+        let op = operator("olga");
+        assert_eq!(r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap_err().refusal.code, expect);
+        assert_eq!(r.sends(), 0, "{which}");
+        let done = r.svc.request_batch(&op, r.batch(&ABC[..2])).await.unwrap();
+        assert_eq!(done["state"], "written", "{which}: two fit");
+    }
+}
+
+#[tokio::test]
+async fn a_batch_stops_at_the_first_value_that_is_not_written_for_certain() {
+    let rejected = WriteOutcome::Rejected { wire: "exception 2".into() };
+    let unknown = WriteOutcome::Unknown { reason: "no reply".into() };
+    for (outcome, state) in [(rejected, "failed"), (unknown, "unknown")] {
+        let r = batch_rig("batch-stop", [Confirm::None; 3], cfg());
+        *r.host.outcome.lock().unwrap() = outcome;
+        let done = r.svc.request_batch(&operator("olga"), r.batch(&ABC)).await.unwrap();
+        assert_eq!((done["state"].as_str().unwrap(), done["written"].clone()), ("stopped", json!(0)));
+        assert_eq!(states(&done), [state, "cancelled", "cancelled"]);
+        assert_eq!(done["items"][2]["result"]["note"], BATCH_STOPPED);
+        assert_eq!(r.sends(), 1, "{state}: nothing goes out after it, and it is not retried");
+        let cancelled = r.actions().iter().filter(|a| *a == "write.cancelled").count();
+        assert_eq!(cancelled, 2, "{state}");
+    }
+    // the PLC keeps another value than the first one that was sent
+    let r = batch_rig("batch-mismatch", [Confirm::None; 3], cfg());
+    *r.host.read_back_override.lock().unwrap() = Some(Value::Int(7));
+    let done = r.svc.request_batch(&operator("olga"), r.batch(&ABC)).await.unwrap();
+    assert_eq!(states(&done), ["read_back_mismatch", "cancelled", "cancelled"]);
+}
+
+#[tokio::test]
+async fn what_changes_while_a_batch_is_written_stops_the_rest_of_it() {
+    // the first value is on its way when the switch is thrown, or the configuration changes: it finishes, and is the last
+    for reload in [false, true] {
+        let r = batch_rig("batch-during", [Confirm::None; 3], cfg());
+        let (slow, svc) = r.slowly(Held::OnTheWire);
+        let (batch, s) = (r.batch(&ABC), svc.clone());
+        let going = tokio::spawn(async move { s.request_batch(&operator("olga"), batch).await });
+        slow.entered.notified().await;
+        *slow.held.lock().unwrap() = None;
+        if reload {
+            *r.host.revision.lock().unwrap() = "rev2".into();
+        } else {
+            svc.kill(&operator("omar"), "test").unwrap();
+        }
+        slow.release.notify_one();
+        let done = going.await.unwrap().unwrap();
+        assert_eq!(
+            (done["state"].as_str().unwrap(), states(&done)),
+            ("stopped", vec!["written", "refused", "cancelled"])
+        );
+        let reason = if reload { "write.state" } else { "write.killswitch" };
+        assert_eq!(done["items"][1]["result"]["reason"], reason);
+        assert_eq!(r.written(), abc()[..1]);
+    }
+}
+
+#[tokio::test]
+async fn a_batch_that_waits_is_cancelled_or_expires_as_a_whole() {
+    let op = operator("olga");
+    let values = [json!(1), json!(2), json!(3)];
+    for (what, state) in [("cancel", "cancelled"), ("kill", "cancelled"), ("account", "cancelled"), ("time", "expired")]
+    {
+        let r = batch_rig("batch-gone", [Confirm::Single; 3], cfg());
+        let p = r.svc.request_batch(&op, r.batch(&ABC)).await.unwrap();
+        let (id, token) = (p["batch_id"].as_str().unwrap(), p["token"].as_str().unwrap());
+        match what {
+            "cancel" => {
+                let one = p["items"][1]["request_id"].as_str().unwrap();
+                assert_eq!(code(r.svc.cancel(&operator("omar"), one)), Code::NotRequester);
+                r.svc.cancel(&op, one).unwrap();
+            }
+            "kill" => assert_eq!(r.svc.kill(&op, "test").unwrap()["cancelled"], json!(3)),
+            "account" => assert_eq!(r.svc.cancel_of("olga", ACCOUNT_CHANGED), 3),
+            _ => r.advance(61),
+        }
+        let expect = if state == "expired" { Code::Expired } else { Code::State };
+        assert_eq!(code(r.svc.confirm_batch(&op, id, token, &values).await), expect, "{what}");
+        let list = r.svc.list(None);
+        assert!(list.len() == 3 && list.iter().all(|i| i["state"] == state && i["batch_id"] == json!(id)), "{what}");
+        assert_eq!(r.sends(), 0, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_batch_whose_audit_lines_cannot_be_written_is_not_accepted() {
+    let r = batch_rig("batch-audit", [Confirm::None; 3], cfg());
+    let mut batch = r.batch(&ABC);
+    std::fs::create_dir_all(r.dir.join("audit.jsonl")).unwrap();
+    let e = r.svc.request_batch(&operator("olga"), batch.clone()).await.unwrap_err();
+    assert_eq!((e.refusal.code, r.sends()), (Code::AuditUnavailable, 0));
+    // its key is free again
+    std::fs::remove_dir_all(r.dir.join("audit.jsonl")).unwrap();
+    batch.client_time = *r.clock.lock().unwrap();
+    assert_eq!(r.svc.request_batch(&operator("olga"), batch).await.unwrap()["state"], "written");
 }

@@ -230,7 +230,7 @@ pub(super) fn interlock_readers(doc: &Json, id: &str, subject: &Subject, verb: &
                         name,
                         "write.interlocks",
                         format!(
-                            "the write grant of tag {name:?} reads {:?} in an interlock, and no route of the API changes a write grant: {verb} it in project.json on the node",
+                            "the write grant of tag {name:?} reads {:?} in an interlock: change the write grant of {name:?} first, then {verb} the tag",
                             term.tag
                         ),
                         "write_grant",
@@ -274,7 +274,7 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
                     "tags",
                     name,
                     "write",
-                    format!("tag {name:?} has a write grant, and no route of the API moves a write grant: rename it in project.json on the node"),
+                    format!("tag {name:?} has a write grant, which does not move to another name: make the tag read-only, rename it, and make it writable again"),
                     "write_grant",
                 ));
             }

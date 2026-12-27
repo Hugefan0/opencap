@@ -17,7 +17,7 @@ async function stop(browser, pseudo, n, keeps) {
   await page.goto(n.base + "/ui/#/tree");
   await w.signIn(page, OTTO);
   await page.locator(".ws-menubar button[role=menuitem]", { hasText: "Tools" }).click();
-  await page.locator(".ws-dropdown button[role=menuitem]", { hasText: "Writes" }).click();
+  await page.locator(".ws-dropdown button[role=menuitem]", { hasText: "Requests and stop" }).click();
   await page.click("#ws-wp-stop");
   await page.click("#ws-wp-stop-confirm");
   await shows(page, "#ws-wp-note", "writes.stop_done", { n: 0 });

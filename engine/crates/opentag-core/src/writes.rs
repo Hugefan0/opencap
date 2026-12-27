@@ -310,6 +310,8 @@ pub trait WriteHost: Send + Sync + 'static {
     /// The running config of a device, grants included, and the revision of the project it is from, both of one moment: a reload comes
     /// before that or after it (D-754). While one is being applied this is what runs before it.
     fn running(&self, id: &str) -> (String, Option<Device>);
+    /// The ids of the devices that run and have a tag with a write grant.
+    fn devices_with_grants(&self) -> Vec<String>;
     /// The device alone, for whoever does not name its revision.
     fn device(&self, id: &str) -> Option<Device> {
         self.running(id).1

@@ -191,6 +191,7 @@ mod tests {
             max_step: None,
             max_length: None,
             allowed: None,
+            labels: Vec::new(),
             max_per_minute: 6,
             confirm: Confirm::Single,
             interlocks: vec![],

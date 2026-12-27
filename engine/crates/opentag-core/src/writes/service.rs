@@ -44,6 +44,10 @@ use crate::value::{now_utc, Clock, Quality, TagValue, Value};
 
 /// How far a request's own time may be from the node's (RFC 0002 §9, replay).
 pub const CLOCK_SKEW_S: i64 = 60;
+/// Most values in one batch.
+pub const MAX_BATCH: usize = 50;
+/// Why the values behind the one a batch stopped at are cancelled.
+pub const BATCH_STOPPED: &str = "an earlier value of the batch was not written";
 /// Finished requests kept for `GET /writes` (the audit log has them all).
 const KEEP_FINISHED: usize = 500;
 
@@ -79,6 +83,36 @@ pub struct NewRequest {
     pub idempotency_key: String,
     /// The request's own time (the `Date` header): within [`CLOCK_SKEW_S`] of the node's.
     pub client_time: DateTime<Utc>,
+}
+
+/// Several values that are asked for and confirmed together, and written one after the other in this order (D-759).
+#[derive(Debug, Clone)]
+pub struct NewBatch {
+    pub items: Vec<BatchItem>,
+    /// Of the batch, as [`NewRequest::idempotency_key`] is of a request.
+    pub idempotency_key: String,
+    pub client_time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchItem {
+    pub device: String,
+    pub tag: String,
+    pub value: Json,
+}
+
+/// Why nothing of a batch was asked for: the first reason, and what the checks said about each value (none when it did not get
+/// to them).
+#[derive(Debug)]
+pub struct BatchRefusal {
+    pub refusal: Refusal,
+    pub items: Vec<Json>,
+}
+
+impl From<Refusal> for BatchRefusal {
+    fn from(refusal: Refusal) -> Self {
+        Self { refusal, items: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +154,8 @@ impl State {
 
 struct Record {
     id: String,
+    /// The batch it is one value of. All of it is confirmed, or cancelled, together.
+    batch: Option<String>,
     principal: Principal,
     device: String,
     tag: String,
@@ -135,6 +171,16 @@ struct Record {
     idem: String,
     preview: Json,
     result: Option<Json>,
+}
+
+/// How the values of one request, or of one batch, are recorded.
+struct Asked<'a> {
+    batch: Option<String>,
+    key: &'a str,
+    token: Option<String>,
+    state: State,
+    now: DateTime<Utc>,
+    expires: Option<DateTime<Utc>>,
 }
 
 struct Window {
@@ -179,6 +225,18 @@ impl Inner {
             })
             .collect()
     }
+}
+
+/// The values of a batch before the one that is checked: they will have used up some of the limits when it is written.
+#[derive(Clone, Copy, Default)]
+struct Ahead {
+    to_the_device: i64,
+    all: i64,
+}
+
+/// What everybody gets who is refused by a check that says nothing about the value.
+fn is_of_the_node(code: Code) -> bool {
+    matches!(code, Code::Suspended | Code::NodeDisabled | Code::Killswitch | Code::Account | Code::NoWriter)
 }
 
 /// What the checks found, for the preview, the audit line and the frame.
@@ -229,6 +287,33 @@ fn refuse<T>(code: Code, msg: impl Into<String>) -> Result<T, Refusal> {
 
 fn value_json(v: &Option<Value>) -> Json {
     v.as_ref().map(Value::to_json).unwrap_or(Json::Null)
+}
+
+/// The tag and its grant, when the device and the grant let all of `roles` write it.
+fn granted(roles: &[&str], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
+    let id = &device.id;
+    let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
+        return refuse(Code::UnknownTag, format!("{id} has no enabled tag {tag_name:?}"));
+    };
+    // it is not polled, but somebody can read it once (`read-once`), and then its values are good and its connection is open
+    if !device.enabled {
+        return refuse(Code::DeviceDisabled, format!("device {id} is disabled in the project"));
+    }
+    if !device.writes.as_ref().is_some_and(|w| w.enabled) {
+        return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {id}"));
+    }
+    let Some(grant) = tag.write.as_deref().cloned() else {
+        return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
+    };
+    if !grant.interfaces.iter().any(|i| i == "rest") {
+        return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
+    }
+    for role in roles {
+        if !grant.roles.iter().any(|r| r == role) {
+            return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
+        }
+    }
+    Ok((tag, grant))
 }
 
 impl WriteService {
@@ -400,6 +485,66 @@ impl WriteService {
         }
     }
 
+    /// Writes are on, and REST may ask for them.
+    fn rest_is_on(&self) -> Result<(), Refusal> {
+        self.switched_on()?;
+        if self.cfg().interfaces.iter().any(|i| i == "rest") {
+            return Ok(());
+        }
+        refuse(Code::Interface, "REST is not in this node's writes.interfaces")
+    }
+
+    /// The principal is not suspended, and the node can write and record it.
+    fn may_ask(&self, who: &str, now: DateTime<Utc>) -> Result<(), Refusal> {
+        if let Some(until) = lock(&self.inner).limiter.suspended(who, now) {
+            return refuse(Code::Suspended, format!("{who} is suspended until {} after repeated refusals", iso(until)));
+        }
+        self.active()?;
+        if self.audit.path().is_none() {
+            return refuse(
+                Code::AuditUnavailable,
+                "the node keeps no audit file (api.audit_log is empty), so it cannot write",
+            );
+        }
+        Ok(())
+    }
+
+    /// The current value: good and fresh, or no write (RFC 0002 §14.8).
+    fn current(&self, device: &Device, tag: &Tag, now: DateTime<Utc>) -> Result<TagValue, Refusal> {
+        let (name, age) = (&tag.name, max_age_s(device, tag));
+        match self.host.tag_value(&device.id, name) {
+            Some(tv) if fresh_good(&tv, now, age) => Ok(tv),
+            None => refuse(
+                Code::Stale,
+                format!("{name} has not been read since its channel was started, so the change cannot be checked"),
+            ),
+            _ => refuse(
+                Code::Stale,
+                format!("{name} has no good value from the last {age:.1} s, so the change cannot be checked"),
+            ),
+        }
+    }
+
+    /// The interlocks hold, and the maintenance window is open where the tag needs one. Gives the interlocks for the record.
+    fn conditions(
+        &self,
+        device: &Device,
+        tag_name: &str,
+        grant: &TagWrite,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, Refusal> {
+        let (host, id) = (self.host.clone(), device.id.clone());
+        let lookup = move |name: &str| host.tag_value(&id, name);
+        let interlocks = evaluate(device, &grant.interlocks, now, &lookup)?;
+        if grant.maintenance_only && !lock(&self.inner).windows.get(&device.id).is_some_and(|w| w.until > now) {
+            return refuse(
+                Code::MaintenanceClosed,
+                format!("{tag_name} is writable only inside a maintenance window of {}", device.id),
+            );
+        }
+        Ok(interlocks)
+    }
+
     /// The checks that need no answer of the device, for the last look too. `roles` are the roles that must all be listed by the tag
     /// (the requester's, and the approver's at approval time); `rate_who` is the principal who may be suspended. `known`: the device as
     /// the last look knows it from before, which has to be the one that runs.
@@ -412,50 +557,15 @@ impl WriteService {
         value: &Json,
         known: &[&Device],
     ) -> Result<Checked, Refusal> {
-        self.switched_on()?;
-        if !self.cfg().interfaces.iter().any(|i| i == "rest") {
-            return refuse(Code::Interface, "REST is not in this node's writes.interfaces");
-        }
+        self.rest_is_on()?;
         let (revision, device) = self.host.running(device_id);
         let Some(device) = device else {
             return refuse(Code::UnknownDevice, format!("unknown device {device_id:?}"));
         };
         // a reload can have held that up, and the values have aged meanwhile
         let now = self.now();
-        let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
-            return refuse(Code::UnknownTag, format!("{device_id} has no enabled tag {tag_name:?}"));
-        };
-        // it is not polled, but somebody can read it once (`read-once`), and then its values are good and its connection is open
-        if !device.enabled {
-            return refuse(Code::DeviceDisabled, format!("device {device_id} is disabled in the project"));
-        }
-        if !device.writes.as_ref().is_some_and(|w| w.enabled) {
-            return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {device_id}"));
-        }
-        let Some(grant) = tag.write.as_deref().cloned() else {
-            return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
-        };
-        if !grant.interfaces.iter().any(|i| i == "rest") {
-            return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
-        }
-        for role in roles {
-            if !grant.roles.iter().any(|r| r == role) {
-                return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
-            }
-        }
-        if let Some(until) = lock(&self.inner).limiter.suspended(rate_who, now) {
-            return refuse(
-                Code::Suspended,
-                format!("{rate_who} is suspended until {} after repeated refusals", iso(until)),
-            );
-        }
-        self.active()?;
-        if self.audit.path().is_none() {
-            return refuse(
-                Code::AuditUnavailable,
-                "the node keeps no audit file (api.audit_log is empty), so it cannot write",
-            );
-        }
+        let (tag, grant) = granted(roles, &device, tag_name)?;
+        self.may_ask(rate_who, now)?;
         let validated = validate(&tag, &grant, value)?;
         if let Some(r) = self.host.address_refusal(&device, &tag) {
             return Err(r);
@@ -464,25 +574,7 @@ impl WriteService {
         if known.iter().any(|known| **known != device) {
             return refuse(Code::State, "a reload changed the device, a tag of it or a grant while the write waited");
         }
-        // the current value: good and fresh, or no write (RFC 0002 §14.8)
-        let age = max_age_s(&device, &tag);
-        let current = match self.host.tag_value(device_id, tag_name) {
-            Some(tv) if fresh_good(&tv, now, age) => tv,
-            None => {
-                return refuse(
-                    Code::Stale,
-                    format!(
-                        "{tag_name} has not been read since its channel was started, so the change cannot be checked"
-                    ),
-                )
-            }
-            _ => {
-                return refuse(
-                    Code::Stale,
-                    format!("{tag_name} has no good value from the last {age:.1} s, so the change cannot be checked"),
-                )
-            }
-        };
+        let current = self.current(&device, &tag, now)?;
         if let (Some(max_step), Some(cur), Some(new)) =
             (grant.max_step, current.value.as_ref().and_then(Value::as_f64), validated.eng.as_f64())
         {
@@ -493,24 +585,12 @@ impl WriteService {
                 );
             }
         }
-        let host = self.host.clone();
-        let dev_id = device_id.to_string();
-        let lookup = move |name: &str| host.tag_value(&dev_id, name);
-        let interlocks = evaluate(&device, &grant.interlocks, now, &lookup)?;
-        if grant.maintenance_only {
-            let open = lock(&self.inner).windows.get(device_id).is_some_and(|w| w.until > now);
-            if !open {
-                return refuse(
-                    Code::MaintenanceClosed,
-                    format!("{tag_name} is writable only inside a maintenance window of {device_id}"),
-                );
-            }
-        }
+        let interlocks = self.conditions(&device, tag_name, &grant, now)?;
         Ok(Checked { revision, device, tag, grant, validated, current, interlocks, identity: None })
     }
 
     /// Everything before confirmation: [`checks_now`](Self::checks_now), the rate limits (`rate_who` is the principal whose buckets
-    /// count) and the identity of the device.
+    /// count, after what is `ahead`) and the identity of the device.
     async fn checks(
         &self,
         roles: &[&str],
@@ -518,16 +598,16 @@ impl WriteService {
         device_id: &str,
         tag_name: &str,
         value: &Json,
-        now: DateTime<Utc>,
+        ahead: Ahead,
     ) -> Result<Checked, Refusal> {
         let checked = self.checks_now(roles, rate_who, device_id, tag_name, value, &[])?;
         let limited = lock(&self.inner).limiter.exceeded(
-            now,
+            self.now(),
             rate_who,
             device_id,
             &format!("{device_id}/{tag_name}"),
             checked.grant.max_per_minute,
-            &self.cfg().limits,
+            &self.cfg().limits.with_room_for(ahead.to_the_device, ahead.all),
         );
         if let Some(code) = limited {
             return refuse(code, "rate limit reached, try again in a minute");
@@ -620,6 +700,9 @@ impl WriteService {
         let mut v = json!({"request_id": rec.id, "state": rec.state.as_str(), "requested_by": rec.principal.name,
                            "device": rec.device, "tag": rec.tag, "created": iso(rec.created),
                            "expires_at": rec.expires.map(iso), "approver": rec.approver, "preview": rec.preview});
+        if let Some(batch) = &rec.batch {
+            v["batch_id"] = json!(batch);
+        }
         if let Some(r) = &rec.result {
             v["result"] = r.clone();
         }
@@ -648,6 +731,11 @@ impl WriteService {
 
     /// A refusal: counted for the suspension, audited (best effort), returned.
     fn refused_by(&self, p: &Principal, device: &str, tag: &str, r: Refusal) -> Refusal {
+        self.refused(p, device, tag, r, true)
+    }
+
+    /// `counts`: for the suspension. A batch counts once, however many of its values are refused.
+    fn refused(&self, p: &Principal, device: &str, tag: &str, r: Refusal, counts: bool) -> Refusal {
         // it has its line already, and says nothing about the client
         if r.recorded || matches!(r.code, Code::NotSent | Code::DeviceRejected | Code::UnknownOutcome) {
             return r;
@@ -657,10 +745,7 @@ impl WriteService {
             let mut inner = lock(&self.inner);
             inner.counters.refused += 1;
             // what the client can do nothing about does not count against it
-            if !matches!(
-                r.code,
-                Code::Suspended | Code::NodeDisabled | Code::Killswitch | Code::Account | Code::NoWriter
-            ) {
+            if counts && !is_of_the_node(r.code) {
                 let limits = self.cfg().limits;
                 if let Some(until) = inner.limiter.refused(now, &p.name, &limits) {
                     tracing::warn!(who = %p.name, until = %iso(until), "write.client_suspended");
@@ -690,105 +775,331 @@ impl WriteService {
     async fn request_inner(&self, who: &Principal, req: &NewRequest) -> Result<Json, Refusal> {
         // before the first check: what stops all writes says so first, and cancels after that
         let stopped = lock(&self.inner).stopped;
+        let now = self.admit(who, &req.idempotency_key, req.client_time)?;
+        let c = self.checks(&[&who.role], &who.name, &req.device, &req.tag, &req.value, Ahead::default()).await?;
+        self.reserve(&req.idempotency_key, now)?;
+        let (confirm, cfg) = (c.grant.confirm, self.cfg());
+        let (state, ttl_s) = match confirm {
+            Confirm::Single => (State::Previewed, Some(cfg.confirm_ttl_s)),
+            Confirm::TwoPerson => (State::Pending, Some(cfg.two_person_ttl_s)),
+            Confirm::None => (State::Sending, None),
+        };
+        let asked = Asked {
+            batch: None,
+            key: &req.idempotency_key,
+            token: (confirm == Confirm::Single).then(|| random_hex(32)),
+            state,
+            now,
+            expires: ttl_s.map(|s| now + Duration::seconds(s)),
+        };
+        let rec = self.record(who, c, &req.value, &asked).inspect_err(|_| self.free(&req.idempotency_key))?;
+        let id = rec.id.clone();
+        let answer = Self::reply(&rec, asked.token.map(|token| json!({"token": token})));
+        self.store(who, vec![rec], stopped)?;
+        if confirm == Confirm::None {
+            return self.execute(&id, who, None).await;
+        }
+        Ok(answer)
+    }
+
+    /// The checks of who asks and when, before those of a value. The time that they are made at.
+    fn admit(
+        &self,
+        who: &Principal,
+        idempotency_key: &str,
+        client_time: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, Refusal> {
         let now = self.now();
         if !matches!(who.role.as_str(), "operator" | "admin") {
             return refuse(Code::Role, format!("role {} may not write", who.role));
         }
-        if req.idempotency_key.trim().is_empty() || req.idempotency_key.len() > 200 {
+        if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
             return refuse(Code::BadRequest, "the Idempotency-Key header is required (1 to 200 characters)");
         }
-        let skew = (now - req.client_time).num_seconds().abs();
+        let skew = (now - client_time).num_seconds().abs();
         if skew > CLOCK_SKEW_S {
             return refuse(
                 Code::Replay,
                 format!("the request's time is {skew} s from the node's (at most {CLOCK_SKEW_S})"),
             );
         }
-        let c = self.checks(&[&who.role], &who.name, &req.device, &req.tag, &req.value, now).await?;
-        let cfg = self.cfg();
-        {
-            let mut inner = lock(&self.inner);
-            let keep = now - Duration::hours(cfg.idempotency_hours);
-            inner.idem.retain(|_, t| *t >= keep);
-            // check and reserve in one step: two requests with one key at the same moment cannot both pass
-            if inner.idem.contains_key(&req.idempotency_key) {
-                return refuse(Code::Replay, "this Idempotency-Key was used before");
-            }
-            inner.idem.insert(req.idempotency_key.clone(), now);
+        Ok(now)
+    }
+
+    /// Check and reserve the key in one step: two requests with one key at the same moment cannot both pass.
+    fn reserve(&self, key: &str, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let keep = now - Duration::hours(self.cfg().idempotency_hours);
+        let mut inner = lock(&self.inner);
+        inner.idem.retain(|_, t| *t >= keep);
+        if inner.idem.contains_key(key) {
+            return refuse(Code::Replay, "this Idempotency-Key was used before");
         }
+        inner.idem.insert(key.to_string(), now);
+        Ok(())
+    }
+
+    /// Nothing was accepted: the key is free again.
+    fn free(&self, key: &str) {
+        lock(&self.inner).idem.remove(key);
+    }
+
+    /// The record of a value that has passed the checks, with its audit line written.
+    fn record(&self, who: &Principal, c: Checked, value: &Json, asked: &Asked) -> Result<Record, Refusal> {
         let confirm = c.grant.confirm;
         let id = format!("w_{}", random_hex(8));
-        let expires = match confirm {
-            Confirm::Single => Some(now + Duration::seconds(cfg.confirm_ttl_s)),
-            Confirm::TwoPerson => Some(now + Duration::seconds(cfg.two_person_ttl_s)),
-            Confirm::None => None,
-        };
-        let preview = self.preview(&id, &c, confirm, expires, now);
-        let mut detail = self.detail_of(&c, &req.idempotency_key, None, now);
-        detail.insert(
-            "state".into(),
-            json!(match confirm {
-                Confirm::None => "executing",
-                Confirm::Single => "previewed",
-                Confirm::TwoPerson => "pending",
-            }),
-        );
+        let preview = self.preview(&id, &c, confirm, asked.expires, asked.now);
+        let mut detail = self.detail_of(&c, asked.key, None, asked.now);
+        let state = if asked.state == State::Sending { "executing" } else { asked.state.as_str() };
+        detail.insert("state".into(), json!(state));
         detail.insert("request_id".into(), json!(id));
+        if let Some(batch) = &asked.batch {
+            detail.insert("batch_id".into(), json!(batch));
+        }
         let target = format!("{}#{}", c.device.id, c.tag.name);
-        self.audit_line(who, c.revision.clone(), "write.request", &target, detail).map_err(|e| {
-            // nothing was accepted: the key is free again
-            lock(&self.inner).idem.remove(&req.idempotency_key);
-            Refusal::new(Code::AuditUnavailable, format!("the audit line could not be written: {e}"))
-        })?;
-        let token = (confirm == Confirm::Single).then(|| random_hex(32));
-        let rec = Record {
-            id: id.clone(),
+        self.audit_line(who, c.revision.clone(), "write.request", &target, detail)
+            .map_err(|e| Refusal::new(Code::AuditUnavailable, format!("the audit line could not be written: {e}")))?;
+        Ok(Record {
+            id,
+            batch: asked.batch.clone(),
             principal: who.clone(),
-            device: req.device.clone(),
-            tag: req.tag.clone(),
-            value: req.value.clone(),
-            token: token.clone(),
-            state: match confirm {
-                Confirm::Single => State::Previewed,
-                Confirm::TwoPerson => State::Pending,
-                Confirm::None => State::Sending,
-            },
-            created: now,
-            expires,
+            device: c.device.id.clone(),
+            tag: c.tag.name.clone(),
+            value: value.clone(),
+            token: asked.token.clone(),
+            state: asked.state,
+            created: asked.now,
+            expires: asked.expires,
             approver: None,
             revision: c.revision,
             pin: c.device.writes.as_ref().and_then(|w| w.identity.clone()),
             confirm,
-            idem: req.idempotency_key.clone(),
+            idem: asked.key.to_string(),
             preview,
             result: None,
-        };
-        let answer = Self::reply(&rec, token.map(|token| json!({"token": token})));
-        // whoever cancelled everything during these checks did not find this one
+        })
+    }
+
+    /// Keep what was asked for, all of it in one state. `stopped` is from before its checks: whoever cancelled everything during
+    /// them did not find it, and neither did whoever took the account away.
+    fn store(&self, who: &Principal, recs: Vec<Record>, stopped: Option<(u64, Stop)>) -> Result<(), Refusal> {
+        let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
+        let waits = recs.iter().any(|r| r.state.waiting());
         let missed = {
             let mut inner = lock(&self.inner);
-            inner.records.push(rec);
+            inner.records.extend(recs);
             let since = inner.stopped.filter(|_| inner.stopped != stopped);
-            let missed = since.map(|(_, stop)| (stop, inner.cancel(|r| r.id == id)));
+            let missed = since.map(|(_, stop)| (stop, inner.cancel(|r| ids.contains(&r.id))));
             Self::trim(&mut inner);
             missed
         };
-        if confirm == Confirm::None {
-            return self.execute(&id, who, None).await;
+        if !waits {
+            return Ok(()); // its last look decides
         }
         let refusal = if let Some(((why, code), cancelled)) = missed {
             self.log_cancelled(&cancelled, why);
             Refusal::new(code, format!("everything that waited was cancelled during the checks of this request: {why}"))
         } else if let Err(gone) = self.have_accounts([who]) {
-            // whoever took the account away during these checks has already looked for its waiting requests too. Only this one:
-            // there can be a new account of the name, with requests of its own
-            self.cancel_where(ACCOUNT_CHANGED, |r| r.id == id);
+            // only this one: there can be a new account of the name, with requests of its own
+            self.cancel_where(ACCOUNT_CHANGED, |r| ids.contains(&r.id));
             gone
         } else {
-            return Ok(answer);
+            return Ok(());
         };
         lock(&self.inner).counters.refused += 1;
         Err(Refusal { recorded: true, ..refusal })
+    }
+
+    // --- several values together (D-759) ----------------------------------------
+
+    /// Ask for several values at once. Each is checked as a request of its own, and one that is refused refuses them all, before
+    /// anything is written. Then the answer is the preview of all of them with one token, or, when no tag wants a confirmation,
+    /// they are written ([`run_batch`](Self::run_batch)).
+    pub async fn request_batch(&self, who: &Principal, batch: NewBatch) -> Result<Json, BatchRefusal> {
+        lock(&self.inner).counters.requests += batch.items.len() as u64;
+        // before the first check, as for one request
+        let stopped = lock(&self.inner).stopped;
+        let (device, tag) = batch.items.first().map_or(("?", "?"), |i| (i.device.as_str(), i.tag.as_str()));
+        let refused = |r: Refusal| BatchRefusal::from(self.refused_by(who, device, tag, r));
+        let now = self.admit_batch(who, &batch).map_err(refused)?;
+        let checked = self.check_batch(who, &batch.items).await?;
+        self.reserve(&batch.idempotency_key, now).map_err(refused)?;
+        let confirms = checked.iter().any(|c| c.grant.confirm != Confirm::None);
+        let id = format!("b_{}", random_hex(8));
+        let asked = Asked {
+            batch: Some(id.clone()),
+            key: &batch.idempotency_key,
+            token: confirms.then(|| random_hex(32)),
+            state: if confirms { State::Previewed } else { State::Sending },
+            now,
+            expires: confirms.then(|| now + Duration::seconds(self.cfg().confirm_ttl_s)),
+        };
+        let mut recs: Vec<Record> = Vec::new();
+        for (c, item) in checked.into_iter().zip(&batch.items) {
+            match self.record(who, c, &item.value, &asked) {
+                Ok(rec) => recs.push(rec),
+                Err(r) => {
+                    self.free(&batch.idempotency_key);
+                    let of = |r: &Record| (r.principal.clone(), r.id.clone(), r.device.clone(), r.tag.clone());
+                    self.log_cancelled(&recs.iter().map(of).collect::<Vec<_>>(), "the batch was not accepted");
+                    return Err(refused(r));
+                }
+            }
+        }
+        self.store(who, recs, stopped).map_err(refused)?;
+        if !confirms {
+            self.run_batch(who, &id).await;
+        }
+        let mut answer = self.batch(&id);
+        if let Some(token) = asked.token {
+            answer["token"] = json!(token);
+        }
+        Ok(answer)
+    }
+
+    /// What is checked once for the batch.
+    fn admit_batch(&self, who: &Principal, batch: &NewBatch) -> Result<DateTime<Utc>, Refusal> {
+        let now = self.admit(who, &batch.idempotency_key, batch.client_time)?;
+        if batch.items.is_empty() || batch.items.len() > MAX_BATCH {
+            return refuse(Code::BadRequest, format!("a batch has 1 to {MAX_BATCH} items (got {})", batch.items.len()));
+        }
+        for (n, i) in batch.items.iter().enumerate() {
+            if batch.items[..n].iter().any(|b| b.device == i.device && b.tag == i.tag) {
+                return refuse(Code::BadRequest, format!("{}#{} is in the batch twice", i.device, i.tag));
+            }
+        }
+        // every value would say the same
+        self.rest_is_on()?;
+        self.may_ask(&who.name, now)?;
+        Ok(now)
+    }
+
+    /// The checks of every value, to the last one, so that all that is wrong is said at once.
+    async fn check_batch(&self, who: &Principal, items: &[BatchItem]) -> Result<Vec<Checked>, BatchRefusal> {
+        let (mut checked, mut said, mut first) = (Vec::new(), Vec::new(), None);
+        for (n, i) in items.iter().enumerate() {
+            let to_the_device = items[..n].iter().filter(|b| b.device == i.device).count() as i64;
+            let ahead = Ahead { to_the_device, all: n as i64 };
+            let c = self.checks(&[&who.role], &who.name, &i.device, &i.tag, &i.value, ahead).await;
+            let c = c.and_then(|c| match c.grant.confirm {
+                Confirm::TwoPerson => refuse(
+                    Code::BadRequest,
+                    format!("{} needs a second person to approve it: ask for it on its own", i.tag),
+                ),
+                _ => Ok(c),
+            });
+            let mut item =
+                json!({"device": i.device, "tag": i.tag, "requested": i.value, "reason": null, "message": null});
+            match c {
+                Ok(c) => checked.push(c),
+                Err(r) => {
+                    let r = self.refused(who, &i.device, &i.tag, r, first.is_none());
+                    item["reason"] = json!(r.code.as_str());
+                    item["message"] = json!(r.message);
+                    first.get_or_insert(Refusal { message: format!("{}#{}: {}", i.device, i.tag, r.message), ..r });
+                }
+            }
+            said.push(item);
+        }
+        match first {
+            None => Ok(checked),
+            Some(refusal) => Err(BatchRefusal { refusal, items: said }),
+        }
+    }
+
+    /// Confirm a batch: its token, and its values typed again in the same order.
+    pub async fn confirm_batch(
+        &self,
+        who: &Principal,
+        id: &str,
+        token: &str,
+        values: &[Json],
+    ) -> Result<Json, Refusal> {
+        let ids = self.ids_of(id);
+        let (device, tag) = ids.first().map_or_else(|| ("?".into(), "?".into()), |first| self.target_of(first));
+        let now = self.now();
+        let expired = ids.iter().filter(|r| self.expire_if_due(r, now)).count();
+        let taken = if expired > 0 {
+            refuse(Code::Expired, "the preview expired; ask again")
+        } else {
+            self.take_batch(who, id, token, values)
+        };
+        taken.map_err(|r| self.refused_by(who, &device, &tag, r))?;
+        self.run_batch(who, id).await;
+        Ok(self.batch(id))
+    }
+
+    /// All or nothing, in one step: a second confirm finds nothing that waits.
+    fn take_batch(&self, who: &Principal, id: &str, token: &str, values: &[Json]) -> Result<(), Refusal> {
+        let mut inner = lock(&self.inner);
+        let mut recs: Vec<&mut Record> = inner.records.iter_mut().filter(|r| r.batch.as_deref() == Some(id)).collect();
+        if recs.is_empty() {
+            return refuse(Code::State, format!("unknown batch {id:?}"));
+        }
+        if recs[0].principal.name != who.name {
+            return refuse(Code::NotRequester, "only the principal that asked may confirm");
+        }
+        if let Some(r) = recs.iter().find(|r| r.state != State::Previewed) {
+            return refuse(
+                Code::State,
+                format!("{} of the batch is {}, not waiting for a confirmation", r.tag, r.state.as_str()),
+            );
+        }
+        if !recs.iter().all(|r| r.token.as_deref().is_some_and(|t| ct_eq(t, token))) {
+            return refuse(Code::Token, "the confirmation token is wrong");
+        }
+        if !recs.iter().map(|r| &r.value).eq(values) {
+            return refuse(Code::Token, "the values differ from the preview");
+        }
+        for r in &mut recs {
+            r.token = None;
+            r.state = State::Sending;
+        }
+        Ok(())
+    }
+
+    /// Write the values of a batch one after the other, each as a request of its own: checked again, one frame, read back. It
+    /// stops at the first one that is not written for certain, and what is behind that one is cancelled. Nothing that was written
+    /// is taken back: a PLC has no transaction over several values.
+    async fn run_batch(&self, who: &Principal, id: &str) {
+        let ids = self.ids_of(id);
+        for (n, one) in ids.iter().enumerate() {
+            let (device, tag) = self.target_of(one);
+            if let Err(r) = self.execute(one, who, None).await {
+                self.refused_by(who, &device, &tag, r);
+            }
+            let written = self.with_record(one, |r, _| r.state == State::Written);
+            if written == Some(true) {
+                continue;
+            }
+            let rest = &ids[n + 1..];
+            let mut cancelled = Vec::new();
+            for r in lock(&self.inner).records.iter_mut().filter(|r| rest.contains(&r.id)) {
+                r.state = State::Cancelled;
+                r.result = Some(json!({"note": BATCH_STOPPED}));
+                cancelled.push((r.principal.clone(), r.id.clone(), r.device.clone(), r.tag.clone()));
+            }
+            self.log_cancelled(&cancelled, BATCH_STOPPED);
+            return;
+        }
+    }
+
+    /// The requests of a batch, in its order.
+    fn ids_of(&self, batch: &str) -> Vec<String> {
+        let inner = lock(&self.inner);
+        inner.records.iter().filter(|r| r.batch.as_deref() == Some(batch)).map(|r| r.id.clone()).collect()
+    }
+
+    /// A batch as it is now. `state` is `written` only when every value is; `stopped` says that some may be and some are not.
+    fn batch(&self, id: &str) -> Json {
+        let inner = lock(&self.inner);
+        let recs: Vec<&Record> = inner.records.iter().filter(|r| r.batch.as_deref() == Some(id)).collect();
+        let all = |s: State| recs.iter().all(|r| r.state == s);
+        let state = [State::Previewed, State::Written, State::Cancelled, State::Expired].into_iter().find(|s| all(*s));
+        let going = recs.iter().any(|r| r.state == State::Sending);
+        let state = if going { "sending" } else { state.map_or("stopped", State::as_str) };
+        json!({"batch_id": id, "state": state, "expires_at": recs.first().and_then(|r| r.expires).map(iso),
+               "written": recs.iter().filter(|r| r.state == State::Written).count(),
+               "items": recs.iter().map(|r| Self::reply(r, None)).collect::<Vec<_>>()})
     }
 
     fn with_record<T>(&self, id: &str, f: impl FnOnce(&mut Record, &mut Inner) -> T) -> Option<T> {
@@ -852,6 +1163,9 @@ impl WriteService {
             if r.principal.name != who.name {
                 return Err(Refusal::new(Code::NotRequester, "only the principal that asked may confirm"));
             }
+            if r.batch.is_some() {
+                return Err(Refusal::new(Code::State, "it is one value of a batch, which is confirmed as a whole"));
+            }
             if r.state != State::Previewed || r.confirm != Confirm::Single {
                 return Err(Refusal::new(
                     Code::State,
@@ -911,33 +1225,33 @@ impl WriteService {
         self.execute(id, &taken?, Some(who)).await
     }
 
-    /// The requester (or an admin) cancels a waiting request.
+    /// The requester (or an admin) cancels a waiting request, and with one value of a batch all of it.
     pub fn cancel(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
         let now = self.now();
         if self.expire_if_due(id, now) {
             return refuse(Code::Expired, "the request expired");
         }
-        let out = self.with_record(id, |r, _| {
+        let cancelled = {
+            let mut inner = lock(&self.inner);
+            let Some(r) = inner.records.iter().find(|r| r.id == id) else {
+                return refuse(Code::State, format!("unknown request {id:?}"));
+            };
             if r.principal.name != who.name && who.role != "admin" {
-                return Err(Refusal::new(Code::NotRequester, "only the requester or an admin may cancel"));
+                return refuse(Code::NotRequester, "only the requester or an admin may cancel");
             }
             if !r.state.waiting() {
-                return Err(Refusal::new(
-                    Code::State,
-                    format!("the request is {}, nothing to cancel", r.state.as_str()),
-                ));
+                return refuse(Code::State, format!("the request is {}, nothing to cancel", r.state.as_str()));
             }
-            r.state = State::Cancelled;
-            r.token = None;
-            Ok((r.principal.clone(), r.device.clone(), r.tag.clone()))
-        });
-        let Some(out) = out else { return refuse(Code::State, format!("unknown request {id:?}")) };
-        let (_, device, tag) = out?;
-        let mut d = Map::new();
-        d.insert("request_id".into(), json!(id));
-        d.insert("reason".into(), json!("cancelled"));
-        d.insert("cancelled_by".into(), json!(who.name));
-        self.audit_best_effort(who, "write.cancelled", &format!("{device}#{tag}"), d);
+            let batch = r.batch.clone();
+            inner.cancel(|r| r.id == id || batch.is_some() && r.batch == batch)
+        };
+        for (_, id, device, tag) in &cancelled {
+            let mut d = Map::new();
+            d.insert("request_id".into(), json!(id));
+            d.insert("reason".into(), json!("cancelled"));
+            d.insert("cancelled_by".into(), json!(who.name));
+            self.audit_best_effort(who, "write.cancelled", &format!("{device}#{tag}"), d);
+        }
         Ok(self.get(id).unwrap_or(Json::Null))
     }
 
@@ -976,11 +1290,11 @@ impl WriteService {
     /// it, the read-back and the audit's "done" line, all under the device's lock so writes to one device go out one at a time,
     /// in order.
     async fn execute(&self, id: &str, requester: &Principal, approver: Option<&Principal>) -> Result<Json, Refusal> {
-        let (device_id, tag_name, value, idem, confirm, revision, pin) = {
+        let (device_id, tag_name, value, idem, confirm, revision, pin, batch) = {
             let inner = lock(&self.inner);
             let r = inner.records.iter().find(|r| r.id == id).expect("the record exists");
             let (value, revision, pin) = (r.value.clone(), r.revision.clone(), r.pin.clone());
-            (r.device.clone(), r.tag.clone(), value, r.idem.clone(), r.confirm, revision, pin)
+            (r.device.clone(), r.tag.clone(), value, r.idem.clone(), r.confirm, revision, pin, r.batch.clone())
         };
         let guard = self.device_lock(&device_id);
         let _held = guard.lock().await;
@@ -1000,12 +1314,15 @@ impl WriteService {
                 Confirm::Single if !same() => {
                     refuse(Code::Token, "the configuration changed since the preview, so the token is void")
                 }
-                Confirm::TwoPerson if !same() => refuse(Code::State, "the configuration changed since the request"),
+                // all of a batch belongs to one configuration, also what nobody has to confirm
+                _ if (confirm == Confirm::TwoPerson || batch.is_some()) && !same() => {
+                    refuse(Code::State, "the configuration changed since the request")
+                }
                 _ => Ok(()),
             }
         };
         let checked = match bound() {
-            Ok(()) => self.checks(&roles, &requester.name, &device_id, &tag_name, &value, now).await,
+            Ok(()) => self.checks(&roles, &requester.name, &device_id, &tag_name, &value, Ahead::default()).await,
             Err(void) => Err(void),
         };
         // a request that nobody had to confirm is bound to that: a grant that wants a confirmation by now has none (D-754)
@@ -1027,6 +1344,9 @@ impl WriteService {
         };
         let mut detail = self.detail_of(&c, &idem, approver.map(|a| a.name.as_str()), now);
         detail.insert("request_id".into(), json!(id));
+        if let Some(batch) = &batch {
+            detail.insert("batch_id".into(), json!(batch));
+        }
         let target = format!("{}#{}", c.device.id, c.tag.name);
         if let Err(e) = self.audit_line(requester, c.revision.clone(), "write.sending", &target, detail.clone()) {
             let r = Refusal::new(Code::AuditUnavailable, format!("the audit line could not be written: {e}"));
@@ -1184,6 +1504,54 @@ impl WriteService {
             .collect()
     }
 
+    /// Every tag with a write grant as it runs: its rules, its value now, the last request for it, and whether `who` could ask for a
+    /// write at this moment, or the first reason why not. It asks no device and counts as no request. What depends on the value that
+    /// is asked for (its range, the largest step), on the rate limits and on the identity of the device is found out by the request.
+    pub fn writable_tags(&self, who: &Principal) -> Vec<Json> {
+        let node = self.rest_is_on().and_then(|()| self.may_ask(&who.name, self.now()));
+        let last: HashMap<(String, String), Json> = {
+            let inner = lock(&self.inner);
+            // the newest comes last and stays
+            let finished = inner.records.iter().filter(|r| !matches!(r.state, State::Previewed | State::Cancelled));
+            finished
+                .map(|r| {
+                    let of = json!({"request_id": r.id, "state": r.state.as_str(), "requested": r.value,
+                                    "requested_by": r.principal.name, "created": iso(r.created)});
+                    ((r.device.clone(), r.tag.clone()), of)
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for id in self.host.devices_with_grants() {
+            let Some(device) = self.host.device(&id) else { continue };
+            let now = self.now();
+            for tag in &device.tags {
+                let Some(grant) = tag.write.as_deref() else { continue };
+                let blocked = node.clone().and_then(|()| {
+                    granted(&[&who.role], &device, &tag.name)?;
+                    self.host.address_refusal(&device, tag).map_or(Ok(()), Err)?;
+                    self.current(&device, tag, now)?;
+                    self.conditions(&device, &tag.name, grant, now).map(drop)
+                });
+                let blocked = blocked.err();
+                let value = self.host.tag_value(&id, &tag.name);
+                out.push(json!({
+                    "device": id, "tag": tag.name, "address": tag.address, "dtype": tag.dtype.as_str(),
+                    "units": tag.scale.as_ref().and_then(|s| s.units.clone()),
+                    "value": value.as_ref().map_or(Json::Null, |v| value_json(&v.value)),
+                    "quality": value.as_ref().map(|v| v.quality.as_str()),
+                    "source_ts": value.as_ref().and_then(|v| v.source_ts).map(iso),
+                    "write": grant,
+                    "can_write": blocked.is_none(),
+                    "reason": blocked.as_ref().map(|r| r.code.as_str()),
+                    "message": blocked.as_ref().map(|r| r.message.clone()),
+                    "last": last.get(&(id.clone(), tag.name.clone())),
+                }));
+            }
+        }
+        out
+    }
+
     pub fn status(&self) -> Json {
         let cfg = self.cfg();
         let now = self.now();
@@ -1201,6 +1569,8 @@ impl WriteService {
             "enabled": cfg.enabled,
             "kill_switch": kill_switch,
             "interfaces": cfg.interfaces,
+            "manage_grants": cfg.manage_grants,
+            "drivers": crate::config::grants::WRITE_DRIVERS,
             "audit_available": self.audit.path().is_some(),
             // the newest audit line's seq and hash: keep it off the node to detect a removed last line
             "audit_head": audit_head.map(|(seq, hash)| json!({"seq": seq, "hash": hash})),

@@ -1,6 +1,6 @@
 //! S7comm over ISO-on-TCP: the frames the driver builds and parses (TPKT, COTP, S7 PDUs).
 //!
-//! The driver is READ-ONLY. The only S7 requests this module can build are setup communication
+//! The read path cannot write. The only S7 requests this module can build are setup communication
 //! (job 0xF0), read var (job 0x04) and the SZL read (USERDATA group 4 subfunction 1, with its
 //! follow-up). `check_read_only` refuses every other PDU before it reaches a socket.
 //!
@@ -104,7 +104,7 @@ pub fn parse_data_payload(payload: &[u8]) -> Result<&[u8], String> {
     Ok(&payload[3..])
 }
 
-fn job_header(seq: u16, param_len: usize, data_len: usize) -> Vec<u8> {
+pub(crate) fn job_header(seq: u16, param_len: usize, data_len: usize) -> Vec<u8> {
     let mut h = vec![0x32, PDU_JOB, 0, 0];
     h.extend_from_slice(&seq.to_be_bytes());
     h.extend_from_slice(&(param_len as u16).to_be_bytes());

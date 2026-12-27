@@ -813,3 +813,11 @@ table.cn-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width
 .roles dt { flex: 0 0 70px; font-weight: 600; }
 .roles dd { margin: 0; }
 @media (max-width: 640px) { .who { padding: 4px 0; } .who-menu { left: 0; right: auto; } .user-actions { justify-content: flex-end; } }
+/* the page Writes and its rules (writes.js) */
+.wr-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.wr-row > label { flex: 1 1 140px; }
+.wr-tags { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; }
+.wr-value { font-weight: 600; }
+.wr-several { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wr-several > span { flex: 1 1 260px; }
+.wr-enter { width: 100%; max-width: 180px; }

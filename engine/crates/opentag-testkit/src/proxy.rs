@@ -1,5 +1,5 @@
 //! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP or Modbus RTU
-//! frames by function code, EtherNet/IP CIP requests by service code, or MELSEC MC 3E frames by command. Bytes are
+//! frames by function code, EtherNet/IP CIP requests by service code, MELSEC MC 3E frames by command, or S7 PDUs by job function. Bytes are
 //! forwarded as they came; counting never changes what the server sees.
 
 use std::net::SocketAddr;
@@ -20,6 +20,13 @@ pub const MC_READ: u8 = 0x04;
 pub const MC_CPU_MODEL: u8 = 0x01;
 pub const MC_WRITE: u8 = 0x14;
 pub const MC_OTHER: u8 = 0xFF;
+/// What the proxy records for an S7 PDU: the function of a job (setup communication F0, read var 04, write var 05, and any
+/// other as it is), [`S7_SZL`] for the read of a system status list, [`S7_OTHER`] for what is neither.
+pub const S7_READ: u8 = 0x04;
+pub const S7_WRITE: u8 = 0x05;
+pub const S7_SETUP: u8 = 0xF0;
+pub const S7_SZL: u8 = 0x44;
+pub const S7_OTHER: u8 = 0xFF;
 /// CIP services that only read: Get Attributes All, Get Attribute List, Multiple Service Packet (its members are
 /// counted on their own), Get Attribute Single, Read Tag, Read Tag Fragmented, Get Instance Attribute List.
 pub const READ_SERVICES: [u8; 7] = [0x01, 0x03, 0x0A, 0x0E, 0x4C, 0x52, 0x55];
@@ -30,6 +37,7 @@ enum Protocol {
     ModbusRtu,
     Eip,
     Mc,
+    S7,
 }
 
 pub struct CountingProxy {
@@ -90,6 +98,29 @@ fn mc_frames(pending: &mut Vec<u8>) -> Vec<(u8, (u16, u16))> {
             _ => MC_OTHER,
         };
         out.push((class, cmd));
+    }
+    out
+}
+
+/// Take every whole TPKT frame off `pending`: the class of each S7 PDU in them (see [`S7_READ`]). The connection request and
+/// the disconnect are not S7 and are not counted.
+fn s7_frames(pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while pending.len() >= 4 {
+        let len = usize::from(u16::from_be_bytes([pending[2], pending[3]])).max(4);
+        if pending.len() < len {
+            break;
+        }
+        let frame: Vec<u8> = pending.drain(..len).collect();
+        if matches!(frame.get(5), Some(0xE0 | 0x80)) {
+            continue;
+        }
+        // TPKT (4), COTP data (3), then the PDU: its type at 1, and the function of a job at 10
+        out.push(match (frame.get(8), frame.get(17)) {
+            (Some(1), Some(function)) => *function,
+            (Some(7), _) if frame.get(22).is_some_and(|g| g & 0x0F == 4) && frame.get(23) == Some(&1) => S7_SZL,
+            _ => S7_OTHER,
+        });
     }
     out
 }
@@ -192,6 +223,12 @@ impl CountingProxy {
         Self::launch(upstream, Protocol::Mc).await
     }
 
+    /// The same for a Siemens S7 CPU (ISO-on-TCP): counts S7 PDUs by class ([`S7_READ`], [`S7_WRITE`], [`S7_SETUP`],
+    /// [`S7_SZL`], [`S7_OTHER`]).
+    pub async fn start_s7(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::S7).await
+    }
+
     async fn launch(upstream: SocketAddr, protocol: Protocol) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -221,6 +258,7 @@ impl CountingProxy {
                                 Protocol::Modbus => modbus_frames(&mut pending),
                                 Protocol::ModbusRtu => rtu_frames(&mut pending),
                                 Protocol::Eip => eip_frames(&mut pending),
+                                Protocol::S7 => s7_frames(&mut pending),
                                 Protocol::Mc => {
                                     let found = mc_frames(&mut pending);
                                     lock(&seen_commands).extend(found.iter().map(|(_, c)| *c));
@@ -271,6 +309,7 @@ impl CountingProxy {
             Protocol::Modbus | Protocol::ModbusRtu => READ_FCS.contains(&code),
             Protocol::Eip => READ_SERVICES.contains(&code),
             Protocol::Mc => code == MC_READ || code == MC_CPU_MODEL,
+            Protocol::S7 => [S7_READ, S7_SETUP, S7_SZL].contains(&code),
         }
     }
 
@@ -381,6 +420,28 @@ mod tests {
         p.extend(frame(0x1002, 0, &[0, 0]));
         let got = mc_frames(&mut p);
         assert_eq!(got, [(MC_WRITE, (0x1401, 0)), (MC_OTHER, (0x1002, 0))]);
+    }
+
+    #[test]
+    fn s7_pdus_are_classified_by_function() {
+        let frame = |pdu: &[u8]| {
+            let mut f = vec![3, 0, 0, (7 + pdu.len()) as u8, 2, 0xF0, 0x80];
+            f.extend(pdu);
+            f
+        };
+        let job = |function: u8| frame(&[0x32, 1, 0, 0, 0, 1, 0, 2, 0, 0, function, 1]);
+        let userdata =
+            |group: u8, sub: u8| frame(&[0x32, 7, 0, 0, 0, 1, 0, 8, 0, 0, 0, 1, 0x12, 4, 0x11, group, sub, 0]);
+        let mut p = vec![3, 0, 0, 7, 6, 0xE0, 0]; // the connection request
+        for f in [job(0xF0), job(4), userdata(0x44, 1), userdata(0x47, 1), userdata(0x44, 2), job(0x29)] {
+            p.extend(f);
+        }
+        let write = job(5);
+        p.extend(&write[..9]); // the write is cut in the middle
+        assert_eq!(s7_frames(&mut p), [S7_SETUP, S7_READ, S7_SZL, S7_OTHER, S7_OTHER, 0x29]);
+        p.extend(&write[9..]);
+        assert_eq!(s7_frames(&mut p), [S7_WRITE]);
+        assert!(p.is_empty());
     }
 
     #[test]

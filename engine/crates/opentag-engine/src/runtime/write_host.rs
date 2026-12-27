@@ -40,6 +40,13 @@ impl WriteHost for Poller {
         (channels.revision.clone(), channels.registry.device(id).cloned())
     }
 
+    fn devices_with_grants(&self) -> Vec<String> {
+        let channels = rlock(&self.channels);
+        let devices =
+            channels.registry.plans.values().map(|p| &p.device).filter(|d| d.tags.iter().any(|t| t.write.is_some()));
+        devices.map(|d| d.id.clone()).collect()
+    }
+
     fn tag_value(&self, device: &str, tag: &str) -> Option<TagValue> {
         self.store.get_current(device, tag)
     }

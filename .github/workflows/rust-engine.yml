@@ -92,8 +92,8 @@ jobs:
         run: cargo test --locked
       - name: Without the write path (the cargo feature writes is a default feature of the engine; these build and test the crates alone, without it)
         run: |
-          cargo clippy --locked -p opentag-core -p opentag-api -p opentag-driver-simulator -p opentag-driver-modbus-tcp -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix --all-targets -- -D warnings
-          cargo test --locked -p opentag-core -p opentag-api -p opentag-driver-simulator -p opentag-driver-modbus-tcp -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix
+          cargo clippy --locked -p opentag-core -p opentag-api -p opentag-driver-simulator -p opentag-driver-modbus-tcp -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix -p opentag-driver-s7 --all-targets -- -D warnings
+          cargo test --locked -p opentag-core -p opentag-api -p opentag-driver-simulator -p opentag-driver-modbus-tcp -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix -p opentag-driver-s7
           cargo build --locked -p opentag-engine --no-default-features --features driver-simulator
       - name: systemd unit for the engine (deploy/opentagd.service, #57)
         working-directory: .

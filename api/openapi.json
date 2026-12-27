@@ -16221,6 +16221,686 @@
         "description": "A change of `name` renames the tag and, in the same audited write, everything of the project that names it literally follows: an alarm's `tag`, a derived tag's input, a column of a wide log group and a `select` entry of a stream or log group that is the tag's path (answer: `references_updated`). A `select` pattern that reaches the tag is not rewritten; a warning says when the new name enters or leaves it. The rename is refused (409, `detail` lists each) when the tag has a write grant or an interlock of another grant reads it: no route of the API changes a write grant. A tag nothing refers to is renamed as before."
       }
     },
+    "/api/v1/devices/{device_id}/writes": {
+      "put": {
+        "operationId": "put_device_writes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "reload right after the write",
+            "in": "query",
+            "name": "apply",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "reload right after the write",
+              "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a reload that failed ('reload failed, old config kept')"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs the role admin; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "writes are off on this node (`writes.enabled`), or it keeps its grants out of the API (`writes.manage_grants: file`); nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Switch Writes Of A Device On Or Off",
+        "description": "Admin. Replaces the device's `writes`: its switch and the pinned identity. No tag becomes writable by it: each needs its own grant. Audited as `device_writes.set`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "`{enabled, identity}`; `identity` is an object with what the device has to report about itself, or `\"none\"`"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "operationId": "delete_device_writes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "reload right after the write",
+            "in": "query",
+            "name": "apply",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "reload right after the write",
+              "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a reload that failed ('reload failed, old config kept')"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs the role admin; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the project cannot be changed; nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Remove The Write Switch Of A Device",
+        "description": "Admin. Its tags cannot be written any more; their grants stay. Audited as `device_writes.remove`."
+      }
+    },
+    "/api/v1/devices/{device_id}/write-grants/{tag}": {
+      "put": {
+        "operationId": "put_tag_write_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "title": "Tag",
+              "type": "string"
+            }
+          },
+          {
+            "description": "reload right after the write",
+            "in": "query",
+            "name": "apply",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "reload right after the write",
+              "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a reload that failed ('reload failed, old config kept')"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs the role admin; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "writes are off on this node (`writes.enabled`), or it keeps its grants out of the API (`writes.manage_grants: file`); nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Make A Tag Writable",
+        "description": "Admin. Replaces the write grant of one tag; there is no form for several. It takes a node with `writes.enabled` and `writes.manage_grants: api` (the default). Audited as `write_grant.set` with the grant before and after.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "the `write` block of a tag: `roles`, `interfaces`, `min`, `max`, `max_step`, `max_length`, `allowed`, `labels` (`[{value, label}]`), `max_per_minute`, `confirm`, `interlocks`, `maintenance_only`, `read_back`"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "operationId": "delete_tag_write_grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "title": "Tag",
+              "type": "string"
+            }
+          },
+          {
+            "description": "reload right after the write",
+            "in": "query",
+            "name": "apply",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "reload right after the write",
+              "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a reload that failed ('reload failed, old config kept')"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs the role admin; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the project cannot be changed; nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Make A Tag Read-Only",
+        "description": "Admin. Removes the write grant of a tag. Always possible. Audited as `write_grant.remove`."
+      }
+    },
     "/api/v1/devices/{device_id}/values": {
       "get": {
         "operationId": "device_values_api_v1_devices__device_id__values_get",
@@ -18691,7 +19371,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "description": "`{built, enabled, kill_switch, interfaces, audit_available, waiting, maintenance_windows, counters, audit_head: {seq, hash}}`"
+                  "description": "`{built, enabled, kill_switch, interfaces, manage_grants, drivers, audit_available, waiting, maintenance_windows, counters, audit_head: {seq, hash}}`"
                 }
               }
             },
@@ -18721,6 +19401,52 @@
             "$ref": "#/components/responses/TryLater"
           }
         }
+      }
+    },
+    "/api/v1/writes/tags": {
+      "get": {
+        "operationId": "writes_tags_api_v1_writes_tags_get",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Every tag that can be written (operator or admin): its rules, its value, the last request for it, and whether the caller could ask for a write now",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{items: [{device, tag, address, dtype, units, value, quality, source_ts, write, can_write, reason, message, last}]}`: `write` is the grant, `last` the last request for the tag of this run (`request_id`, `state`, `requested`, `requested_by`, `created`) or null"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this (`role`), or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`, `write.account`); `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "description": "`can_write` false comes with the first `reason` and its `message`. The list asks no device and counts as no request. The range, the largest step, the rate limits and the device's identity are checked by the request."
       }
     },
     "/api/v1/writes": {
@@ -18902,6 +19628,327 @@
               }
             },
             "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`); or `try_later`: too many wrong passwords from this address, with `Retry-After` in seconds. Only a request with HTTP Basic or a password in its body gets it.",
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`, `write.no_writer`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/batch": {
+      "post": {
+        "operationId": "writes_batch_api_v1_writes_batch_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Ask for several values at once (operator or admin; at most 50 items, a tag at most once). Every item is checked as a request of its own, and one that is refused refuses them all before anything is written. When a tag wants a confirmation the answer is the preview of all of them with one token; else they are written now. They are written one after the other in the order given, each checked again, sent once and read back, and it stops at the first one that is not `written`: what is behind it is `cancelled`, what was written stays written. A tag with `two_person` cannot be in a batch. The headers are those of `/api/v1/writes/request`.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Date",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`; or send X-Request-Date"
+          },
+          {
+            "name": "X-Request-Date",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the same date, for clients that cannot set Date (browsers)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "items"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "device",
+                        "tag",
+                        "value"
+                      ],
+                      "properties": {
+                        "device": {
+                          "type": "string"
+                        },
+                        "tag": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "the value in the tag's engineering units, of exactly the tag's type"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{batch_id, state, written, expires_at, items: [{request_id, state, preview, result?}], token?}`; `state` is `previewed`, `written` (every item is), or `stopped` (look at the `state` of each item)"
+                }
+              }
+            },
+            "description": "the preview and token, or the outcome of each item. **Also when not every item was written: look at `state`.**"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this (`role`), or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`, `write.account`); `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site. When it is about an item, `items` has the `reason` and `message` of each"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`). When it is about an item, `items` has the `reason` and `message` of each"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`); or `try_later`: too many wrong passwords from this address, with `Retry-After` in seconds. Only a request with HTTP Basic or a password in its body gets it.. When it is about an item, `items` has the `reason` and `message` of each",
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a device whose driver cannot write (`write.no_writer`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/batch/{id}/confirm": {
+      "post": {
+        "operationId": "writes_batch_confirm_api_v1_writes_batch__id__confirm_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Confirm one's own batch: its token, and its values typed again in the order of its items. Then it is written as `/api/v1/writes/batch` says.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "values"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {},
+                    "description": "the values of the items, typed again"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{batch_id, state, written, expires_at, items: [{request_id, state, preview, result?}], token?}`; `state` is `previewed`, `written` (every item is), or `stopped` (look at the `state` of each item)"
+                }
+              }
+            },
+            "description": "the outcome of each item. **Also when not every item was written: look at `state`.**"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this (`role`), or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`, `write.account`); `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, a reload came after the preview), or there is none with this id (`write.state`)"
           },
           "422": {
             "content": {
@@ -19285,7 +20332,7 @@
         "tags": [
           "writes"
         ],
-        "summary": "The requester (or an admin) cancels a waiting request.",
+        "summary": "The requester (or an admin) cancels a waiting request. One item of a batch cancels all of it.",
         "parameters": [
           {
             "name": "id",

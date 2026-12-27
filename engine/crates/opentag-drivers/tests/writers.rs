@@ -30,11 +30,11 @@ fn a_driver_has_a_writer_if_and_only_if_it_is_enabled_for_writes() {
     }
     // the drivers that stay read-only are the ones nobody has enabled, whatever their protocol
     for must_stay_read_only in
-        ["ab_pccc", "ab_df1", "s7", "omron_fins", "opcua_client", "dnp3", "bacnet_ip", "snmp", "ads", "iec104", "enip"]
+        ["ab_pccc", "ab_df1", "omron_fins", "opcua_client", "dnp3", "bacnet_ip", "snmp", "ads", "iec104", "enip"]
     {
         assert!(without.contains(&must_stay_read_only), "{must_stay_read_only} must have no writer: {without:?}");
     }
-    for must_write in ["modbus_tcp", "ab_logix", "modbus_rtu", "melsec_mc", "simulator"] {
+    for must_write in ["modbus_tcp", "ab_logix", "modbus_rtu", "melsec_mc", "s7", "simulator"] {
         assert!(with.contains(&must_write), "{must_write} has no writer: {with:?}");
     }
 }

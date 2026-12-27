@@ -5,6 +5,7 @@
 //!
 //! - [`running`]: what the engine has of the device now (`/status`, `/values`, `/plan`, `/dynamic-tags`, `/read-once`);
 //! - [`probe`]: what is asked of the device itself (`/identity`, `/browse`, `/field-check`, and a test read);
+//! - its write grants, which only their own two paths change (`/writes`, `/write-grants/{tag}`);
 //! - [`tags`] and [`groups`]: its tags and their groups in the project.
 
 use axum::body::Bytes;
@@ -14,6 +15,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use serde_json::Value;
 
 use opentag_core::config::reader::DEVICE_SORT;
 
@@ -60,6 +62,10 @@ enum Part {
     Identity,
     Browse,
     FieldCheck,
+    /// The switch of the device for writes to it.
+    Writes,
+    /// The write grant of a tag. Its own path, because the name of a tag may end in anything.
+    WriteGrant(String),
 }
 
 impl At {
@@ -81,9 +87,11 @@ impl At {
             Some("identity") => Part::Identity,
             Some("browse") => Part::Browse,
             Some("field-check") => Part::FieldCheck,
+            Some("writes") => Part::Writes,
             Some(below) => match below.split_once('/')? {
                 (_, "") => return None,
                 ("tags", name) => Part::Tag(name.into()),
+                ("write-grants", name) => Part::WriteGrant(name.into()),
                 ("groups", path) => Part::Group(path.into()),
                 _ => return None,
             },
@@ -117,6 +125,7 @@ impl Part {
             Part::Groups | Part::Browse => "GET, POST",
             Part::Status | Part::Values | Part::Plan | Part::DynamicTags | Part::Identity => "GET",
             Part::Generate | Part::ReadOnce | Part::FieldCheck => "POST",
+            Part::Writes | Part::WriteGrant(_) => "PUT, DELETE",
         }
     }
 }
@@ -155,7 +164,7 @@ async fn read(State(app): State<App>, At { id, part }: At, params: Params, calle
         Part::DynamicTags => running::dynamic_tags(&app, &id),
         Part::Identity => probe::identity(app, &caller, id, params.flag("refresh")).await,
         Part::Browse => probe::browse(app, &caller, &id, &params, &[]).await,
-        Part::Generate | Part::ReadOnce | Part::FieldCheck => Err(part.refuses()),
+        Part::Generate | Part::ReadOnce | Part::FieldCheck | Part::Writes | Part::WriteGrant(_) => Err(part.refuses()),
     }
 }
 
@@ -185,8 +194,30 @@ async fn change(At { id, part }: At, method: Method, params: Params, edit: Edit,
         Part::Tag(name) => tags::change_one(edit, &method, id, name, &body).await,
         Part::Tags if method != Method::PUT => tags::change_many(edit, &method, id, &body).await,
         Part::Group(path) if method != Method::PUT => groups::change(edit, &method, id, path, &params, &body).await,
+        Part::Writes if method != Method::PATCH => {
+            let block = block_of(&method, &body)?;
+            edit.make(move |writer, audit, actor, if_match| {
+                writer.set_device_writes(audit, actor, &id, block.as_ref(), if_match)
+            })
+            .await
+        }
+        Part::WriteGrant(tag) if method != Method::PATCH => {
+            let block = block_of(&method, &body)?;
+            edit.make(move |writer, audit, actor, if_match| {
+                writer.set_tag_grant(audit, actor, &id, &tag, block.as_ref(), if_match)
+            })
+            .await
+        }
         _ => Err(part.refuses()),
     }
+}
+
+/// What a `PUT` puts in place; nothing for a `DELETE`.
+fn block_of(method: &Method, body: &[u8]) -> Result<Option<Value>, Problem> {
+    if *method == Method::DELETE {
+        return Ok(None);
+    }
+    JsonBody::parse(body).map(Some)
 }
 
 async fn change_device(edit: Edit, method: &Method, id: String, body: &[u8]) -> Answer {
@@ -216,6 +247,9 @@ mod tests {
             ("Line 1/PLC/tags/status", of("Line 1/PLC", Part::Tag("status".into()))),
             ("Line 1/PLC/tags/a/tags/b", of("Line 1/PLC", Part::Tag("a/tags/b".into()))),
             ("Line 1/PLC/groups/values", of("Line 1/PLC", Part::Group("values".into()))),
+            ("Line 1/PLC/writes", of("Line 1/PLC", Part::Writes)),
+            ("Line 1/PLC/write-grants/a/b", of("Line 1/PLC", Part::WriteGrant("a/b".into()))),
+            ("Line 1/PLC/write-grants/", None),
             ("Line 1/tags", of("Line 1/tags", Part::Device)),
             ("Line 1/status/status", of("Line 1/status", Part::Status)),
             ("Line 1", None),

@@ -75,9 +75,9 @@ fn a_project_v2_is_edited_in_project_json_with_the_other_sections_kept() {
     fs::remove_dir_all(&d).unwrap();
 }
 
-/// RFC 0002 §14.2: no route can add, change or drop a grant of a project v2, even though the project is editable.
+/// RFC 0002 §14.2: an edit of something else cannot add, change or drop a grant.
 #[test]
-fn the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2() {
+fn an_edit_of_a_device_or_a_tag_cannot_add_change_or_drop_a_grant() {
     let (d, w, audit) = setup("no-grant");
     let rev = config_revision(&d);
     let dev = json!({"id": "Site 001/NEW", "channel": "Site 001", "name": "NEW", "driver": "simulator", "host": "h", "port": 1,
@@ -90,7 +90,7 @@ fn the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2() {
         w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &grant, true, Some(&rev)).unwrap_err(),
     ] {
         assert_eq!(e.status, 422, "{e:?}");
-        assert!(e.message.contains("write grants cannot be added or changed"), "{e:?}");
+        assert!(e.message.contains("cannot add or change a write grant"), "{e:?}");
     }
     fs::remove_dir_all(&d).unwrap();
 
@@ -128,7 +128,7 @@ fn the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2() {
     let e =
         w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &dropped, false, Some(&patched.revision)).unwrap_err();
     assert_eq!(e.status, 422, "{e:?}");
-    assert!(e.message.contains("cannot be removed"), "{e:?}");
+    assert!(e.message.contains("cannot remove a write grant"), "{e:?}");
     // deleting the device takes its grants with it
     w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&patched.revision)).unwrap();
     assert!(!project_text(&d).contains("\"write\""));
@@ -448,4 +448,76 @@ fn an_update_cannot_set_such_a_value_but_a_file_that_has_one_can_still_be_change
         )
         .unwrap();
     assert_eq!(p.rows[0].status, "invalid");
+}
+
+const WRITES_ON: &str = "instance: t\nwrites: {enabled: true, interfaces: [rest]}\n";
+
+/// D-757: an admin gives, changes and takes away the grant of one tag and the switch of a device, audited like every change.
+#[test]
+fn a_grant_has_its_own_change() {
+    let (d, w, audit) = directory("project-edit-give-grant", &plant(), WRITES_ON);
+    let (id, rev) = ("Site 001/PUMP", config_revision(&d));
+    let grant = json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 2, "allowed": [0, 1, 2],
+        "labels": [{"value": 0, "label": "Stopped"}, {"value": 1, "label": "Slow"}, {"value": 2, "label": "Fast"}]});
+    let on = json!({"enabled": true, "identity": "none"});
+    let set = |grant: Option<&Json>, rev: Option<&str>| w.set_tag_grant(&audit, &actor(), id, "T1", grant, rev);
+
+    assert_eq!(set(Some(&grant), None).unwrap_err().status, 428);
+    assert_eq!(set(Some(&grant), Some("stale")).unwrap_err().status, 412);
+    let one = w.set_device_writes(&audit, &actor(), id, Some(&on), Some(&rev)).unwrap();
+    let two = set(Some(&grant), Some(&one.revision)).unwrap();
+    let device = project(&d)["channels"][0]["devices"][0].clone();
+    assert_eq!(device["writes"], on);
+    assert_eq!(device["tags"][0]["write"]["labels"], grant["labels"]);
+    assert_eq!((&two.changes[0]["old"], &two.changes[0]["new"]["max"]), (&json!(null), &json!(2)));
+
+    // refused, and nothing is written
+    let before = project_text(&d);
+    let no_range = json!({"roles": ["operator"], "interfaces": ["rest"]});
+    let not_here = json!({"roles": ["operator"], "interfaces": ["opcua_server"], "min": 0, "max": 2});
+    for bad in [&no_range, &not_here, &json!([]), &json!({"tags": "*"})] {
+        assert_eq!(set(Some(bad), Some(&two.revision)).unwrap_err().status, 422, "{bad}");
+    }
+    let no_tag = w.set_tag_grant(&audit, &actor(), id, "T9", Some(&grant), Some(&two.revision)).unwrap_err();
+    let no_device = w.set_device_writes(&audit, &actor(), "Site 001/NO", Some(&on), Some(&two.revision)).unwrap_err();
+    assert_eq!((no_tag.status, no_device.status), (404, 404));
+    assert_eq!(set(Some(&grant), Some(&two.revision)).unwrap().files, [""; 0], "the same again changes nothing");
+    let unheard = w.set_tag_grant(&broken_audit(&d), &actor(), id, "T1", None, Some(&two.revision)).unwrap_err();
+    assert_eq!(unheard.status, 503);
+    assert_eq!(project_text(&d), before);
+
+    let three = set(None, Some(&two.revision)).unwrap();
+    w.set_device_writes(&audit, &actor(), id, None, Some(&three.revision)).unwrap();
+    assert!(!project_text(&d).contains("\"write"));
+    let actions = audited(&d);
+    for action in ["device_writes.set", "write_grant.set", "write_grant.remove", "device_writes.remove"] {
+        assert_eq!(actions.iter().filter(|a| *a == action).count(), 1, "{action}: {actions:?}");
+    }
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// The node decides whether the API gives grants at all; taking one away is always possible.
+#[test]
+fn a_node_can_keep_its_grants_out_of_the_api() {
+    let mut plant = plant();
+    let grant = json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10});
+    plant["channels"][0]["devices"][0]["tags"][0]["write"] = grant.clone();
+    let by_file = "instance: t\nwrites: {enabled: true, interfaces: [rest], manage_grants: file}\n";
+    for (name, node, why) in [("off", "instance: t\n", "writes are off"), ("file", by_file, "manage_grants: file")] {
+        let (d, w, audit) = directory(&format!("project-edit-locked-{name}"), &plant, node);
+        let (rev, before) = (config_revision(&d), project_text(&d));
+        let more = json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 99});
+        let on = json!({"enabled": true, "identity": "none"});
+        for refused in [
+            w.set_tag_grant(&audit, &actor(), "Site 001/PUMP", "T1", Some(&more), Some(&rev)).unwrap_err(),
+            w.set_device_writes(&audit, &actor(), "Site 001/PUMP", Some(&on), Some(&rev)).unwrap_err(),
+        ] {
+            assert_eq!(refused.status, 409);
+            assert!(refused.message.contains(why), "{refused:?}");
+        }
+        assert_eq!(project_text(&d), before);
+        w.set_tag_grant(&audit, &actor(), "Site 001/PUMP", "T1", None, Some(&rev)).unwrap();
+        assert!(!project_text(&d).contains("\"write\""));
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

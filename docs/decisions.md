@@ -8052,3 +8052,51 @@ filtered: the driver names the endpoint at each connect.
 
 **The alarm editor shows its refusal.** The dialog scrolls, and an error outside the visible part looked like a Save that did nothing.
 It now moves to the first error and focuses its field.
+
+### D-757 An admin makes a tag writable in the web UI
+RFC 0002 and D-420 had write grants authored by hand in `project.json`, and the API refused every change of one. The owner asked for this to be
+possible in the web UI and not only in the file. What changed, and what did not:
+
+- **A route of its own for each:** `PUT` and `DELETE` of `/api/v1/devices/{channel/device}/write-grants/{tag}` and of `.../writes` (the device switch with its
+  pinned identity). Admin only, `If-Match`, one tag at a time, audited (`write_grant.set`, `write_grant.remove`, `device_writes.set`, `device_writes.remove`). The tag comes
+  last in the path because its name may contain a slash. An ordinary edit of a device or a tag, a generate and an import still cannot add, change or
+  drop a grant, so none appears as a side effect.
+- **The node switch stays a file switch.** No route turns `writes.enabled` on, and a grant can only be set while it is on. Taking a grant away always works.
+- **`writes.manage_grants: file`** gives back the old rule for a site where the admin of the node must not decide what can be written. It is the
+  counterpart of `api.manage_users: command_line`. The default is `api`.
+- **Values have names:** `labels: [{value, label}]` on a grant. Any value of the tag's type, any name; nothing is built in. A name restricts nothing: that is `allowed`,
+  and the web UI writes both.
+- **The page Writes** and `GET /api/v1/writes/tags` list what can be written, by whom, with the last request and why not. The list says what is known without asking the PLC; the request itself is
+  checked as before. The write dialog and the list of waiting requests moved out of the project tree, so both pages use the same ones.
+- **Saving loads the change** only when nothing else of the project waits for a reload: loading other people's unfinished changes is for a person to decide.
+- **The pin is what the PLC reports**, all lasting keys ticked. A PLC that says nothing, or is not connected, gets `"none"`, and the dialog says that it is not checked.
+- The limit for what the web UI loads at first went from 270 kB to 290 kB (276 kB now).
+
+Tested against the simulators only.
+
+### D-758 Siemens S7 has a writer
+The owner asked for S7 writes. They follow D-590: one driver, its own simulator (`S7Sim`), its own tests, a count of the requests on the wire, and no shortcut past a layer.
+
+- **Write var (0x05) with one item**, to `DB` and `M` only. Inputs, outputs, timers and counters stay read-only: the program or the I/O image owns them.
+- **A bit in a word is written.** For the other drivers it is refused, because it would need a read-modify-write (RFC 0002 section 14). S7 addresses single
+  bits itself, so the PLC changes one bit and nothing is read first. The position follows `byte_order_big`, as for a read.
+- **`int8`, `uint8`, BCD, dates, 64-bit types, strings and arrays are refused.** The write path does not know the first five for any driver (D-470); the others can be added when somebody needs them.
+- **A read's stale answer is skipped by its number before its error is looked at,** so an error that belongs to an old request is not taken for the answer to a new one.
+- **The read-back is the acknowledgement** (owner, 2026-12-26). A separate feedback tag for each write is not built.
+
+Tested against the simulator only.
+
+### D-759 Several values with one confirmation
+Recipes and sets of setpoints are several values that belong together. Asking and confirming each on its own is slow, and leaves the set half written while a person types.
+`POST /api/v1/writes/batch` and `.../batch/{id}/confirm`; on the page Writes, *Change several…*.
+
+- **Nothing in the pipeline is skipped.** A batch is a list of ordinary requests with one `batch_id`: each has its grant, its checks when asked and again when sent, its audit lines, one frame and its
+  read-back. Only the token and the idempotency key are shared.
+- **All or nothing when asked, not when written.** One refused value refuses all, before anything is sent. After that no PLC protocol here has a transaction over several tags, so the values go out in the
+  order given and stop at the first that is not `written`. Writing the old values back was rejected: it would be writes that nobody confirmed.
+- **One frame for each value**, also when the protocol could carry several: RFC 0002 has one approved frame per write, and a refusal then belongs to one tag.
+- **The answer is 200 with a `state`,** also for a batch that stopped, because some of its values are in the PLC. A single request answers 502 in that case.
+- **`two_person` tags are refused in a batch.** Approving many values at once needs a list for the second person that does not exist yet.
+- **The web UI asks for a tick and not for every value again.** The API still takes the values again, and the UI sends the ones it showed. For one value the person types it again, as before.
+- At most 50 values. The limits per minute count each value, and a batch that would run into one does not begin. A refused batch counts once towards the suspension.
+- A batch is void after a reload, also for tags without a confirmation.

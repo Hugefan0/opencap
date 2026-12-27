@@ -279,6 +279,9 @@ mod tests {
                                 "port": 502, "writes": {"enabled": true, "identity": "none"}, "tags": [tag]});
             (self.config_revision(), serde_json::from_value(device).unwrap())
         }
+        fn devices_with_grants(&self) -> Vec<String> {
+            vec![PLC.into()]
+        }
         fn tag_value(&self, _: &str, _: &str) -> Option<TagValue> {
             Some(TagValue::new(Some(Value::Int(50)), Quality::Good, Some(now_utc())))
         }

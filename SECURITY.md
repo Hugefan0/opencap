@@ -41,9 +41,10 @@ contained, and tell the maintainers so the history can be cleaned.
 - **PLC writes are off by default ([RFC 0002](docs/rfc/0002-write-safety.md)).** The write path is compiled into every
   release, and a value goes out only when the node, the device (its identity pinned), a grant on the tag and
   the caller's role all allow it, after the checks, the confirmation and the audit line of one pipeline
-  ([PLC writes](docs/configuration/writes.md)). Only Modbus TCP, Modbus RTU, Logix and MELSEC MC have a writer; every
+  ([PLC writes](docs/configuration/writes.md)). Only Modbus TCP, Modbus RTU, Logix, MELSEC MC and Siemens S7 have a writer; every
   other driver refuses to send anything but reads. The OPC UA, Modbus TCP, IEC 104 and DNP3 servers refuse writes and
-  commands, and Sparkplug executes no command but a rebirth. A grant cannot be made over the API or by an import. A build
+  commands, and Sparkplug executes no command but a rebirth. Only an admin can make a grant over the API, each one on a
+  route of its own with an audit line (`writes.manage_grants: file` turns that off); an import never makes one. A build
   without the cargo feature `writes` has no write path at all. Any other way to make OpenTag write to a PLC is a
   vulnerability: report it. What was looked at, and which test holds each point: the [threat
   model](docs/plan/writes-threat-model.md).

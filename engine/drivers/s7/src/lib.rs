@@ -2,8 +2,9 @@
 //! Ethernet" address semantics (D-048 to D-051) and an S7comm client written here (D-085).
 //!
 //! The pure part (address parser, block planner, decoder, frame builders and reply checks)
-//! needs no socket. The driver is READ-ONLY: `proto.rs` builds only setup communication, read
+//! needs no socket. The read path cannot write: `proto.rs` builds only setup communication, read
 //! var and the SZL read, and the connection refuses every other PDU before it reaches the socket.
+//! The write path (`write.rs`, RFC 0002, D-758) is behind the `writes` feature and has its own door.
 //!
 //! I/O contract (`opentag_core::driver`): every request is one attempt bounded by
 //! `device.timeout_ms`. Connect failure, reset or peer close -> `ConnectionLost`; no reply ->
@@ -18,6 +19,8 @@ pub mod params;
 pub mod plan;
 pub mod proto;
 pub mod szl;
+#[cfg(feature = "writes")]
+pub mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -48,6 +51,12 @@ const CONFIG_RETURN_CODES: [u8; 5] = [0x03, 0x05, 0x06, 0x07, 0x0A];
 /// Header errors that mean the same for every read of the block.
 const CONFIG_HEADER_ERRORS: [(u16, &str); 1] =
     [(0x8104, "function not supported in this context (S7-1200/1500: is PUT/GET access enabled?)")];
+
+/// What a header error that is about the block, not about the line, means.
+fn header_error_text(code: u16) -> Option<String> {
+    let (_, why) = CONFIG_HEADER_ERRORS.iter().find(|(c, _)| *c == code)?;
+    Some(format!("S7 error 0x{code:04X}: {why}"))
+}
 
 pub fn return_code_text(rc: u8) -> String {
     let text = match rc {
@@ -156,8 +165,8 @@ impl S7Driver {
                 Failure { reason: format!("refused by the read-only guard: {why}"), kind: Kind::Comm }
             }
             NetError::Reply(ReplyError::Header { code, text }) => {
-                if let Some((_, why)) = CONFIG_HEADER_ERRORS.iter().find(|(c, _)| *c == code) {
-                    Failure { reason: format!("S7 error 0x{code:04X}: {why}"), kind: Kind::Config }
+                if let Some(reason) = header_error_text(code) {
+                    Failure { reason, kind: Kind::Config }
                 } else {
                     Failure { reason: text, kind: Kind::Comm }
                 }
@@ -257,6 +266,11 @@ impl Driver for S7Driver {
         // an `array` field means the same as the address suffix (D-471)
         let shaped: Vec<_> = tags.iter().map(|t| opentag_core::config::arrays::planned_tag("s7", t)).collect();
         self.plan_tags(shaped.iter().map(|t| t.as_ref()))
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opentag_core::writes::Writer> {
+        Some(self)
     }
 
     fn connected(&self) -> bool {

@@ -717,7 +717,7 @@ checks:
         - see: Waiting for
         - press: Escape
         - not_see: "#ws-wrdlg"
-        - menu: [Tools, Writes]
+        - menu: [Tools, Requests and stop]
         - press: Delete
         - not_see: "#ws-wdlg"
         - click: "#ws-wp-waiting tbody tr"
@@ -727,7 +727,7 @@ checks:
             who: vera
             steps:
               - open: "#/tree"
-              - menu: [Tools, Writes]
+              - menu: [Tools, Requests and stop]
               - see: "Writes: on"
               - not_see: ["#ws-wp-waiting", "#ws-wp-stop"]
         - engine_says: {get: /api/v1/devices/PLCs/Mixer/values, find: Dose_SP/value, is: 0}
@@ -745,7 +745,7 @@ checks:
       as: otto
       steps:
         - open: "#/tree"
-        - menu: [Tools, Writes]
+        - menu: [Tools, Requests and stop]
         - click: "#ws-wp-stop"
         - fill: {"#ws-wp-reason": checklist}
         - click: "#ws-wp-stop-confirm"
