@@ -8,7 +8,7 @@ is green. The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last se
 ## Decisions in force
 - **Rust is the only engine** (ADR-0018). The Python engine is deleted; no new Python.
 - **Drivers: open source first.** An open-source Rust crate, then a C/C++ library through FFI, then our own code, with the reason recorded in `docs/decisions.md`.
-- **Writes to PLCs (RFC 0002).** Phase 1 (Modbus TCP and Logix, REST and UI, off by default, two-person rule available, audited) is built. Phase 3 started on the owner's chat request of 2026-12-16 (D-590): Modbus RTU (D-591) and MELSEC MC (D-592) added, one driver per change; every other driver stays read-only. Every RFC 0002 section 14 prohibition stays. A board record of the phase 3 approval is still to be made.
+- **Writes to PLCs (RFC 0002).** Phase 1 (Modbus TCP and Logix, REST and UI, off by default, two-person rule available, audited) is built. Phase 3 started on the owner's chat request of 2026-12-16 (D-590): Modbus RTU (D-591) and MELSEC MC (D-592), later Siemens S7 (D-758), added, one driver per change; every other driver stays read-only. Every RFC 0002 section 14 prohibition stays. A board record of the phase 3 approval is still to be made.
 - **Release:** `v1.0.0` and `v1.0.1` are tagged and published (archives, MSIs, desktop installers, amd64 and arm64 image on GHCR). PyPI is dropped. No field validation has been done yet; the release notes and the docs say so.
 
 ## Built on `main`

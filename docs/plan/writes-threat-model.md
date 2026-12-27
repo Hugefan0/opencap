@@ -25,7 +25,7 @@ pipeline.
 | 3 | **Config: a wildcard or broad grant.** | There is no wildcard form in the schema; numbers need `min`/`max`, strings `max_length` or `allowed`, arrays and structs are not writable, a grant on an unsupported driver or a disabled tag is refused at load. |
 | 4 | **Config: writes switched on by accident.** | `writes.enabled` defaults to false; a device needs `writes.enabled` and a pinned identity, and one that is disabled in the project is not written (D-754); the interfaces of a grant must be listed by the node. A reload that flips the node switch writes an audit line (`write.node_state`), and turning writes off cancels what is waiting. |
 | 5 | **API: wrong role.** A viewer, an operator on an admin route, an anonymous caller. | Methods that change something need an account that is an admin, except the write routes and the two alarm acknowledgements, which an operator may use and a viewer may not; the pipeline checks the role again against the `roles` of the tag. An account whose password was given to it by somebody else can do nothing but choose its own. While there is no account the API answers this computer only and changes nothing but the first login (`POST /api/v1/setup`), which makes an admin once: whoever can send requests on the computer before that can become admin, so make the first account before writes are configured. On the network an engine without accounts answers the open routes only. |
-| 6 | **API: a layer is off but the request goes through.** | The first layer that is off refuses, with a reason code and an audit line. The pipeline tests try every combination of six layers against a fake host; the end-to-end tests repeat it with a real engine and count the frames in a proxy: 5 layers for Modbus TCP (32 combinations), 6 with the identity pin for Logix, Modbus RTU and MELSEC (64 each). |
+| 6 | **API: a layer is off but the request goes through.** | The first layer that is off refuses, with a reason code and an audit line. The pipeline tests try every combination of six layers against a fake host; the end-to-end tests repeat it with a real engine and count the frames in a proxy: 5 layers for Modbus TCP (32 combinations), 6 with the identity pin for Logix, Modbus RTU, MELSEC and S7 (64 each). In a batch (D-759) every value passes the same checks, twice. |
 | 7 | **API: a bad value.** Wrong type, out of range, NaN, a step too large, a stale current value, an interlock false or unknown. | Validation in the core before any driver code; values are refused, never clamped; the current value must be good and at most 2 x its scan old for every write. The store keeps the last values when a reload starts a channel again, and they can be from another address or another PLC: for a write they count only when the worker that runs now has read them (D-754). |
 | 8 | **API: the value does not fit the PLC.** A float tag that is really an INT, a bit in a word, an array, a string, a read-only area. | The driver refuses by shape (`Writer::refusal`, asked first) and again before the socket; Logix also compares the type the controller reports with the config. |
 | 9 | **UI.** A button, a script in the browser. | The UI is only a client of the same routes; it cannot confirm for someone else, skip the token, or the second person. A browser sends the request time in `X-Request-Date` (D-192), nothing else is relaxed. Every server-side row of this table holds for the UI. |
@@ -33,8 +33,8 @@ pipeline.
 | 11 | **Sparkplug B.** An NCMD/DCMD that writes a metric. | The only subscribed commands are NCMD/DCMD/STATE; the only command executed is `Node Control/Rebirth`, every other metric is refused and counted. |
 | 12 | **OPC UA server.** A client writes a variable, calls a method. | Every variable is `CurrentRead`; every write service, `Call` and history update is refused, and so are the methods that would change a condition. |
 | 13 | **KEP import, CSV import, merge of an import into a project.** An importer creates tags with grants. | An importer produces no `write` and no `writes` block (`Read/Write` in a KEPServerEX tag CSV is imported as read-only, with a warning), and a merge into an existing project neither creates, changes nor drops a grant. A new importer needs its own test of the same kind. |
-| 14 | **Another driver.** PCCC and DF1, S7, FINS, OPC UA client, DNP3, BACnet, SNMP, ADS, IEC 104, EtherNet/IP (`enip`): read-only. Modbus TCP, Logix, Modbus RTU and MELSEC MC (D-590 to D-592) have a writer, and a read path next to it. | A driver can write only when its crate has a `Writer` **and** its name is in `WRITE_DRIVERS` (a grant on any other driver is refused at load). The others have no `Writer`, and each keeps its read-only guard: no source names a write service, and the send function refuses every request that is not a read. The read path of a driver with a writer has the same guard. The libplctag binding declares no write function. |
-| 15 | **A frame nobody approved.** A driver (or a test helper in production code) builds a write. | `WriteFrame::new` is `pub(crate)`; the only other constructor is named `unchecked_for_tests` and the build fails if a `src/` file outside the pipeline names it. The Modbus TCP and Modbus RTU writers build FC05/06/15/16/22 only, the Logix writer 0x4D only, the MELSEC writer 1401 only (one or two words, or one bit), from the address of the approved frame; the RTU writer also refuses the broadcast unit id 0. |
+| 14 | **Another driver.** PCCC and DF1, FINS, OPC UA client, DNP3, BACnet, SNMP, ADS, IEC 104, EtherNet/IP (`enip`): read-only. Modbus TCP, Logix, Modbus RTU, MELSEC MC (D-590 to D-592) and S7 (D-758) have a writer, and a read path next to it. | A driver can write only when its crate has a `Writer` **and** its name is in `WRITE_DRIVERS` (a grant on any other driver is refused at load). The others have no `Writer`, and each keeps its read-only guard: no source names a write service, and the send function refuses every request that is not a read. The read path of a driver with a writer has the same guard. The libplctag binding declares no write function. |
+| 15 | **A frame nobody approved.** A driver (or a test helper in production code) builds a write. | `WriteFrame::new` is `pub(crate)`; the only other constructor is named `unchecked_for_tests` and the build fails if a `src/` file outside the pipeline names it. The Modbus TCP and Modbus RTU writers build FC05/06/15/16/22 only, the Logix writer 0x4D only, the MELSEC writer 1401 only (one or two words, or one bit), the S7 writer 0x05 only (one item: one bit, or one to four bytes in `DB` or `M`), from the address of the approved frame; the RTU writer also refuses the broadcast unit id 0. |
 | 16 | **Replay.** The same request sent again, an old one resent, a duplicate at the same instant. | `Idempotency-Key` (24 h, rebuilt from the audit file after a restart) and a request time within 60 s of the clock of the node. The key is reserved when it is checked, so two simultaneous requests with one key cannot both pass. |
 | 17 | **Clock skew.** | The request time is checked against the clock of the node (60 s); tokens and pending requests expire by that clock. A client with a wrong clock is refused as a replay. A *node* clock stepped back extends the life of a token by the step (see G2). |
 | 18 | **Two-person bypass.** The requester approves, one person holds two accounts, an approver without a write role, approval of a single-confirmation request. | The approver must be a different principal (the name of the account, compared without regard to case), with a role in the `roles` of the tag; the checks run again at approval; two accounts cannot have the same name in another case; the principal is the name as it is stored, however it was typed at the sign-in; the modes do not mix, also when a reload changes `confirm` while a write of a grant with `none` waits (D-754). What an admin can do about it is row 28. |
@@ -126,6 +126,11 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::on_the_wire_a_frame_appears_if_and_only_if_every_layer_is_on`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::every_layer_alone_keeps_write_commands_off_the_wire`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::on_the_wire_a_command_appears_if_and_only_if_every_layer_is_on`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::every_layer_alone_keeps_writes_off_the_wire`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::on_the_wire_a_command_appears_if_and_only_if_every_layer_is_on`
+- `crates/opentag-core/tests/writes_pipeline.rs::one_value_that_is_refused_refuses_the_batch_and_every_reason_is_given`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_layer_that_is_off_refuses_a_batch_once`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_batch_that_would_run_into_a_limit_does_not_begin`
 
 **Row 7**
 
@@ -147,6 +152,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-engine/tests/writes_logix_e2e.rs::an_interlock_that_is_false_keeps_the_frame_off_the_wire`
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::an_interlock_that_is_false_keeps_the_frame_off_the_wire`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::an_interlock_that_is_false_keeps_the_command_off_the_wire`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::an_interlock_that_is_false_keeps_the_command_off_the_wire`
 
 **Row 8**
 
@@ -155,12 +161,15 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `drivers/modbus_rtu/tests/rtu_write.rs::a_refused_tag_puts_nothing_on_the_wire`
 - `drivers/melsec_mc/tests/mc_write.rs::what_cannot_be_written_is_refused_before_the_socket`
 - `drivers/melsec_mc/tests/mc_write.rs::a_refused_tag_puts_nothing_on_the_wire`
+- `drivers/s7/tests/s7_write.rs::what_cannot_be_written_is_refused_before_the_socket`
+- `drivers/s7/tests/s7_write.rs::a_refused_tag_puts_nothing_on_the_wire`
 - `drivers/ab_logix/tests/logix_write.rs::what_cannot_be_written_is_refused_by_shape`
 - `drivers/ab_logix/tests/logix_write.rs::a_tag_that_is_not_what_the_config_says_puts_nothing_on_the_wire`
 - `crates/opentag-engine/tests/writes_modbus_e2e.rs::with_every_layer_on_exactly_the_granted_frames_appear`
 - `crates/opentag-engine/tests/writes_logix_e2e.rs::with_every_layer_on_exactly_the_granted_frames_appear`
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::with_every_layer_on_exactly_the_granted_frames_appear`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::with_every_layer_on_exactly_the_granted_commands_appear`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::with_every_layer_on_exactly_the_granted_commands_appear`
 
 **Row 9**
 
@@ -192,7 +201,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 
 - `crates/opentag-drivers/tests/writers.rs::a_driver_has_a_writer_if_and_only_if_it_is_enabled_for_writes`
 - `crates/opentag-core/src/config/grants.rs::only_the_listed_drivers_take_a_grant_or_a_device_switch`
-- `drivers/s7/tests/read_only.rs::the_sources_never_build_a_write`
+- `drivers/s7/tests/read_only.rs::the_read_path_never_names_a_write`
 - `drivers/s7/tests/read_only.rs::every_buildable_request_is_a_read`
 - `drivers/s7/tests/read_only.rs::write_var_plc_control_and_block_services_are_refused`
 - `drivers/opcua_client/tests/read_only.rs::the_driver_sources_name_no_write_service`
@@ -231,6 +240,8 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::a_device_configured_with_the_broadcast_unit_id_is_never_written`
 - `drivers/melsec_mc/tests/read_only.rs::the_write_module_is_feature_gated_and_sends_only_the_batch_write`
 - `drivers/melsec_mc/tests/mc_write.rs::the_write_door_lets_through_one_command_and_nothing_else`
+- `drivers/s7/tests/read_only.rs::the_write_module_is_feature_gated_and_sends_only_write_var`
+- `drivers/s7/tests/s7_write.rs::the_write_door_lets_through_one_job_and_nothing_else`
 - `drivers/ab_logix/tests/read_only.rs::the_write_module_is_feature_gated_and_carries_one_service`
 
 **Row 16**
@@ -257,10 +268,13 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-engine/tests/writes_logix_e2e.rs::the_full_v2_path_two_person_maintenance_kill_switch_and_audit`
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::two_person_the_kill_switch_across_a_restart_and_the_audit`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::two_person_the_kill_switch_across_a_restart_and_the_audit`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::two_person_the_kill_switch_across_a_restart_and_the_audit`
 
 **Row 19**
 
 - `crates/opentag-core/tests/writes_pipeline.rs::the_token_is_bound_and_single_use`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_batch_is_previewed_and_confirmed_as_one_and_written_in_its_order`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_batch_that_waits_is_cancelled_or_expires_as_a_whole`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_preview_of_the_configuration_before_a_reload_is_void_after_it`
 - `crates/opentag-core/tests/writes_pipeline.rs::every_line_about_a_write_has_the_revision_whose_address_it_names`
 - `crates/opentag-core/tests/writes_pipeline.rs::an_address_and_its_revision_belong_together_whenever_a_reload_comes`
@@ -277,6 +291,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-core/tests/writes_pipeline.rs::a_request_that_is_cancelled_after_its_checks_takes_no_other_one_with_it`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_write_that_needs_no_confirmation_goes_when_the_stop_is_over_by_the_end_of_its_checks`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_write_in_flight_when_the_switch_is_thrown_finishes_and_the_next_is_refused`
+- `crates/opentag-core/tests/writes_pipeline.rs::what_changes_while_a_batch_is_written_stops_the_rest_of_it`
 - `crates/opentag-core/tests/writes_pipeline.rs::the_kill_switch_holds_even_when_its_file_cannot_be_created`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_kill_switch_file_that_cannot_be_looked_at_counts_as_there`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_write_that_waited_for_the_wire_goes_out_only_if_it_would_still_be_allowed`
@@ -297,6 +312,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-core/src/config/audit.rs::an_entry_that_could_not_be_written_leaves_nothing_behind_that_spoils_the_next`
 - `crates/opentag-core/src/config/audit.rs::half_a_line_of_before_the_start_is_no_entry_and_the_chain_goes_on`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_node_that_cannot_write_its_audit_does_not_write`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_batch_whose_audit_lines_cannot_be_written_is_not_accepted`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_changed_node_switch_is_audited_and_the_status_gives_the_audit_head`
 - `crates/opentag-engine/src/run.rs::the_configured_audit_retention_is_honoured_and_never_below_a_year`
 
@@ -310,11 +326,14 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `drivers/modbus_rtu/tests/rtu_write.rs::an_exception_that_does_not_say_that_nothing_was_written_is_unknown_and_the_line_stays_open`
 - `drivers/melsec_mc/tests/mc_write.rs::no_answer_after_sending_is_unknown_not_retried_and_closes_the_socket`
 - `drivers/melsec_mc/tests/mc_write.rs::a_connection_lost_after_sending_is_unknown`
+- `drivers/s7/tests/s7_write.rs::no_usable_answer_after_sending_is_unknown_not_retried_and_closes_the_connection`
 - `crates/opentag-engine/tests/writes_modbus_e2e.rs::a_rejection_and_a_lost_answer_are_one_frame_each_and_never_retried`
 - `crates/opentag-engine/tests/writes_logix_e2e.rs::a_rejection_and_a_lost_answer_are_one_frame_each_and_never_retried`
 - `crates/opentag-engine/tests/writes_rtu_e2e.rs::a_rejection_a_lost_answer_and_a_silent_device_are_one_frame_each_and_never_retried`
 - `crates/opentag-engine/tests/writes_melsec_e2e.rs::a_rejection_a_lost_answer_and_a_silent_plc_are_one_command_each_and_never_retried`
+- `crates/opentag-engine/tests/writes_s7_e2e.rs::a_rejection_a_lost_answer_and_a_silent_plc_are_one_command_each_and_never_retried`
 - `crates/opentag-core/tests/writes_pipeline.rs::outcomes_unknown_rejected_not_sent_and_never_retried`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_batch_stops_at_the_first_value_that_is_not_written_for_certain`
 - `crates/opentag-engine/src/runtime/write_tests.rs::a_write_whose_serial_line_stays_busy_was_not_sent`
 - `crates/opentag-core/tests/writes_pipeline.rs::an_unknown_outcome_is_settled_by_the_read_back`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_read_back_mismatch_is_reported_not_hidden`
@@ -430,7 +449,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 | G5 | **Limits, pending requests and maintenance windows are in memory.** A restart resets rate limits and cancels pending requests and windows. | small | Restart needs root; cancelling is the safe direction. |
 | G6 | **`read_back: false` on a grant** leaves an `unknown` outcome unresolved. | small | Leave `read_back` on (default); a commissioning checklist item. |
 | G7 | **A tag with a grant can be pointed elsewhere.** An admin who edits a tag over the API, or merges an import, can change its address, type or scale; the grant stays and holds for the new address. Its name cannot change. Every edit over the API is in the audit log with the old and the new value. | open | An engineer's decision today. If it is not wanted, refuse a change of `address`, `dtype` or `scale` of a tag that has a grant, as a rename is refused. |
-| G8 | **What the writers were tested on.** Logix: a ControlLogix simulator, no Micro800. Modbus RTU: an RTU-over-TCP simulator, never a serial port. MELSEC: a simulated MC PLC. PCCC and the other drivers have no writer. | scope | Phase 3, one driver per change (D-590); the drivers built so far are in `WRITE_DRIVERS`. |
+| G8 | **What the writers were tested on.** Logix: a ControlLogix simulator, no Micro800. Modbus RTU: an RTU-over-TCP simulator, never a serial port. MELSEC: a simulated MC PLC. S7: a simulated PLC. PCCC and the other drivers have no writer. | scope | Phase 3, one driver per change (D-590); the drivers built so far are in `WRITE_DRIVERS`. |
 | G9 | **The UI is not a security boundary.** | by design | Every control is enforced by the server. |
 | G11 | **An admin decides what can be written.** With writes on, an admin can make any tag of a writable driver writable, also for their own role (D-757). | open | Every such change is in the audit log. Where the person who administers the node must not decide it, set `writes.manage_grants: file`. |
 | G10 | **Nothing is validated on a real PLC.** Frame bytes are checked against our own simulators and the protocol specs, not against a vendor's device. | **big** | The owner's on-site commissioning, with the interlocks, `max_step`, `min`/`max` and a maintenance-only grant first. |

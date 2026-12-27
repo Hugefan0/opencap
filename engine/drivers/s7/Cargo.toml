@@ -1,6 +1,6 @@
 [package]
 name = "opentag-driver-s7"
-description = "opentag engine driver (read-only): Siemens S7-300/400/1200/1500 over ISO-on-TCP, native S7comm read subset (setup communication, read var, SZL read)"
+description = "opentag engine driver: Siemens S7-300/400/1200/1500 over ISO-on-TCP, native S7comm subset (setup communication, read var, SZL read; write var behind the writes feature, RFC 0002 phase 3)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 publish.workspace = true
+
+[features]
+# RFC 0002 phase 3: the write path (off by default at run time, compiled into the engine's default build, D-420)
+writes = ["opentag-core/writes"]
 
 [dependencies]
 opentag-core.workspace = true

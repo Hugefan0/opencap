@@ -1,20 +1,21 @@
 // The write path in the web UI (RFC 0002, D-757): the page Writes lists every tag that can be written; the dialogs lie over whichever
-// page asked for them: change a value, the requests that wait and the stop switch, and the rules of a tag. This file is two mixins:
+// page asked for them: change a value, or several at once, the requests that wait and the stop switch, and the rules of a tag. This file is two mixins:
 // app.js calls `window.opentagMixins.writes(ui)` for the page and `.writeDialogs(ui)` for the dialogs. A page opens a dialog with
-// `window.opentagWrites.ask({ what: "write" | "requests" | "grant", ... })`.
+// `window.opentagWrites.ask({ what: "write" | "batch" | "requests" | "grant", ... })`.
 //
 // Nothing here decides anything: the engine checks every request and every rule again.
 (function () {
   "use strict";
   var ASK = "opentag:writes", REFRESH_MS = 2000, ROWS = 300, BUTTONS = 4, FOUND = 50;
   // what an identity says that stays the same for one PLC
-  var LASTING = ["vendor", "product_name", "product_code", "device_type", "revision", "serial", "model", "model_name", "cpu_type", "cpu_code"];
+  var LASTING = ["vendor", "product_name", "product_code", "device_type", "revision", "serial", "model", "model_name", "cpu_type", "cpu_code",
+    "order_code", "serial_number", "module_type_name", "firmware"];
 
   window.opentagMixins = window.opentagMixins || {};
   var dialogs = null;
   window.opentagWrites = {
     ask: function (what) { window.dispatchEvent(new CustomEvent(ASK, { detail: what })); },
-    isOpen: function () { return !!dialogs && (dialogs.wd.open || dialogs.wp.open || dialogs.gr.open); },
+    isOpen: function () { return !!dialogs && (dialogs.wd.open || dialogs.wb.open || dialogs.wp.open || dialogs.gr.open); },
     // tags are made writable here, not only in a file on the node
     managed: function () { var w = Alpine.store("app").writes; return !!w && w.manage_grants === "api"; }
   };
@@ -27,6 +28,9 @@
   function isNumber(dtype) { return dtype !== "bool" && dtype !== "string"; }
   function blankWrite() {
     return { open: false, step: "", device: "", tag: "", conf: null, grant: null, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 };
+  }
+  function blankBatch() {
+    return { open: false, step: "", items: [], req: null, busy: false, error: "", said: [], sure: false, left: 0, done: null };
   }
   function blankRequests() {
     return { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "", warn: "" };
@@ -55,17 +59,42 @@
         return { v: String(b), text: labelOf(conf, b) ? named(conf, b) : plain, short: labelOf(conf, b) || plain };
       });
     }
-    return { named: named, choices: choices };
+    // the value as the person typed it, as the JSON value to send; errors by field
+    function parse(text, conf, errs, key) {
+      var g = conf.write, kind = isNumber(conf.dtype) ? "number" : conf.dtype, v;
+      if (Array.isArray(g.allowed) && g.allowed.length) {
+        var i = parseInt(text, 10);
+        if (isNaN(i) || i < 0 || i >= g.allowed.length) { errs[key] = tr("writes.pick_value"); return undefined; }
+        return g.allowed[i];
+      }
+      if (kind === "bool") {
+        if (text !== "true" && text !== "false") { errs[key] = tr("writes.pick_value"); return undefined; }
+        return text === "true";
+      }
+      if (kind === "string") {
+        if (g.max_length && String(text).length > g.max_length) { errs[key] = tr("writes.too_long", { n: g.max_length }); return undefined; }
+        return String(text);
+      }
+      var t = String(text === undefined ? "" : text).trim();
+      if (!t || isNaN(Number(t)) || !isFinite(Number(t))) { errs[key] = tr("writes.need_number"); return undefined; }
+      v = Number(t);
+      if (conf.dtype.indexOf("int") === 0 && Math.floor(v) !== v) { errs[key] = tr("writes.need_integer"); return undefined; }
+      if (g.min !== undefined && g.min !== null && v < g.min || g.max !== undefined && g.max !== null && v > g.max) { errs[key] = tr("writes.out_of_range", { min: g.min, max: g.max }); return undefined; }
+      return v;
+    }
+    return { named: named, choices: choices, parse: parse };
   }
 
   // ---------------------------------------------------------------- the page
   window.opentagMixins.writes = function (ui) {
-    var tr = ui.tr, call = ui.call, named = values(tr).named, choices = values(tr).choices;
+    var tr = ui.tr, call = ui.call, named = values(tr).named, choices = values(tr).choices, parse = values(tr).parse;
     // an item of the list as the settings of a tag, which the dialog takes
     function confOf(i) { return { dtype: i.dtype, write: i.write, scale: i.units ? { units: i.units } : null }; }
 
     return {
       items: null, q: "", loadError: "",
+      // several at once: what was entered, by tag, and what is wrong with it
+      several: false, entered: {}, wrong: {},
 
       init: function () {
         var self = this;
@@ -129,7 +158,36 @@
       writeTitle: function (i, c) { return tr("writes.set_to", { tag: i.tag, value: c.text }); },
       rules: function (i) { window.opentagWrites.ask({ what: "grant", device: i.device, tag: i.tag }); },
       add: function () { window.opentagWrites.ask({ what: "grant" }); },
-      requests: function () { window.opentagWrites.ask({ what: "requests" }); }
+      requests: function () { window.opentagWrites.ask({ what: "requests" }); },
+
+      // --- several at once
+      canSeveral: function () { return !this.several && (this.items || []).filter(function (i) { return i.can_write; }).length > 1; },
+      startSeveral: function () { this.several = true; this.entered = {}; this.wrong = {}; },
+      endSeveral: function () { this.several = false; this.entered = {}; this.wrong = {}; },
+      single: function (i) { return i.can_write && !this.several; },
+      enters: function (i) { return i.can_write && this.several && i.write.confirm !== "two_person"; },
+      alone: function (i) { return i.can_write && this.several && i.write.confirm === "two_person"; },
+      options: function (i) { return choices(confOf(i)); },
+      picks: function (i) { return this.enters(i) && this.options(i).length > 0; },
+      types: function (i) { return this.enters(i) && !this.options(i).length; },
+      enteredText: function (i) { return this.entered[this.key(i)] || ""; },
+      enter: function (i, text) {
+        this.entered = Object.assign({}, this.entered); this.wrong = Object.assign({}, this.wrong);
+        this.entered[this.key(i)] = text; delete this.wrong[this.key(i)];
+      },
+      wrongText: function (i) { return this.several ? this.wrong[this.key(i)] || "" : ""; },
+      enterTitle: function (i) { return tr("writes.title", { tag: i.tag, device: i.device }); },
+      // in the order of the list, which is the order they are written in; also what the filter hides
+      chosen: function () { var self = this; return (this.items || []).filter(function (i) { return self.enters(i) && self.enteredText(i).trim() !== ""; }); },
+      reviewText: function () { return tr("writes.several_review", { n: this.chosen().length }); },
+      review: function () {
+        var self = this, wrong = {}, items = this.chosen().map(function (i) {
+          return { device: i.device, tag: i.tag, conf: confOf(i), current: self.valueText(i), value: parse(self.enteredText(i), confOf(i), wrong, self.key(i)) };
+        });
+        this.wrong = wrong;
+        if (Object.keys(wrong).length) { this.q = ""; return; }
+        if (items.length) window.opentagWrites.ask({ what: "batch", items: items, done: function () { self.endSeveral(); self.load(); } });
+      }
     };
   };
 
@@ -147,7 +205,7 @@
     }
 
     return {
-      wd: blankWrite(), wp: blankRequests(), gr: blankGrant(),
+      wd: blankWrite(), wb: blankBatch(), wp: blankRequests(), gr: blankGrant(),
 
       init: function () {
         var self = this;
@@ -155,38 +213,16 @@
         window.addEventListener(ASK, function (ev) {
           var a = ev.detail;
           if (a.what === "write") self.openWrite(a.device, a.tag, a.conf, a.value);
+          else if (a.what === "batch") self.openBatch(a.items, a.done);
           else if (a.what === "requests") self.openWrites();
           else if (a.what === "grant") self.openGrant(a.device || "", a.tag || "");
         });
         // the page behind has gone
-        window.addEventListener("opentag:route", function () { self.closeWrite(); self.closeWrites(); self.closeGrant(); });
+        window.addEventListener("opentag:route", function () { self.closeWrite(); self.closeBatch(); self.closeWrites(); self.closeGrant(); });
       },
 
       // ---- change a value: ask, look at the preview, confirm
-      dtypeKind: function (dtype) { return dtype === "bool" ? "bool" : dtype === "string" ? "string" : "number"; },
-      // the value as the person typed it, as the JSON value to send; errors by field
-      writeParse: function (text, conf, errs, key) {
-        var g = conf.write, kind = this.dtypeKind(conf.dtype), v;
-        if (Array.isArray(g.allowed) && g.allowed.length) {
-          var i = parseInt(text, 10);
-          if (isNaN(i) || i < 0 || i >= g.allowed.length) { errs[key] = tr("writes.pick_value"); return undefined; }
-          return g.allowed[i];
-        }
-        if (kind === "bool") {
-          if (text !== "true" && text !== "false") { errs[key] = tr("writes.pick_value"); return undefined; }
-          return text === "true";
-        }
-        if (kind === "string") {
-          if (g.max_length && String(text).length > g.max_length) { errs[key] = tr("writes.too_long", { n: g.max_length }); return undefined; }
-          return String(text);
-        }
-        var t = String(text === undefined ? "" : text).trim();
-        if (!t || isNaN(Number(t)) || !isFinite(Number(t))) { errs[key] = tr("writes.need_number"); return undefined; }
-        v = Number(t);
-        if (conf.dtype.indexOf("int") === 0 && Math.floor(v) !== v) { errs[key] = tr("writes.need_integer"); return undefined; }
-        if (g.min !== undefined && g.min !== null && v < g.min || g.max !== undefined && g.max !== null && v > g.max) { errs[key] = tr("writes.out_of_range", { min: g.min, max: g.max }); return undefined; }
-        return v;
-      },
+      writeParse: values(tr).parse,
       wdOptions: function () { return choices(this.wd.conf); },
       wdHasOptions: function () { return this.wdOptions().length > 0; },
       wdRange: function () {
@@ -319,6 +355,78 @@
         return "";
       },
       wdResultClass: function () { var r = this.wd.req; return r && (r.state === "written" || r.state === "pending") ? "ok" : (r && (r.state === "unknown" || r.state === "read_back_mismatch") ? "warn" : "error"); },
+
+      // ---- several values at once: one preview, one confirmation; written from top to bottom until one fails
+      openBatch: function (items, done) {
+        var self = this, w;
+        this.wb = Object.assign(blankBatch(), { open: true, step: "asking", items: items, done: done, busy: true });
+        w = this.wb;
+        focusDialog("wr-batch");
+        call("POST", "/api/v1/writes/batch", { body: { items: items.map(function (i) { return { device: i.device, tag: i.tag, value: i.value }; }) },
+          headers: { "Idempotency-Key": newKey(), "X-Request-Date": new Date().toUTCString() } }).then(function (r) {
+          // the dialog was closed meanwhile
+          if (self.wb !== w) { if (r.state === "previewed") self.wdDrop(r.items[0]); changed(); return; }
+          w.req = r; w.busy = false;
+          if (r.state !== "previewed") { self.wbDone(); return; }
+          w.step = "confirm"; self.wbTick(); loadWritesInfo();
+        }).catch(function (e) {
+          if (self.wb === w) { w.busy = false; w.step = "refused"; w.error = self.wdFail(e); w.said = (e.data && e.data.items) || []; }
+          loadWritesInfo();
+        });
+      },
+      closeBatch: function () {
+        var w = this.wb;
+        if (this._wbTimer) { clearInterval(this._wbTimer); this._wbTimer = null; }
+        if (w.open && !w.busy && w.step === "confirm") this.wdDrop(w.req.items[0]);
+        this.wb = blankBatch();
+      },
+      wbTick: function () {
+        var self = this;
+        function tick() { self.wb.left = Math.max(0, Math.round((Date.parse(self.wb.req.expires_at) - Date.now()) / 1000)); }
+        tick();
+        this._wbTimer = setInterval(tick, 500);
+      },
+      wbIs: function (step) { return this.wb.step === step; },
+      wbTitle: function () { return tr("writes.batch_title", { n: this.wb.items.length }); },
+      wbCanConfirm: function () { return this.wbIs("confirm") && !this.wb.busy && this.wb.sure && this.wb.left > 0; },
+      wbLeft: function () { return this.wb.busy ? tr("writes.state_sending") : this.wb.left > 0 ? tr("writes.expires_in", { s: this.wb.left }) : tr("writes.expired"); },
+      confirmBatch: function () {
+        var self = this, w = this.wb;
+        if (!this.wbCanConfirm()) return;
+        w.busy = true; w.error = "";
+        call("POST", "/api/v1/writes/batch/" + enc(w.req.batch_id) + "/confirm", { body: { token: w.req.token, values: w.items.map(function (i) { return i.value; }) } }).then(function (r) {
+          if (self.wb !== w) { changed(); loadWritesInfo(); return; }
+          w.req = r; w.busy = false; self.wbDone();
+        }).catch(function (e) { if (self.wb === w) { w.busy = false; w.step = "refused"; w.error = self.wdFail(e); } loadWritesInfo(); });
+      },
+      wbDone: function () {
+        this.wb.step = "result";
+        if (this._wbTimer) { clearInterval(this._wbTimer); this._wbTimer = null; }
+        if (this.wb.req.state === "written" && this.wb.done) this.wb.done();
+        changed(); loadWritesInfo();
+      },
+      // one line for each value: the tag, what it is, what it becomes, and how it went
+      wbRows: function () {
+        var w = this.wb, self = this;
+        return w.items.map(function (i, n) {
+          var units = i.conf.scale ? " " + i.conf.scale.units : "", r = w.req && w.req.items[n], how = "", good = true, p = r && r.preview;
+          if (w.step === "result") { good = r.state === "written"; how = tr("writes.state_" + r.state) + self.wbWhy(r.result); }
+          else if (w.step === "refused" && w.said[n]) { good = !w.said[n].reason; how = good ? tr("writes.batch_ready") : w.said[n].message + " (" + w.said[n].reason + ")"; }
+          return { key: i.device + "#" + i.tag, tag: i.tag, device: i.device, current: p && p.current ? named(i.conf, p.current.value) + units : i.current, value: named(i.conf, i.value) + units, how: how, good: good };
+        });
+      },
+      wbWhy: function (x) {
+        if (!x) return "";
+        if (x.message || x.note) return ": " + (x.message || x.note);
+        return x.outcome && x.outcome !== "written" && x.wire_status ? ": " + x.wire_status : "";
+      },
+      wbHow: function () { return this.wbIs("result") || (this.wbIs("refused") && this.wb.said.length > 0); },
+      wbSummary: function () {
+        var r = this.wb.req, n = this.wb.items.length;
+        if (!this.wbIs("result")) return "";
+        return r.state === "written" ? tr("writes.batch_written", { n: n }) : tr("writes.batch_stopped", { done: r.written, n: n });
+      },
+      wbGood: function () { return this.wbIs("result") && this.wb.req.state === "written"; },
 
       // ---- the writes panel: state of the write path, requests waiting for a second person, the stop switch
       wpAllowed: function () { var r = Alpine.store("app").role; return r === "operator" || r === "admin"; },

@@ -16,7 +16,7 @@ Last brought up to date with `main` on 2026-12-17.
 
 ## Drivers that are built
 
-Every driver reads. Writes exist for `modbus_tcp`, `modbus_rtu`, `ab_logix`, `melsec_mc` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
+Every driver reads. Writes exist for `modbus_tcp`, `modbus_rtu`, `ab_logix`, `melsec_mc`, `s7` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
 `opentag-engine drivers`.
 
 | Driver | Protocol | Typical devices | Browse tags | Status |
@@ -60,7 +60,7 @@ That is **16 drivers**: 15 for real protocols and the simulator.
 | **Data features** | derived tags with time-window aggregates and a persisted totalizer; alarms (limit, digital, rate of change); data logger to CSV, SQLite, PostgreSQL and ODBC, with retention, condition triggers and run windows | KEPServerEX import of Advanced Tags, alarms and IoT Gateway agents |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports; Data Logger log groups are imported (disabled) | |
 | **Operations** | [user accounts](configuration/users.md) with three roles, health endpoints, Prometheus metrics, audit log with a hash chain, Linux archive, container image (amd64 and arm64), Windows service and MSI, deb and rpm packages (amd64); [redundancy](configuration/redundancy.md) with an active and a warm standby node (beta) | code signing; arm64 deb and rpm; mutual TLS between redundant nodes |
-| **Writes** | PLC writes for Modbus TCP, Modbus RTU, MELSEC MC and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for the other drivers (one per change, D-590); a fence between two nodes |
+| **Writes** | PLC writes for Modbus TCP, Modbus RTU, MELSEC MC, Siemens S7 and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for the other drivers (one per change, D-590); a fence between two nodes |
 
 ## What comes next
 

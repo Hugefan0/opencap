@@ -29,7 +29,7 @@ driver-opcua-client = ["dep:opentag-driver-opcua-client"]
 driver-ab-df1 = ["dep:opentag-driver-ab-df1", "dep:opentag-serial"]
 driver-ab-pccc = ["dep:opentag-driver-ab-pccc-eip"]
 driver-dnp3 = ["dep:opentag-driver-dnp3"]
-writes = ["opentag-core/writes", "opentag-driver-simulator?/writes", "opentag-driver-modbus-tcp?/writes", "opentag-driver-modbus-rtu?/writes", "opentag-driver-ab-logix?/writes", "opentag-driver-melsec-mc?/writes"]
+writes = ["opentag-core/writes", "opentag-driver-simulator?/writes", "opentag-driver-modbus-tcp?/writes", "opentag-driver-modbus-rtu?/writes", "opentag-driver-ab-logix?/writes", "opentag-driver-melsec-mc?/writes", "opentag-driver-s7?/writes"]
 
 [dependencies]
 opentag-core.workspace = true

@@ -18,6 +18,9 @@
 answers 409 with that reason. Add tags by hand (`DB1,REAL8`, `M10.3`, `I0.0`, `QW4`) or generate many from a template
 (`tags:generate`, `step: "auto"` with `unit_bits: 8`).
 
+**Writes.** Bits, bytes, words, double words and REAL in `DB` and `M` can be written, off by default and only where every layer of
+[PLC writes](../../configuration/writes.md#siemens-s7) is on. Everything else is read-only (D-758).
+
 8-bit, BCD and date types (D-470):
 
 | dtype | S7 address | read as |

@@ -21,6 +21,7 @@ pub mod modbus;
 pub mod mqtt;
 pub mod proxy;
 pub mod rtu;
+pub mod s7;
 pub mod snmp;
 pub mod wait;
 
@@ -34,6 +35,7 @@ pub use mc::{McBehaviour, McSim};
 pub use modbus::{ModbusSlave, SlaveBehaviour};
 pub use mqtt::{Acks, FakeBroker, Received};
 pub use proxy::CountingProxy;
+pub use s7::{S7Behaviour, S7Sim};
 pub use snmp::{SimValue, SnmpOptions, SnmpSim};
 
 /// Locks also after a panic, so that a test that failed says why and not that a lock is poisoned. (What

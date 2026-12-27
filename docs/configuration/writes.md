@@ -3,13 +3,13 @@
 **Everything is off by default.** OpenTag reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 A write is a request over the REST API or in the web UI, with a confirmation step and a two-person rule. The drivers that can
-write are **Modbus TCP** and **Logix**, both native (no libplctag), **Modbus RTU** (D-591) and **MELSEC MC** (D-592); more are
+write are **Modbus TCP** and **Logix**, both native (no libplctag), **Modbus RTU** (D-591), **MELSEC MC** (D-592) and **Siemens S7** (D-758); more are
 added one at a time, each with its own simulator and its own tests and no shortcut past any layer (D-590). Every
 other driver is read-only: a grant on it is refused when the project loads. The **simulator** driver is the test double.
 
 !!! warning "Two known gaps"
     1. **Untested on a real PLC.** Every write path has been tested against simulators only (a Modbus TCP slave, a Modbus
-       RTU slave, a MELSEC MC PLC and a ControlLogix simulator, with a counter on the wire). It has not run against a real controller until
+       RTU slave, a MELSEC MC PLC, an S7 PLC and a ControlLogix simulator, with a counter on the wire). It has not run against a real controller until
        you run the [live check](../plan/writes-live-check.md) (written for Modbus TCP: one spare register, kill switch
        tested first; use the same steps for another driver) and send back what you saw.
     2. **Two nodes that are not a pair do not know of each other.** If both have writes on and a grant for the same tag, both
@@ -184,7 +184,34 @@ same name and role is there again.
 | `two_person` | request answers 202 `pending`; a **different** principal approves within 5 minutes with `POST /api/v1/writes/{id}/approve`; the checks run again with fresh values; the requester can `POST .../cancel` |
 | `none` | the request writes at once |
 
-Other routes: `GET /api/v1/writes/tags` (operator or admin: every writable tag with its rules, its value, its last request, and `can_write` with the reason if not), `GET /api/v1/writes?state=pending`, `GET /api/v1/writes/{id}`, `GET /api/v1/writes/status` (any
+### Several values at once
+
+A recipe or a set of setpoints is one request (D-759). On the page **Writes**, click *Change several…*, enter the new values, and check
+them all in one preview. Over REST:
+
+```bash
+# 1. ask: one preview of every value, with one token (the headers are those of a single request)
+curl -s -u olga -XPOST -H "Idempotency-Key: $(uuidgen)" -H "Date: $(DATE)" localhost:8080/api/v1/writes/batch \
+  -d '{"items":[{"device":"Plant A/PLC1","tag":"SPEED_SP","value":42},{"device":"Plant A/PLC1","tag":"MODE","value":2}]}'
+# 2. confirm with the token and the values typed again, in the same order
+curl -s -u olga -XPOST localhost:8080/api/v1/writes/batch/$BATCH_ID/confirm -d '{"token":"...","values":[42,2]}'
+```
+
+- **Asking is all or nothing.** Every value goes through all the checks of a single request, with room in the rate limits for all of them. If
+  one is refused, nothing is written, and `items` in the answer has the reason of each.
+- **Writing is not.** A PLC has no transaction over several values. They are written one after the other in the order you gave, each checked
+  again, sent once and read back. At the first one that is not `written` the rest is cancelled. **What was written until then stays
+  written.** The batch is then `stopped`: look at the `state` of each item. If the order matters to the machine, put the value that starts something last.
+- **The answer is 200 also when it stopped.** `state` is `written` only if every value was written and read back.
+- When no tag of the batch wants a confirmation (`none`), it is written at once. When one does, all of them wait for it.
+- A tag with `two_person` cannot be in a batch: ask for it on its own.
+- At most 50 values, each tag once. Each value counts in the rate limits: with the defaults one person writes 30 values a minute, so raise
+  `writes.limits.per_principal_per_min` for longer recipes.
+- Each value has its own lines in the audit log, with the `batch_id` in all of them. Cancelling one of the requests cancels the batch.
+
+### Other routes
+
+`GET /api/v1/writes/tags` (operator or admin: every writable tag with its rules, its value, its last request, and `can_write` with the reason if not), `GET /api/v1/writes?state=pending`, `GET /api/v1/writes/{id}`, `GET /api/v1/writes/status` (any
 role: built, enabled, kill switch, counters), `POST /api/v1/writes/maintenance` and `.../maintenance/close`
 (admin). The contract is in `api/openapi.json`.
 
@@ -288,6 +315,35 @@ identity can be pinned on what the PLC itself reports, `cpu_type` and `cpu_code`
 keys of `opentag-engine identity` (`plc_type`, `protocol`, `frame`) are the device's configuration and prove nothing. The MC reference does not
 say whether a rejected write of two words leaves both untouched: look at the value after a rejected 32-bit write. The PLC itself may refuse
 writes from the Ethernet module (its remote-password and write-in-RUN settings). Tested against a simulated PLC only.
+
+### Siemens S7
+
+A value is written with the S7 service **write var** (0x05), one item in one request, never retried, to a data block or to the bit
+memory `M`:
+
+| Address | Type | Written as |
+|---|---|---|
+| `DB1,X0.3`, `M10.3` | `bool` | one bit |
+| `DB1,W4.2` (a bit of a byte, word or double word) | `bool` | one bit: S7 can write a single bit, so nothing else in the word changes |
+| `B` | `int16`, `uint16`, `int32`, `uint32` | one byte; a value that does not fit is refused |
+| `W`, `INT` | `int16`, `uint16` | two bytes |
+| `D`, `DINT` | `int32`, `uint32`, `float32` | four bytes |
+| `REAL` | `float32` | four bytes |
+
+`byte_order_big` applies as it does to a read. Refused before the socket: the inputs `I` and outputs `Q`, timers and counters, arrays, strings,
+64-bit types, `int8` and `uint8`, BCD and dates.
+
+- **S7-1200 and S7-1500 need two settings in the TIA Portal:** *Permit access with PUT/GET communication from remote partner* on the CPU
+  (Protection & Security), and *Optimized block access* off for the data block. Reading needs the same two, so a tag that OpenTag reads has them.
+  PUT/GET has no password: with it on, **anybody** who reaches the CPU on the network can write to it, past every layer on this page. Keep
+  the CPU on a network of its own.
+- **Identity.** The CPU can be pinned on `order_code` and `serial_number`, for example `"identity": {"order_code": "6ES7 511-1AK02-0AB0"}`.
+  A CPU that does not report them needs `"none"`.
+- A refusal of the PLC is a rejection (`write.device_rejected`, with the code in the text). No answer, or one that makes no sense, is
+  **unknown**: the connection is closed and the read-back decides.
+- **The PLC program can overwrite the value** in its next cycle. The read-back shows that as `read_back_mismatch` if it happens before the read.
+
+Tested against a simulated PLC only.
 
 ### Logix (ControlLogix, CompactLogix)
 

@@ -107,10 +107,10 @@ The engine reads. A value reaches a PLC in one way only, and that way is closed 
 
 - The write path is the Cargo feature `writes`. It is in every default build and **off at run time** (D-420). A write
   needs the switch of the node (`writes.enabled`), the switch of the device with its pinned identity, a `write` grant on
-  the tag, a user whose role the grant lists, and a writable audit log. The grant is written by hand in `project.json`:
-  no API route, import or UI screen can make one.
+  the tag, a user whose role the grant lists, and a writable audit log. An admin makes the grant on the page
+  Writes or its own API route (D-757), or it is written in `project.json`; no import or ordinary edit can make one.
 - It is asked for over the REST API (the web UI uses that too). The drivers that can write are `modbus_tcp`, `modbus_rtu`,
-  `ab_logix` and `melsec_mc`, and `simulator` as the test double; one driver is opened at a time (D-590, `WRITE_DRIVERS` in
+  `ab_logix`, `melsec_mc` and `s7`, and `simulator` as the test double; one driver is opened at a time (D-590, `WRITE_DRIVERS` in
   `crates/opentag-core/src/config/grants.rs`).
 - The `Driver` trait has no write method: a writer is a trait and a module of its own. Every server on the north side
   refuses writes and commands of its clients, and no crate in `north/` can reach a driver.
@@ -227,7 +227,7 @@ feature `writes`, and builds an engine with one driver:
 
 ```bash
 cargo test --locked -p opentag-core -p opentag-api -p opentag-driver-simulator -p opentag-driver-modbus-tcp \
-  -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix
+  -p opentag-driver-modbus-rtu -p opentag-driver-melsec-mc -p opentag-driver-ab-logix -p opentag-driver-s7
 cargo build --locked -p opentag-engine --no-default-features --features driver-simulator
 ```
 

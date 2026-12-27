@@ -225,6 +225,45 @@ fn node(name: &str, grants: bool, writes_enabled: bool) -> Node {
     Node::with_project(name, project(grants), writes_enabled)
 }
 
+/// Several values in one request (D-759): one preview and one confirmation; one that is refused refuses them all.
+#[test]
+fn several_values_are_written_with_one_confirmation() {
+    let mut project = project(true);
+    for d in project["channels"].as_array_mut().unwrap().iter_mut().flat_map(|c| c["devices"].as_array_mut().unwrap()) {
+        for t in d["tags"].as_array_mut().unwrap().iter_mut().filter(|t| t["name"] == "RunHours") {
+            t["write"]["confirm"] = json!("none");
+        }
+    }
+    let n = Node::with_project("batch", project, true);
+    let ask = |who: &str, key: &str, items: Value| {
+        let date = Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let headers = [("Idempotency-Key", key.to_string()), ("Date", date)];
+        n.try_http("POST", "/api/v1/writes/batch", Some(who), &headers, Some(&json!({"items": items}))).expect("http")
+    };
+    let items = |level: i64| json!([{"device": PUMP, "tag": "RunHours", "value": 1200}, {"device": TANK, "tag": "Setpoint_pct", "value": level}]);
+    assert_eq!(ask("vera", "b0", items(75)).0, 403, "a viewer cannot write");
+    let hours = n.value(PUMP, "RunHours");
+    let (code, r) = ask("olga", "b1", items(101));
+    assert_eq!((code, r["reason"].clone()), (422, json!("write.range")), "{r}");
+    assert_eq!((&r["items"][0]["reason"], &r["items"][1]["reason"]), (&Value::Null, &json!("write.range")), "{r}");
+    assert_eq!(ask("olga", "b2", json!([])).1["reason"], "write.bad_request");
+    for (key, wrong) in [("b3", json!("x")), ("b4", json!([{"device": TANK, "tag": "Setpoint_pct"}]))] {
+        assert_eq!(ask("olga", key, wrong).0, 422, "{key}");
+    }
+
+    let (code, p) = ask("olga", "b5", items(75));
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");
+    assert_eq!((n.value(PUMP, "RunHours"), n.value(TANK, "Setpoint_pct")), (hours, json!(70.0)), "nothing is written");
+    let path = format!("/api/v1/writes/batch/{}/confirm", p["batch_id"].as_str().unwrap());
+    let confirm = |values: Value| n.http("POST", &path, "olga", Some(&json!({"token": p["token"], "values": values})));
+    assert_eq!(confirm(json!([1200, 76])).1["reason"], "write.token");
+    let (code, done) = confirm(json!([1200, 75]));
+    assert_eq!((code, &done["state"], &done["written"]), (200, &json!("written"), &json!(2)), "{done}");
+    assert_eq!((n.value(PUMP, "RunHours"), n.value(TANK, "Setpoint_pct")), (json!(1200), json!(75.0)));
+    assert_eq!(confirm(json!([1200, 75])).0, 409, "a token works once");
+    assert!(n.audit_verify(), "the audit chain verifies");
+}
+
 /// A tag is made writable without touching a file (D-757): an admin sets its grant and switches the device on, an operator
 /// then sees it in the list and writes it, and the admin makes it read-only again.
 #[test]

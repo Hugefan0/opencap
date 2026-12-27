@@ -377,7 +377,7 @@ Read the output before you post it anywhere public.
 ## 9. Limits of this version
 
 - **Early release (2.0.1).** No driver has been validated on field equipment yet, so check yours on a bench first; the [roadmap](roadmap.md) lists what each one was tested against.
-- **PLC writes are built in and off.** Modbus TCP, Modbus RTU, MELSEC MC and Logix tags can be written once the node, the device and the tag are switched on for it, and every write is recorded in an audit log. They were tested against simulators only: [PLC writes](configuration/writes.md).
+- **PLC writes are built in and off.** Modbus TCP, Modbus RTU, MELSEC MC, Siemens S7 and Logix tags can be written once the node, the device and the tag are switched on for it, and every write is recorded in an audit log. They were tested against simulators only: [PLC writes](configuration/writes.md).
 - **OPC UA client:** polled reads by default; subscriptions with `update_mode: subscribe`, tested against OpenTag's own server (policy `None`, and `Basic256Sha256` and the Aes policies with a user name) and against open62541, an independent server. Nothing is tested against a real PLC or a commercial server; secured sessions to your PLC are yours to try first on a test device.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
 - **Serial lines:** give `modbus_rtu` and `ab_df1` devices `transport: tcp` (a serial-over-TCP gateway) or `transport: serial` (a local port) in their `params`. See [Serial lines](drivers/serial/index.md).

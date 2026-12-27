@@ -29,7 +29,7 @@ designed as an open alternative to KEPServerEX.
   add, edit and delete of channels, devices and tags, an audit log, health endpoints and Prometheus metrics.
 - **Output streams:** several streams to MQTT brokers, web services (HTTP), Kafka, NATS JetStream and rotating files, each selecting tags, choosing its trigger, shaping the message with a table of fields, a template or a jq program and delivering through a store-and-forward outbox, with pause, test message, dead letters, system tags and metrics and a PostgreSQL / MySQL / MariaDB / SQL Server SQL sink (name a table, or write the statement); shapes can also be sandboxed JavaScript.
 - **Alarms, derived tags and a data logger:** limit, digital and rate-of-change alarms; tags computed from other tags; logging to CSV, SQLite or PostgreSQL.
-- **PLC writes, off by default:** Modbus TCP, Modbus RTU, MELSEC MC and Logix tags can be written through REST and the web UI, only where the node, the device and the tag are all switched on; an admin makes a tag writable in the web UI; every write is range-checked, optionally confirmed by a second person, and audited ([PLC writes](docs/configuration/writes.md)).
+- **PLC writes, off by default:** Modbus TCP, Modbus RTU, MELSEC MC, Siemens S7 and Logix tags can be written through REST and the web UI, only where the node, the device and the tag are all switched on; an admin makes a tag writable in the web UI; every write is range-checked, optionally confirmed by a second person, and audited ([PLC writes](docs/configuration/writes.md)).
 
 ## Drivers
 

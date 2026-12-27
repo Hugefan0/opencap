@@ -1,6 +1,6 @@
 //! One ISO-on-TCP connection to a CPU: COTP connect with rack/slot TSAPs, setup communication
 //! (PDU negotiation), then one S7 request in flight. Every request is checked by
-//! `proto::check_read_only` before it reaches the socket.
+//! `proto::check_read_only` before it reaches the socket; an approved write has its own door (`request_write`).
 //!
 //! A timeout drops the connection (the caller does): S7 replies are matched by a PDU reference,
 //! but a late reply to an abandoned request must never be taken for another one.
@@ -121,6 +121,20 @@ impl Conn {
         if let Some(problem) = proto::check_read_only(pdu) {
             return Err(NetError::ReadOnly(problem));
         }
+        self.request_checked(pdu, seq).await
+    }
+
+    /// Send one approved write (RFC 0002, `writes` feature only) and return its answer. A separate door from
+    /// [`Conn::request`]: it passes only what `write::check_write_pdu` knows, so the read path still cannot write.
+    #[cfg(feature = "writes")]
+    pub async fn request_write(&mut self, pdu: &[u8], seq: u16) -> Result<ParsedPdu, NetError> {
+        if let Some(problem) = crate::write::check_write_pdu(pdu) {
+            return Err(NetError::ReadOnly(problem));
+        }
+        self.request_checked(pdu, seq).await
+    }
+
+    async fn request_checked(&mut self, pdu: &[u8], seq: u16) -> Result<ParsedPdu, NetError> {
         let limit = self.timeout;
         match timeout(limit, self.request_inner(pdu, seq)).await {
             Err(_) => Err(NetError::Timeout),
@@ -133,10 +147,11 @@ impl Conn {
         for _ in 0..4 {
             let payload = recv_frame(&mut self.stream).await?;
             let s7 = proto::parse_data_payload(&payload).map_err(NetError::Frame)?;
-            let parsed = proto::parse_pdu(s7).map_err(NetError::Reply)?;
-            if parsed.sequence < seq {
+            // an error in the header of an older answer is not about this request
+            if s7.get(4..6).is_some_and(|r| u16::from_be_bytes([r[0], r[1]]) < seq) {
                 continue; // stale
             }
+            let parsed = proto::parse_pdu(s7).map_err(NetError::Reply)?;
             if parsed.sequence > seq {
                 return Err(NetError::Reply(ReplyError::Malformed(format!(
                     "Packet lost: expected sequence {seq}, got {}",

@@ -2928,6 +2928,7 @@
     <h1 x-text="t('writes.panel_title')"></h1>
     <div class="actions">
       <label class="al-filter" x-show="isLoaded()"><span x-text="t('writes.filter')"></span> <input type="search" name="filter" x-model="q"></label>
+      <button type="button" id="wr-several" x-show="canSeveral()" @click="startSeveral()" x-text="t('writes.several')"></button>
       <button type="button" id="wr-requests" x-show="mayWrite()" @click="requests()" x-text="t('writes.requests')"></button>
       <button type="button" class="primary" id="wr-add" x-show="canGrant()" @click="add()" x-text="t('writes.grant_add')"></button>
     </div>
@@ -2936,6 +2937,11 @@
   <p class="error" role="alert" x-show="loadError" x-text="loadError"></p>
   <div class="notice notice-warn" id="wr-notice" x-show="notice()" x-text="notice()"></div>
   <div class="notice" id="wr-by-file" x-show="byFile()" x-text="t('writes.by_file')"></div>
+  <form class="notice wr-several" id="wr-several-bar" x-show="several" @submit.prevent="review()">
+    <span x-text="t('writes.several_hint')"></span>
+    <button type="button" @click="endSeveral()" x-text="t('ws.cancel')"></button>
+    <button type="submit" class="primary" id="wr-several-review" :disabled="!has(chosen())" x-text="reviewText()"></button>
+  </form>
   <div x-show="isLoaded()">
     <div class="table-wrap" x-show="has(rows())">
       <table class="responsive" id="wr-table">
@@ -2946,7 +2952,11 @@
               <td :data-label="t('writes.row_tag')"><span><strong x-text="i.tag"></strong><br><span class="muted small" x-text="i.device"></span></span></td>
               <td :data-label="t('writes.row_current')"><span><span class="wr-value" x-text="valueText(i)"></span> <span class="badge state-demoted" x-show="badValue(i)" x-text="badValue(i)"></span></span></td>
               <td :data-label="t('writes.col_change')"><span>
-                <span class="user-actions" x-show="i.can_write">
+                <input type="text" class="wr-enter" autocomplete="off" form="wr-several-bar" x-show="types(i)" :aria-label="enterTitle(i)" :value="enteredText(i)" @input="enter(i, $event.target.value)">
+                <template x-if="picks(i)"><select class="wr-enter" :aria-label="enterTitle(i)" @change="enter(i, $event.target.value)"><option value="" x-text="t('writes.choose')"></option><template x-for="o in options(i)" :key="o.v"><option :value="o.v" :selected="o.v === enteredText(i)" x-text="o.text"></option></template></select></template>
+                <span class="muted small" x-show="alone(i)" x-text="t('writes.several_alone')"></span>
+                <span class="field-error" x-show="wrongText(i)" x-text="wrongText(i)"></span>
+                <span class="user-actions" x-show="single(i)">
                   <template x-for="c in buttons(i)" :key="c.v"><button type="button" class="small" :title="writeTitle(i, c)" @click="write(i, c.v)" x-text="c.short"></button></template>
                   <button type="button" class="small" x-show="!hasButtons(i)" @click="write(i)" x-text="t('writes.menu_write')"></button>
                 </span>
@@ -3005,6 +3015,32 @@
         <button type="button" class="primary" id="ws-wr-confirm" x-show="wdIs('confirm')" :disabled="!wdCanConfirm()" @click="confirmWrite()" x-text="t('writes.confirm_button')"></button>
         <button type="button" class="primary" x-show="wdIs('result')" @click="closeWrite()" x-text="t('shell.close')"></button>
       </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="wb.open" x-cloak @keydown.escape.window="wb.open && closeBatch()">
+    <div id="wr-batch" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="wbTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="wbTitle()"></h2><button type="button" class="link close" @click="closeBatch()" :aria-label="t('shell.close')">×</button></div>
+      <form @submit.prevent="confirmBatch()">
+      <div class="ws-dlg-body stack">
+        <p x-show="wbIs('confirm')" x-text="t('writes.batch_intro')"></p>
+        <p class="error" role="alert" id="wr-batch-error" x-show="wb.error" x-text="wb.error"></p>
+        <p class="error" x-show="wbIs('refused')" x-text="t('writes.batch_refused')"></p>
+        <p id="wr-batch-state" role="status" :class="wbGood() ? 'ok' : 'warn'" x-show="wbIs('result')" x-text="wbSummary()"></p>
+        <div class="table-wrap"><table class="grid" id="wr-batch-rows">
+          <thead><tr><th x-text="t('writes.row_tag')"></th><th x-show="!wbIs('result')" x-text="t('writes.row_current')"></th><th x-text="t('writes.value')"></th><th x-show="wbHow()" x-text="t('writes.row_state')"></th></tr></thead>
+          <tbody><template x-for="r in wbRows()" :key="r.key"><tr><td><strong x-text="r.tag"></strong><br><span class="muted small" x-text="r.device"></span></td><td x-show="!wbIs('result')" x-text="r.current"></td><td><strong x-text="r.value"></strong></td><td x-show="wbHow()" :class="r.good ? '' : 'error'" x-text="r.how"></td></tr></template></tbody>
+        </table></div>
+        <div class="stack" x-show="wbIs('confirm')">
+          <label class="check"><input type="checkbox" id="wr-batch-sure" x-model="wb.sure"> <span x-text="t('writes.batch_sure')"></span></label>
+          <p class="muted small" x-text="wbLeft()"></p>
+        </div>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeBatch()" x-text="wbIs('confirm') ? t('ws.cancel') : t('shell.close')"></button>
+        <button type="submit" class="primary" id="wr-batch-confirm" x-show="wbIs('confirm')" :disabled="!wbCanConfirm()" x-text="t('writes.confirm_button')"></button>
+      </div>
+      </form>
     </div>
   </div>
 

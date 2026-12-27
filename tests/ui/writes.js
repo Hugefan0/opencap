@@ -132,6 +132,60 @@ async function change(browser, pseudo, n) {
   await page.context().close();
 }
 
+// several values with one preview and one confirmation
+async function several(browser, pseudo, n) {
+  const page = await open(browser, pseudo, n, ADMIN, "ada changes several");
+  const enter = (tag) => page.locator(row(tag) + " .wr-enter:visible");
+  const pick = async (tag, name) => enter(tag).selectOption({ label: await enter(tag).locator("option", { hasText: name }).innerText() });
+  const values = async () => (await http(n.port, "GET", "/api/v1/devices/Sim/S1/values", VERA)).json;
+  await visible(page, "#wr-several");
+  await page.click("#wr-several");
+  check(!await page.isEnabled("#wr-several-review"), "nothing is entered yet");
+  await pick("MODE", "Hand");
+  await enter("SPEED").fill("fast");
+  await page.click("#wr-several-review");
+  await shows(page, row("SPEED") + " .field-error", "writes.need_number");
+  // what the engine refuses is said at its line, and the others are not written either
+  await enter("SPEED").fill("55");
+  await page.click("#wr-several-review");
+  await visible(page, "#wr-batch-error");
+  check((await page.locator("#wr-batch-rows tbody tr", { hasText: "SPEED" }).innerText()).includes("write.step"), "why the speed is refused");
+  check((await values()).MODE.value === 2, "and the mode is as it was");
+  await page.keyboard.press("Escape");
+  await hidden(page, "#wr-batch");
+  // what was entered is still there, also after the list was read again
+  check(await enter("SPEED").inputValue() === "55" && (await enter("MODE").locator("option:checked").innerText()).includes("Hand"), "what was entered stays");
+  await enter("SPEED").fill("25");
+  await shot(page, "several");
+  await page.translated("#view-writes", "several at once");
+  await page.click("#wr-several-review");
+  await visible(page, "#wr-batch-sure");
+  check(!await page.isEnabled("#wr-batch-confirm"), "nothing is sent before the values are checked");
+  check(await page.locator("#wr-batch-rows tbody tr").count() === 2, "a line for each value");
+  await page.check("#wr-batch-sure");
+  await shot(page, "several-preview");
+  await page.translated("#wr-batch", "the preview of several");
+  await page.click("#wr-batch-confirm");
+  await visible(page, "#wr-batch-state.ok");
+  await shot(page, "several-written");
+  const now = await values();
+  check(now.MODE.value === 1 && now.SPEED.value === 25, "both are written: " + JSON.stringify([now.MODE, now.SPEED]));
+  await page.keyboard.press("Escape");
+  await hidden(page, "#wr-several-bar");
+  // closed instead of confirmed: the whole batch is cancelled
+  await page.click("#wr-several");
+  await pick("PUMP", "Open");
+  await pick("MODE", "Off");
+  await page.click("#wr-several-review");
+  await visible(page, "#wr-batch-sure");
+  await page.keyboard.press("Escape");
+  await waitFor(async () => (await http(n.port, "GET", "/api/v1/writes", ADMIN)).json.items.filter((i) => i.batch_id && i.state === "cancelled").length === 2, "both are cancelled");
+  await page.setViewportSize({ width: 390, height: 844 });
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "several at once fits a phone");
+  await shot(page, "several-phone");
+  await page.context().close();
+}
+
 async function elsewhere(browser, pseudo, n) {
   let page = await open(browser, pseudo, n, VERA, "vera");
   await shows(page, "#wr-notice", "writes.role_needed");
@@ -177,6 +231,7 @@ async function main() {
       await addTags(n);
       await makeWritable(browser, pseudo, n);
       await change(browser, pseudo, n);
+      await several(browser, pseudo, n);
       await elsewhere(browser, pseudo, n);
       await n.stop();
       await locked(browser, pseudo);

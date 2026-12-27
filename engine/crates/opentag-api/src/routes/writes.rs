@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use opentag_core::config::Role;
-use opentag_core::writes::service::{NewRequest, Principal, WriteService};
+use opentag_core::writes::service::{BatchItem, BatchRefusal, NewBatch, NewRequest, Principal, WriteService};
 use opentag_core::writes::{Code, Refusal};
 
 use crate::answer::{self, Answer, Problem};
@@ -39,6 +39,8 @@ pub(crate) fn routes(service: Service) -> Router<App> {
         .route("/api/v1/writes/status", get(status))
         .route("/api/v1/writes/tags", get(tags))
         .route("/api/v1/writes/request", post(request))
+        .route("/api/v1/writes/batch", post(request_batch))
+        .route("/api/v1/writes/batch/{id}/confirm", post(confirm_batch))
         .route("/api/v1/writes/off", post(off))
         .route("/api/v1/writes/maintenance", post(open_window))
         .route("/api/v1/writes/maintenance/close", post(close_window))
@@ -75,6 +77,14 @@ impl From<Refusal> for Problem {
     fn from(refusal: Refusal) -> Self {
         let status = StatusCode::from_u16(refusal.code.http_status()).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
         Self::with_body(status, json!({"detail": refusal.message, "reason": refusal.code.as_str()}))
+    }
+}
+
+impl From<BatchRefusal> for Problem {
+    fn from(refused: BatchRefusal) -> Self {
+        let BatchRefusal { refusal, items } = refused;
+        let status = StatusCode::from_u16(refusal.code.http_status()).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
+        Self::with_body(status, json!({"detail": refusal.message, "reason": refusal.code.as_str(), "items": items}))
     }
 }
 
@@ -125,9 +135,40 @@ async fn request(
     let (device, tag) = (text(&body, "device")?, text(&body, "tag")?);
     let value = body.get("value").cloned().ok_or_else(|| wrong("`value` is required"))?;
     let client_time = client_time(&headers)?;
-    let key = headers.get("idempotency-key").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
-    let request = NewRequest { device, tag, value, idempotency_key: key.to_string(), client_time };
+    let request = NewRequest { device, tag, value, idempotency_key: idempotency_key(&headers), client_time };
     Ok(progress(service.request(&who, request).await?))
+}
+
+fn idempotency_key(headers: &HeaderMap) -> String {
+    headers.get("idempotency-key").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string()
+}
+
+/// Ask for several values at once, with the headers of one request (D-759).
+async fn request_batch(State(service): State<Service>, Writer(who): Writer, headers: HeaderMap, body: Bytes) -> Answer {
+    let body = JsonBody::parse_or_say(&body)?;
+    let items = body.get("items").and_then(Value::as_array).ok_or_else(|| wrong("`items` is required (a list)"))?;
+    let item = |item: &Value| {
+        let value = item.get("value").cloned().ok_or_else(|| wrong("`value` is required for every item"))?;
+        Ok(BatchItem { device: text(item, "device")?, tag: text(item, "tag")?, value })
+    };
+    let items = items.iter().map(item).collect::<Result<Vec<_>, Problem>>()?;
+    let client_time = client_time(&headers)?;
+    let batch = NewBatch { items, idempotency_key: idempotency_key(&headers), client_time };
+    answer::json(service.request_batch(&who, batch).await?)
+}
+
+/// Confirm one's own batch, with the `token` of its answer and the `values` typed again, in the order of its items.
+async fn confirm_batch(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Writer(who): Writer,
+    body: Bytes,
+) -> Answer {
+    let body = JsonBody::parse_or_say(&body)?;
+    let token = text(&body, "token")?;
+    let values = body.get("values").and_then(Value::as_array);
+    let values = values.ok_or_else(|| wrong("`values` is required (a list, typed again)"))?;
+    answer::json(service.confirm_batch(&who, &id, &token, values).await?)
 }
 
 /// The time the client made the request at: `Date`, or `X-Request-Date` from a browser, which does not let a page set

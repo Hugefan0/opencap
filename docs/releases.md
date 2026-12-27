@@ -7,6 +7,12 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 ## Unreleased
 
+- **PLC writes** for [Siemens S7](configuration/writes.md#siemens-s7) too. They are off by default and tested against a simulated PLC only.
+- An admin makes tags writable on the new page **Writes**, with a name for each value
+  ([Making a tag writable](configuration/writes.md#making-a-tag-writable)). Until now that was only possible in `project.json`; set
+  `writes.manage_grants: file` to keep it so.
+- [Several values](configuration/writes.md#several-values-at-once) can be written with one confirmation, on the page Writes and over the API
+  (`POST /api/v1/writes/batch`).
 - `opentag-engine discover` asks a range of addresses who is there and lists the EtherNet/IP devices that answer
   ([Finding devices](configuration/discovery.md)). Show the page to the people who own the network before the first search.
 - The web UI has the same search for an administrator: **Discover devices…** in the menu of a channel lists who answers and adds the devices

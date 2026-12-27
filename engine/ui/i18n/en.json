@@ -2231,7 +2231,7 @@
  "writes.by_file": "This node takes its writing rules from project.json only (writes.manage_grants: file).",
  "writes.grant_add": "Make a tag writable…",
  "writes.grant_title": "Writing rules of {tag} on {device}",
- "writes.grant_no_device": "This project has no device that can be written. Writing is supported for Modbus TCP, Modbus RTU, Mitsubishi MC and Logix.",
+ "writes.grant_no_device": "This project has no device that can be written. Writing is supported for Modbus TCP, Modbus RTU, Mitsubishi MC, Siemens S7 and Logix.",
  "writes.grant_no_tag": "The device has no tag {tag}.",
  "writes.grant_values": "Values",
  "writes.grant_only": "Only certain values",
@@ -2268,5 +2268,16 @@
  "writes.grant_changed": "The project has changed since this window was opened. Close it and open it again.",
  "writes.grant_number": "{what}: enter a number.",
  "writes.grant_no_role": "Choose who may write.",
- "writes.grant_no_values": "Enter at least one value."
+ "writes.grant_no_values": "Enter at least one value.",
+ "writes.several": "Change several…",
+ "writes.several_hint": "Enter a new value for each tag that should change. They are written from top to bottom.",
+ "writes.several_review": "Review ({n})",
+ "writes.several_alone": "Needs a second person: change it on its own.",
+ "writes.batch_title": "Values to change: {n}",
+ "writes.batch_intro": "Check every line. Nothing has been written yet. The values are written from top to bottom, and the first one that fails stops the rest.",
+ "writes.batch_sure": "I have checked every value",
+ "writes.batch_ready": "Accepted",
+ "writes.batch_refused": "Nothing was written.",
+ "writes.batch_written": "Written and read back: all {n}.",
+ "writes.batch_stopped": "Written and read back: {done} of {n}. It stopped there, and what was written stays written. Look at each line."
 }
