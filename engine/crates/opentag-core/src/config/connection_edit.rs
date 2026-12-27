@@ -12,7 +12,6 @@
 mod draft;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
@@ -25,9 +24,10 @@ use super::list_edit::stored;
 use super::loader::{load_with_node, node_from_text, NODE_FILE};
 use super::models::PollerConfig;
 use super::node_text;
+use super::store::{self, Document, Note, StoreError};
 use super::streams::{is_slug, ConnectionCfg, StreamSpec};
 use super::ui_env::{self, UiEnv, UI_ENV_FILE};
-use super::writer::{check_if_match, write_files};
+use super::writer::check_if_match;
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
 use crate::secrets;
 use crate::sync::lock;
@@ -124,8 +124,8 @@ struct Node {
 impl Node {
     fn read(dir: &Path) -> Result<Self, WriteFailure> {
         let by_hand = |why: String| WriteFailure::new(409, format!("{why}; fix it by hand first"));
-        let text = match fs::read_to_string(dir.join(NODE_FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let text = match store::node_text(dir) {
+            Err(StoreError::NotFound) => String::new(),
             read => read.map_err(|e| by_hand(format!("{NODE_FILE}: cannot read: {e}")))?,
         };
         let settings = node_from_text(&text).map_err(|e| by_hand(e.to_string()))?;
@@ -235,6 +235,7 @@ impl ConfigWriter {
         let revision = config_revision(&self.dir);
         check_if_match(asked.if_match, &revision)?;
         let name = asked.target;
+        let on = store::current(&self.dir).ok();
         let Node { text: old_text, settings: node } = Node::read(&self.dir)?;
         allowed(&node)?;
         let before = node.connections.get(name);
@@ -304,10 +305,9 @@ impl ConfigWriter {
                 env.undo();
             }
         };
-        if let Err(e) = write_files(&self.dir, &[(NODE_FILE, &new_text)]) {
-            undo_env();
-            return Err(e.into());
-        }
+        let note = Note { actor: asked.actor, action: asked.action, target: name };
+        let saved =
+            store::save(&self.dir, vec![Document::Node(&new_text)], on.as_ref(), &note).inspect_err(|_| undo_env())?;
         done.files.push(NODE_FILE.into());
         if node_text::has_comments_in(&old_text, KEY) {
             done.comments_lost.push(NODE_FILE.into());
@@ -316,7 +316,7 @@ impl ConfigWriter {
         done.warnings.push("applies at the next reload (POST /api/v1/reload)".into());
         let detail = (!done.comments_lost.is_empty()).then(|| json!({"comments_lost": done.comments_lost}));
         record(asked.audit, asked.actor, &done.audit_entry(detail), || {
-            let _ = write_files(&self.dir, &[(NODE_FILE, &old_text)]);
+            let _ = saved.undo();
             undo_env();
         })?;
         // last, when nothing can bring the old settings back any more

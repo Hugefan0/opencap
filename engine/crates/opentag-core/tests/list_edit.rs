@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{actor, audited, broken_audit, directory, project, project_text};
+use common::{actor, audited, broken_audit, directory, project, project_before, project_text, put};
 use opentag_core::config::alarm_edit::read_alarms;
 use opentag_core::config::alarms::AlarmSpec;
 use opentag_core::config::audit::AuditLog;
@@ -101,7 +101,7 @@ fn round_trip<T: ListItem>(entry: fn(&str) -> Value) {
     assert_eq!(keys, ["version", "title", "channels", "revision", "name", T::KEY], "the keys keep their order");
     rest.as_object_mut().unwrap().shift_remove(T::KEY);
     assert_eq!(rest, before);
-    assert_eq!(fs::read_to_string(d.join("project.json.bak")).unwrap(), text);
+    assert_eq!(project_before(&d).to_string(), serde_json::from_str::<Value>(&text).unwrap().to_string());
     load_config(&d).unwrap();
 
     // the list has the entry with its defaults, and so has a read of the one
@@ -208,7 +208,7 @@ fn repair<T: ListItem>(entry: fn(&str) -> Value) {
     let mut p = project(&d);
     p[T::KEY] = json!([entry("a")]);
     p[T::KEY][0]["no_such_field"] = json!(1);
-    fs::write(d.join("project.json"), p.to_string()).unwrap();
+    put(&d, "project.json", p.to_string());
     let e = read_list::<T>(&d).unwrap_err();
     assert_eq!(e.status, 409);
     assert!(e.message.starts_with(&format!("project.json: {}: ", T::KEY)), "{}", e.message);
@@ -229,13 +229,13 @@ fn a_patch_can_repair_an_entry_that_does_not_parse() {
 
 fn without_a_project<T: ListItem>(entry: fn(&str) -> Value) {
     let (d, w, audit) = setup(&format!("no-project-{}", T::KEY));
-    fs::remove_file(d.join("project.json")).unwrap();
+    fs::remove_file(d.join("opentag.db")).unwrap();
     let list = read_list::<T>(&d).unwrap();
     assert_eq!((&list["supported"], &list["total"], &list[T::ANSWER]), (&json!(false), &json!(0), &json!([])));
     assert!(read_one::<T>(&d, "a").unwrap().is_none());
     let e = refused(w.create_item::<T>(&audit, &actor(), &entry("a"), Some(&config_revision(&d))), 409);
     assert!(e.message.starts_with("there is no project here"), "{}", e.message);
-    assert!(!d.join("project.json").exists());
+    assert!(!d.join("project.json").exists() && !d.join("opentag.db").exists());
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -327,7 +327,7 @@ fn an_alarm_needs_a_tag_that_fits_and_one_that_lost_its_tag_is_reported() {
     w.create_item::<AlarmSpec>(&audit, &actor(), &alarm("a"), Some(&rev)).unwrap();
     assert_eq!(read_alarms(&d).unwrap()["problems"], json!([]));
     // the tag goes by hand: the alarm stays in the list, with what is wrong
-    fs::write(d.join("project.json"), project_text(&d).replace("\"name\":\"FLOW_1\"", "\"name\":\"OTHER\"")).unwrap();
+    put(&d, "project.json", project_text(&d).replace("\"name\":\"FLOW_1\"", "\"name\":\"OTHER\""));
     let list = read_alarms(&d).unwrap();
     assert_eq!((&list["total"], &list["problems"][0]["id"]), (&json!(1), &json!("a")), "{list}");
     fs::remove_dir_all(&d).unwrap();

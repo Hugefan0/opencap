@@ -59,8 +59,8 @@
       uaTab: function (name) { return this.tab === name; },
 
       // ---- who may do what
-      uaMayEdit: function () { var s = Alpine.store("app"); return !!s.streamsWritable && this.ua.supported; },
-      uaMayTrust: function () { return Alpine.store("app").role === "admin" && !this.uaManaged(); },
+      uaMayEdit: function () { return ui.may("node.settings") && this.ua.supported; },
+      uaMayTrust: function () { return ui.may("node.settings") && !this.uaManaged(); },
       // a folder of trusted certificates kept by other means (trusted_certs_dir) is not edited from here
       uaManaged: function () { var sec = (this.ua.status && this.ua.status.security) || {}; return !!sec.trusted_certs_dir; },
 

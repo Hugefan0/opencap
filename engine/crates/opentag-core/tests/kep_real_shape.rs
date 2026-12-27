@@ -201,15 +201,15 @@ fn no_secret_reaches_an_output_or_the_report_text() {
     write_outputs_v2(&mut r, &d.join("config"), &d.join("reports")).unwrap();
     let mut files = Vec::new();
     all_files(&d, &mut files);
-    assert!(files.len() >= 5);
+    assert!(files.len() >= 4);
     for f in files {
-        let t = std::fs::read_to_string(&f).unwrap().to_lowercase();
+        let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_lowercase();
         assert!(!t.contains("canary"), "{} leaks a secret", f.display());
         assert!(!t.contains("password\":\""), "{}", f.display());
     }
     assert!(!text.to_lowercase().contains("canary"));
     // the OPC UA device is told which environment variables to set instead
-    let devices = std::fs::read_to_string(d.join("config/project.json")).unwrap();
+    let devices = opentag_core::config::store::text(&d.join("config"), "project.json").unwrap();
     assert!(devices.contains("\"username_env\": \"OPENTAG_OPCUA_"), "the OPC UA devices name environment variables");
     // the import never creates a write grant
     assert!(!devices.contains("\"write\":{") && !devices.contains("\"write\": {"));

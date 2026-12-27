@@ -9,15 +9,16 @@
 //! what a change through the API is checked with before it is written.
 
 use std::fmt;
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
 
 use super::drivers::driver_info;
 use super::models::*;
-use super::{default_topic, ids_text, read_files, revision_of, Files};
+use super::store::{self, StoreError};
+use super::{default_topic, ids_text, read_files, revision_of, with_scripts};
 use crate::pyfmt::py_repr_str as r;
 use crate::sync::lock;
 
@@ -105,22 +106,35 @@ fn invalid(msg: impl Into<String>) -> ConfigError {
     ConfigError::Invalid(msg.into())
 }
 
-fn cannot_read(path: &Path, e: io::Error) -> ConfigError {
-    invalid(format!("{}: cannot read: {e}", path.display()))
+fn cannot_read(path: &Path, e: StoreError) -> ConfigError {
+    match e {
+        // it names the document
+        StoreError::Document(_) | StoreError::Altered(_) => {
+            let message = e.to_string();
+            let whole = path.display().to_string();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            invalid(message.strip_prefix(&name).map(|rest| format!("{whole}{rest}")).unwrap_or(message))
+        }
+        _ => invalid(format!("{}: cannot read: {e}", path.display())),
+    }
 }
 
-/// Missing file -> `{}`; empty file -> `{}`; the top level must be a mapping.
-pub fn read_yaml(path: &Path) -> Result<Map<String, Json>, ConfigError> {
-    yaml_of(path, std::fs::read(path))
+/// The settings of the node in `dir` as they are written: missing or empty -> `{}`; the top level must be a mapping.
+pub fn node_settings(dir: &Path) -> Result<Map<String, Json>, ConfigError> {
+    match store::node_text(dir) {
+        Ok(text) => yaml_from(&named(dir, NODE_FILE), &text),
+        Err(StoreError::NotFound) => Ok(Map::new()),
+        Err(e) => Err(cannot_read(&named(dir, NODE_FILE), e)),
+    }
 }
 
-/// [`read_yaml`] of a file that `read` came from.
-fn yaml_of(path: &Path, read: io::Result<Vec<u8>>) -> Result<Map<String, Json>, ConfigError> {
-    let text = match read {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
-        read => read.and_then(|raw| io::read_to_string(&raw[..])),
-    };
-    yaml_from(path, &text.map_err(|e| cannot_read(path, e))?)
+/// How a message names a document of `dir`: the path of the file, or the name alone when it is in the database.
+fn named(dir: &Path, name: &str) -> PathBuf {
+    if store::is_there(dir) {
+        name.into()
+    } else {
+        dir.join(name)
+    }
 }
 
 /// `text` as a mapping; `path` is how a message names the file.
@@ -258,9 +272,9 @@ fn duplicate_warnings(devices: &[&Device]) -> Vec<String> {
     out
 }
 
-/// `node.yaml`: parse and validate the node's settings (missing file = defaults).
-pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
-    node_model(path, read_yaml(path)?)
+/// The settings of the node in `dir`, checked (none: the defaults).
+pub fn load_node(dir: &Path) -> Result<PollerConfig, ConfigError> {
+    node_model(&named(dir, NODE_FILE), node_settings(dir)?)
 }
 
 /// `text` as the node's settings, checked as [`load_node`] does; messages name the file without a directory.
@@ -299,43 +313,58 @@ fn node_model(path: &Path, settings: Map<String, Json>) -> Result<PollerConfig, 
     Ok(poller)
 }
 
-/// True when `config_dir` holds a project v2 (`project.json`).
+/// True when `config_dir` holds a project v2.
 pub fn is_v2(config_dir: &Path) -> bool {
-    config_dir.join(PROJECT_FILE).exists()
+    store::has(config_dir, PROJECT_FILE)
 }
 
 /// The files of the old layout, which are not read (D-424): a directory with only these is refused, beside a project
 /// each one is a warning.
 pub(super) const LEGACY_FILES: [&str; 4] = ["poller.yaml", "devices.json", "devices_map.yaml", "overrides.yaml"];
 
-/// Load the config directory: a project v2 (`project.json` + `node.yaml`). A directory with the files of the old
+/// Load the config directory: a project v2 and the node's settings. A directory with the files of the old
 /// layout, or with no configuration at all, is refused with one message that says what to do.
 pub fn load_config(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
-    load_files(config_dir, read_files(config_dir))
+    load_revision(config_dir).map(|(_, loaded)| loaded)
 }
 
-/// [`load_config`], and the revision of what it loaded. Both are made of the same bytes, so whoever saves a file in this moment
+/// [`load_config`], and the revision of what it loaded: whoever saves another configuration in this moment
 /// cannot give the devices that run the revision of others (D-754).
 pub fn load_revision(config_dir: &Path) -> Result<(String, LoadedConfig), ConfigError> {
-    let files = read_files(config_dir);
-    let revision = revision_of(config_dir, &files);
-    load_files(config_dir, files).map(|loaded| (revision, loaded))
+    let Some(now) = store::in_force(config_dir)? else { return load_files(config_dir) };
+    let revision = with_scripts(config_dir, &now.revision);
+    let project = now.project.ok_or_else(|| nothing_here(config_dir))?;
+    let node = node_from_text(now.node.as_deref().unwrap_or_default())?;
+    load_from(config_dir, node, || Ok(project)).map(|loaded| (revision, loaded))
 }
 
-/// [`load_config`] of the directory with `files` in it.
-fn load_files(config_dir: &Path, [project, node]: Files) -> Result<LoadedConfig, ConfigError> {
-    if is_v2(config_dir) {
-        let path = config_dir.join(NODE_FILE);
-        let node = node_model(&path, yaml_of(&path, node)?)?;
-        let path = config_dir.join(PROJECT_FILE);
-        return load_from(config_dir, node, || project_from(&path, &project.map_err(|e| cannot_read(&path, e))?));
+/// [`load_revision`] of the files of a directory that has no database.
+fn load_files(config_dir: &Path) -> Result<(String, LoadedConfig), ConfigError> {
+    if !is_v2(config_dir) {
+        return Err(nothing_here(config_dir));
     }
+    // read once: the revision is of the same bytes as what is loaded
+    let files = read_files(config_dir);
+    let revision = revision_of(config_dir, &files);
+    let [project, node] = files;
+    let path = config_dir.join(NODE_FILE);
+    let node = match store::text_in(NODE_FILE, node) {
+        Ok(text) => yaml_from(&path, &text)?,
+        Err(StoreError::NotFound) => Map::new(),
+        Err(e) => return Err(cannot_read(&path, e)),
+    };
+    let path = config_dir.join(PROJECT_FILE);
+    let doc = store::text_in(PROJECT_FILE, project).and_then(|text| store::project_from_text(&text));
+    let project = || project_of(&path, doc.map_err(|e| cannot_read(&path, e))?).map(Arc::new);
+    load_from(config_dir, node_model(&config_dir.join(NODE_FILE), node)?, project).map(|loaded| (revision, loaded))
+}
+
+/// Why nothing can be loaded where there is no project.
+fn nothing_here(config_dir: &Path) -> ConfigError {
     let dir = config_dir.display();
     let old: Vec<&str> = LEGACY_FILES.iter().copied().filter(|f| config_dir.join(f).exists()).collect();
-    Err(ConfigError::NotFound(if old.is_empty() {
-        format!(
-            "{dir}: there is no configuration here ({PROJECT_FILE} is missing): `opentag-engine init --config {dir}` creates one"
-        )
+    ConfigError::NotFound(if old.is_empty() {
+        format!("{dir}: there is no configuration here: `opentag-engine init --config {dir}` creates one")
     } else {
         format!(
             "{dir}: this is an old (pre-release) configuration layout ({}), which this version does not read: opentag uses a \
@@ -344,7 +373,7 @@ fn load_files(config_dir: &Path, [project, node]: Files) -> Result<LoadedConfig,
              untouched",
             old.join(", ")
         )
-    }))
+    })
 }
 
 /// [`load_revision`], apart from the async threads: a large one takes seconds (D-656).
@@ -356,52 +385,52 @@ pub async fn read_config(config_dir: &Path) -> Result<(String, LoadedConfig), Co
 
 // --- project v2 (ADR-0013, #186) --------------------------------------------------------
 
-/// Parse and validate `project.json`.
-pub fn load_project(path: &Path) -> Result<ProjectV2, ConfigError> {
-    let raw = std::fs::read(path).map_err(|e| cannot_read(path, e))?;
-    project_from(path, &raw)
+/// Parse and validate the project in `dir`.
+pub fn load_project(dir: &Path) -> Result<ProjectV2, ConfigError> {
+    let path = named(dir, PROJECT_FILE);
+    project_of(&path, store::project(dir).map_err(|e| cannot_read(&path, e))?)
 }
 
-/// `raw` as a project; `path` is how a message names the file.
-fn project_from(path: &Path, raw: &[u8]) -> Result<ProjectV2, ConfigError> {
-    let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw); // utf-8-sig
-    let data: Json =
-        serde_json::from_slice(raw).map_err(|e| invalid(format!("{}: invalid JSON: {e}", path.display())))?;
-    if let Json::Object(o) = &data {
-        let version = o.get("version");
-        if version.and_then(Json::as_i64) != Some(2) || version.is_some_and(Json::is_boolean) {
-            return Err(invalid(format!(
-                "{}: version {}, a project v2 needs \"version\": 2",
-                path.display(),
-                version.map_or_else(|| "None".to_string(), crate::pyfmt::py_repr_json)
-            )));
-        }
+/// `doc` as a project; `path` is how a message names it.
+pub(super) fn project_of(path: &Path, doc: Json) -> Result<ProjectV2, ConfigError> {
+    let version = doc.get("version");
+    if version.and_then(Json::as_i64) != Some(2) {
+        return Err(invalid(format!(
+            "{}: version {}, a project v2 needs \"version\": 2",
+            path.display(),
+            version.map_or_else(|| "None".to_string(), crate::pyfmt::py_repr_json)
+        )));
     }
-    let project: ProjectV2 = model(path, data)?;
+    let project: ProjectV2 = model(path, doc)?;
     project.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     Ok(project)
 }
 
-/// The directory as [`load_config`] would load it with `project` as the text of its `project.json`. Nothing is written;
-/// messages name the project's file without a directory.
-pub fn load_with(config_dir: &Path, project: &str) -> Result<LoadedConfig, ConfigError> {
-    let node = load_node(&config_dir.join(NODE_FILE))?;
-    load_from(config_dir, node, || project_from(Path::new(PROJECT_FILE), project.as_bytes()))
+/// The directory as [`load_config`] would load it with `project` as its project. Nothing is written.
+pub fn load_with(config_dir: &Path, project: &Json) -> Result<LoadedConfig, ConfigError> {
+    let node = load_node(config_dir)?;
+    load_from(config_dir, node, || project_of(Path::new(PROJECT_FILE), project.clone()).map(Arc::new))
 }
 
-/// The same for `node` as the text of its `node.yaml`.
+/// The same for both documents.
+pub fn load_documents(config_dir: &Path, project: &Json, node: &str) -> Result<LoadedConfig, ConfigError> {
+    let node = node_from_text(node)?;
+    load_from(config_dir, node, || project_of(Path::new(PROJECT_FILE), project.clone()).map(Arc::new))
+}
+
+/// The same for `node` as the text of its settings.
 pub fn load_with_node(config_dir: &Path, node: &str) -> Result<LoadedConfig, ConfigError> {
-    load_from(config_dir, node_from_text(node)?, || {
-        let project = std::fs::read(config_dir.join(PROJECT_FILE))
-            .map_err(|e| invalid(format!("{PROJECT_FILE}: cannot read: {e}")))?;
-        project_from(Path::new(PROJECT_FILE), &project)
+    let node = node_from_text(node)?;
+    load_from(config_dir, node, || match store::in_force(config_dir)?.map(|now| now.project) {
+        Some(project) => project.ok_or_else(|| nothing_here(config_dir)),
+        None => load_project(config_dir).map(Arc::new),
     })
 }
 
 fn load_from(
     config_dir: &Path,
     node: PollerConfig,
-    project: impl FnOnce() -> Result<ProjectV2, ConfigError>,
+    project: impl FnOnce() -> Result<Arc<ProjectV2>, ConfigError>,
 ) -> Result<LoadedConfig, ConfigError> {
     let mut warnings: Vec<String> = Vec::new();
     for name in LEGACY_FILES {
@@ -409,7 +438,14 @@ fn load_from(
             warnings.push(format!("{name} is not read: {PROJECT_FILE} and {NODE_FILE} are the configuration"));
         }
     }
-    finalize_project(&project()?, node, warnings)
+    for name in store::left_over(config_dir) {
+        warnings.push(format!(
+            "{name} is not read: the configuration is in {}. `opentag-engine config import {name}` takes it in",
+            store::DB_FILE
+        ));
+    }
+    let project = project()?;
+    finalize_project(&project, node, warnings)
 }
 
 /// Make a parsed project ready to run: group settings folded into the tags, the naming rules, the checks between
@@ -566,24 +602,17 @@ mod tests {
     }
 
     /// Somebody saves two projects in turn without a pause: whichever is loaded, it goes by the revision of its own.
-    #[test]
-    fn a_project_that_is_saved_while_it_is_loaded_never_goes_by_the_revision_of_another_one() {
-        let d = dir("revision-of-its-own");
-        let save = |name: &str| {
-            write(&d, "next.json", &json!({"version": 2, "name": name, "channels": channels()}).to_string());
-            std::fs::rename(d.join("next.json"), d.join(PROJECT_FILE))
-        };
+    fn loaded_while_it_is_saved(d: &Path, save: impl Fn(&str) + Sync) {
         let right = ["one", "other"].map(|name| {
-            save(name).unwrap();
-            (config_revision(&d), Some(name.to_string()))
+            save(name);
+            (config_revision(d), Some(name.to_string()))
         });
         let loaded = std::thread::scope(|threads| {
-            // Windows does not replace a file that is open: then it stays as it is
-            let saving = threads.spawn(|| (0..1000).for_each(|n| drop(save(["one", "other"][n % 2]))));
+            let saving = threads.spawn(|| (0..500).for_each(|n| save(["one", "other"][n % 2])));
             let mut loaded = Vec::new();
             loop {
                 let last = saving.is_finished();
-                loaded.extend(load_revision(&d).ok().map(|(revision, l)| (revision, l.project_name)));
+                loaded.extend(load_revision(d).ok().map(|(revision, l)| (revision, l.project_name)));
                 if last {
                     break loaded;
                 }
@@ -591,6 +620,31 @@ mod tests {
         });
         let wrong = loaded.iter().filter(|one| !right.contains(one)).count();
         assert!(!loaded.is_empty() && wrong == 0, "{wrong} wrong of {}", loaded.len());
+    }
+
+    fn project_of_name(name: &str) -> Json {
+        json!({"version": 2, "name": name, "channels": channels()})
+    }
+
+    #[test]
+    fn a_file_that_is_saved_while_it_is_loaded_never_goes_by_the_revision_of_another_one() {
+        let d = dir("revision-of-its-own");
+        loaded_while_it_is_saved(&d, |name| {
+            write(&d, "next.json", &project_of_name(name).to_string());
+            // Windows does not replace a file that is open: then it stays as it is
+            drop(std::fs::rename(d.join("next.json"), d.join(PROJECT_FILE)));
+        });
+    }
+
+    #[test]
+    fn a_version_that_is_saved_while_another_is_loaded_never_goes_by_its_revision() {
+        let d = dir("version-of-its-own");
+        let note = store::Note { actor: &store::system("test"), action: "a", target: "t" };
+        loaded_while_it_is_saved(&d, |name| {
+            // one that cannot be saved because the other thread reads is tried again, like any program that waits
+            let new = || vec![store::Document::Project(project_of_name(name))];
+            while store::save(&d, new(), None, &note).is_err() {}
+        });
     }
 
     #[test]

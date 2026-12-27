@@ -10,7 +10,7 @@ use opentag_testkit::wait::until;
 use serde_json::{json, Value};
 
 mod common;
-use common::Node;
+use common::{password, put, Node};
 
 const TANK: &str = "Water Plant/Tank1";
 const PUMP: &str = "Water Plant/Pump1";
@@ -157,14 +157,100 @@ fn the_kill_switch_stops_writes_and_survives_a_restart() {
     assert_eq!(n.request("olga", "a3", TANK, "Setpoint_pct", json!(80)).1["reason"], "write.killswitch");
     assert_eq!(n.value(TANK, "Setpoint_pct"), json!(70.0), "nothing was written");
     assert!(n.audit_lines().iter().any(|l| l["action"] == "write.killswitch" && l["who"] == "omar"));
-    // there is no route to turn writes on again
-    for path in ["/api/v1/writes/on", "/api/v1/writes/enable"] {
-        let code = n.http("POST", path, "ada", None).0;
-        assert!(matches!(code, 404 | 405), "{path} answered {code}");
-    }
-    // only deleting the file on the node does
+    // an operator does not turn writes on again
+    let (code, r) = n.http("POST", "/api/v1/writes/on", "omar", Some(&json!({"password": password("omar")})));
+    assert_eq!((code, &r["reason"]), (403, &json!("role")), "{r}");
+    // deleting the file on the node does
     std::fs::remove_file(n.dir.join("cfg/writes.disabled")).unwrap();
     assert_eq!(n.request("olga", "a4", TANK, "Setpoint_pct", json!(80)).0, 200);
+    assert!(n.audit_verify());
+}
+
+/// Whoever has `writes.switch` turns writes on, with their password once more: an admin, and who got it from one.
+#[test]
+fn an_admin_gives_the_switch_away_and_it_takes_the_password() {
+    let n = node("switch", true, false);
+    let chief = json!({"name": "chief", "permissions": ["writes.switch", "node.operate"]});
+    let (code, said) = n.http("POST", "/api/v1/roles", "ada", Some(&chief));
+    assert_eq!(code, 201, "{said}");
+    let (code, said) = n.http("PATCH", "/api/v1/users/omar", "ada", Some(&json!({"role": "chief"})));
+    assert_eq!(code, 200, "{said}");
+    until("the engine to know the role", 15, || {
+        n.forget_session("omar"); // another role signs them out
+        n.http("GET", "/api/v1/whoami", "omar", None).1["role"] == "chief"
+    });
+    let on = |body: Value| n.http("POST", "/api/v1/writes/on", "omar", Some(&body));
+    assert_eq!(on(json!({})).0, 422);
+    assert_eq!(on(json!({"password": "not it"})).1["reason"], "wrong_current");
+    assert_eq!(n.http("GET", "/api/v1/writes/status", "vera", None).1["enabled"], false);
+    let (code, done) = on(json!({"password": password("omar")}));
+    assert_eq!((code, &done["needs_reload"]), (200, &json!(true)), "{done}");
+    assert_eq!(n.http("POST", "/api/v1/reload", "omar", None).0, 200);
+    assert_eq!(n.request("olga", "s1", TANK, "Setpoint_pct", json!(75)).0, 200, "the grants say what can be written");
+    // and the kill switch goes the same way
+    assert_eq!(n.http("POST", "/api/v1/writes/off", "olga", Some(&json!({"reason": "e2e"}))).0, 200);
+    let (code, done) = on(json!({"password": password("omar")}));
+    assert_eq!((code, &done["kill_switch_removed"], &done["needs_reload"]), (200, &json!(true), &json!(false)));
+    assert!(!n.dir.join("cfg/writes.disabled").exists());
+    // the same for the admin
+    assert_eq!(n.http("POST", "/api/v1/writes/off", "olga", Some(&json!({"reason": "e2e"}))).0, 200);
+    let ada = |body: Value| n.http("POST", "/api/v1/writes/on", "ada", Some(&body));
+    assert_eq!(ada(json!({"password": "not it"})).1["reason"], "wrong_current");
+    assert_eq!(ada(json!({"password": password("ada")})).1["kill_switch_removed"], true);
+    let lines = n.audit_lines();
+    for action in ["writes.switch_on", "write.killswitch_off"] {
+        assert!(lines.iter().any(|l| l["action"] == action && l["who"] == "omar"), "{action}");
+    }
+    assert!(!format!("{lines:?}").contains(&password("omar")), "no password in the audit log");
+    assert!(n.audit_verify());
+}
+
+/// Access to one station: its values are read and written, and the other station is not there.
+#[test]
+fn somebody_with_access_to_one_station_writes_there_only() {
+    let mut project = project(true);
+    let mut other = project["channels"][0].clone();
+    other["name"] = json!("Other");
+    for device in other["devices"].as_array_mut().unwrap() {
+        let name = device["name"].as_str().unwrap().to_string();
+        device["id"] = json!(format!("Other/{name}"));
+        device["channel"] = json!("Other");
+        device["publish"]["sub_device_id"] = json!(format!("OTHER_{}", name.to_uppercase()));
+    }
+    project["channels"].as_array_mut().unwrap().push(other);
+    let n = Node::with_project("station", project, true);
+    let (station, tank) = TANK.split_once('/').unwrap();
+    let there = format!("Other/{tank}");
+    let give = |stations: Value| {
+        let (code, said) = n.http("PATCH", "/api/v1/users/omar", "ada", Some(&json!({"stations": stations})));
+        assert_eq!(code, 200, "{said}");
+        until("the engine to know the access", 15, || {
+            n.forget_session("omar");
+            n.http("GET", "/api/v1/whoami", "omar", None).1["stations"].is_object()
+        });
+    };
+    give(json!({station: ["write"]}));
+    assert_eq!(n.http("GET", "/api/v1/channels", "omar", None).1["channels"].as_array().unwrap().len(), 1);
+    let (code, said) = n.request("omar", "st1", &there, "Setpoint_pct", json!(75));
+    assert_eq!((code, &said["reason"]), (404, &json!("write.unknown_device")), "{said}");
+    let (code, p) = n.request("omar", "st2", TANK, "Setpoint_pct", json!(75));
+    assert_eq!((code, &p["state"]), (200, &json!("previewed")), "{p}");
+    let path = format!("/api/v1/writes/{}/confirm", p["request_id"].as_str().unwrap());
+    let (code, done) = n.http("POST", &path, "omar", Some(&json!({"token": p["token"], "value": 75})));
+    assert_eq!((code, &done["state"]), (200, &json!("written")), "{done}");
+    assert_eq!((n.value(TANK, "Setpoint_pct"), n.value(&there, "Setpoint_pct")), (json!(75.0), json!(70.0)));
+    // the requests of the other station are not heard of
+    assert_eq!(n.request("olga", "st3", &there, "Setpoint_pct", json!(80)).0, 200);
+    let list = n.http("GET", "/api/v1/writes", "omar", None).1;
+    assert!(!list.to_string().contains("Other/"), "{list}");
+    // one that waits is cancelled when the access goes
+    let (code, waits) = n.request("omar", "st4", PUMP, "RunHours", json!(1200));
+    assert_eq!((code, &waits["state"]), (202, &json!("pending")), "{waits}");
+    give(json!({"Other": ["write"]}));
+    let id = waits["request_id"].as_str().unwrap();
+    let approved = n.http("POST", &format!("/api/v1/writes/{id}/approve"), "ada", None);
+    assert_ne!(approved.1["state"], "written", "{approved:?}");
+    assert_ne!(n.value(PUMP, "RunHours"), json!(1200));
     assert!(n.audit_verify());
 }
 
@@ -316,7 +402,7 @@ fn an_admin_makes_a_tag_writable_over_the_api_and_an_operator_writes_it() {
 #[test]
 fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     let mut n = node("editgrants", true, true);
-    let file = n.dir.join("cfg/project.json");
+    let file = n.dir.join("cfg");
     let grants = |v: &Value| -> Vec<Value> {
         v["channels"][0]["devices"]
             .as_array()
@@ -337,7 +423,7 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
             })
             .collect()
     };
-    let read = |f: &Path| -> Value { serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap() };
+    let read = |dir: &Path| -> Value { opentag_core::config::store::project(dir).unwrap() };
     let before = read(&file);
     assert_eq!(grants(&before).len(), 3, "the three grants of the quickstart project");
 
@@ -387,14 +473,14 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     // but dropping one on purpose is refused, and the file stays as it was
     let mut dropped = whole.clone();
     dropped["tags"][4]["write"] = Value::Null;
-    let snapshot = std::fs::read(&file).unwrap();
+    let snapshot = read(&file);
     let (code, out) = n.change("PUT", dev_path, Some(&dropped));
     assert_eq!(
         (code, out.to_string().contains("grant")),
         (422, true),
         "a grant cannot be dropped by an edit of the device: {out}"
     );
-    assert_eq!(std::fs::read(&file).unwrap(), snapshot, "nothing was written by a refused edit");
+    assert_eq!(read(&file), snapshot, "nothing was written by a refused edit");
 
     // the node still runs on the grants: reload, then a write goes through, on a value that was read after the reload
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
@@ -410,12 +496,12 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     let (code, p) = n.request("olga", "e2", TANK, "Setpoint_pct", json!(75));
     assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "grants survive a restart: {p}");
 
-    // a grant can also be edited in project.json on the node: check it, reload, and the new limit is in force
+    // a grant can also be imported on the node: check it, reload, and the new limit is in force
     let mut doc = read(&file);
     let tags = doc["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap();
     let sp = tags.iter_mut().find(|t| t["name"] == "Setpoint_pct").unwrap();
     sp["write"]["max"] = json!(90);
-    std::fs::write(&file, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    put(&file, "project.json", doc.to_string());
     let (code, text) = n.cli(&["check"]);
     assert_eq!(code, 0, "check: {text}");
     assert_eq!(

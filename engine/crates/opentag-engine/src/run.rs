@@ -16,7 +16,7 @@ use opentag_api::{ApiOptions, EngineView};
 use opentag_core::accounts::Accounts;
 use opentag_core::config::audit::{AuditLog, DEFAULT_RETENTION_DAYS, MAX_BYTES};
 use opentag_core::config::models::ApiCfg;
-use opentag_core::config::{read_config, PollerConfig};
+use opentag_core::config::{read_config, store, PollerConfig};
 use opentag_shared::child::{self, Failed, Line, Reason};
 use opentag_shared::lock::FileLock;
 use tokio::net::TcpListener;
@@ -91,6 +91,7 @@ async fn as_child(args: &Args) -> i32 {
 /// Run until `stop` resolves; it names what stopped the engine. `ready` is called with the port of the API once the
 /// configuration is loaded, the devices are polled and the API listens.
 pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: impl FnOnce(u16)) -> Result<(), Failed> {
+    let moved = store::move_in(&args.config);
     let read = read_config(&args.config).await;
     let (revision, loaded) = read.map_err(|e| Failed::new(Reason::Config, e.to_string()))?;
     let known = |site: &&String| loaded.channels.iter().any(|c| c.name == **site);
@@ -105,6 +106,14 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
     };
     logging::configure(&loaded.poller.log_level, Some(&loaded.poller.instance), to);
     logging::log_panics();
+    match moved {
+        Ok(files) if !files.is_empty() => info!(?files, database = store::DB_FILE, "config.moved_in"),
+        Ok(_) => {}
+        // a read-only volume: it runs with the files, and nothing can be changed there
+        Err(e) => {
+            warn!(error = %e, detail = "the configuration stays in its files and cannot be changed here", "config.not_moved_in")
+        }
+    }
 
     let _outbox = hold_outbox(Path::new(&loaded.poller.saf.path), args.child)?;
     let node = loaded.poller.clone();
@@ -140,7 +149,7 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
     ));
     let (health, open_mode, people) = (poller.health(), auth.is_open(), accounts.overview().accounts);
     info!(bind = %address.ip(), port = address.port(), open_mode, accounts = people, health = %health["status"], "api_started");
-    let accounts_watched = accounts::watch(auth, audit);
+    let accounts_watched = accounts::watch(auth, audit, args.config.clone());
     ready(address.port());
 
     let signal = until(stop, &poller).await;
@@ -358,7 +367,8 @@ mod tests {
             ("{bind: no-such-name.invalid, port: 0}".to_string(), Reason::BadAddress),
             ("{bind: 127.0.0.1, port: 70000}".to_string(), Reason::Config),
         ] {
-            std::fs::write(dir.join("node.yaml"), format!("api: {api}\nsaf: {{path: '{}'}}\n", saf.display())).unwrap();
+            let node = format!("api: {api}\nsaf: {{path: '{}'}}\n", saf.display());
+            drop(store::import(&dir, "node.yaml", &node, &store::system("test")).unwrap());
             let args = Args { config: dir.clone(), ..Args::default() };
             let failed = run(&args, std::future::pending(), |_| panic!("must not become ready: {api}")).await;
             assert_eq!(failed.unwrap_err().reason, reason, "{api}");

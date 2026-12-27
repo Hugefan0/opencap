@@ -7,6 +7,8 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { stored, store } = require("./stored.js");
+const ENGINE = w.path.resolve(process.argv[2]);
 const { fs, path, net, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const webServer = require("http");
 
@@ -93,7 +95,7 @@ async function main() {
   const dir = w.nodeConfig("main", port, [{ id: "Plant A/PLC1", driver: "simulator", host: "sim", port: 0, tags: [{ name: "LEVEL", address: "SINE(20000, 40, 60)", dtype: "float32" }] }]);
   w.startEngine("main", dir);
   await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
-  const base = `http://127.0.0.1:${port}`, node = () => fs.readFileSync(path.join(dir, "node.yaml"), "utf8");
+  const base = `http://127.0.0.1:${port}`, node = () => stored(ENGINE, dir, "node.yaml");
   const saved = async (name) => (await http(port, "GET", "/api/v1/connections/" + name, ADMIN)).json;
   // what another admin does at the same time
   const somebodyElse = async (method, name, body) => {
@@ -328,7 +330,7 @@ async function main() {
 
     // ---- somebody else changes the configuration while the form is open: something else, this connection, and it goes away
     await d.set({ port: String(broker.port), password: PASSWORD, username: "press" });
-    fs.appendFileSync(path.join(dir, "project.json"), "\n");
+    store(ENGINE, dir, "project.json", Object.assign(stored(ENGINE, dir, "project.json"), { title: "Somebody was here" }));
     await d.save();
     check((await saved("plant-broker")).settings.username === "press", "a change of something else does not stop a save");
     await row("plant-broker").locator("button.cn-edit").click();
@@ -440,8 +442,7 @@ async function main() {
     await page.goto(base + "/ui/#/stream/to-erp");
     await waitFor(async () => (await page.inputValue("input[name=name]")) === "To the ERP", "the stream", 10000);
     await page.fill("input[name=name]", "Mine");
-    const project = path.join(dir, "project.json");
-    fs.writeFileSync(project, fs.readFileSync(project, "utf8").replace("To the ERP", "Theirs"));
+    store(ENGINE, dir, "project.json", JSON.stringify(stored(ENGINE, dir, "project.json")).replace("To the ERP", "Theirs"));
     await page.click("#stream-save");
     await waitFor(async () => (await page.innerText("#view-stream")).includes("The streams changed since"), "the refusal", 10000);
     check((await toErp()).name === "Theirs", "and not over what somebody changed of the stream itself");

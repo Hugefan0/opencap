@@ -18,12 +18,12 @@ use opentag_alarms::{
 };
 use opentag_core::config::alarm_edit::read_alarms;
 use opentag_core::config::alarms::AlarmSpec;
-use opentag_core::config::is_v2;
 use opentag_core::config::reader::MAX_LIMIT;
+use opentag_core::config::{is_v2, Permission};
 use opentag_core::value::iso_utc;
 
 use crate::answer::{self, Answer, Problem};
-use crate::extract::{Act, JsonBody};
+use crate::extract::{Act, Caller, JsonBody};
 use crate::params::{self, Params};
 use crate::state::{App, AppState};
 use crate::work::{blocking, off_runtime};
@@ -59,10 +59,10 @@ fn service(app: &AppState) -> Result<Arc<Service>, Problem> {
 // ------------------------------------------------------------------------------------------------- what stands
 
 /// `?state=&min_severity=&alarm=&tag=&sort=&order=&limit=&offset=`.
-async fn active(State(app): State<App>, params: Params) -> Answer {
+async fn active(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     off_runtime(move || {
         let service = service(&app)?;
-        let query = active_query(&params)?;
+        let query = active_query(&params, &caller)?;
         let page = service.active(&query);
         let items: Vec<Value> = page.items.iter().map(Record::to_json).collect();
         let summary = &page.summary;
@@ -85,7 +85,7 @@ async fn active(State(app): State<App>, params: Params) -> Answer {
     .await
 }
 
-fn active_query(params: &Params) -> Result<ActiveQuery, Problem> {
+fn active_query(params: &Params, caller: &Caller) -> Result<ActiveQuery, Problem> {
     let sort = match params.text("sort") {
         None | Some("severity") => Sort::Severity,
         Some("since") => Sort::Since,
@@ -105,6 +105,7 @@ fn active_query(params: &Params) -> Result<ActiveQuery, Problem> {
             min_severity: params.number("min_severity", 1..=1000)?,
             alarm: params.text("alarm").map(str::to_string),
             tag: params.text("tag").map(str::to_string),
+            only: caller.sees_only(),
         },
         sort,
         descending,
@@ -128,9 +129,9 @@ fn each<T>(params: &Params, name: &str, parse: fn(&str) -> Option<T>) -> Result<
 
 /// `?from=&to=&alarm=&key=&tag=&event=&min_severity=&limit=&before=`: the newest first; `before` is the `next_before` of
 /// the page before.
-async fn history(State(app): State<App>, params: Params) -> Answer {
+async fn history(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     let service = service(&app)?;
-    let query = history_query(&params)?;
+    let query = HistoryQuery { only: caller.sees_only(), ..history_query(&params)? };
     let limit = query.limit;
     let found = blocking("the read of the alarm history", move || service.history(&query)).await?;
     let (rows, next) = found.map_err(|why| {
@@ -152,6 +153,7 @@ fn history_query(params: &Params) -> Result<HistoryQuery, Problem> {
         alarm: params.text("alarm").map(str::to_string),
         key: params.text("key").map(str::to_string),
         tag: params.text("tag").map(str::to_string),
+        only: None,
         events: each(params, "event", Event::parse)?,
         min_severity: params.number("min_severity", 1..=1000)?,
         limit: params.number("limit", 1..=MAX_HISTORY_PAGE as i64)?.unwrap_or(100) as usize,
@@ -206,8 +208,13 @@ fn comment(fields: &Map<String, Value>) -> Result<Option<String>, Problem> {
 }
 
 /// Acknowledge one alarm; the body may have a `comment`, and the `occurrence` it is about.
-async fn ack(State(app): State<App>, Path(key): Path<String>, act: Act, body: Bytes) -> Answer {
+async fn ack(State(app): State<App>, Path(key): Path<String>, caller: Caller, act: Act, body: Bytes) -> Answer {
     let service = service(&app)?;
+    if caller.role.stations().is_some() && !caller.role.has(Permission::AcknowledgeAlarms) {
+        let tag = service.tag_of(&key).filter(|tag| caller.sees(tag));
+        let tag = tag.ok_or_else(|| AckFailure::NotFound(key.clone()))?;
+        caller.must_have_at(Permission::AcknowledgeAlarms, &tag)?;
+    }
     let fields = ack_fields(&body, &["comment", "occurrence"])?;
     let comment = comment(&fields)?;
     let occurrence = field(&fields, "occurrence", "Input should be a whole number", Value::as_u64)?;
@@ -222,7 +229,7 @@ async fn ack(State(app): State<App>, Path(key): Path<String>, act: Act, body: By
 }
 
 /// Acknowledge every alarm that stands, or those of a `min_severity`, an `alarm` or a `tag`; the body may have a `comment`.
-async fn ack_all(State(app): State<App>, act: Act, body: Bytes) -> Answer {
+async fn ack_all(State(app): State<App>, caller: Caller, act: Act, body: Bytes) -> Answer {
     let service = service(&app)?;
     let fields = ack_fields(&body, &["comment", "min_severity", "alarm", "tag"])?;
     let comment = comment(&fields)?;
@@ -232,7 +239,8 @@ async fn ack_all(State(app): State<App>, act: Act, body: Bytes) -> Answer {
         let text = field(&fields, name, "Input should be a text", |value| value.as_str().map(str::to_string));
         Ok::<_, Problem>(text?.filter(|text| !text.is_empty()))
     };
-    let filter = Filter { states: Vec::new(), min_severity, alarm: text("alarm")?, tag: text("tag")? };
+    let only = caller.role.only_where(Permission::AcknowledgeAlarms);
+    let filter = Filter { states: Vec::new(), min_severity, alarm: text("alarm")?, tag: text("tag")?, only };
     let done = blocking("the acknowledgement", move || {
         service.ack_all(&filter, &act.actor.who, comment.as_deref(), Now::real(), |alarms| {
             let alarms: Vec<Value> =

@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 
 mod common;
 use common::pair::{modbus_project, polls, role, start, status, Member};
-use common::{free_port, until, Node};
+use common::{free_port, put, until, Node};
 
 fn project_file(n: &Node) -> String {
-    std::fs::read_to_string(n.dir.join("cfg/project.json")).unwrap()
+    opentag_core::config::store::text(&n.dir.join("cfg"), "project.json").unwrap()
 }
 
 fn tag_names(n: &Node) -> Vec<String> {
@@ -47,7 +47,9 @@ fn the_standby_copies_the_project_of_the_active_follows_its_edits_and_refuses_it
     // the standby has the active node's project: the same files, the same revision, its old one kept aside
     until("b to have a's project", 20, || project_file(&a) == project_file(&b));
     assert_eq!(tag_names(&b), ["Plant/LEVEL"]);
-    assert!(b.dir.join("cfg/project.json.pre-sync").exists(), "b's own project is kept as project.json.pre-sync");
+    let versions = opentag_core::config::store::versions(&b.dir.join("cfg"), None, 9).unwrap();
+    assert_eq!(versions[0].action, "pair.project_synced");
+    assert!(versions.len() >= 2, "b's own project can be had back");
     until("equal revisions", 10, || {
         let (sa, sb) = (status(&a), status(&b));
         sa["project_rev"].is_string() && sa["project_rev"] == sb["project_rev"]
@@ -77,12 +79,12 @@ fn the_standby_copies_the_project_of_the_active_follows_its_edits_and_refuses_it
     let before = project_file(&b);
     let mut broken: Value = serde_json::from_str(&project_file(&a)).unwrap();
     broken["channels"][0]["devices"][0]["driver"] = json!("no_such_driver");
-    std::fs::write(a.dir.join("cfg/project.json"), broken.to_string()).unwrap();
+    put(&a.dir.join("cfg"), "project.json", broken.to_string());
     until("b to report the refusal", 20, || status(&b)["project_sync_error"].is_string());
     assert_eq!(project_file(&b), before, "a project that does not load never replaces the one that runs");
     assert_eq!(role(&b), "standby");
     // the active node's project is repaired: b follows again and the error clears
-    std::fs::write(a.dir.join("cfg/project.json"), before.clone()).unwrap();
+    put(&a.dir.join("cfg"), "project.json", before.clone());
     until("b to be clean again", 40, || {
         status(&b)["project_sync_error"].is_null() && status(&b)["project_rev"] == status(&a)["project_rev"]
     });

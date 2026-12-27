@@ -175,7 +175,7 @@
       alSelected: function (name) { return this.tab === name ? "page" : null; },
 
       // ---- who may do what
-      alMayAck: function () { var role = Alpine.store("app").role; return role === "admin" || role === "operator"; },
+      alMayAck: function () { return ui.maySomewhere("alarms.ack"); },
       alMayDefine: function () { return !!Alpine.store("app").streamsWritable; },
 
       // ---- the current alarms
@@ -204,7 +204,7 @@
                    condition: self.alCondition(a.condition), severity: a.severity, priority: a.priority, message: a.message, value: self.fmt(a.value),
                    state: self.alState(a.state), stateRaw: a.state,
                    ack: a.ack_by ? tr("alarms.acked_by", { who: a.ack_by, time: localTime(a.ack_at) }) : "", comment: a.comment || "",
-                   canAck: self.alMayAck() && (a.state === "active" || a.state === "unacked_cleared"),
+                   canAck: ui.may("alarms.ack", a.tag.split("/")[0]) && (a.state === "active" || a.state === "unacked_cleared"),
                    edit: "#/alarms/tag/" + encId(parts[0]) + "/" + parts[1].split("/").map(encodeURIComponent).join("/") };
         });
       },
@@ -220,7 +220,7 @@
       },
       alMoreText: function () { return this.al.total > this.al.items.length ? tr("alarms.more", { shown: this.al.items.length, n: this.al.total }) : ""; },
       alUnacked: function () { return this.alCount("unacknowledged"); },
-      alAckAllShown: function () { return this.alMayAck() && this.al.items.some(function (a) { return a.state === "active" || a.state === "unacked_cleared"; }); },
+      alAckAllShown: function () { return this.alMayAck() && this.al.items.some(function (a) { return ui.may("alarms.ack", a.tag.split("/")[0]) && (a.state === "active" || a.state === "unacked_cleared"); }); },
       alAck: function (row) {
         var self = this, body = { occurrence: row.occurrence };
         if (this.al.comment.trim()) body.comment = this.al.comment.trim();

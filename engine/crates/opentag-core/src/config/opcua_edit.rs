@@ -1,12 +1,11 @@
 //! The OPC UA server settings page (`GET /opcua-server`, `PUT /opcua-server/limits`). The limits (how many sessions,
 //! subscriptions and monitored items the server accepts, the intervals and queue sizes) can be changed through the
 //! API by an admin with `If-Match`; the security settings (endpoint, policies, anonymous, users, certificates) are
-//! node settings that stay in the file (D-399): no route can open a port, switch anonymous on or name a user. The new
+//! settings of the node that this route leaves alone: they take the permission `node.settings` (`settings_edit`, D-762). The new
 //! values are written into the `opcua_server:` block of `node.yaml`, validated by loading the new text as the engine
-//! would, and take effect at the next reload (`POST /reload`, which the pending banner offers). Comments in the file are
-//! lost by the rewrite, and the answer says so (`comments_lost`, the old text in `node.yaml.bak`).
+//! would, and take effect at the next reload (`POST /reload`, which the pending banner offers). Comments in the block are
+//! lost by the rewrite, and the answer says so (`comments_lost`; the version before has them).
 
-use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Value as Json};
@@ -18,7 +17,8 @@ use super::config_revision;
 use super::loader::{load_node, node_from_text, NODE_FILE};
 use super::models::OpcUaServerCfg;
 use super::node_text::has_comments;
-use super::writer::{check_if_match, write_files};
+use super::store::{self, Document, Note};
+use super::writer::check_if_match;
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
 use crate::sync::lock;
 
@@ -41,7 +41,7 @@ pub const LIMIT_KEYS: [&str; 11] = [
 /// variable names), the keys the API may change, and the revision to send as `If-Match`.
 pub fn read_settings(dir: &Path) -> Result<Json, WriteFailure> {
     let revision = config_revision(dir);
-    let node = load_node(&dir.join(NODE_FILE)).map_err(|e| WriteFailure::new(409, e.to_string()))?;
+    let node = load_node(dir).map_err(|e| WriteFailure::new(409, e.to_string()))?;
     let defaults = serde_json::to_value(OpcUaServerCfg::default()).unwrap_or(Json::Null);
     Ok(json!({
         "revision": revision,
@@ -81,7 +81,8 @@ impl ConfigWriter {
         let _g = lock(&self.lock);
         let current = config_revision(&self.dir);
         check_if_match(if_match, &current)?;
-        let old_text = fs::read_to_string(self.dir.join(NODE_FILE)).ok();
+        let on = store::current(&self.dir).ok();
+        let old_text = store::node_text(&self.dir).ok();
         let mut doc: Yaml = match old_text.as_deref().filter(|t| !t.trim().is_empty()) {
             Some(t) => serde_yaml_ng::from_str(t).map_err(|e| {
                 WriteFailure::new(409, format!("{NODE_FILE} is not valid YAML ({e}); fix it by hand first"))
@@ -128,7 +129,8 @@ impl ConfigWriter {
         if done.changes.is_empty() {
             return Ok(done);
         }
-        write_files(&self.dir, &[(NODE_FILE, &new_text)])?;
+        let note = Note { actor, action: &done.action, target: &done.target };
+        let saved = store::save(&self.dir, vec![Document::Node(&new_text)], on.as_ref(), &note)?;
         done.revision = config_revision(&self.dir);
         done.files.push(NODE_FILE.into());
         done.warnings.push("applies at the next reload (POST /api/v1/reload)".into());
@@ -137,7 +139,7 @@ impl ConfigWriter {
         }
         let detail = (!done.comments_lost.is_empty()).then(|| json!({"comments_lost": done.comments_lost}));
         record(audit, actor, &done.audit_entry(detail), || {
-            let _ = write_files(&self.dir, &[(NODE_FILE, &old_text.unwrap_or_default())]);
+            let _ = saved.undo();
         })?;
         Ok(done)
     }
@@ -145,6 +147,8 @@ impl ConfigWriter {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn dir(tag: &str) -> std::path::PathBuf {
@@ -187,10 +191,10 @@ mod tests {
             .unwrap();
         assert_eq!(o.files, ["node.yaml"]);
         assert_eq!(o.comments_lost, ["node.yaml"], "the rewrite loses the comment and says so");
-        let cfg = load_node(&d.join("node.yaml")).unwrap();
+        let cfg = load_node(&d).unwrap();
         assert_eq!((cfg.opcua_server.max_sessions, cfg.opcua_server.max_queue_size), (5, 10));
         assert!(cfg.opcua_server.anonymous && cfg.instance == "edge-1", "the rest is untouched");
-        assert!(d.join("node.yaml.bak").exists());
+        assert_eq!(store::versions(&d, None, 9).unwrap().len(), 2, "the one before can be had back");
         // the same values again change nothing
         let again = w.put_opcua_limits(&audit, &actor(), &json!({"max_sessions": 5}), Some(&o.revision)).unwrap();
         assert!(again.files.is_empty());

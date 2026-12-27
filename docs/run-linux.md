@@ -39,13 +39,14 @@ The web UI is at `http://127.0.0.1:8080/ui/`. The first time it asks for a user 
 
 A project: `project.json` (channels, devices, tags and the publish names) and `node.yaml` (MQTT, API, payload;
 every key optional). Start with `./opentag-engine init --config mycfg` (an empty project) or copy `example-config`,
-then add devices in the web UI or edit `project.json`. The engine reads the files at start and on reload;
-the web UI and the config API write `project.json` (keeping `project.json.bak`), so the directory must be
+then add devices in the web UI. The first start moves files that are there into the database `opentag.db`, and from then on the configuration is
+changed in the web UI or with `opentag-engine config`
+([where it is kept](configuration/index.md#where-it-is-kept)). The directory must be
 writable for the user that runs the engine. Device ids are `<channel>/<device>`.
 
 ## Your PLC over Modbus TCP
 
-In `mycfg/project.json`, put a device like this in a channel's `devices` (with its `sub_device_id` in `publish`),
+Before the first start, in `mycfg/project.json`, put a device like this in a channel's `devices` (with its `sub_device_id` in `publish`),
 or create it in the web UI:
 
 ```json

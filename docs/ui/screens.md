@@ -114,7 +114,7 @@ admin can change this.").
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                               screen content                                 │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ read-only towards PLCs: this UI never writes a PLC value · licences          │
+│ read-only towards PLCs, except for tags with rules on the page Writes · licences          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 

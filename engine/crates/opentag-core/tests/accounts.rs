@@ -372,7 +372,7 @@ fn a_file_that_cannot_be_understood_lets_nobody_in_and_is_left_as_it_is() {
     for (bad, why) in [
         ("", "the end is missing"),
         (&good[..good.len() / 2], "cannot understand"),
-        (r#"{"version": 2, "people": []}"#, "a newer version of OpenTag"),
+        (r#"{"version": 4, "people": []}"#, "a newer version of OpenTag"),
     ] {
         fs::write(node.file(), bad).unwrap();
         fs::remove_file(node.dir.join("users.json.lock")).unwrap_or_default();
@@ -1027,7 +1027,7 @@ fn what_one_start_says_is_so(case: &Case) -> Vec<((&'static str, &'static str), 
     let node = Node::new("said");
     let node_yaml = node.dir.join("node.yaml");
     fs::write(&node_yaml, format!("instance: plant-1\n{yaml}")).unwrap();
-    let api = load_node(&node_yaml).unwrap().api;
+    let api = load_node(&node.dir).unwrap().api;
     BEFORE[before].1(&node, &api, variable);
     let text = || fs::read_to_string(node.file()).unwrap_or_default();
     let (found, had_account) = (text(), lets_the_token_in(&node.open()));

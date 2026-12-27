@@ -18,8 +18,6 @@ use super::models::{Channel, DType, Device, ScaleType, Tag};
 /// Modbus RTU, MELSEC MC and S7 from phase 3 (D-590, D-591, D-592, D-758). A grant on any other driver is refused. Keep in step with the
 /// `Writer` implementations (`opentag-drivers/tests/writers.rs` fails when they disagree).
 pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "s7", "simulator"];
-/// Roles a tag may list (RFC 0005 does not exist yet: `admin` stands in for `engineer`, D-116).
-pub const WRITE_ROLES: &[&str] = &["operator", "admin"];
 /// Interfaces a grant may name (RFC 0002 §9). Only `rest` takes writes: the other names are accepted and nothing serves
 /// them.
 pub const WRITE_INTERFACES: &[&str] = &["rest", "opcua_server", "modbus_server", "dnp3", "iec104", "sparkplug"];
@@ -353,8 +351,12 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
         return at("roles must list at least one role".into());
     }
     for r in &w.roles {
-        if !WRITE_ROLES.contains(&r.as_str()) {
-            return at(format!("unknown role {r:?}, one of {}", WRITE_ROLES.join(", ")));
+        // the roles of the node are not known here; one that nobody has lets nobody write
+        if r == super::Role::Viewer.as_str() {
+            return at("the role viewer reads only, so no grant can list it".into());
+        }
+        if let Err(why) = super::roles::check_name(r) {
+            return at(format!("the role {r:?}: {why}"));
         }
     }
     if w.interfaces.is_empty() {
@@ -622,7 +624,9 @@ mod tests {
         assert!(err(with("max", json!(70000)), "int16").contains("int16 range"));
         assert!(err(with("max_step", json!(0)), "float32").contains("positive"));
         assert!(err(with("roles", json!([])), "float32").contains("at least one role"));
-        assert!(err(with("roles", json!(["viewer"])), "float32").contains("unknown role"));
+        assert!(err(with("roles", json!(["viewer"])), "float32").contains("reads only"));
+        assert!(err(with("roles", json!(["Shift Lead"])), "float32").contains("small letter"));
+        assert!(check(with("roles", json!(["shift-lead"])), "float32").is_ok(), "the node knows its roles");
         assert!(err(with("interfaces", json!([])), "float32").contains("at least one interface"));
         assert!(err(with("interfaces", json!(["*"])), "float32").contains("unknown interface"));
         assert!(err(with("max_per_minute", json!(0)), "float32").contains("max_per_minute"));

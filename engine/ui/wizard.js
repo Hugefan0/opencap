@@ -28,7 +28,7 @@
       // ---------------------------------------------------------------- opening and closing
       openWizard: function (kind) {
         var ch = kind === "device" ? this.newDeviceChannel() : "";
-        if (!this.canEdit() || (kind === "device" && !ch)) return;
+        if (!(kind === "device" ? this.canEdit() && ch : this.canEditAll())) return;
         var f = this.blankDevice();
         this.devDlg = { open: false, mode: "new", channel: ch, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: f.driver };
         var w = blankWz();
@@ -159,7 +159,7 @@
       },
       wzTagCount: function () { var e = {}; return this.wzTags(e).length; },
       wzTagsText: function () { return tr("wiz.n_tags", { n: this.wzTagCount() }); },
-      wzCanBrowse: function () { var i = this.dvInfo(); return this.isAdmin() && !!i && i.supports_browse !== false; },
+      wzCanBrowse: function () { var i = this.dvInfo(); return ui.may("devices.probe") && !!i && i.supports_browse !== false; },
       wzTagDtypes: function () { return DTYPES; },
       // the browse dialog on the device as typed (nothing saved): what is ticked comes back as lines
       wzBrowse: function () {

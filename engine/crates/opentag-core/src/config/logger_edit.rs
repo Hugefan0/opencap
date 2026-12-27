@@ -9,7 +9,7 @@ use serde_json::{json, Value as Json};
 
 use super::config_revision;
 use super::list_edit::{stored, ListItem};
-use super::loader::{is_v2, load_node, NODE_FILE};
+use super::loader::{is_v2, load_node};
 use super::logger::{DestinationCfg, Layout, LogGroup};
 use super::models::PollerConfig;
 use super::writes::WriteFailure;
@@ -31,7 +31,7 @@ impl ListItem for LogGroup {
 }
 
 fn node(dir: &Path) -> Result<PollerConfig, WriteFailure> {
-    load_node(&dir.join(NODE_FILE)).map_err(|e| WriteFailure::new(409, e.to_string()))
+    load_node(dir).map_err(|e| WriteFailure::new(409, e.to_string()))
 }
 
 /// A log group with what the history route needs of its destination.

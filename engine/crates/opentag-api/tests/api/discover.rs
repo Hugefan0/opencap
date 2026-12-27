@@ -353,7 +353,7 @@ async fn a_search_can_be_ended_when_its_channel_is_gone_or_the_project_cannot_be
 
     let other = "/api/v1/channels/Line 2/discover";
     a.post(other).by(ADMIN).json(body()).await.expect(202);
-    std::fs::write(d.join("project.json"), "{\"version\": 2").unwrap();
+    std::fs::write(d.join("opentag.db"), "not a database").unwrap();
     a.get(other).by(ADMIN).await.expect(409);
     assert_eq!(a.delete(other).by(ADMIN).await.expect(200)["state"], "cancelled");
     let actions = ["discovery.start", "channel.delete", "discovery.cancel", "discovery.start", "discovery.cancel"];

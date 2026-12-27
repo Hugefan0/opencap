@@ -31,6 +31,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
 
+use opentag_core::config::Stations;
 use opentag_core::sync::lock;
 
 use crate::view::EngineView;
@@ -221,12 +222,18 @@ struct ClientState {
 struct Client {
     id: u64,
     name: String,
+    /// It gets the values of these stations only; `None`: of all.
+    only: Option<&'static Stations>,
     subs: Mutex<Subs>,
     st: Mutex<ClientState>,
     wake: Notify,
 }
 
 impl Client {
+    fn sees(&self, device: &str) -> bool {
+        self.only.is_none_or(|only| only.show(device))
+    }
+
     fn offer(&self, hub: &LiveHub, device: &str, text: String) {
         let subs = lock(&self.subs).len();
         let mut st = lock(&self.st);
@@ -329,10 +336,11 @@ impl LiveHub {
         self.cfg.max_connections
     }
 
-    fn attach(self: &Arc<Self>, name: &str) -> Arc<Client> {
+    fn attach(self: &Arc<Self>, name: &str, only: Option<&'static Stations>) -> Arc<Client> {
         let client = Arc::new(Client {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
+            only,
             subs: Mutex::new(HashMap::new()),
             st: Mutex::new(ClientState::default()),
             wake: Notify::new(),
@@ -373,7 +381,8 @@ impl LiveHub {
     fn subscribe(&self, client: &Client, subs: Subs) {
         let mut inner = lock(&self.inner);
         Self::unsubscribe(&mut inner, client);
-        for device in subs.keys() {
+        // what a client may not see is never fed to it: it hears that there is no such device
+        for device in subs.keys().filter(|device| client.sees(device)) {
             if !inner.feeds.contains_key(device) {
                 let mut feed = Feed::new();
                 self.load(device, &mut feed);
@@ -508,10 +517,14 @@ impl LiveHub {
     /// What a client waiting on `device` gets now: its snapshot, or `unavailable`.
     fn message_for(&self, client: &Client, device: &str) -> Option<String> {
         let names = lock(&client.subs).get(device).cloned()?;
+        let unavailable = || Some(encode(&json!({"type": "unavailable", "device": device, "detail": NOT_POLLED})));
+        if !client.sees(device) {
+            return unavailable();
+        }
         let inner = lock(&self.inner);
         let feed = inner.feeds.get(device)?;
         if !feed.polled {
-            return Some(encode(&json!({"type": "unavailable", "device": device, "detail": NOT_POLLED})));
+            return unavailable();
         }
         Some(feed.snapshot_text(device, names.as_ref()))
     }
@@ -529,10 +542,11 @@ pub(crate) async fn serve(
     hub: Arc<LiveHub>,
     mut socket: WebSocket,
     who: String,
+    only: Option<&'static Stations>,
     signed_out: impl Future<Output = ()>,
     _place: OwnedSemaphorePermit,
 ) {
-    let client = hub.attach(&who);
+    let client = hub.attach(&who, only);
     debug!(who = %who, "live_connected");
     let code = tokio::select! {
         () = talk(&hub, &client, &mut socket) => 1000,

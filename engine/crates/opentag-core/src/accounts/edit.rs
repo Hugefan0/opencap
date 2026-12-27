@@ -4,12 +4,12 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value as Json};
 
-use super::file::{Account, Done, Users};
+use super::file::{Account, Done, OwnRole, Users};
 use super::name;
 use super::password::Hash;
 use super::refused::Refused;
 use crate::config::audit::{Actor, Change};
-use crate::config::{ManageUsers, Role};
+use crate::config::{ManageUsers, Permission, Permissions, Role};
 
 /// Who changes the accounts.
 #[derive(Clone, Copy)]
@@ -70,6 +70,13 @@ impl Deed {
     }
 }
 
+/// Where the account has access, when that is not the whole node.
+fn name_stations(detail: &mut Map<String, Json>, role: Role) {
+    if let Some(stations) = role.stations() {
+        detail.insert("stations".into(), stations.to_json());
+    }
+}
+
 fn entry(action: &str, account: &str, detail: Map<String, Json>) -> Change {
     let detail = (!detail.is_empty()).then_some(Json::Object(detail));
     Change { action: action.into(), target: account.into(), detail, ..Change::default() }
@@ -95,7 +102,7 @@ impl By<'_> {
     pub(super) fn may_manage(&self, users: &Users, manage: ManageUsers) -> Result<(), Refused> {
         if let Self::Account { who, signed_in, .. } = self {
             still_there(users, who, signed_in)?;
-            if who.role != Role::Admin || who.change_password {
+            if !who.role.has(Permission::ManageUsers) || who.change_password {
                 return Err(Refused::Role);
             }
         }
@@ -103,6 +110,26 @@ impl By<'_> {
             Self::CommandLine { .. } => Ok(()),
             _ if manage == ManageUsers::CommandLine => Err(Refused::CommandLineOnly),
             _ => Ok(()),
+        }
+    }
+
+    /// What whoever this is may do. The command line is the computer of the engine itself.
+    fn may(&self) -> Permissions {
+        match self {
+            Self::Account { who, .. } => who.role.may(),
+            Self::Desktop { .. } | Self::FirstLogin { .. } => Role::Admin.may(),
+            Self::CommandLine { .. } => Permissions::ALL,
+        }
+    }
+
+    /// Nobody gives, changes or takes away what they may not do themselves: otherwise managing the accounts would be a way to
+    /// everything else.
+    fn has_themselves(&self, role: Role) -> Result<(), Refused> {
+        let lacks = role.takes_to_give().without(self.may());
+        if lacks == Permissions::NONE {
+            Ok(())
+        } else {
+            Err(Refused::NotTheirs(lacks.names()))
         }
     }
 
@@ -147,15 +174,17 @@ impl Users {
         }
     }
 
-    pub fn create(&mut self, new: &NewAccount, password: Hash) -> Result<Deed, Refused> {
+    pub fn create(&mut self, new: &NewAccount, password: Hash, by: &By<'_>) -> Result<Deed, Refused> {
         if let Some(there) = self.find(&new.name) {
             return Err(Refused::NameTaken(there.name.clone()));
         }
+        let role = self.role_now(new.role)?;
+        by.has_themselves(role)?;
         let (before, is_first) = (self.has_admin(), self.accounts.is_empty());
         let change_password = !is_first && new.change_password.unwrap_or(true);
         self.accounts.push(Account {
             name: new.name.clone(),
-            role: new.role,
+            role,
             enabled: true,
             change_password,
             password,
@@ -163,8 +192,10 @@ impl Users {
             person: 0,
         });
         self.keeps_an_admin(before)?;
-        let detail = json!({"role": new.role.as_str(), "change_password": change_password});
-        Ok(Deed::new("user.create", &new.name, detail))
+        let mut deed =
+            Deed::new("user.create", &new.name, json!({"role": new.role.as_str(), "change_password": change_password}));
+        name_stations(&mut deed.detail, role);
+        Ok(deed)
     }
 
     /// `None`: it is that way already.
@@ -177,13 +208,20 @@ impl Users {
     ) -> Result<Option<Deed>, Refused> {
         let before = self.has_admin();
         let at = self.position(name)?;
+        let role = patch.role.map(|role| self.role_now(role)).transpose()?;
         let account = &mut self.accounts[at];
         let own = by.is(account);
+        let only_disables = patch.enabled == Some(false) && role.is_none() && password.is_none();
+        if !only_disables {
+            by.has_themselves(account.role)?;
+        }
+        role.map_or(Ok(()), |role| by.has_themselves(role))?;
         let (mut fields, mut detail) = (Vec::new(), Map::new());
-        if let Some(role) = patch.role.filter(|role| *role != account.role) {
+        if let Some(role) = role.filter(|role| *role != account.role) {
             account.role = role;
             fields.push("role");
             detail.insert("role".into(), role.as_str().into());
+            name_stations(&mut detail, role);
         }
         if let Some(enabled) = patch.enabled.filter(|enabled| *enabled != account.enabled) {
             account.enabled = enabled;
@@ -236,9 +274,73 @@ impl Users {
         if by.is(&self.accounts[at]) {
             return Err(Refused::OwnAccount);
         }
+        by.has_themselves(self.accounts[at].role)?;
         let gone = self.accounts.remove(at);
         self.keeps_an_admin(before)?;
         Ok(Deed::new("user.delete", &gone.name, json!({"role": gone.role.as_str()})))
+    }
+
+    /// `role` as it is in the file: it may be another one by now than when it was looked up.
+    fn role_now(&self, role: Role) -> Result<Role, Refused> {
+        if role.stations().is_some() {
+            return Ok(role); // it is the account's own, and in no list
+        }
+        self.role(role.as_str()).ok_or_else(|| Refused::UnknownRole(role.as_str().into()))
+    }
+
+    fn position_of_role(&self, name: &str) -> Result<usize, Refused> {
+        if Role::built_in(name).is_some() {
+            return Err(Refused::BuiltIn(name.into()));
+        }
+        let found = self.roles.iter().position(|own| own.role.as_str() == name);
+        found.ok_or_else(|| Refused::UnknownRole(name.into()))
+    }
+
+    pub fn create_role(&mut self, new: &OwnRole, by: &By<'_>) -> Result<Deed, Refused> {
+        let name = new.role.as_str();
+        if self.role(name).is_some() {
+            return Err(Refused::RoleTaken(name.into()));
+        }
+        by.has_themselves(new.role)?;
+        self.roles.push(new.clone());
+        Ok(Deed::new("role.create", name, json!({"permissions": new.role.may().names()})))
+    }
+
+    /// `None`: it is that way already.
+    pub fn change_role(&mut self, new: &OwnRole, by: &By<'_>) -> Result<Option<Deed>, Refused> {
+        let name = new.role.as_str();
+        let (at, before) = (self.position_of_role(name)?, self.has_admin());
+        let was = std::mem::replace(&mut self.roles[at], new.clone());
+        if was == *new {
+            return Ok(None);
+        }
+        by.has_themselves(was.role)?;
+        by.has_themselves(new.role)?;
+        let (now, then) = (new.role.may(), was.role.may());
+        if now != then {
+            if matches!(by, By::Account { who, .. } if who.role == was.role) {
+                return Err(Refused::OwnRole);
+            }
+            for account in self.accounts.iter_mut().filter(|account| account.role == was.role) {
+                (account.role, account.person) = (new.role, 0);
+            }
+            self.keeps_an_admin(before)?;
+        }
+        let detail = json!({"permissions": now.names(), "given": now.without(then).names(),
+                            "taken": then.without(now).names()});
+        Ok(Some(Deed::new("role.change", name, detail)))
+    }
+
+    pub fn delete_role(&mut self, name: &str, by: &By<'_>) -> Result<Deed, Refused> {
+        let at = self.position_of_role(name)?;
+        let have = |account: &&Account| account.role.as_str() == name;
+        let who: Vec<String> = self.accounts.iter().filter(have).map(|account| account.name.clone()).collect();
+        if !who.is_empty() {
+            return Err(Refused::RoleInUse(who));
+        }
+        by.has_themselves(self.roles[at].role)?;
+        let gone = self.roles.remove(at);
+        Ok(Deed::new("role.delete", name, json!({"permissions": gone.role.may().names()})))
     }
 }
 
@@ -291,20 +393,21 @@ mod tests {
     #[test]
     fn the_first_account_is_an_admin_and_never_has_to_change_its_password() {
         for other in [Role::Viewer, Role::Operator] {
-            let refused = users(&[]).create(&new("olga", other), hash("x"));
+            let refused = users(&[]).create(&new("olga", other), hash("x"), &CLI);
             assert_eq!(refused, Err(Refused::FirstAdmin));
         }
         let mut node = users(&[]);
         let wants = NewAccount { change_password: Some(true), ..new("anna", Role::Admin) };
-        let deed = node.create(&wants, hash("x")).unwrap();
+        let deed = node.create(&wants, hash("x"), &CLI).unwrap();
         assert_eq!(deed, Deed::new("user.create", "anna", json!({"role": "admin", "change_password": false})));
         assert!(!node.find("anna").unwrap().change_password);
 
-        node.create(&new("ben", Role::Viewer), hash("x")).unwrap();
+        node.create(&new("ben", Role::Viewer), hash("x"), &CLI).unwrap();
         assert!(node.find("ben").unwrap().change_password, "somebody else knows the password");
-        node.create(&NewAccount { change_password: Some(false), ..new("script", Role::Viewer) }, hash("x")).unwrap();
+        node.create(&NewAccount { change_password: Some(false), ..new("script", Role::Viewer) }, hash("x"), &CLI)
+            .unwrap();
         assert!(!node.find("script").unwrap().change_password);
-        assert_eq!(node.create(&new("BEN", Role::Viewer), hash("x")), Err(Refused::NameTaken("ben".into())));
+        assert_eq!(node.create(&new("BEN", Role::Viewer), hash("x"), &CLI), Err(Refused::NameTaken("ben".into())));
     }
 
     #[test]
@@ -321,8 +424,8 @@ mod tests {
             assert!(without().change("olga", &role(Role::Admin), None, &by).is_ok());
             assert!(without().change("Anna", &enabled(true), None, &by).is_ok());
         }
-        assert_eq!(without().create(&new("ben", Role::Viewer), hash("x")), Err(Refused::FirstAdmin));
-        assert!(without().create(&new("ben", Role::Admin), hash("x")).is_ok());
+        assert_eq!(without().create(&new("ben", Role::Viewer), hash("x"), &CLI), Err(Refused::FirstAdmin));
+        assert!(without().create(&new("ben", Role::Admin), hash("x"), &CLI).is_ok());
     }
 
     #[test]
@@ -386,6 +489,73 @@ mod tests {
         assert_eq!(action, "user.change", "more than the password");
         assert!(!detail.to_string().contains("one") && !detail.to_string().contains("argon2"), "{detail}");
         assert_eq!(node.change("zoe", &enabled(true), None, &CLI), Err(Refused::Unknown("zoe".into())));
+    }
+
+    fn own(name: &str, may: &[Permission]) -> OwnRole {
+        OwnRole { role: Role::new(name, Permissions::of(may)).unwrap(), description: String::new() }
+    }
+
+    #[test]
+    fn nobody_gives_or_takes_what_they_may_not_do_themselves() {
+        let (hr, boss) = (own("hr", &[Permission::ManageUsers]), own("boss", &[Permission::SwitchWrites]));
+        let mut node = users(&[("anna", Role::Admin), ("hugo", hr.role), ("bea", boss.role), ("ben", Role::Viewer)]);
+        node.roles = vec![hr.clone(), boss.clone()];
+        let hugo = node.accounts[1].clone();
+        let me = signed_in(&hugo);
+        let lacks = |names: &[&'static str]| Refused::NotTheirs(names.to_vec());
+        assert_eq!(me.may_manage(&node, ManageUsers::Api), Ok(()));
+        let operator = ["alarms.ack", "plc.write", "plc.approve"];
+        assert_eq!(node.clone().change("ben", &role(Role::Operator), None, &me), Err(lacks(&operator)));
+        assert_eq!(me.has_themselves(Role::Operator), Err(lacks(&operator)), "the same for a new account");
+        let password = |users: &mut Users| users.change("anna", &Patch::default(), Some(hash("new")), &me);
+        assert!(
+            matches!(password(&mut node.clone()), Err(Refused::NotTheirs(_))),
+            "nobody signs in as an admin that way"
+        );
+        assert!(matches!(node.clone().delete("anna", &me), Err(Refused::NotTheirs(_))));
+        assert_eq!(node.clone().delete("bea", &me), Err(lacks(&["writes.switch"])));
+        let mut open = node.clone();
+        assert!(open.change("bea", &enabled(false), None, &me).is_ok(), "whoever leaves can be locked out");
+        assert_eq!(open.change("bea", &enabled(true), None, &me), Err(lacks(&["writes.switch"])));
+
+        // and with the roles
+        assert_eq!(node.clone().create_role(&own("x", &[Permission::EditProject]), &me), Err(lacks(&["project.edit"])));
+        assert_eq!(node.clone().change_role(&own("boss", &[]), &me), Err(lacks(&["writes.switch"])));
+        assert_eq!(node.clone().change_role(&own("hr", &[]), &me), Err(Refused::OwnRole));
+        let anna = node.accounts[0].clone();
+        let admin = signed_in(&anna);
+        for by in [&admin, &DESKTOP] {
+            assert!(
+                node.clone().create_role(&own("x", &[Permission::SwitchWrites]), by).is_ok(),
+                "an admin gives everything"
+            );
+        }
+    }
+
+    #[test]
+    fn a_role_that_changes_changes_who_has_it_and_one_that_is_used_stays() {
+        let (lead, admin) = (own("lead", &[Permission::WritePlc]), own("chief", &Permission::ALL));
+        let mut node = users(&[("anna", admin.role), ("ben", lead.role), ("carl", Role::Viewer)]);
+        node.roles = vec![lead.clone(), admin];
+        node.accounts.iter_mut().for_each(|account| account.person = 7);
+        let more = own("lead", &[Permission::WritePlc, Permission::Maintain]);
+        let deed = node.change_role(&more, &CLI).unwrap().unwrap();
+        assert_eq!((deed.action, deed.account.as_str()), ("role.change", "lead"));
+        assert_eq!((&deed.detail["given"], &deed.detail["taken"]), (&json!(["plc.maintain"]), &json!([])));
+        let ben = node.find("ben").unwrap();
+        assert!(ben.role == more.role && ben.person == 0 && node.find("carl").unwrap().person == 7);
+        assert_eq!(node.change_role(&more, &CLI), Ok(None));
+        let words = OwnRole { description: "of a shift".into(), ..more.clone() };
+        assert!(node.change_role(&words, &CLI).unwrap().is_some());
+        assert_eq!(node.clone().change_role(&own("chief", &[]), &CLI), Err(Refused::LastAdmin));
+
+        assert_eq!(node.delete_role("lead", &CLI), Err(Refused::RoleInUse(vec!["ben".into()])));
+        assert_eq!(node.delete_role("admin", &CLI), Err(Refused::BuiltIn("admin".into())));
+        assert_eq!(node.create_role(&lead, &CLI), Err(Refused::RoleTaken("lead".into())));
+        node.change("ben", &role(Role::Viewer), None, &CLI).unwrap();
+        assert!(node.delete_role("lead", &CLI).is_ok());
+        assert_eq!(node.change("ben", &role(lead.role), None, &CLI), Err(Refused::UnknownRole("lead".into())));
+        assert_eq!(node.create(&new("zoe", lead.role), hash("x"), &CLI), Err(Refused::UnknownRole("lead".into())));
     }
 
     #[test]

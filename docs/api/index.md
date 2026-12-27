@@ -71,7 +71,8 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 ## Configuration API (`/api/v1`)
 
 Reads return the config `revision` (also as `ETag`). **Every write needs `If-Match: <revision>`**: 428 without it, 412 when
-the config changed since you read it. Writes need an admin. `PUT` replaces, `PATCH` is a JSON merge patch (`null`
+the config changed since you read it. What a change needs is a permission of the caller's
+[role](../configuration/users.md#roles) (`x-permission` in the contract); An account with [access by station](../configuration/users.md#access-by-station) gets what `x-station` says, at its stations only: another one answers 404. "admin" below means the built-in role that has them all. `PUT` replaces, `PATCH` is a JSON merge patch (`null`
 removes a key).
 
 | Method and path | What |
@@ -95,6 +96,11 @@ removes a key).
 | `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
 | `GET /api/v1/history?tag=&from=&to=` | what the data logger wrote to a SQLite destination for one tag: its rows, or with `interval` buckets with `min`, `max`, `avg`, `first`, `last`, `count` and `quality`; `before=true` adds the last row before the range (any account; [data logger](../configuration/data-logger.md#reading-the-values-back-get-apiv1history)) |
 | `GET /api/v1/history/tags` | the tags that can be read back so, with `q`, `limit` and `offset` as on the other lists, `tag` for one tag and `all=true` for the tags nothing writes as well; each with its dtype, unit, description and log groups, and what each group does (`writes`, `every_ms`, `retain_days`) (any account) |
+| `GET`, `PUT`, `PATCH /api/v1/node/settings` | the settings of the node: all with their values and the text; replace the text (`{"text": "…"}`); change some by path (`{"mqtt.port": 8883, "log_level": null}`). `403` with type `locked` for one that changes on the computer of the engine only |
+| `GET /api/v1/config/versions[?limit=&before=]`, `…/{id}`, `…/{id}/files/{name}` | who changed the configuration; what a version changed and what going back to it would change; its `project.json` or `node.yaml` |
+| `POST /api/v1/config/versions/{id}/restore` | go back to it, with `If-Match` (`current_revision` of the version). `409` when it allows other PLC writes than now and the body does not say `{"writes": "as_now"}` or `"as_then"` |
+| `GET`, `POST /api/v1/roles` · `PUT`, `DELETE /api/v1/roles/{name}` | the [roles](../configuration/users.md#roles) of the node (`users.manage`) |
+| `POST /api/v1/writes/on` | switch PLC writes on, with the password of the caller (`writes.switch`) |
 | `GET /api/v1/audit` | the audit log (who, when, what); changes of accounts and sign-ins only for an admin |
 | `POST /api/v1/reload` | apply the config; only changed channels restart |
 | `GET /api/v1/support` | a support summary that hides addresses (any account) |
@@ -114,7 +120,7 @@ curl -s -H "$H" -X POST $API/logout
 ```
 
 Every change is checked by loading the result as the engine would (a tag address is not parsed per driver); a `422` lists each error with
-its field. The previous version is kept as `<file>.bak`, bodies are limited to 1 MiB, and every accepted change and reload is in
+its field. Every version can be had back, bodies are limited to 1 MiB, and every accepted change and reload is in
 the audit log. If the config directory is read-only, writes answer `503` with the path.
 
 ## Looking for devices

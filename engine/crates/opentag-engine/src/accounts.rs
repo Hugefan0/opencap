@@ -2,7 +2,7 @@
 //! request needs is in `opentag_api`; here they are put together with the node.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,8 @@ use opentag_core::config::ApiCfg;
 use opentag_core::secrets;
 use tokio::task::{spawn_blocking, JoinHandle};
 use tracing::{error, warn};
+
+use crate::config_cmd::audit_what_was_done_here;
 
 /// How often the engine looks what the command line did to the accounts.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -60,12 +62,17 @@ pub fn warn_when_locked(accounts: &Accounts, auth: &Auth, audit: &AuditLog, addr
     }
 }
 
-/// Takes over what the command line did to the accounts, once a second, and ends what belongs to those that changed.
-pub fn watch(auth: Arc<Auth>, audit: Arc<AuditLog>) -> JoinHandle<()> {
+/// Takes over what the command line did to the accounts, once a second, and ends what belongs to those that changed. What it did to the
+/// configuration goes into the audit log.
+pub fn watch(auth: Arc<Auth>, audit: Arc<AuditLog>, config: PathBuf) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let (auth, audit) = (auth.clone(), audit.clone());
-            if let Err(e) = spawn_blocking(move || auth.refresh(&audit)).await {
+            let (auth, audit, config) = (auth.clone(), audit.clone(), config.clone());
+            let look = move || {
+                auth.refresh(&audit);
+                audit_what_was_done_here(&config, &audit);
+            };
+            if let Err(e) = spawn_blocking(look).await {
                 error!(error = %e, "accounts.refresh_failed");
             }
             tokio::time::sleep(LOOK_EVERY).await;
@@ -80,12 +87,11 @@ pub fn watch(auth: Arc<Auth>, audit: Arc<AuditLog>) -> JoinHandle<()> {
 pub fn people(accounts: Arc<Accounts>, is_child: bool) -> opentag_core::writes::service::People {
     Arc::new(move |who| {
         if who.name == opentag_api::DESKTOP {
-            return is_child && who.role == opentag_core::config::Role::Admin.as_str();
+            return is_child && who.role == opentag_core::config::Role::Admin;
         }
         let account = accounts.find(&who.name);
-        account.is_some_and(|now| {
-            now.person == who.person && now.enabled && !now.change_password && now.role.as_str() == who.role
-        })
+        account
+            .is_some_and(|now| now.person == who.person && now.enabled && !now.change_password && now.role == who.role)
     })
 }
 
@@ -95,7 +101,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use async_trait::async_trait;
-    use opentag_core::accounts::{Account, By, NewAccount, Patch};
+    use opentag_core::accounts::{By, NewAccount, Patch};
     use opentag_core::config::audit::AuditFilter;
     use opentag_core::config::grants::WritesCfg;
     use opentag_core::config::{Device, ManageUsers, Role};
@@ -158,9 +164,8 @@ mod tests {
         /// Whoever signs in with this name now.
         fn who(&self, name: &str) -> Principal {
             let account = self.accounts.find(name);
-            let of = |account: &Account| (account.person, account.role.as_str());
-            let (person, role) = account.as_ref().map_or((0, "operator"), of);
-            Principal { name: name.into(), person, role: role.into(), client: "192.0.2.7".into() }
+            let (person, role) = account.map_or((0, Role::Operator), |account| (account.person, account.role));
+            Principal { name: name.into(), person, role, client: "192.0.2.7".into() }
         }
     }
 
@@ -174,10 +179,13 @@ mod tests {
     fn a_write_needs_an_account_that_is_enabled_and_has_its_role_and_a_password_of_its_own() {
         let node = Node::new("needs");
         let people = people(node.accounts.clone(), false);
-        let may = |name: &str, role: &str| people(&Principal { role: role.into(), ..node.who(name) });
-        assert!(may("olga", "operator") && may("ada", "admin"));
+        let may = |name: &str, role: Role| people(&Principal { role, ..node.who(name) });
+        assert!(may("olga", Role::Operator) && may("ada", Role::Admin));
         assert!(
-            !may("olga", "admin") && !may("ada", "operator") && !may("eve", "operator") && !may("desktop", "admin")
+            !may("olga", Role::Admin)
+                && !may("ada", Role::Operator)
+                && !may("eve", Role::Operator)
+                && !may("desktop", Role::Admin)
         );
         for (patch, may_then) in [
             (Patch { role: Some(Role::Viewer), ..Patch::default() }, false),
@@ -187,14 +195,14 @@ mod tests {
             (Patch { change_password: Some(false), ..Patch::default() }, true),
         ] {
             node.change("olga", patch.clone());
-            assert_eq!(may("olga", "operator"), may_then, "{:?} {:?}", patch.role, patch.enabled);
+            assert_eq!(may("olga", Role::Operator), may_then, "{:?} {:?}", patch.role, patch.enabled);
         }
         node.delete("olga");
-        assert!(!may("olga", "operator"));
+        assert!(!may("olga", Role::Operator));
 
         let of_a_child = super::people(node.accounts.clone(), true);
-        let desktop = |role: &str| Principal { role: role.into(), ..node.who("desktop") };
-        assert!(of_a_child(&desktop("admin")) && !of_a_child(&desktop("operator")));
+        let desktop = |role: Role| Principal { role, ..node.who("desktop") };
+        assert!(of_a_child(&desktop(Role::Admin)) && !of_a_child(&desktop(Role::Operator)));
     }
 
     /// A name for the messages, and what is done to the account of a name.

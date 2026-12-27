@@ -57,7 +57,7 @@ const ADMINS: &str = "*S-1-5-32-544";
 ///   and SYSTEM full control, the service account read and execute only. `opentag.env` (secrets) lives
 ///   here, so the service reads it but cannot rewrite it, as on Linux (`/etc/opentag/opentag.env`);
 /// - `config`, `data`, `logs`: the same, but the service account may modify (the API rewrites the project
-///   files with `.bak` copies, the outbox and the log grow).
+///   database, the outbox and the log grow).
 ///
 /// Ordinary users get nothing: they configure through the API with tokens, not through the files.
 pub fn icacls_calls(root: &str, account: &Account) -> Vec<Vec<String>> {
@@ -103,6 +103,15 @@ api:
 /// The `project.json` of a fresh install: an empty project v2 (no channels), which the engine accepts.
 pub const STARTER_PROJECT_JSON: &str =
     "{\"version\":2,\"revision\":1,\"title\":\"\",\"channels\":[],\"excluded\":[]}\n";
+
+/// The configuration of a fresh install in `dir`.
+pub fn make_starter(dir: &std::path::Path) -> anyhow::Result<()> {
+    use opentag_core::config::store::{self, Documents, Note};
+    let documents =
+        Documents { project: Some(serde_json::from_str(STARTER_PROJECT_JSON)?), node: Some(STARTER_NODE_YAML.into()) };
+    let note = Note { actor: &store::system("installer"), action: "config.init", target: "a fresh install" };
+    Ok(store::make(dir, &documents, &note)?)
+}
 
 #[cfg(test)]
 mod tests {
@@ -151,8 +160,7 @@ mod tests {
     fn starter_config_loads_with_a_loopback_api() {
         let dir = std::env::temp_dir().join(format!("opentag-starter-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("node.yaml"), STARTER_NODE_YAML).unwrap();
-        std::fs::write(dir.join("project.json"), STARTER_PROJECT_JSON).unwrap();
+        make_starter(&dir).unwrap();
         let cfg = opentag_core::config::load_config(&dir).expect("the starter config loads");
         std::fs::remove_dir_all(&dir).ok();
         assert!(cfg.channels.is_empty());

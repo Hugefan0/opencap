@@ -222,11 +222,14 @@ fn a_master_interrogates_gets_changes_and_a_command_is_refused() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(status()["data_transfer_started"], 0);
-    // the API still answers and nothing was written: the audit log holds the start-up record of the write switch (off) and
-    // no write request, no executed write
+    // the API still answers and nothing was written: the audit log holds the start-up record of the write switch (off), the move
+    // of the files into the database, and no write request, no executed write
     assert_eq!(n.try_http("GET", "/health", None, &[], None).unwrap().0, 200);
     let audit = n.audit_lines();
-    assert!(audit.iter().all(|l| l["action"] == "write.node_state" && l["detail"]["enabled"] == false), "{audit:?}");
+    let expected = |l: &Value| {
+        l["action"] == "config.move_in" || (l["action"] == "write.node_state" && l["detail"]["enabled"] == false)
+    };
+    assert!(audit.iter().all(expected), "{audit:?}");
     n.stop();
 }
 

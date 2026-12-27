@@ -12,6 +12,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { stored } = require("./stored.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -35,7 +36,7 @@ async function main() {
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p, body) => (await http(port, method, p, ADMIN, body)).json;
-  const onDisk = () => JSON.parse(fs.readFileSync(file, "utf8")).channels[0].devices;
+  const onDisk = () => stored(engine, path.dirname(file), "project.json").channels[0].devices;
   await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
   await waitFor(async () => (await api("GET", "/api/v1/opcua-server/status")).running === true, "the OPC UA server", 30000);
 
@@ -74,7 +75,7 @@ async function main() {
       const closed = () => page.waitForSelector("#ws-ddlg", { state: "hidden" });
 
       // ---- off by default: the box is clear, nothing else is asked, and the file has no such key
-      const before = fs.readFileSync(file, "utf8");
+      const before = JSON.stringify(stored(engine, path.dirname(file), "project.json"));
       await edit("Sim/S2");        // never gets the setting in this test
       check(await page.locator("#ws-ddlg input[name=device-dynamic]").isVisible(), "the device dialog has the dynamic tags setting");
       check(!(await page.locator("#ws-ddlg input[name=device-dynamic]").isChecked()), "it is off by default");
@@ -82,7 +83,7 @@ async function main() {
       await translated("#dv-dynamic", "dynamic-off");
       if (!pseudo) await shot(page, "dynamic-tags-off");
       await page.keyboard.press("Escape");
-      check(fs.readFileSync(file, "utf8") === before, "opening and closing the dialog changes nothing");
+      check(JSON.stringify(stored(engine, path.dirname(file), "project.json")) === before, "opening and closing the dialog changes nothing");
       if (!pseudo) check(onDisk().every((d) => !("dynamic_tags" in d)), "no device has a dynamic_tags key");
 
       if (!pseudo) {

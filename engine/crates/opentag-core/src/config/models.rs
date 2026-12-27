@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use super::drivers::{driver_info, driver_name_error};
+use super::roles::Role;
 use crate::pyfmt::{py_repr_list, py_repr_str};
 
 /// Each device's diagnostics live under `<channel>.<device>._System` (OPC UA server, D-046), so
@@ -1045,29 +1046,6 @@ fn d_token_env() -> String {
 
 fn d_audit_log() -> String {
     "data/audit.jsonl".into()
-}
-
-/// What an account of the web UI and the API may do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    /// Reads.
-    #[default]
-    Viewer,
-    /// Reads, acknowledges alarms, and may ask for the write of a value to a tag whose grant lists the role (RFC 0002).
-    Operator,
-    /// Everything else too: the configuration, reload, read-once.
-    Admin,
-}
-
-impl Role {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Role::Viewer => "viewer",
-            Role::Operator => "operator",
-            Role::Admin => "admin",
-        }
-    }
 }
 
 /// A named API token of before there were accounts (RFC 0005 section 7): the engine makes an account of it once. The secret lives

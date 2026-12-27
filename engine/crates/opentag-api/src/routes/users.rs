@@ -1,4 +1,4 @@
-//! `/api/v1/users`: the accounts, for an admin (RFC 0005 section 4). The last change wins, so there is no `If-Match`. A name means the
+//! `/api/v1/users`: the accounts, for whoever may manage them (RFC 0005 section 4). The last change wins, so there is no `If-Match`. A name means the
 //! same account in whatever case it is written. No answer has anything of a password.
 
 use axum::body::Bytes;
@@ -23,8 +23,12 @@ pub(crate) fn routes() -> Router<App> {
 }
 
 fn row(account: &Account) -> Value {
-    json!({"name": account.name, "role": account.role.as_str(), "enabled": account.enabled,
-           "change_password": account.change_password})
+    let mut row = json!({"name": account.name, "role": account.role.as_str(), "enabled": account.enabled,
+                         "change_password": account.change_password});
+    if let Some(stations) = account.role.stations() {
+        row["stations"] = stations.to_json();
+    }
+    row
 }
 
 /// All accounts by name, and whether the API can change them or why not.
@@ -42,7 +46,8 @@ async fn list(State(app): State<App>) -> Answer {
     answer::json(body)
 }
 
-/// `{name, role, password, change_password}`. Without `change_password` the account has to choose its own at the first sign-in.
+/// `{name, role, password, change_password}`, or `stations` in the place of `role`: `{"<station>": ["read", "write", "edit"]}`, with
+/// `*` for all of them. Without `change_password` the account has to choose its own at the first sign-in.
 async fn create(
     State(app): State<App>,
     Extension(who): Extension<Who>,
@@ -50,7 +55,7 @@ async fn create(
     body: Bytes,
 ) -> Answer {
     let mut fields = Fields::of(&body)?;
-    let (name, role) = (fields.text("name")?, fields.role("role")?);
+    let (name, role) = (fields.text("name")?, app.auth.role_in(&mut fields)?);
     let (password, change_password) = (fields.text("password")?, fields.flag("change_password")?);
     fields.end()?;
     let new = NewAccount {
@@ -59,14 +64,12 @@ async fn create(
         password: required("password", password)?,
         change_password,
     };
-    let work = app.auth.change(who, new.name.clone(), &client, &app.audit, move |accounts, by, record| {
-        accounts.create(by, &new, record)
-    });
+    let work = app.auth.change(who, &client, &app.audit, move |accounts, by, record| accounts.create(by, &new, record));
     let made = work.await?.as_ref().map(row);
     Ok((StatusCode::CREATED, Json(made)).into_response())
 }
 
-/// `{role, enabled, password, change_password}`, any of them.
+/// `{role or stations, enabled, password, change_password}`, any of them.
 async fn change(
     State(app): State<App>,
     Path(name): Path<String>,
@@ -76,15 +79,15 @@ async fn change(
 ) -> Answer {
     let mut fields = Fields::of(&body)?;
     let patch = Patch {
-        role: fields.role("role")?,
+        role: app.auth.role_in(&mut fields)?,
         enabled: fields.flag("enabled")?,
         password: fields.text("password")?,
         change_password: fields.flag("change_password")?,
     };
     fields.end()?;
-    let work = app.auth.change(who, name.clone(), &client, &app.audit, move |accounts, by, record| {
-        accounts.change(by, &name, &patch, record)
-    });
+    let work = app
+        .auth
+        .change(who, &client, &app.audit, move |accounts, by, record| accounts.change(by, &name, &patch, record));
     answer::json(work.await?.as_ref().map(row))
 }
 
@@ -96,9 +99,8 @@ async fn delete(
 ) -> Answer {
     // as the account wrote it, not as the path does
     let deleted = app.auth.accounts().find(&name).map_or_else(|| name.clone(), |account| account.name);
-    let work = app
-        .auth
-        .change(who, name.clone(), &client, &app.audit, move |accounts, by, record| accounts.delete(by, &name, record));
+    let work =
+        app.auth.change(who, &client, &app.audit, move |accounts, by, record| accounts.delete(by, &name, record));
     work.await?;
     answer::json(json!({"deleted": deleted}))
 }

@@ -7,11 +7,15 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args, Subcommand};
-use opentag_core::accounts::{name, password, Account, Accounts, By, Cost, Edited, NewAccount, Patch, Place, Refused};
+use opentag_core::accounts::{
+    name, password, Account, Accounts, By, Cost, Edited, NewAccount, OwnRole, Patch, Place, Refused,
+};
 use opentag_core::config::loader::{load_node, NODE_FILE, PROJECT_FILE};
-use opentag_core::config::Role;
+use opentag_core::config::reader::ConfigReader;
+use opentag_core::config::store;
+use opentag_core::config::{Permission, Permissions, Right, Role, Stations};
 
 /// More than any password has, so that a wrong file does not fill the memory.
 const MAX_INPUT_BYTES: u64 = 64 * 1024;
@@ -23,8 +27,11 @@ pub enum UserCmd {
     /// Make an account. The first one of a node has to be an admin.
     Add {
         name: String,
-        #[arg(long, default_value = "viewer", value_parser = role)]
-        role: Role,
+        /// viewer, operator, admin, or a role made with `opentag-engine role`: it holds for the whole node
+        #[arg(long, default_value = "viewer", conflicts_with_all = ["read", "write", "edit"])]
+        role: String,
+        #[command(flatten)]
+        access: AccessArgs,
         #[command(flatten)]
         password: PasswordArgs,
     },
@@ -34,11 +41,14 @@ pub enum UserCmd {
         #[command(flatten)]
         password: PasswordArgs,
     },
-    /// Give an account another role: viewer, operator or admin.
-    Role {
+    /// Give an account another role: viewer, operator, admin, or one made with `opentag-engine role`.
+    Role { name: String, role: String },
+    /// Give an account access to some stations only, in the place of its role: all that it has from now on. A station is a channel of
+    /// the project.
+    Access {
         name: String,
-        #[arg(value_parser = role)]
-        role: Role,
+        #[command(flatten)]
+        access: AccessArgs,
     },
     /// Let a disabled account sign in again.
     Enable { name: String },
@@ -46,6 +56,42 @@ pub enum UserCmd {
     Disable { name: String },
     /// Delete an account.
     Remove { name: String },
+}
+
+/// Each can be given several times.
+#[derive(Args)]
+pub struct AccessArgs {
+    /// A station whose values, alarms and history they see; `*` is all of them
+    #[arg(long, value_name = "STATION")]
+    read: Vec<String>,
+    /// A station whose PLCs they write to, where a tag may be written by operators, and whose alarms they acknowledge
+    #[arg(long, value_name = "STATION")]
+    write: Vec<String>,
+    /// A station whose devices and tags they change
+    #[arg(long, value_name = "STATION")]
+    edit: Vec<String>,
+}
+
+impl AccessArgs {
+    /// The role that has this access; `None` when there is none.
+    fn role(self) -> Result<Option<Role>> {
+        if self.read.is_empty() && self.write.is_empty() && self.edit.is_empty() {
+            return Ok(None);
+        }
+        let of = |names: Vec<String>, right| names.into_iter().map(move |name| (name, right));
+        let given = of(self.read, Right::Read).chain(of(self.write, Right::Write)).chain(of(self.edit, Right::Edit));
+        Ok(Some(Role::at(Stations::new(given).map_err(|why| anyhow!(why))?)))
+    }
+}
+
+/// `North: read; South: read, write`.
+fn access_text(stations: &Stations) -> String {
+    let stations = stations.to_json();
+    let rights = |rights: &serde_json::Value| {
+        rights.as_array().into_iter().flatten().filter_map(|right| right.as_str()).collect::<Vec<_>>().join(", ")
+    };
+    let each = stations.as_object().into_iter().flatten().map(|(name, of)| format!("{name}: {}", rights(of)));
+    each.collect::<Vec<_>>().join("; ")
 }
 
 #[derive(Args)]
@@ -58,43 +104,105 @@ pub struct PasswordArgs {
     keep_password: bool,
 }
 
-fn role(text: &str) -> Result<Role, String> {
-    let known = [Role::Viewer, Role::Operator, Role::Admin].into_iter().find(|role| role.as_str() == text);
-    known.ok_or_else(|| "a role is viewer, operator or admin".into())
-}
-
 /// Returns the exit code.
 pub fn command(config_dir: &Path, cmd: UserCmd) -> i32 {
-    match run(config_dir, cmd) {
+    exit_code("user", run(config_dir, cmd))
+}
+
+/// Of `opentag-engine role`.
+pub fn role_command(config_dir: &Path, cmd: RoleCmd) -> i32 {
+    exit_code("role", run_role(config_dir, cmd))
+}
+
+fn exit_code(command: &str, done: Result<()>) -> i32 {
+    match done {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("user: {e:#}");
+            eprintln!("{command}: {e:#}");
             1
         }
     }
 }
 
-fn run(config_dir: &Path, cmd: UserCmd) -> Result<()> {
+/// The accounts of the node of this folder, and what is to be said after a change of them.
+fn open(config_dir: &Path) -> Result<(Accounts, After)> {
     // a mistyped folder must not get accounts that no engine reads
-    if ![NODE_FILE, PROJECT_FILE].iter().any(|file| config_dir.join(file).exists()) {
-        bail!("{} has no {NODE_FILE}: --config is the configuration folder of the engine", config_dir.display());
+    if ![NODE_FILE, PROJECT_FILE].iter().any(|document| store::has(config_dir, document)) {
+        bail!("{} has no configuration: --config is the configuration folder of the engine", config_dir.display());
     }
-    let node = load_node(&config_dir.join(NODE_FILE))?;
+    let node = load_node(config_dir)?;
     let place = Place::new(config_dir, node.api.users_file.as_deref());
     let is_new = !place.file().exists();
     let accounts = Accounts::open(place, node.api.manage_users, Cost::STANDARD);
     if let Some(problem) = accounts.overview().problem {
         bail!("{problem}");
     }
+    let channels = ConfigReader::new(config_dir).list_channels().ok().map(|found| {
+        let names = found["channels"].as_array().into_iter().flatten().filter_map(|channel| channel["name"].as_str());
+        names.map(str::to_string).collect()
+    });
+    Ok((accounts, After { is_new, is_paired: node.redundancy.enabled, channels }))
+}
+
+struct After {
+    is_new: bool,
+    is_paired: bool,
+    /// Of the project, when it can be read.
+    channels: Option<Vec<String>>,
+}
+
+impl After {
+    /// A station may be made later, and a typing error gives access to nothing.
+    fn warn_of_unknown(&self, role: Role) {
+        let Some(channels) = &self.channels else { return };
+        for name in role.stations().into_iter().flat_map(Stations::names) {
+            if !channels.iter().any(|channel| channel == name) {
+                eprintln!("user: the project has no channel {name:?} now");
+            }
+        }
+    }
+
+    fn say(&self, accounts: &Accounts, done: &str) {
+        println!("{done}");
+        if let Some(who) = accounts.place().who_has_to_read_it(self.is_new) {
+            eprintln!("user: {who}");
+        }
+        if self.is_paired {
+            eprintln!(
+                "user: this node is one of a redundant pair, and the other one has its own accounts and roles: make the change there too"
+            );
+        }
+    }
+}
+
+fn run(config_dir: &Path, cmd: UserCmd) -> Result<()> {
+    let (accounts, after) = open(config_dir)?;
     let user = os_user();
     let shell = Shell { accounts, by: By::CommandLine { user: &user, now: chrono::Utc::now() } };
     let done = match cmd {
         UserCmd::List => return shell.list(),
-        UserCmd::Add { name, role, password } => shell.add(name, role, &password)?,
+        UserCmd::Add { name, role, access, password } => {
+            let role = match access.role()? {
+                Some(role) => role,
+                None => shell.role(&role)?,
+            };
+            after.warn_of_unknown(role);
+            shell.add(name, role, &password)?
+        }
         UserCmd::Password { name, password } => shell.password(&name, &password)?,
         UserCmd::Role { name, role } => {
+            let role = shell.role(&role)?;
             let edited = shell.change(&name, Patch { role: Some(role), ..Patch::default() })?;
             shell.is_now(&edited, &name, &format!("has the role {}", role.as_str()))
+        }
+        UserCmd::Access { name, access } => {
+            let Some(role) = access.role()? else {
+                bail!("say which stations: --read, --write or --edit with the name of a channel, or \"*\" for all of them");
+            };
+            after.warn_of_unknown(role);
+            let edited = shell.change(&name, Patch { role: Some(role), ..Patch::default() })?;
+            let access = role.stations().map(access_text).unwrap_or_default();
+            shell.is_now(&edited, &name, &format!("has access to stations ({access})"))
         }
         UserCmd::Enable { name } => {
             let edited = shell.change(&name, Patch { enabled: Some(true), ..Patch::default() })?;
@@ -110,13 +218,114 @@ fn run(config_dir: &Path, cmd: UserCmd) -> Result<()> {
             format!("the account {name} is deleted")
         }
     };
-    println!("{done}");
-    if let Some(who) = shell.accounts.place().who_has_to_read_it(is_new) {
-        eprintln!("user: {who}");
+    after.say(&shell.accounts, &done);
+    Ok(())
+}
+
+#[derive(Subcommand)]
+pub enum RoleCmd {
+    /// The roles of this node, and what each may do.
+    List,
+    /// What a role can be given.
+    Permissions,
+    /// Make a role.
+    Add {
+        /// Small letters a to z, digits, - and _
+        name: String,
+        /// The permissions, for example `alarms.ack,plc.write`. Every role reads
+        #[arg(long, value_delimiter = ',')]
+        may: Vec<String>,
+        /// What the role is for
+        #[arg(long, default_value = "")]
+        description: String,
+    },
+    /// Give a role other permissions. Whoever has it is signed out.
+    Set {
+        name: String,
+        /// All its permissions from now on
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["add", "remove"])]
+        may: Option<Vec<String>>,
+        /// Permissions it gets besides those it has
+        #[arg(long, value_delimiter = ',')]
+        add: Vec<String>,
+        /// Permissions it loses
+        #[arg(long, value_delimiter = ',')]
+        remove: Vec<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Delete a role that no account has.
+    Remove { name: String },
+}
+
+/// The arguments of `opentag-engine role`.
+#[derive(Args)]
+pub struct RoleArgs {
+    /// The configuration folder of the engine
+    #[arg(short, long, global = true, default_value = "config")]
+    pub config: PathBuf,
+    #[command(subcommand)]
+    pub cmd: RoleCmd,
+}
+
+fn permissions(names: &[String]) -> Result<Permissions> {
+    let names = names.iter().map(|name| name.trim()).filter(|name| !name.is_empty());
+    Permissions::named(names)
+        .map_err(|unknown| anyhow!("there is no permission {unknown:?}, only {}", Permissions::ALL.names().join(", ")))
+}
+
+fn own_role(name: &str, may: Permissions, description: String) -> Result<OwnRole> {
+    let role = Role::new(name, may).map_err(Refused::BadRole)?;
+    Ok(OwnRole { role, description })
+}
+
+fn run_role(config_dir: &Path, cmd: RoleCmd) -> Result<()> {
+    if matches!(cmd, RoleCmd::Permissions) {
+        for one in Permission::ALL {
+            println!("{:<14} {}", one.as_str(), one.about());
+        }
+        return Ok(());
     }
-    if node.redundancy.enabled {
-        eprintln!("user: this node is one of a redundant pair, and the other one has its own accounts: make the change there too");
-    }
+    let (accounts, after) = open(config_dir)?;
+    let user = os_user();
+    let by = By::CommandLine { user: &user, now: chrono::Utc::now() };
+    let done = match cmd {
+        RoleCmd::List | RoleCmd::Permissions => {
+            println!("{:<20} {:<9} PERMISSIONS", "NAME", "ACCOUNTS");
+            let all = Role::BUILT_IN.into_iter().chain(accounts.own_roles().into_iter().map(|own| own.role));
+            let used = accounts.list();
+            for role in all {
+                let count = used.iter().filter(|account| account.role == role).count();
+                println!("{:<20} {count:<9} {}", role.as_str(), role.may().names().join(","));
+            }
+            return Ok(());
+        }
+        RoleCmd::Add { name, may, description } => {
+            let new = own_role(&name, permissions(&may)?, description)?;
+            accounts.create_role(&by, &new, &no_audit_log)?;
+            format!("the role {name} is made: {}", new.role.may().names().join(", "))
+        }
+        RoleCmd::Set { name, may, add, remove, description } => {
+            let is_it = |own: &OwnRole| own.role.as_str() == name;
+            let Some(was) = accounts.own_roles().into_iter().find(is_it) else {
+                bail!(match Role::built_in(&name) {
+                    Some(_) => Refused::BuiltIn(name),
+                    None => Refused::UnknownRole(name),
+                });
+            };
+            let base = may.as_deref().map_or(Ok(was.role.may()), permissions)?;
+            let now = Permissions::of_both(base.without(permissions(&remove)?), permissions(&add)?);
+            let new = own_role(&name, now, description.unwrap_or(was.description))?;
+            let edited = accounts.change_role(&by, &new, &no_audit_log)?;
+            let when = if edited.is_changed { "now" } else { "already" };
+            format!("the role {name} has {when}: {}", new.role.may().names().join(", "))
+        }
+        RoleCmd::Remove { name } => {
+            accounts.delete_role(&by, &name, &no_audit_log)?;
+            format!("the role {name} is deleted")
+        }
+    };
+    after.say(&accounts, &done);
     Ok(())
 }
 
@@ -126,13 +335,17 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
+    fn role(&self, name: &str) -> Result<Role, Refused> {
+        self.accounts.role(name).ok_or_else(|| Refused::UnknownRole(name.into()))
+    }
+
     fn list(&self) -> Result<()> {
         let all = self.accounts.list();
         if all.is_empty() {
             println!("no accounts in {}", self.accounts.place().file().display());
             return Ok(());
         }
-        println!("{:<32} {:<9} {:<9} PASSWORD", "NAME", "ROLE", "STATE");
+        println!("{:<32} {:<12} {:<9} PASSWORD", "NAME", "ROLE", "STATE");
         for account in all {
             let state = if account.enabled { "enabled" } else { "disabled" };
             let password = match &account {
@@ -140,8 +353,11 @@ impl Shell<'_> {
                 a if a.password_was_token() => "the API token of before",
                 _ => "",
             };
-            let line = format!("{:<32} {:<9} {state:<9} {password}", account.name, account.role.as_str());
+            let line = format!("{:<32} {:<12} {state:<9} {password}", account.name, account.role.as_str());
             println!("{}", line.trim_end());
+            if let Some(stations) = account.role.stations() {
+                println!("    {}", access_text(stations));
+            }
         }
         Ok(())
     }
@@ -152,7 +368,7 @@ impl Shell<'_> {
         if let Some(there) = self.accounts.find(&name) {
             bail!(Refused::NameTaken(there.name));
         }
-        if role != Role::Admin && !self.accounts.overview().has_admin {
+        if !role.is_admin() && !self.accounts.overview().has_admin {
             bail!("{} (--role admin)", Refused::FirstAdmin);
         }
         let password = args.password(&name)?;
@@ -238,7 +454,7 @@ fn from_input(input: impl std::io::Read) -> Result<String> {
 }
 
 /// Who runs this, for the audit log. With `sudo` that is who called it.
-fn os_user() -> String {
+pub fn os_user() -> String {
     let names = ["SUDO_USER", "USER", "USERNAME", "LOGNAME"].into_iter().filter_map(|name| std::env::var(name).ok());
     names.into_iter().find(|name| !name.is_empty()).unwrap_or_else(|| "cli".into())
 }

@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use opentag_api::{router, serve, ApiOptions, Auth, EngineView, LiveCfg};
 use opentag_core::accounts::{By, Patch};
 use opentag_core::config::audit::AuditLog;
-use opentag_core::config::Role;
+use opentag_core::config::{Role, Stations};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -165,6 +165,36 @@ async fn a_device_that_is_not_polled_is_unavailable_and_recovers() {
     assert_eq!((snap["type"].as_str(), names(&snap)), (Some("snapshot"), vec!["a".into()]));
     devices.remove("S/GHOST");
     assert_eq!(next(&mut ws).await["type"], "unavailable");
+}
+
+/// A device of another station is answered like one that is not there, whatever it does.
+#[tokio::test]
+async fn only_the_values_of_the_own_stations_are_fed() {
+    let d = Dir::with_project(&empty_project(), "");
+    drop(people_in(&d));
+    let stations = Stations::from_json(&json!({"S": ["read"]})).unwrap();
+    add(&accounts_in(&d), "zoe", Role::at(stations));
+    let devices = Arc::new(Devices::default());
+    devices.set("S/D", json!({"a": tv(1)}));
+    devices.set("OTHER/D", json!({"a": tv(1)}));
+    let (addr, a) = start(devices.clone(), auth_in(&d), &[], quick()).await;
+    let mut ws = connect(addr, &protocols(&a.session("zoe").await), &[]).await.unwrap();
+    let tag = json!({"device": "OTHER/E", "tag": "a"});
+    sub(&mut ws, json!({"subscribe": {"devices": ["OTHER/D", "S/D"], "tags": [tag]}})).await;
+    assert_eq!(next(&mut ws).await["type"], "subscribed");
+    let mut first = Vec::new();
+    for _ in 0..3 {
+        let message = next(&mut ws).await;
+        first.push((message["device"].as_str().unwrap().to_string(), message["type"].as_str().unwrap().to_string()));
+    }
+    first.sort();
+    let of = |device: &str, kind: &str| (device.to_string(), kind.to_string());
+    assert_eq!(first, [of("OTHER/D", "unavailable"), of("OTHER/E", "unavailable"), of("S/D", "snapshot")]);
+    // the other one changes first, and only the own one is heard of
+    devices.set("OTHER/D", json!({"a": tv(2)}));
+    devices.set("S/D", json!({"a": tv(3)}));
+    let change = next(&mut ws).await;
+    assert_eq!((&change["device"], &change["changes"][0]["value"]), (&json!("S/D"), &json!(3)));
 }
 
 #[tokio::test]

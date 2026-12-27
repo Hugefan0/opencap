@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value as Json};
 
 use super::audit::Change;
+use super::store::StoreError;
 use super::writer::WriteError;
 
 /// Why a change was refused or failed, in the shape the API answers with.
@@ -41,6 +42,18 @@ impl From<WriteError> for WriteFailure {
     }
 }
 
+impl From<StoreError> for WriteFailure {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::NotFound => super::project_doc::no_project(),
+            StoreError::Stale => Self::new(412, e.to_string()),
+            StoreError::Document(why) => Self::new(409, why),
+            StoreError::Altered(_) => Self::new(503, e.to_string()),
+            StoreError::Io(_) => Self::new(500, format!("could not write the configuration: {e}")),
+        }
+    }
+}
+
 /// What a change did: the body of the write answer.
 #[derive(Debug)]
 pub struct Outcome {
@@ -51,7 +64,7 @@ pub struct Outcome {
     pub changes: Vec<Json>,
     pub warnings: Vec<String>,
     pub data: Json,
-    /// YAML files whose comments could not be kept (the old text is in `<name>.bak`).
+    /// YAML files whose comments could not be kept (the version before has the old text).
     pub comments_lost: Vec<String>,
     /// What a rename of a tag rewrote elsewhere in the project (D-512): `{kind, id, field, from, to}` each. Empty
     /// (and left out of the answer) for every other change.
@@ -101,16 +114,24 @@ pub struct ConfigWriter {
     pub(super) lock: Mutex<()>,
     pub(super) tag_check: Option<TagCheck>,
     pub(super) device_check: Option<DeviceCheck>,
+    /// Never make a change with a part of the project (a test that compares the two ways).
+    pub(super) whole_projects: bool,
 }
 
 impl ConfigWriter {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None, device_check: None }
+        Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None, device_check: None, whole_projects: false }
     }
 
     /// Tag writes then run the device's driver planner on the tags they touch (422 with its reason).
     pub fn with_tag_check(mut self, check: TagCheck) -> Self {
         self.tag_check = Some(check);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_whole_projects(mut self) -> Self {
+        self.whole_projects = true;
         self
     }
 

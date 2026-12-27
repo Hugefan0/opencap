@@ -4,7 +4,7 @@
 #   demo/run_demo.sh            # needs: opentag-engine on PATH (a release archive, or cargo build) and mosquitto
 #
 # Starts a throwaway Mosquitto on 127.0.0.1:1883 if nothing listens there, runs `opentag-engine run` on
-# demo/config (no PLC needed: the `simulator` driver computes values), and prints what to watch.
+# a copy of demo/config in demo/data (no PLC needed: the `simulator` driver computes values), and prints what to watch.
 # Ctrl+C stops everything it started. Read-only by design: nothing here writes to any device.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -22,12 +22,14 @@ if ! (exec 3<>/dev/tcp/127.0.0.1/1883) 2>/dev/null; then
   echo "started a local MQTT broker on 127.0.0.1:1883"
 fi
 
-# the engine makes the account `admin` with this password, unless demo/config/users.json has one from an earlier run
+# the engine makes the account `admin` with this password, unless demo/data/config/users.json has one from an earlier run
 export OPENTAG_ADMIN_PASSWORD="${OPENTAG_ADMIN_PASSWORD:-demo-password}"
 again=""
-[ -e config/users.json ] && again="
-(demo/config/users.json is there from an earlier run: its passwords are in force. Delete it to begin again.)"
+[ -e data/config/users.json ] && again="
+(demo/data/config is there from an earlier run: its project and passwords are in force. Delete it to begin again.)"
 mkdir -p data
+# the engine moves the two files into its database, so it gets a copy
+[ -e data/config ] || cp -r config data/config
 cat <<MSG
 
 opentag demo is starting. In other terminals:
@@ -40,4 +42,4 @@ Try it: stop the broker for a minute (pkill mosquitto), watch saf_queue climb in
 and see the whole backlog arrive in order. Ctrl+C here to stop.
 
 MSG
-opentag-engine run --config config
+opentag-engine run --config data/config

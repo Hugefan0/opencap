@@ -175,7 +175,7 @@ struct Supervisor {
     engine: Option<child::Engine>,
     /// The person, or the app for them, wants it to run.
     wanted: bool,
-    /// The port of the next start; none is the one in `node.yaml`.
+    /// The port of the next start; none is the one in the settings of the node.
     port: Option<u16>,
     /// The port it had to leave to another program.
     taken: Option<u16>,

@@ -48,13 +48,13 @@ async fn open(
         Problem::new(StatusCode::SERVICE_UNAVAILABLE, text)
     };
     let place = hub.place().ok_or_else(full)?;
-    let name = who.name().to_string();
+    let (name, only) = (who.name().to_string(), who.role().sees_only());
     let ended = async move { app.auth.until_ended(who).await };
     Ok(upgrade
         .protocols([PROTOCOL])
         .max_message_size(live::MAX_MESSAGE)
         .max_frame_size(live::MAX_MESSAGE)
-        .on_upgrade(move |socket| live::serve(hub, socket, name, ended, place)))
+        .on_upgrade(move |socket| live::serve(hub, socket, name, only, ended, place)))
 }
 
 /// Those of the headers, unless a subprotocol has a session.

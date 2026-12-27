@@ -127,7 +127,7 @@ async fn the_engine_reads_and_browses_an_snmp_agent_and_only_reads() {
     node.stop();
 
     // the project file names the variable and nothing else
-    let project = std::fs::read_to_string(node.dir.join("cfg").join("project.json")).unwrap();
+    let project = opentag_core::config::store::text(&node.dir.join("cfg"), "project.json").unwrap();
     assert!(project.contains("OPENTAG_E2E_SNMP_COMMUNITY"), "{project}");
     assert!(!project.contains(COMMUNITY), "the community is in the project file");
 

@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use opentag_core::accounts::{Account, Accounts, By, Edited, Note, Record, Refused};
 use opentag_core::config::audit::{Actor, AuditLog, Change};
+use opentag_core::config::{Role, Stations};
 use opentag_core::sync::lock;
 
 use super::problems::try_later;
 use super::{Auth, Client, Who};
 use crate::answer::Problem;
+use crate::fields::Fields;
 use crate::work::hashing;
 
 /// Is told the name of an account that was deleted or disabled, or that got another role or, from somebody else, another password.
@@ -62,11 +64,11 @@ impl Auth {
         }
     }
 
-    /// Changes the account `name` as `who`: `work` is a call of one method of [`Accounts`]. The answer is the account as it is then.
+    /// Changes the accounts or the roles as `who`: `work` is a call of one method of [`Accounts`]. The answer is the account as it is
+    /// then, if it was about one.
     pub(crate) async fn change(
         self: &Arc<Self>,
         who: Who,
-        name: String,
         client: &Client,
         audit: &Arc<AuditLog>,
         work: impl FnOnce(&Accounts, &By<'_>, Record<'_>) -> Result<Edited, Refused> + Send + 'static,
@@ -76,7 +78,7 @@ impl Auth {
             let done = auth.as_who(&who, via, |by| work(&auth.accounts, by, &record_in(&audit)))?;
             done.notes.iter().for_each(Note::log);
             if done.is_changed {
-                auth.have_changed(&[name]);
+                auth.have_changed(&done.changed);
             }
             Ok::<_, Refused>(done.account)
         });
@@ -125,6 +127,19 @@ impl Auth {
             Refused::BadPassword(why) => Problem::invalid(&["body", "new"], why),
             refused => refused.into(),
         })
+    }
+
+    /// The `role` of a document, the name of one that is there, or its `stations`: access to them only.
+    pub(crate) fn role_in(&self, fields: &mut Fields) -> Result<Option<Role>, Problem> {
+        let role = fields.take("role", "the name of a role", |value| self.accounts.role(value.as_str()?))?;
+        let Some(stations) = fields.take("stations", "an object", |value| Some(value.clone()))? else {
+            return Ok(role);
+        };
+        if role.is_some() {
+            return Err(Problem::invalid(&["body", "stations"], "an account has a role or stations, not both"));
+        }
+        let stations = Stations::from_json(&stations).map_err(|why| Problem::invalid(&["body", "stations"], why))?;
+        Ok(Some(Role::at(stations)))
     }
 
     /// `work` as this person, who is asked for again when nobody else can change the accounts any more.

@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use opentag_core::accounts::Account;
+#[cfg(feature = "writes")]
+use opentag_core::accounts::Refused;
 use opentag_core::config::audit::AuditLog;
 
 use super::problems::{too_many_at_once, try_later, unauthorized};
@@ -103,6 +105,36 @@ impl Auth {
             found
         });
         found.await?.ok_or_else(|| unauthorized("wrong_password", "the user name or the password is wrong"))
+    }
+}
+
+impl Auth {
+    /// Whoever is signed in types the password once more, for what a screen that was left open must not allow. A wrong one is a wrong
+    /// try like any other.
+    #[cfg(feature = "writes")]
+    pub(crate) async fn asks_again(
+        self: &Arc<Self>,
+        who: &Who,
+        password: String,
+        client: &Client,
+    ) -> Result<(), Problem> {
+        let account = who.account().cloned().ok_or(Refused::OwnAccount)?;
+        let tried = self.throttle.begin(client.address, &account.name).map_err(try_later)?;
+        let (auth, client) = (self.clone(), *client);
+        let is_right = hashing("the password", move || {
+            let is_right = auth.accounts.check(&account.name, &password).is_some();
+            if is_right {
+                auth.throttle.was_right(&tried);
+            } else {
+                auth.told.wrong(Some(&account), &client);
+            }
+            is_right
+        });
+        if is_right.await? {
+            Ok(())
+        } else {
+            Err(Refused::WrongCurrent.into())
+        }
     }
 }
 

@@ -2,8 +2,8 @@
 //! a route, write it there and in the contract (`api/openapi.json`); a new file gets its line in [`all`].
 //!
 //! A path is written out where it is routed, once: `tests/api/openapi_drift.rs` reads the sources for them. Who may use
-//! a route is decided before its handler runs, by the method and the path ([`paths`](crate::paths)): every role reads,
-//! an admin does the rest.
+//! a route is decided before its handler runs, by the method and the path ([`paths`](crate::paths)): it says
+//! which permission a request takes.
 
 use axum::http::StatusCode;
 use axum::Router;
@@ -15,6 +15,7 @@ use crate::ui;
 mod alarms;
 mod audit;
 mod channels;
+mod config;
 mod connections;
 mod derived;
 pub(crate) mod devices;
@@ -32,6 +33,7 @@ mod north;
 mod opcua;
 mod outboxes;
 mod project;
+mod roles;
 pub(crate) mod setup;
 mod streams;
 mod users;
@@ -46,6 +48,7 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(setup::routes())
         .merge(login::routes())
         .merge(users::routes())
+        .merge(roles::routes())
         .merge(node::routes())
         .merge(live::routes())
         .merge(drivers::routes())
@@ -57,6 +60,7 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(derived::routes())
         .merge(streams::routes())
         .merge(connections::routes())
+        .merge(config::routes())
         .merge(alarms::routes())
         .merge(logger::routes())
         .merge(history::routes())

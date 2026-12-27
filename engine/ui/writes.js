@@ -37,7 +37,7 @@
   }
   function blankGrant() {
     return { open: false, busy: false, error: "", loading: false, device: "", tag: "", devices: [], tags: [], find: "", conf: null, had: false, old: {}, revision: "",
-             operator: true, admin: true, confirm: "single", only: false, rows: [], min: "", max: "", step: "", length: "", interlocks: "", perMinute: "6", maintenance: false, readBack: true,
+             roles: [], confirm: "single", only: false, rows: [], min: "", max: "", step: "", length: "", interlocks: "", perMinute: "6", maintenance: false, readBack: true,
              on: false, wasOn: false, pin: [], pinned: "", reading: false, pinNote: "" };
   }
 
@@ -92,7 +92,7 @@
     function confOf(i) { return { dtype: i.dtype, write: i.write, scale: i.units ? { units: i.units } : null }; }
 
     return {
-      items: null, q: "", loadError: "",
+      items: null, q: "", loadError: "", sw: { password: "", busy: false, error: "" },
       // several at once: what was entered, by tag, and what is wrong with it
       several: false, entered: {}, wrong: {},
 
@@ -111,7 +111,7 @@
         }).catch(function (e) { self.loadError = e.message; });
       },
 
-      mayWrite: function () { var r = Alpine.store("app").role; return r === "operator" || r === "admin"; },
+      mayWrite: function () { return ui.maySomewhere("plc.write") || ui.maySomewhere("plc.approve") || ui.mayAll("plc.maintain"); },
       // what stands in the way of every write on this node
       notice: function () {
         var w = this.writesInfo();
@@ -121,8 +121,21 @@
         if (!w.audit_available) return tr("writes.audit_missing");
         return this.mayWrite() ? "" : tr("writes.role_needed");
       },
-      canGrant: function () { var w = this.writesInfo(); return this.canEdit() && !!w && w.built && w.enabled && window.opentagWrites.managed(); },
-      byFile: function () { var w = this.writesInfo(); return this.isAdmin() && !!w && w.enabled && !window.opentagWrites.managed(); },
+      // writes on for the node, or the kill switch taken away, by whoever has the permission and types their password once more
+      canSwitchOn: function () { var w = this.writesInfo(); return ui.may("writes.switch") && !!w && w.built && (!w.enabled || w.kill_switch); },
+      switchOn: function () {
+        var self = this, password = this.sw.password;
+        if (this.sw.busy) return;
+        this.sw = { password: "", busy: true, error: "" };
+        call("POST", "/api/v1/writes/on", { body: { password: password } }).then(function (r) {
+          if (!r.needs_reload) return null;
+          return ui.may("node.operate") ? call("POST", "/api/v1/reload") : ui.shellFlash(tr("writes.switch_reload"), "warn");
+        }).then(function () { ui.changed(); return self.load(); }).catch(function (e) {
+          self.sw.error = e.reason === "wrong_current" ? tr("writes.switch_wrong") : e.message;
+        }).then(function () { self.sw.busy = false; });
+      },
+      canGrant: function () { var w = this.writesInfo(); return ui.may("writes.grant") && !!w && w.built && w.enabled && window.opentagWrites.managed(); },
+      byFile: function () { var w = this.writesInfo(); return ui.may("writes.grant") && !!w && w.enabled && !window.opentagWrites.managed(); },
       isLoaded: function () { return this.items !== null; },
       found: function () {
         var q = this.q.trim().toLowerCase();
@@ -194,9 +207,8 @@
   // ---------------------------------------------------------------- the dialogs
   window.opentagMixins.writeDialogs = function (ui) {
     var tr = ui.tr, call = ui.call, enc = ui.enc, encId = ui.encId, poll = ui.poll, changed = ui.changed, newKey = ui.newKey;
-    var focusDialog = ui.focusDialog, loadWritesInfo = ui.loadWritesInfo, named = values(tr).named, choices = values(tr).choices;
+    var focusDialog = ui.focusDialog, loadWritesInfo = ui.loadWritesInfo, named = values(tr).named, choices = values(tr).choices, known = [];
 
-    function isAdmin() { return ui.isAdmin(); }
     // what was typed, as a number; throws when it is none
     function number(text, what) {
       var t = String(text === null || text === undefined ? "" : text).trim();
@@ -429,7 +441,7 @@
       wbGood: function () { return this.wbIs("result") && this.wb.req.state === "written"; },
 
       // ---- the writes panel: state of the write path, requests waiting for a second person, the stop switch
-      wpAllowed: function () { var r = Alpine.store("app").role; return r === "operator" || r === "admin"; },
+      wpAllowed: function () { return ui.maySomewhere("plc.write") || ui.maySomewhere("plc.approve") || ui.mayAll("plc.maintain"); },
       openWrites: function () {
         this.wp = Object.assign(blankRequests(), { open: true, loading: true });
         this.wpLoad(); this.startWp();
@@ -475,8 +487,8 @@
         rows.push([tr("writes.row_expires"), r.expires_at || "—"]);
         return rows;
       },
-      wpCanApprove: function (r) { return !this.wp.busy && !!r && r.state === "pending" && !this.wpMine(r); },
-      wpCanCancel: function (r) { return !this.wp.busy && !!r && (r.state === "pending") && this.wpMine(r); },
+      wpCanApprove: function (r) { return !this.wp.busy && !!r && r.state === "pending" && !this.wpMine(r) && ui.may("plc.approve", r.device.split("/")[0]); },
+      wpCanCancel: function (r) { return !this.wp.busy && !!r && (r.state === "pending") && (this.wpMine(r) || ui.may("plc.maintain")); },
       wpApprove: function () {
         var self = this, r = this.wpSelected();
         if (!this.wpCanApprove(r)) return;
@@ -505,13 +517,16 @@
         }).catch(function (e) { self.wp.busy = false; self.wp.error = self.wdFail(e); });
       },
 
-      // ---- the rules of a tag, and which values (an admin; `writes.manage_grants: api`)
+      // ---- the rules of a tag, and which values (`writes.grant`, with `writes.manage_grants: api`)
       openGrant: function (device, tag) {
         var self = this;
         this.gr = Object.assign(blankGrant(), { open: true, device: device, tag: tag, find: tag, loading: true });
         focusDialog("wr-grant");
         var drivers = (Alpine.store("app").writes || {}).drivers || [];
-        call("GET", "/api/v1/devices").then(function (r) {
+        Promise.all([call("GET", "/api/v1/devices"), call("GET", "/api/v1/roles")]).then(function (both) {
+          var r = both[0];
+          // a role that may neither ask nor approve has no use in a grant
+          known = both[1].roles.filter(function (x) { return x.permissions.indexOf("plc.write") !== -1 || x.permissions.indexOf("plc.approve") !== -1; });
           self.gr.devices = r.devices.filter(function (d) { return drivers.indexOf(d.driver) !== -1; }).map(function (d) { return d.id; });
           self.gr.loading = false;
           if (self.gr.device) return self.grLoad();
@@ -546,8 +561,9 @@
         if (!t) { g.error = tr("writes.grant_no_tag", { tag: name }); return; }
         var w = t.write || {}, given = !!t.write, label = function (v) { return labelOf(t, v); };
         g.tag = name; g.conf = t; g.had = given; g.old = w; g.error = "";
-        g.operator = !given || w.roles.indexOf("operator") !== -1;
-        g.admin = !given || w.roles.indexOf("admin") !== -1;
+        g.roles = known.map(function (x) { return { name: x.name, hint: x.description, on: given ? w.roles.indexOf(x.name) !== -1 : x.built_in }; });
+        // one that has been deleted, or that a copy of the project from another node brought
+        (w.roles || []).forEach(function (r) { if (!g.roles.some(function (x) { return x.name === r; })) g.roles.push({ name: r, hint: tr("writes.grant_role_gone"), on: true }); });
         g.confirm = w.confirm || "single";
         g.only = !!(w.allowed && w.allowed.length);
         g.rows = t.dtype === "bool" ? [true, false].map(function (b) { return { value: String(b), label: label(b) }; })
@@ -604,8 +620,7 @@
         ["min", "max", "max_step", "max_length", "allowed", "labels"].forEach(function (k) { delete out[k]; });
         Object.keys(out).forEach(function (k) { if (out[k] === null) delete out[k]; });
         if (!g.had) out.interfaces = ["rest"];
-        if (g.operator) out.roles.push("operator");
-        if (g.admin) out.roles.push("admin");
+        out.roles = g.roles.filter(function (r) { return r.on; }).map(function (r) { return r.name; });
         if (!out.roles.length) throw new Error(tr("writes.grant_no_role"));
         out.max_per_minute = number(g.perMinute, tr("writes.grant_per_minute"));
         out.interlocks = g.interlocks.split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
@@ -653,7 +668,7 @@
         var self = this, waits = false;
         this.gr.busy = true; this.gr.error = "";
         call("GET", "/api/v1/project/pending").then(function (p) {
-          waits = !!p.pending_reload;
+          waits = !!p.pending_reload || !ui.may("node.operate");
           return send();
         }).then(function () {
           return waits ? null : call("POST", "/api/v1/reload");
@@ -667,7 +682,7 @@
           changed();
         });
       },
-      grMayRemove: function () { return this.gr.had && isAdmin(); }
+      grMayRemove: function () { return this.gr.had && ui.may("writes.grant"); }
     };
   };
 })();

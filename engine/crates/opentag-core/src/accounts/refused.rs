@@ -23,6 +23,17 @@ pub enum Refused {
     /// Over the API nobody deletes or disables themselves or gives themselves another role.
     OwnAccount,
     WrongCurrent,
+    /// It is about permissions that whoever asks does not have; their names.
+    NotTheirs(Vec<&'static str>),
+    UnknownRole(String),
+    RoleTaken(String),
+    /// A role that is built in stays as it is.
+    BuiltIn(String),
+    /// These accounts have the role.
+    RoleInUse(Vec<String>),
+    /// Nobody changes the role they have themselves.
+    OwnRole,
+    BadRole(String),
     BadName(String),
     BadPassword(String),
     /// The file cannot be read or understood; why, with its path.
@@ -47,10 +58,18 @@ impl Refused {
             Self::FirstAdmin => "first_admin",
             Self::OwnAccount => "own_account",
             Self::WrongCurrent => "wrong_current",
+            Self::NotTheirs(_) => "not_yours",
+            Self::UnknownRole(_) => "unknown_role",
+            Self::RoleTaken(_) => "role_taken",
+            Self::BuiltIn(_) => "built_in",
+            Self::RoleInUse(_) => "role_in_use",
+            Self::OwnRole => "own_role",
             Self::Unreadable(_) => "accounts_unreadable",
             Self::ReadOnly(_) | Self::Busy(_) => "accounts_read_only",
             Self::NotRecorded(_) => "not_recorded",
-            Self::Unknown(_) | Self::NotTheFirst | Self::BadName(_) | Self::BadPassword(_) => return None,
+            Self::Unknown(_) | Self::NotTheFirst | Self::BadName(_) | Self::BadPassword(_) | Self::BadRole(_) => {
+                return None;
+            }
         })
     }
 }
@@ -59,7 +78,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SignedOut => f.write_str("the session has ended, or the account was changed: sign in again"),
-            Self::Role => f.write_str("only an admin may change accounts"),
+            Self::Role => f.write_str("changing accounts and roles needs the permission users.manage"),
             Self::CommandLineOnly => f.write_str(
                 "accounts are changed with `opentag-engine user` on the computer of the engine only (api.manage_users in node.yaml)",
             ),
@@ -70,6 +89,18 @@ impl fmt::Display for Refused {
             Self::FirstAdmin => f.write_str("there is no enabled admin: make one before anything else"),
             Self::OwnAccount => f.write_str("nobody can do this to their own account: another admin has to"),
             Self::WrongCurrent => f.write_str("the current password is not right"),
+            Self::NotTheirs(names) => write!(
+                f,
+                "nobody gives, changes or takes away what they may not do themselves: {}. `opentag-engine user` can, on the computer of \
+                 the engine",
+                names.join(", ")
+            ),
+            Self::UnknownRole(name) => write!(f, "there is no role {name:?}"),
+            Self::RoleTaken(name) => write!(f, "there is a role {name} already"),
+            Self::BuiltIn(name) => write!(f, "{name} is built in and stays as it is: make another role"),
+            Self::RoleInUse(who) => write!(f, "accounts have this role: {}. Give them another one first", who.join(", ")),
+            Self::OwnRole => f.write_str("nobody can change the role they have themselves: somebody else has to"),
+            Self::BadRole(why) => f.write_str(why),
             Self::BadName(why) | Self::BadPassword(why) => f.write_str(why),
             Self::Unreadable(why) | Self::ReadOnly(why) => f.write_str(why),
             Self::Busy(lock) => {

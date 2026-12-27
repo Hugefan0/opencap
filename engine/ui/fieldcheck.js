@@ -50,16 +50,16 @@
 
       // ---------------------------------------------------------------- what the menus need
       fcDevice: function () { return this.selDeviceId(); },
-      fcCanRun: function () { return this.isAdmin() && !!this.fcDevice(); },
+      fcCanRun: function () { return ui.may("devices.probe") && !!this.fcDevice(); },
       fcBlocked: function () {
-        if (!this.isAdmin()) return this.editBlockedText();
+        if (!ui.may("devices.probe")) return tr("blocked.probe");
         return this.fcDevice() ? "" : tr("ws.pick_device");
       },
 
       // ---------------------------------------------------------------- the dialog
       openFieldCheck: function () {
         var id = this.fcDevice();
-        if (!id || !this.isAdmin()) return;
+        if (!id || !ui.may("devices.probe")) return;
         var f = blankFc();
         f.open = true; f.device = id;
         this.fc = f;

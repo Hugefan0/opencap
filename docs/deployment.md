@@ -2,17 +2,16 @@
 
 OpenTag is one long-running process: `opentag-engine run`. It needs:
 
-- **a config directory**: a project, `project.json` (channels, devices, tags, streams) and `node.yaml` (what
-  differs per node), and the scripts of the streams in `scripts/`. `opentag-engine init --config <dir>` writes the first two
-  into an empty directory. The engine
-  reads them at start and on reload; the web UI and the config API write `project.json` (atomically, with
-  a `.bak` of the file before the change and an audit line), so the directory must be **writable** by the
-  service user if you want editing (below). `opentag-engine import-kep` writes them too.
+- **a config directory**: the database `opentag.db` with the project (channels, devices, tags, streams) and the settings of the node, and
+  the scripts of the streams in `scripts/`. `opentag-engine init --config <dir>` makes the database in an empty directory. It is changed in the
+  web UI, over the API and with `opentag-engine config`, never by hand
+  ([where the configuration is kept](configuration/index.md#where-it-is-kept)). The directory must be **writable** by the
+  service user if you want editing (below).
 - **a writable working directory** for what the engine must keep: the store-and-forward outbox of MQTT (`saf.path`,
   default `data/saf.sqlite`), the outboxes of the other north agents (`saf.dir`, default `data/outbox`), the alarm file, the
   buffer of the data logger and the audit log (`api.audit_log`, default `data/audit.jsonl`). The defaults are relative to the
   working directory. Keep it on persistent storage: the outboxes hold every message that is not acknowledged yet.
-- **secrets in environment variables**: `node.yaml` only names the variables
+- **secrets in environment variables**: the settings only name the variables
   (`mqtt.password_env`). The template is
   [`deploy/opentag.env.example`](../deploy/opentag.env.example). The first-login page of the web UI writes the
   broker password to `opentag.ui.env` in the config directory (mode 0600), and the logins of [connections made in the web UI or
@@ -124,8 +123,8 @@ sudo install -m 0755 opentag-engine /usr/local/bin/opentag-engine
 sudo useradd --system --home-dir /var/lib/opentag --shell /usr/sbin/nologin opentag
 # sticky directory: opentag may replace its config files, never root's opentag.env
 sudo install -d -m 1775 -o root -g opentag /etc/opentag
-sudo /usr/local/bin/opentag-engine init --config /etc/opentag       # or copy your own project.json and node.yaml
-sudo chown opentag:opentag /etc/opentag/project.json /etc/opentag/node.yaml
+sudo /usr/local/bin/opentag-engine init --config /etc/opentag       # or copy your own project.json and node.yaml, or opentag.db
+sudo chown opentag:opentag /etc/opentag/opentag.db
 sudo install -m 0640 -o root -g opentag deploy/opentag.env.example /etc/opentag/opentag.env
 sudoedit /etc/opentag/opentag.env
 sudo /usr/local/bin/opentag-engine user add anna --role admin --config /etc/opentag     # the first account; asks for a password
@@ -156,8 +155,8 @@ journalctl -u opentagd -f -o cat
 - The unit is hardened (`ProtectSystem=strict`, no capabilities, `PrivateDevices=yes`). The
   serial drivers need the port: the comment at the end of the unit shows what to change.
 - **Config editing (web UI, config API):** the unit sets `ReadWritePaths=/etc/opentag`, and the
-  commands above make the directory sticky (`1775`, `root:opentag`) with the config files owned
-  by `opentag`. OpenTag can then replace its config files atomically and keep `.bak` copies,
+  commands above make the directory sticky (`1775`, `root:opentag`) with the database owned
+  by `opentag`. OpenTag can then change its configuration,
   but cannot replace or delete `opentag.env`, which stays root's. The audit log goes to
   `/var/lib/opentag/data/audit.jsonl`. For a read-only configuration, remove `ReadWritePaths=`
   from the unit and keep `/etc/opentag` and its files root-owned (`0755`/`0644`): the UI then
@@ -246,7 +245,7 @@ docker logs -f opentag | jq -c 'select(.event == "device.demoted")'
 ```
 
 The INFO level logs only state changes, plus one `device.stats` line per device every
-`stats_interval_s` (default 300 s). Set `log_level: DEBUG` in `node.yaml` only while
+`stats_interval_s` (default 300 s). Set `log_level` to `DEBUG` only while
 investigating: it logs every request.
 
 ## Commissioning a Siemens S7 or Mitsubishi PLC
@@ -256,7 +255,7 @@ each kind, before the cut-over:
 
 1. `opentag-engine identity "<channel>/<S7 device>"`: CPU module and order code (SZL), firmware,
    run/stop, and the PDU the CPU negotiated (`pdu_negotiated`). If it is below
-   `pdu_requested`, set `params.max_pdu` to it on the device (`project.json`) so blocks are planned to
+   `pdu_requested`, set `params.max_pdu` to it on the device so blocks are planned to
    fit (D-051). A connect that fails during the ISO handshake may mean the link type: try
    `params.link_type: 1` (PG), D-050.
 2. `opentag-engine identity "<channel>/<MELSEC device>"`: CPU model from "read CPU model". It confirms
@@ -277,10 +276,12 @@ each kind, before the cut-over:
   and data over once: [Upgrading from opencap](install.md#upgrading-from-opencap).
   **From a version with API tokens:** they become user accounts by themselves, and scripts need another `curl` call. What each kind of
   installation has to do, and how to go back: [From API tokens to user accounts](releases.md#from-api-tokens-to-user-accounts).
-- **Back up** the config directory: `project.json` holds your devices, tags and every edit you made in
-  the web UI (`project.json.bak` is only the version before the last change), `node.yaml` the node's settings, `users.json` the user
-  accounts of the node (names and hashes of passwords: keep the copy where only you can read it).
-  `GET /api/v1/project?download=true` returns the same project over the API. A KEPServerEX re-import is a
-  three-way merge into `project.json`: your edits win.
+- **Back up** the configuration, at any time, with `opentag-engine config export --out <dir>`: it writes `project.json` (your devices, tags and
+  every edit you made in the web UI) and `node.yaml` (the settings of the node). `opentag-engine config import project.json node.yaml` takes them in
+  again, here or on another computer. `opentag.db` itself, which also has the older versions, is copied while the engine is stopped. `users.json` has the
+  accounts and roles of the node (names and hashes of passwords: keep the copy where only you can read it).
+  `GET /api/v1/project?download=true` returns the project over the API. A KEPServerEX re-import is a
+  three-way merge into the project: your edits win.
+- **To undo a change,** open the page **History** or use `opentag-engine config history` and `config restore`.
 - **Do not copy `saf.sqlite` or the other files in `data/` while OpenTag runs** (SQLite WAL). Stop it first, or simply let
   the outbox drain.

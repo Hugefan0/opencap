@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::edit::{still_there, By, Deed, NewAccount, Patch};
 use super::facts::Facts;
-use super::file::{Account, Done, Users};
+use super::file::{Account, Done, OwnRole, Users};
 use super::name;
 use super::note::Note;
 use super::password::{self, Cost, Hash};
@@ -79,6 +79,8 @@ pub struct Edited {
     pub account: Option<Account>,
     /// `false`: it was that way already, and nothing was written or recorded.
     pub is_changed: bool,
+    /// The accounts that are others by now, to be told as [`Refreshed::changed`] is.
+    pub changed: Vec<String>,
     pub notes: Vec<Note>,
 }
 
@@ -314,7 +316,7 @@ impl Accounts {
         let hash = Hash::of(&new.password, self.cost);
         self.edit(by, &new.name, record, |users| {
             by.may_manage(users, self.manage)?;
-            users.create(new, hash).map(Some)
+            users.create(new, hash, by).map(Some)
         })
     }
 
@@ -330,7 +332,7 @@ impl Accounts {
         let new = NewAccount { name: name.into(), role: Role::Admin, password: String::new(), change_password: None };
         self.edit(&by, name, record, |users| {
             is_first(users)?;
-            users.create(&new, hash).map(Some)
+            users.create(&new, hash, &by).map(Some)
         })
     }
 
@@ -384,6 +386,41 @@ impl Accounts {
         })
     }
 
+    /// The role of this name, built in or not.
+    pub fn role(&self, name: &str) -> Option<Role> {
+        self.state().users().role(name)
+    }
+
+    /// The roles that are not built in, by name.
+    pub fn own_roles(&self) -> Vec<OwnRole> {
+        let mut roles = self.users().roles;
+        roles.sort_by(|a, b| a.role.as_str().cmp(b.role.as_str()));
+        roles
+    }
+
+    /// Makes the role `new`.
+    pub fn create_role(&self, by: &By<'_>, new: &OwnRole, record: Record<'_>) -> Result<Edited, Refused> {
+        self.edit(by, NO_ACCOUNT, record, |users| {
+            by.may_manage(users, self.manage)?;
+            users.create_role(new, by).map(Some)
+        })
+    }
+
+    /// `new` in the place of the role of its name. The accounts that have it are others after it, as with another role.
+    pub fn change_role(&self, by: &By<'_>, new: &OwnRole, record: Record<'_>) -> Result<Edited, Refused> {
+        self.edit(by, NO_ACCOUNT, record, |users| {
+            by.may_manage(users, self.manage)?;
+            users.change_role(new, by)
+        })
+    }
+
+    pub fn delete_role(&self, by: &By<'_>, name: &str, record: Record<'_>) -> Result<Edited, Refused> {
+        self.edit(by, NO_ACCOUNT, record, |users| {
+            by.may_manage(users, self.manage)?;
+            users.delete_role(name, by).map(Some)
+        })
+    }
+
     pub fn delete(&self, by: &By<'_>, name: &str, record: Record<'_>) -> Result<Edited, Refused> {
         by.may_manage(&self.users(), self.manage)?;
         self.edit(by, name, record, |users| {
@@ -423,7 +460,12 @@ impl Accounts {
         let Some(deed) = work(&mut users)? else {
             let mut state = self.state();
             state.put(users, seen);
-            return Ok(Edited { account: state.known.find(name).cloned(), is_changed: false, notes: Vec::new() });
+            return Ok(Edited {
+                account: state.known.find(name).cloned(),
+                is_changed: false,
+                changed: Vec::new(),
+                notes: Vec::new(),
+            });
         };
 
         if users.find(name).is_some() != was.is_some() {
@@ -449,9 +491,15 @@ impl Accounts {
         state.again = !users.done.is_empty();
         state.put(users, None);
         let account = state.known.find(name).cloned();
-        // whoever changed it knows; what else was new in the file is still to be told
-        state.changed.retain(|changed| !name::is_same(changed, name));
-        Ok(Edited { account, is_changed: true, notes })
+        // whoever changed it tells; what else was new in the file is still to be told
+        let changed = match name {
+            NO_ACCOUNT => std::mem::take(&mut state.changed),
+            name => {
+                state.changed.retain(|changed| !name::is_same(changed, name));
+                vec![name.to_string()]
+            }
+        };
+        Ok(Edited { account, is_changed: true, changed, notes })
     }
 
     /// The token an account was made of is not its password any more: takes it out of the engine's own `opentag.ui.env`, if it is
@@ -464,6 +512,9 @@ impl Accounts {
         Some(Note::warning(format!("the old password of {} is still in the clear as {variable}: {why}", was.name)))
     }
 }
+
+/// What is changed is a role. No account has this name.
+const NO_ACCOUNT: &str = "";
 
 /// Whoever does what the engine does by itself.
 fn engine() -> Actor {
@@ -516,7 +567,7 @@ fn record_all(
 impl State {
     /// What is in force. Nobody at all while the file cannot be read.
     fn users(&self) -> &Users {
-        static NOBODY: Users = Users { accounts: Vec::new(), tokens: None, done: Vec::new() };
+        static NOBODY: Users = Users { accounts: Vec::new(), roles: Vec::new(), tokens: None, done: Vec::new() };
         if self.problem.is_some() {
             &NOBODY
         } else {
@@ -547,7 +598,11 @@ impl State {
         let new = not_among(done, &self.known.done);
         for now in users.accounts.iter_mut().filter(|now| now.person == 0) {
             let before = self.known.find(&now.name).filter(|before| before.is_unchanged(now));
-            if let Some(before) = before.filter(|_| !new.iter().any(|done| name::is_same(&done.account, &now.name))) {
+            let is_about = |done: &&Done| match done.action.starts_with("role.") {
+                true => done.account == now.role.as_str(),
+                false => name::is_same(&done.account, &now.name),
+            };
+            if let Some(before) = before.filter(|_| !new.iter().any(is_about)) {
                 now.person = before.person;
             }
         }

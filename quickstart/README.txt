@@ -17,8 +17,12 @@ STEP 0, no PLC needed (checks the build works on your machine)
   and:                  curl localhost:8080/health/ready
   Stop with Ctrl-C.
 
+  The first start moves project.json and node.yaml of the folder into a database, opentag.db, and keeps them as
+  *.imported. From then on change the configuration in the web UI (http://127.0.0.1:8080/ui/), or take in a file again:
+  ./opentag-engine config import my-project.json --config config-sim     (any name; it says project.json or node.yaml)
+
 STEP 1, your PLC over Modbus TCP
-  1. Edit config-modbus/project.json (or use the web UI): replace PLC_IP_HERE with the PLC address; set the tags
+  1. Before the first start edit config-modbus/project.json (or use the web UI after it): replace PLC_IP_HERE with the PLC address; set the tags
      (address 400001 = holding register 1, dtype uint16 | int16 | uint32 | float32 ...).
   2. ./opentag-engine check --config config-modbus -v          (shows the read plan)
   3. ./opentag-engine read "Plant/PLC1" --config config-modbus (one read, no MQTT)

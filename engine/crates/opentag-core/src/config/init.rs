@@ -1,20 +1,20 @@
-//! `opentag-engine init`: a fresh configuration is a project v2 (ADR-0013): `project.json` with no channels and a
-//! `node.yaml` with the node's settings. Secrets are never written: the password of the broker is named by an
-//! environment variable.
+//! `opentag-engine init`: a database with a project that has no channels, and the node's settings. Secrets are never
+//! written: the password of the broker is named by an environment variable.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::kep_import::project_v2_text;
 use super::loader::{load_config, LEGACY_FILES, NODE_FILE, PROJECT_FILE};
 use super::models::ProjectV2;
+use super::reader::without_nulls;
+use super::store::{self, Documents, Note, DB_FILE};
 
 /// The file that shows that `dir` holds a configuration already, one of the refused old layout included.
 pub fn existing(dir: &Path) -> Option<&'static str> {
-    [PROJECT_FILE, NODE_FILE].into_iter().chain(LEGACY_FILES).find(|name| dir.join(name).exists())
+    [DB_FILE, PROJECT_FILE, NODE_FILE].into_iter().chain(LEGACY_FILES).find(|name| dir.join(name).exists())
 }
 
-/// What `init` writes into `dir` (created when missing): the two files, loaded back before the call returns.
+/// What `init` writes into `dir` (created when missing): the database, loaded back before the call returns.
 /// A directory that holds any configuration file is refused, nothing is written.
 pub fn init(dir: &Path, instance: &str, title: &str) -> Result<Vec<PathBuf>, String> {
     if let Some(name) = existing(dir) {
@@ -42,7 +42,7 @@ pub fn init(dir: &Path, instance: &str, title: &str) -> Result<Vec<PathBuf>, Str
     };
     project.validate()?;
     let node = format!(
-        "# node.yaml: what differs per node. Secrets are never stored here: only the NAMES of environment variables.\n\
+        "# What differs per node. Secrets are never stored here: only the NAMES of environment variables.\n\
          instance: {instance}\n\
          \n\
          mqtt:\n\
@@ -59,18 +59,17 @@ pub fn init(dir: &Path, instance: &str, title: &str) -> Result<Vec<PathBuf>, Str
          \x20 audit_log: data/audit.jsonl\n"
     );
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let files = [(PROJECT_FILE, project_v2_text(&project)), (NODE_FILE, node)];
-    for (name, text) in &files {
-        fs::write(dir.join(name), text).map_err(|e| format!("cannot write {name}: {e}"))?;
-    }
+    let project = serde_json::to_value(&project).map_err(|e| e.to_string())?;
+    let documents = Documents { project: Some(without_nulls(project)), node: Some(node) };
+    let actor = store::system("cli");
+    let note = Note { actor: &actor, action: "config.init", target: instance };
+    store::make(dir, &documents, &note).map_err(|e| format!("cannot write into {}: {e}", dir.display()))?;
     // what was written must load as the engine will load it
     if let Err(e) = load_config(dir) {
-        for (name, _) in &files {
-            let _ = fs::remove_file(dir.join(name));
-        }
+        let _ = fs::remove_file(store::file(dir));
         return Err(format!("the new configuration does not load: {e}"));
     }
-    Ok(files.iter().map(|(n, _)| dir.join(n)).collect())
+    Ok(vec![store::file(dir)])
 }
 
 #[cfg(test)]
@@ -82,16 +81,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opentag-init-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         let files = init(&d.join("cfg"), "plant-1", "Plant").unwrap();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files, [d.join("cfg/opentag.db")]);
         let loaded = load_config(&d.join("cfg")).unwrap();
         assert!(loaded.channels.is_empty());
-        let text = fs::read_to_string(d.join("cfg/node.yaml")).unwrap();
+        let text = store::node_text(&d.join("cfg")).unwrap();
         assert!(text.contains("password_env: ") && !text.contains("password:"), "{text}");
         assert!(!text.contains("token"), "people sign in with accounts (RFC 0005): {text}");
-        let before = fs::read(d.join("cfg/project.json")).unwrap();
+        let before = fs::read(d.join("cfg/opentag.db")).unwrap();
         let e = init(&d.join("cfg"), "other", "").unwrap_err();
         assert!(e.contains("already holds a configuration"), "{e}");
-        assert_eq!(fs::read(d.join("cfg/project.json")).unwrap(), before);
+        assert_eq!(fs::read(d.join("cfg/opentag.db")).unwrap(), before);
         assert!(init(&d.join("bad"), "no spaces", "").is_err() && !d.join("bad").exists());
         fs::remove_dir_all(&d).unwrap();
     }

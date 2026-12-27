@@ -138,6 +138,7 @@ fn what_is_refused_says_why_and_ends_with_1() {
     refused(&["password", "anna", "--password-stdin"], good, "has this password already");
     refused(&["password", "zoe", "--password-stdin"], good, "there is no account \"zoe\"");
     refused(&["role", "zoe", "admin"], "", "there is no account \"zoe\"");
+    refused(&["role", "anna", "root"], "", "there is no role \"root\"");
     refused(&["remove", "zoe"], "", "there is no account \"zoe\"");
     refused(&["remove", "anna"], "", "the only enabled admin");
     refused(&["disable", "anna"], "", "the only enabled admin");
@@ -151,9 +152,47 @@ fn what_is_refused_says_why_and_ends_with_1() {
     assert_eq!(fs::read_to_string(node.0.join("cfg/users.json")).unwrap(), "{\"version\": 7}");
 
     // clap has the word for what is no command
-    for args in [&["role", "anna", "root"][..], &["add"], &["add", "eve", "a password"], &["rename", "anna", "eve"]] {
+    for args in [&["add"][..], &["add", "eve", "a password"], &["rename", "anna", "eve"]] {
         assert_eq!(node.run(args, "").0, 2, "{args:?}");
     }
+}
+
+/// The only way to a role that turns PLC writes on: nobody in the web UI has the permission to begin with.
+#[test]
+fn a_role_is_made_changed_given_and_deleted() {
+    let node = Node::new("roles", PLAIN);
+    let role = |args: &[&str]| {
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_opentag-engine"))
+            .arg("role")
+            .args(args)
+            .arg("--config")
+            .arg(node.0.join("cfg"))
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (done.status.code().unwrap(), text(&done.stdout), text(&done.stderr))
+    };
+    let good = "a secret password\n";
+    node.ok(&["add", "anna", "--role", "admin", "--password-stdin"], good);
+    let made = role(&["add", "lead", "--may", "plc.write,writes.switch", "--description", "of a shift"]);
+    assert_eq!((made.0, made.1.as_str()), (0, "the role lead is made: read, plc.write, writes.switch\n"), "{}", made.2);
+    node.ok(&["add", "zoe", "--role", "lead", "--password-stdin"], good);
+    let set = role(&["set", "lead", "--add", "alarms.ack", "--remove", "plc.write"]);
+    assert_eq!(set.1, "the role lead has now: read, alarms.ack, writes.switch\n", "{}", set.2);
+    let list = role(&["list"]).1;
+    assert!(list.lines().count() == 5 && list.contains("read,alarms.ack,writes.switch"), "{list}");
+    assert!(role(&["permissions"]).1.contains("node.settings"));
+    for (args, why) in [
+        (&["remove", "lead"][..], "accounts have this role: zoe"),
+        (&["add", "admin"], "built in"),
+        (&["add", "x", "--may", "root"], "no permission \"root\""),
+        (&["set", "nobody", "--add", "read"], "no role \"nobody\""),
+    ] {
+        let (code, _, err) = role(args);
+        assert!(code == 1 && err.starts_with("role: ") && err.contains(why), "{args:?}: {err}");
+    }
+    node.ok(&["role", "zoe", "viewer"], "");
+    assert_eq!(role(&["remove", "lead"]).0, 0);
 }
 
 #[test]
@@ -161,7 +200,7 @@ fn a_folder_that_is_no_configuration_gets_no_accounts() {
     let node = Node::new("folder", PLAIN);
     fs::remove_file(node.0.join("cfg/node.yaml")).unwrap();
     let (code, _, err) = node.run(&["add", "anna", "--role", "admin", "--password-stdin"], "a good password");
-    assert!(code == 1 && err.contains("has no node.yaml") && err.contains("--config"), "{err}");
+    assert!(code == 1 && err.contains("has no configuration") && err.contains("--config"), "{err}");
     assert_eq!(fs::read_dir(node.0.join("cfg")).unwrap().count(), 0);
 
     fs::write(node.0.join("cfg/node.yaml"), "api: {usersfile: x}\n").unwrap();
@@ -306,4 +345,33 @@ fn what_root_makes_can_be_read_by_the_user_of_the_engine_or_it_says_who_has_to()
             assert_eq!(owner(&cfg.join(file)), (54_321, 54_322), "{file}");
         }
     }
+}
+
+#[test]
+fn access_is_given_by_station() {
+    let node = Node::new("stations", PLAIN);
+    let project =
+        r#"{"version": 2, "channels": [{"name": "North", "devices": []}, {"name": "South 2", "devices": []}]}"#;
+    fs::write(node.0.join("cfg/project.json"), project).unwrap();
+    node.ok(&["add", "anna", "--role", "admin", "--password-stdin"], "a good password\n");
+    let args = ["add", "ben", "--read", "North", "--write", "South 2", "--password-stdin", "--keep-password"];
+    node.ok(&args, "another password\n");
+    assert_eq!(node.users()["users"][1]["stations"], json!({"North": ["read"], "South 2": ["read", "write"]}));
+    assert!(node.ok(&["list"], "").contains("North: read; South 2: read, write"));
+    // all that it has from now on; a station that is not there is said, and may be made later
+    let (code, _, err) = node.run(&["access", "BEN", "--edit", "Nowhere"], "");
+    assert!(code == 0 && err.contains("no channel \"Nowhere\""), "{err}");
+    assert_eq!(node.users()["users"][1]["stations"], json!({"Nowhere": ["read", "edit"]}));
+    node.ok(&["access", "ben", "--read", "*"], "");
+    for wrong in [
+        vec!["access", "ben"],
+        vec!["access", "ben", "--read", "North/PLC"],
+        vec!["access", "nobody", "--read", "*"],
+        vec!["role", "ben", "stations"],
+    ] {
+        let (code, _, err) = node.run(&wrong, "");
+        assert!(code != 0 && !err.is_empty(), "{wrong:?}");
+    }
+    node.ok(&["role", "ben", "viewer"], "");
+    assert!(node.users()["users"][1].get("stations").is_none());
 }

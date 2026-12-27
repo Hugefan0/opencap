@@ -13,6 +13,7 @@ use super::file::Users;
 use super::refused::Refused;
 use crate::config::cache::FileId;
 use crate::config::loader::NODE_FILE;
+use crate::config::store;
 
 /// The name of the file beside `node.yaml`.
 pub const USERS_FILE: &str = "users.json";
@@ -103,10 +104,10 @@ impl Place {
         Owner::of(&self.file).or_else(|| self.owner_of_the_first())
     }
 
-    /// The owner of the folder, and when that is root's, of `node.yaml`.
+    /// The owner of the folder, and when that is root's, of the configuration in it.
     fn owner_of_the_first(&self) -> Option<Owner> {
         let folder = self.file.ancestors().skip(1).find_map(Owner::of);
-        let node = || Owner::of(&self.config_dir.join(NODE_FILE));
+        let node = || Owner::of(&store::file(&self.config_dir)).or_else(|| Owner::of(&self.config_dir.join(NODE_FILE)));
         folder.filter(|owner| !owner.is_root()).or_else(node).or(folder)
     }
 

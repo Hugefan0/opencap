@@ -37,7 +37,7 @@ use super::validate::{validate, Validated};
 use super::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 use crate::config::audit::{Actor, AuditFilter, AuditLog, Change};
 use crate::config::grants::{Confirm, TagWrite, WritesCfg};
-use crate::config::{Device, Tag};
+use crate::config::{station_of, Device, Permission, Permissions, Role, Tag};
 use crate::files::sync_dir;
 use crate::sync::{lock, rlock, wlock};
 use crate::value::{now_utc, Clock, Quality, TagValue, Value};
@@ -52,12 +52,12 @@ pub const BATCH_STOPPED: &str = "an earlier value of the batch was not written";
 const KEEP_FINISHED: usize = 500;
 
 /// Who asks: the name of the account as it is stored, which of those who had that name one after the other
-/// ([`Account::person`](crate::accounts::Account::person)), its role (`operator` or `admin`) and where from.
+/// ([`Account::person`](crate::accounts::Account::person)), its role and where from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Principal {
     pub name: String,
     pub person: u64,
-    pub role: String,
+    pub role: Role,
     pub client: String,
 }
 
@@ -289,8 +289,24 @@ fn value_json(v: &Option<Value>) -> Json {
     v.as_ref().map(Value::to_json).unwrap_or(Json::Null)
 }
 
-/// The tag and its grant, when the device and the grant let all of `roles` write it.
-fn granted(roles: &[&str], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
+/// May this one do that at the station of the device? For the refusal of who may not.
+fn may_at(who: &Principal, permission: Permission, device: &str, what: &str) -> Result<(), Refusal> {
+    let station = station_of(device);
+    if who.role.has_at(permission, station) {
+        return Ok(());
+    }
+    refuse(
+        Code::Role,
+        match who.role.stations() {
+            Some(_) => format!("{} may not {what} at {station}", who.name),
+            None => format!("role {} may not {what}", who.role.as_str()),
+        },
+    )
+}
+
+/// The tag and its grant, when the device and the grant let all of `people` write it: the first one asks for the write, the others
+/// approve it.
+fn granted(people: &[&Principal], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
     let id = &device.id;
     let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
         return refuse(Code::UnknownTag, format!("{id} has no enabled tag {tag_name:?}"));
@@ -308,9 +324,15 @@ fn granted(roles: &[&str], device: &Device, tag_name: &str) -> Result<(Tag, TagW
     if !grant.interfaces.iter().any(|i| i == "rest") {
         return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
     }
-    for role in roles {
+    for (n, who) in people.iter().enumerate() {
+        let role = who.role.in_grants();
         if !grant.roles.iter().any(|r| r == role) {
             return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
+        }
+        if n == 0 {
+            may_at(who, Permission::WritePlc, id, "write")?;
+        } else {
+            may_at(who, Permission::ApproveWrites, id, "approve writes")?;
         }
     }
     Ok((tag, grant))
@@ -408,7 +430,7 @@ impl WriteService {
     // --- audit ------------------------------------------------------------------
 
     fn actor(p: &Principal) -> Actor {
-        Actor { who: p.name.clone(), role: p.role.clone(), via: "rest".into() }
+        Actor { who: p.name.clone(), role: p.role.as_str().into(), via: "rest".into() }
     }
 
     /// Write one audit line; `Err` when it cannot be written (the caller stops, fail closed).
@@ -452,7 +474,8 @@ impl WriteService {
     }
 
     fn system_principal() -> Principal {
-        Principal { name: "system".into(), person: 0, role: "system".into(), client: "-".into() }
+        let role = Role::new("system", Permissions::NONE).expect("a name for a role");
+        Principal { name: "system".into(), person: 0, role, client: "-".into() }
     }
 
     // --- the checks -------------------------------------------------------------
@@ -471,7 +494,7 @@ impl WriteService {
             return refuse(
                 Code::Killswitch,
                 "the kill switch is on (writes.disabled exists or cannot be looked at); \
-                 only the node can turn writes back on",
+                 it takes the permission writes.switch, or deleting the file, to turn writes back on",
             );
         }
         Ok(())
@@ -545,13 +568,12 @@ impl WriteService {
         Ok(interlocks)
     }
 
-    /// The checks that need no answer of the device, for the last look too. `roles` are the roles that must all be listed by the tag
-    /// (the requester's, and the approver's at approval time); `rate_who` is the principal who may be suspended. `known`: the device as
-    /// the last look knows it from before, which has to be the one that runs.
+    /// The checks that need no answer of the device, for the last look too. `people` are those whose roles must all be listed by the
+    /// tag: the requester, who may be suspended, and the approver at approval time. `known`: the device as the last look knows it from
+    /// before, which has to be the one that runs.
     fn checks_now(
         &self,
-        roles: &[&str],
-        rate_who: &str,
+        people: &[&Principal],
         device_id: &str,
         tag_name: &str,
         value: &Json,
@@ -559,13 +581,15 @@ impl WriteService {
     ) -> Result<Checked, Refusal> {
         self.rest_is_on()?;
         let (revision, device) = self.host.running(device_id);
-        let Some(device) = device else {
+        // a station that somebody has no access to is not there for them
+        let is_seen = people.iter().all(|who| who.role.has_at(Permission::Read, station_of(device_id)));
+        let Some(device) = device.filter(|_| is_seen) else {
             return refuse(Code::UnknownDevice, format!("unknown device {device_id:?}"));
         };
         // a reload can have held that up, and the values have aged meanwhile
         let now = self.now();
-        let (tag, grant) = granted(roles, &device, tag_name)?;
-        self.may_ask(rate_who, now)?;
+        let (tag, grant) = granted(people, &device, tag_name)?;
+        self.may_ask(&people[0].name, now)?;
         let validated = validate(&tag, &grant, value)?;
         if let Some(r) = self.host.address_refusal(&device, &tag) {
             return Err(r);
@@ -589,21 +613,20 @@ impl WriteService {
         Ok(Checked { revision, device, tag, grant, validated, current, interlocks, identity: None })
     }
 
-    /// Everything before confirmation: [`checks_now`](Self::checks_now), the rate limits (`rate_who` is the principal whose buckets
+    /// Everything before confirmation: [`checks_now`](Self::checks_now), the rate limits (the buckets of who asks
     /// count, after what is `ahead`) and the identity of the device.
     async fn checks(
         &self,
-        roles: &[&str],
-        rate_who: &str,
+        people: &[&Principal],
         device_id: &str,
         tag_name: &str,
         value: &Json,
         ahead: Ahead,
     ) -> Result<Checked, Refusal> {
-        let checked = self.checks_now(roles, rate_who, device_id, tag_name, value, &[])?;
+        let checked = self.checks_now(people, device_id, tag_name, value, &[])?;
         let limited = lock(&self.inner).limiter.exceeded(
             self.now(),
-            rate_who,
+            &people[0].name,
             device_id,
             &format!("{device_id}/{tag_name}"),
             checked.grant.max_per_minute,
@@ -776,7 +799,7 @@ impl WriteService {
         // before the first check: what stops all writes says so first, and cancels after that
         let stopped = lock(&self.inner).stopped;
         let now = self.admit(who, &req.idempotency_key, req.client_time)?;
-        let c = self.checks(&[&who.role], &who.name, &req.device, &req.tag, &req.value, Ahead::default()).await?;
+        let c = self.checks(&[who], &req.device, &req.tag, &req.value, Ahead::default()).await?;
         self.reserve(&req.idempotency_key, now)?;
         let (confirm, cfg) = (c.grant.confirm, self.cfg());
         let (state, ttl_s) = match confirm {
@@ -810,8 +833,9 @@ impl WriteService {
         client_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, Refusal> {
         let now = self.now();
-        if !matches!(who.role.as_str(), "operator" | "admin") {
-            return refuse(Code::Role, format!("role {} may not write", who.role));
+        // where, is looked at with the grant of the tag
+        if !who.role.somewhere().has(Permission::WritePlc) {
+            return refuse(Code::Role, format!("role {} may not write", who.role.as_str()));
         }
         if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
             return refuse(Code::BadRequest, "the Idempotency-Key header is required (1 to 200 characters)");
@@ -979,7 +1003,7 @@ impl WriteService {
         for (n, i) in items.iter().enumerate() {
             let to_the_device = items[..n].iter().filter(|b| b.device == i.device).count() as i64;
             let ahead = Ahead { to_the_device, all: n as i64 };
-            let c = self.checks(&[&who.role], &who.name, &i.device, &i.tag, &i.value, ahead).await;
+            let c = self.checks(&[who], &i.device, &i.tag, &i.value, ahead).await;
             let c = c.and_then(|c| match c.grant.confirm {
                 Confirm::TwoPerson => refuse(
                     Code::BadRequest,
@@ -1190,17 +1214,21 @@ impl WriteService {
     /// `two_person`: the second principal approves.
     pub async fn approve(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
         let (device, tag) = self.target_of(id);
-        match self.approve_inner(who, id).await {
+        match self.approve_inner(who, id, &device).await {
             Ok(v) => Ok(v),
             Err(r) => Err(self.refused_by(who, &device, &tag, r)),
         }
     }
 
-    async fn approve_inner(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
+    async fn approve_inner(&self, who: &Principal, id: &str, device: &str) -> Result<Json, Refusal> {
         let now = self.now();
-        if !matches!(who.role.as_str(), "operator" | "admin") {
-            return refuse(Code::Role, format!("role {} may not approve writes", who.role));
+        if !who.role.somewhere().has(Permission::ApproveWrites) {
+            return refuse(Code::Role, format!("role {} may not approve writes", who.role.as_str()));
         }
+        if !who.role.has_at(Permission::Read, station_of(device)) {
+            return refuse(Code::State, format!("unknown request {id:?}"));
+        }
+        may_at(who, Permission::ApproveWrites, device, "approve writes")?;
         if self.expire_if_due(id, now) {
             return refuse(Code::Expired, "the request expired");
         }
@@ -1225,7 +1253,7 @@ impl WriteService {
         self.execute(id, &taken?, Some(who)).await
     }
 
-    /// The requester (or an admin) cancels a waiting request, and with one value of a batch all of it.
+    /// The requester (or somebody who may maintain) cancels a waiting request, and with one value of a batch all of it.
     pub fn cancel(&self, who: &Principal, id: &str) -> Result<Json, Refusal> {
         let now = self.now();
         if self.expire_if_due(id, now) {
@@ -1236,8 +1264,11 @@ impl WriteService {
             let Some(r) = inner.records.iter().find(|r| r.id == id) else {
                 return refuse(Code::State, format!("unknown request {id:?}"));
             };
-            if r.principal.name != who.name && who.role != "admin" {
-                return refuse(Code::NotRequester, "only the requester or an admin may cancel");
+            if r.principal.name != who.name && !who.role.has(Permission::Maintain) {
+                return refuse(
+                    Code::NotRequester,
+                    "only the requester or somebody with the permission plc.maintain may cancel",
+                );
             }
             if !r.state.waiting() {
                 return refuse(Code::State, format!("the request is {}, nothing to cancel", r.state.as_str()));
@@ -1276,7 +1307,8 @@ impl WriteService {
                 Code::Account,
                 format!(
                     "{} has no enabled account with the role {} any more, or somebody else has changed it meanwhile",
-                    who.name, who.role
+                    who.name,
+                    who.role.as_str()
                 ),
             ),
         }
@@ -1299,11 +1331,8 @@ impl WriteService {
         let guard = self.device_lock(&device_id);
         let _held = guard.lock().await;
         let now = self.now();
-        let mut roles = vec![requester.role.as_str()];
-        if let Some(a) = approver {
-            roles.push(a.role.as_str());
-        }
-        let have_accounts = || self.have_accounts([requester].into_iter().chain(approver));
+        let people: Vec<&Principal> = [requester].into_iter().chain(approver).collect();
+        let have_accounts = || self.have_accounts(people.iter().copied());
         // what somebody confirmed is bound to the config and the identity pin of its preview
         let bound = || {
             let same = || {
@@ -1322,7 +1351,7 @@ impl WriteService {
             }
         };
         let checked = match bound() {
-            Ok(()) => self.checks(&roles, &requester.name, &device_id, &tag_name, &value, Ahead::default()).await,
+            Ok(()) => self.checks(&people, &device_id, &tag_name, &value, Ahead::default()).await,
             Err(void) => Err(void),
         };
         // a request that nobody had to confirm is bound to that: a grant that wants a confirmation by now has none (D-754)
@@ -1358,7 +1387,7 @@ impl WriteService {
         let started = Instant::now();
         // everything that can have changed while the write waited for the disk and for the wire
         let checks = |device: &Device| {
-            self.checks_now(&roles, &requester.name, &device_id, &tag_name, &value, &[&c.device, device])?;
+            self.checks_now(&people, &device_id, &tag_name, &value, &[&c.device, device])?;
             have_accounts()
         };
         let switches = || self.switched_on().and_then(|()| self.active());
@@ -1482,7 +1511,17 @@ impl WriteService {
         lock(&self.inner).records.iter().find(|r| r.id == id).map(|r| Self::reply(r, None))
     }
 
-    /// Waiting requests (`state=pending`), all requests, or the ones in `state`.
+    /// [`get`](Self::get) for `who`, who hears only of the stations they have access to.
+    pub fn get_for(&self, who: &Principal, id: &str) -> Option<Json> {
+        self.get(id).filter(|r| r["device"].as_str().is_some_and(|d| who.role.has_at(Permission::Read, station_of(d))))
+    }
+
+    /// Waiting requests (`state=pending`), all requests, or the ones in `state`, of the stations that `who` has access to.
+    pub fn list_for(&self, who: &Principal, state: Option<&str>) -> Vec<Json> {
+        let is_seen = |r: &Json| r["device"].as_str().is_some_and(|d| who.role.has_at(Permission::Read, station_of(d)));
+        self.list(state).into_iter().filter(is_seen).collect()
+    }
+
     pub fn list(&self, state: Option<&str>) -> Vec<Json> {
         let now = self.now();
         let ids: Vec<String> =
@@ -1523,12 +1562,15 @@ impl WriteService {
         };
         let mut out = Vec::new();
         for id in self.host.devices_with_grants() {
+            if !who.role.has_at(Permission::Read, station_of(&id)) {
+                continue;
+            }
             let Some(device) = self.host.device(&id) else { continue };
             let now = self.now();
             for tag in &device.tags {
                 let Some(grant) = tag.write.as_deref() else { continue };
                 let blocked = node.clone().and_then(|()| {
-                    granted(&[&who.role], &device, &tag.name)?;
+                    granted(&[who], &device, &tag.name)?;
                     self.host.address_refusal(&device, tag).map_or(Ok(()), Err)?;
                     self.current(&device, tag, now)?;
                     self.conditions(&device, &tag.name, grant, now).map(drop)
@@ -1629,7 +1671,7 @@ impl WriteService {
 
     /// The kill switch (RFC 0002 §13): creates `writes.disabled`, cancels what is waiting, refuses new requests.
     /// A frame that is already on the wire finishes and is audited; a write that still waits for the wire is refused by its last
-    /// look. There is no call that turns writes back on.
+    /// look. [`resume`](Self::resume) takes it away again, and so does deleting the file.
     pub fn kill(&self, who: &Principal, reason: &str) -> Result<Json, Refusal> {
         let text = format!("{} at {} : {}\n", who.name, iso(self.now()), reason);
         let persistent = match engage(&self.kill_file, &text) {
@@ -1658,13 +1700,41 @@ impl WriteService {
         Ok(out)
     }
 
+    /// Take the kill switch away, for whoever may turn writes on. It is in the audit log before it is done, or it is not done. `false`:
+    /// it was not on.
+    pub fn resume(&self, who: &Principal) -> Result<bool, Refusal> {
+        if !who.role.has(Permission::SwitchWrites) {
+            return refuse(Code::Role, "turning PLC writes on needs the permission writes.switch");
+        }
+        if !self.kill_file_exists() {
+            return Ok(false);
+        }
+        self.audit_line(who, self.host.config_revision(), "write.killswitch_off", "node", Map::new()).map_err(|e| {
+            Refusal::new(
+                Code::AuditUnavailable,
+                format!("the audit log cannot be written, so the kill switch stays on: {e}"),
+            )
+        })?;
+        match fs::remove_file(&self.kill_file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return refuse(
+                    Code::Killswitch,
+                    format!("the kill switch stays on: {}: {e}", self.kill_file.display()),
+                );
+            }
+            _ => self.killed.store(false, std::sync::atomic::Ordering::SeqCst),
+        }
+        tracing::warn!(event = "write.killswitch_off", who = %who.name, "the write kill switch was taken away");
+        Ok(true)
+    }
+
     /// Open a maintenance window on a device (admin): at most `maintenance_max_hours`.
     pub fn open_window(&self, who: &Principal, device: &str, hours: f64, reason: &str) -> Result<Json, Refusal> {
         let cfg = self.cfg();
         let now = self.now();
         let r = (|| {
-            if who.role != "admin" {
-                return refuse(Code::Role, "only an admin opens a maintenance window");
+            if !who.role.has(Permission::Maintain) {
+                return refuse(Code::Role, "opening a maintenance window needs the permission plc.maintain");
             }
             if !cfg.enabled {
                 return refuse(Code::NodeDisabled, "writes are not enabled on this node");
@@ -1703,12 +1773,12 @@ impl WriteService {
     }
 
     pub fn close_window(&self, who: &Principal, device: &str) -> Result<Json, Refusal> {
-        if who.role != "admin" {
+        if !who.role.has(Permission::Maintain) {
             return Err(self.refused_by(
                 who,
                 device,
                 "-",
-                Refusal::new(Code::Role, "only an admin closes a maintenance window"),
+                Refusal::new(Code::Role, "closing a maintenance window needs the permission plc.maintain"),
             ));
         }
         let was = lock(&self.inner).windows.remove(device);

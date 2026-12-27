@@ -155,8 +155,7 @@ fn prepare_layout(account: &Account) -> Result<()> {
     }
     let config = base.join("config");
     if opentag_core::config::init::existing(&config).is_none() {
-        std::fs::write(config.join("node.yaml"), svcplan::STARTER_NODE_YAML)?;
-        std::fs::write(config.join("project.json"), svcplan::STARTER_PROJECT_JSON)?;
+        svcplan::make_starter(&config)?;
     }
     Ok(())
 }
@@ -166,7 +165,7 @@ fn install(config: &Path, account: &Account, password: Option<String>) -> Result
         eprintln!("note: no --password for the account; fine for a managed service account, otherwise the service cannot start");
     }
     if !opentag_core::config::is_v2(config) && config != program_data().join("config") {
-        eprintln!("note: {} has no project.json yet; the service will fail to start until it does", config.display());
+        eprintln!("note: {} has no project yet; the service will fail to start until it does", config.display());
     }
     if config != program_data().join("config") && account.icacls_name().is_some() {
         eprintln!(

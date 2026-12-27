@@ -229,7 +229,7 @@ fn no_loop_variable_hides_the_translation_helpers() {
 fn the_ui_never_offers_a_plc_write() {
     // en.json without the `writes.` strings (RFC 0002, D-190); everything else must stay free of write wording
     let rest: BTreeMap<String, String> = table().into_iter().filter(|(k, _)| !k.starts_with("writes.")).collect();
-    let all = format!("{}{}{rest:?}", ui_file("index.html"), scripts()).replace("never writes a PLC value", "");
+    let all = format!("{}{}{rest:?}", ui_file("index.html"), scripts());
     let lower = all.to_lowercase();
     for bad in [
         "write a value",

@@ -3,11 +3,13 @@
 //! ([`opentag_core::writes`]): the node has to have turned writes on, the kill switch must be off, and the device, the
 //! tag and the role each need their grant.
 //!
-//! **No route turns writes on** (RFC 0002 §13). `POST /api/v1/writes/off` is the kill switch, and only the node can undo it.
+//! `POST /api/v1/writes/off` is the kill switch. `POST /api/v1/writes/on` takes it away and turns writes on, for whoever has the permission
+//! `writes.switch` and types their password again. An admin has it and can give it to others (RFC 0005 section 12).
 //!
-//! An operator or an admin may use these routes; the second person of a write that takes two is another one of them. A
-//! window for maintenance takes an admin. A viewer may read `/api/v1/writes/status`.
+//! What of it somebody may use is for their role to say ([`paths::needs`](crate::paths::needs)); everybody may read
+//! `/api/v1/writes/status`.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -16,16 +18,19 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use opentag_core::config::Role;
+use opentag_core::config::settings_edit::Rights;
+use opentag_core::config::Permission;
 use opentag_core::writes::service::{BatchItem, BatchRefusal, NewBatch, NewRequest, Principal, WriteService};
 use opentag_core::writes::{Code, Refusal};
 
 use crate::answer::{self, Answer, Problem};
-use crate::extract::{Caller, JsonBody};
+use crate::auth::{Client, Who};
+use crate::extract::{Caller, Edit, JsonBody};
+use crate::fields::{required, Fields};
 use crate::params::Params;
 use crate::state::App;
 use crate::work::blocking;
@@ -48,28 +53,19 @@ pub(crate) fn routes(service: Service) -> Router<App> {
         .route("/api/v1/writes/{id}/confirm", post(confirm))
         .route("/api/v1/writes/{id}/approve", post(approve))
         .route("/api/v1/writes/{id}/cancel", post(cancel))
-        .with_state(service)
+        .with_state(service.clone())
+        .route("/api/v1/writes/on", post(on).layer(Extension(service)))
 }
 
-/// Somebody who may ask for a write, as the pipeline knows them. Everybody else is refused before the request is read.
+/// Who asks, as the pipeline knows them. The guard has looked at what they may do, and the pipeline looks again.
 struct Writer(Principal);
 
 impl<S: Send + Sync> FromRequestParts<S> for Writer {
-    type Rejection = Problem;
+    type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Problem> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Infallible> {
         let Ok(caller) = Caller::from_request_parts(parts, state).await;
-        match caller.role {
-            Role::Operator | Role::Admin => Ok(Self(Principal {
-                name: caller.name,
-                person: caller.person,
-                role: caller.role.as_str().into(),
-                client: caller.client,
-            })),
-            Role::Viewer => {
-                Err(Refusal::new(Code::Role, "this route needs an account with the role operator or admin").into())
-            }
-        }
+        Ok(Self(Principal { name: caller.name, person: caller.person, role: caller.role, client: caller.client }))
     }
 }
 
@@ -103,13 +99,17 @@ fn progress(write: Value) -> Response {
     (status, Json(write)).into_response()
 }
 
-async fn status(State(service): State<Service>) -> Answer {
-    answer::json(blocking("the state of the writes", move || service.status()).await?)
+async fn status(State(service): State<Service>, Writer(who): Writer) -> Answer {
+    let mut status = blocking("the state of the writes", move || service.status()).await?;
+    if let (Some(only), Some(windows)) = (who.role.sees_only(), status["maintenance_windows"].as_array_mut()) {
+        windows.retain(|window| window["device"].as_str().is_some_and(|device| only.show(device)));
+    }
+    answer::json(status)
 }
 
 /// `?state=`.
-async fn list(State(service): State<Service>, _: Writer, params: Params) -> Answer {
-    answer::json(json!({"items": service.list(params.get("state"))}))
+async fn list(State(service): State<Service>, Writer(who): Writer, params: Params) -> Answer {
+    answer::json(json!({"items": service.list_for(&who, params.get("state"))}))
 }
 
 /// Every tag that can be written, and whether the one who asks could write it now.
@@ -118,9 +118,9 @@ async fn tags(State(service): State<Service>, Writer(who): Writer) -> Answer {
     answer::json(json!({"items": items}))
 }
 
-async fn one(State(service): State<Service>, Path(id): Path<String>, _: Writer) -> Answer {
+async fn one(State(service): State<Service>, Path(id): Path<String>, Writer(who): Writer) -> Answer {
     let none = || Problem::new(StatusCode::NOT_FOUND, format!("unknown write request {id:?}"));
-    answer::json(service.get(&id).ok_or_else(none)?)
+    answer::json(service.get_for(&who, &id).ok_or_else(none)?)
 }
 
 /// Ask for `value` to be written to `tag` of `device`. The `Idempotency-Key` makes a repeated request the same one, and the
@@ -224,6 +224,33 @@ async fn off(State(service): State<Service>, Writer(who): Writer, body: Bytes) -
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let reason = body["reason"].as_str().filter(|reason| !reason.trim().is_empty());
     answer::json(service.kill(&who, reason.unwrap_or("kill switch through the API"))?)
+}
+
+/// `{password}`: writes are on for this node, and the kill switch is off. It takes the permission `writes.switch`
+/// and the password once more. The settings are in force after the next reload; the kill switch goes at once.
+async fn on(
+    State(app): State<App>,
+    Extension(service): Extension<Service>,
+    Extension(who): Extension<Who>,
+    Extension(client): Extension<Client>,
+    caller: Caller,
+    edit: Edit,
+    body: Bytes,
+) -> Answer {
+    let mut fields = Fields::of(&body)?;
+    let password = required("password", fields.text("password")?)?;
+    fields.end()?;
+    caller.must_have(Permission::SwitchWrites)?;
+    app.auth.asks_again(&who, password, &client).await?;
+    let rights = Rights { may: caller.role.may(), is_local: false };
+    let changed = edit.run("the change", move |writer, audit, actor, _| writer.switch_writes_on(audit, actor, rights));
+    let changed = changed.await?;
+    let who = Principal { name: caller.name, person: caller.person, role: caller.role, client: caller.client };
+    let resumed = blocking("the end of the kill switch", move || service.resume(&who)).await??;
+    answer::revised(
+        json!({"ok": true, "revision": changed.revision, "changes": changed.changes, "kill_switch_removed": resumed,
+                           "needs_reload": !changed.files.is_empty()}),
+    )
 }
 
 async fn open_window(State(service): State<Service>, Writer(who): Writer, body: Bytes) -> Answer {

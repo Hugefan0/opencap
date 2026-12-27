@@ -96,12 +96,17 @@ impl Poller {
     /// that does not load here is refused and the running one stays.
     async fn apply_synced_project(&self, bundle: Bundle) -> Result<(), String> {
         let dir = self.config_dir.clone();
-        tokio::task::spawn_blocking(move || {
+        let work = tokio::task::spawn_blocking(move || {
+            if bundle.is_in(&dir) {
+                return Ok(false); // the same project, written in another way by another version of OpenTag
+            }
             bundle.validate(&dir)?;
-            bundle.apply(&dir)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+            bundle.apply(&dir).map(|()| true)
+        });
+        let is_new = work.await.map_err(|e| e.to_string())??;
+        if !is_new {
+            return Ok(());
+        }
         self.reload().await.map_err(|e| format!("the project was copied but does not load: {e}"))?;
         info!("pair.project_synced");
         Ok(())

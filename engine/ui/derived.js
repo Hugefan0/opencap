@@ -128,6 +128,7 @@
       // ---- data: the definitions, what the engine runs, the live values of the virtual devices
       drvLoad: function () {
         var self = this;
+        if (ui.isLimited()) return Promise.resolve();
         return call("GET", "/api/v1/derived").then(function (r) {
           self.drv.list = r.derived || []; self.drv.revision = r.revision || ""; self.drv.loaded = true; self.drv.error = "";
           var devices = {};

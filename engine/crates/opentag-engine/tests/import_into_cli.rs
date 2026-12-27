@@ -90,9 +90,9 @@ fn the_command_line_merges_dry_runs_and_refuses() {
     let rep_s = rep_s.to_str().unwrap();
 
     // the operator confirms a SubDeviceId by hand
-    let mut p: Value = serde_json::from_str(&fs::read_to_string(cfg.join("project.json")).unwrap()).unwrap();
+    let mut p: Value = serde_json::from_str(&opentag_core::config::store::text(&cfg, "project.json").unwrap()).unwrap();
     p["channels"][0]["devices"][0]["publish"]["sub_device_id"] = json!("CONFIRMED_BY_ME");
-    fs::write(cfg.join("project.json"), serde_json::to_string_pretty(&p).unwrap()).unwrap();
+    store_project(&cfg, &p);
 
     let before = files(&cfg);
     let (code, out, err) = run(&["import-kep", next_s, "--into", cfg_s, "--dry-run", "--reports", rep_s], &root);
@@ -106,11 +106,13 @@ fn the_command_line_merges_dry_runs_and_refuses() {
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("wrote project.json, .import-base.json"), "{out}");
     assert!(root.join("r2/import_summary.json").is_file());
-    let after: Value = serde_json::from_str(&fs::read_to_string(cfg.join("project.json")).unwrap()).unwrap();
+    let after: Value = serde_json::from_str(&opentag_core::config::store::text(&cfg, "project.json").unwrap()).unwrap();
     assert_eq!(after["channels"][0]["devices"][0]["publish"]["sub_device_id"], "CONFIRMED_BY_ME");
     assert!(after.to_string().contains("ADDED_BY_KEP") && after.to_string().contains("192.0.2.222"));
     assert_eq!(after["revision"], json!(p["revision"].as_i64().unwrap() + 1));
-    assert!(cfg.join("project.json.bak").is_file());
+    let versions = opentag_core::config::store::versions(&cfg, None, 9).unwrap();
+    assert_eq!(versions[0].action, "config.import_kep");
+    assert!(versions.len() >= 2, "the project before can be had back");
 
     // again: nothing to write
     let (code, out, _) = run(&["import-kep", next_s, "--into", cfg_s, "--reports", rep_s], &root);
@@ -122,7 +124,7 @@ fn the_command_line_merges_dry_runs_and_refuses() {
     fs::create_dir_all(&empty).unwrap();
     let (code, _, err) = run(&["import-kep", next_s, "--into", empty.to_str().unwrap()], &root);
     assert_ne!(code, 0);
-    assert!(err.contains("no project.json"), "{err}");
+    assert!(err.contains("has no project"), "{err}");
     let (code, _, err) = run(&["import-kep", next_s, "--dry-run"], &root);
     assert_ne!(code, 0);
     assert!(err.contains("--into"), "{err}");
@@ -156,7 +158,7 @@ fn an_unfinished_audit_entry_that_the_import_cuts_off_is_told() {
 fn a_conflict_makes_the_dry_run_exit_2_and_keeps_yours() {
     let root = tmp("conflict");
     let cfg = new_project(&root);
-    let mut p: Value = serde_json::from_str(&fs::read_to_string(cfg.join("project.json")).unwrap()).unwrap();
+    let mut p: Value = serde_json::from_str(&opentag_core::config::store::text(&cfg, "project.json").unwrap()).unwrap();
     // find the device the changed export touches, and change its host as the operator
     let target = {
         let e = changed_export();
@@ -179,7 +181,7 @@ fn a_conflict_makes_the_dry_run_exit_2_and_keeps_yours() {
             }
         }
     }
-    fs::write(cfg.join("project.json"), serde_json::to_string_pretty(&p).unwrap()).unwrap();
+    store_project(&cfg, &p);
     let next = root.join("export-2.json");
     fs::write(&next, serde_json::to_vec(&changed_export()).unwrap()).unwrap();
     let (code, out, err) =
@@ -200,7 +202,16 @@ fn a_conflict_makes_the_dry_run_exit_2_and_keeps_yours() {
         &root,
     );
     assert_eq!(code, 0, "{out}");
-    assert!(fs::read_to_string(cfg.join("project.json")).unwrap().contains("192.0.2.222"));
+    assert!(opentag_core::config::store::text(&cfg, "project.json").unwrap().contains("192.0.2.222"));
+}
+
+fn store_project(dir: &Path, project: &Value) {
+    use opentag_core::config::store;
+    drop(store::import(dir, "project.json", &project.to_string(), &store::system("test")).unwrap());
+}
+
+fn parsed_project(dir: &Path) -> Value {
+    opentag_core::config::store::project(dir).unwrap()
 }
 
 fn parsed(path: &Path) -> Value {
@@ -237,7 +248,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
     let next_s = next.to_str().unwrap().to_string();
 
     // what the old and the new revision look like
-    let old_project = without_stamps(parsed(&pristine.join("project.json")));
+    let old_project = without_stamps(parsed_project(&pristine));
     let old_base = without_stamps(parsed(&pristine.join(".import-base.json")));
     let done = root.join("done");
     copy_dir(&pristine, &done);
@@ -248,7 +259,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
     );
     let whole = started.elapsed();
     assert_eq!(code, 0, "{out}\n{err}");
-    let new_project = without_stamps(parsed(&done.join("project.json")));
+    let new_project = without_stamps(parsed_project(&done));
     let new_base = without_stamps(parsed(&done.join(".import-base.json")));
     assert_ne!(old_project, new_project);
     assert_ne!(old_base, new_base);
@@ -275,7 +286,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
         let _ = child.kill();
         let _ = child.wait();
 
-        let p = without_stamps(parsed(&work.join("project.json")));
+        let p = without_stamps(parsed_project(&work));
         let b = without_stamps(parsed(&work.join(".import-base.json")));
         let project_is_new = if p == new_project {
             true
@@ -305,11 +316,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
             &root,
         );
         assert_eq!(code, 0, "run {i}: {out}\n{err}");
-        assert_eq!(
-            without_stamps(parsed(&work.join("project.json"))),
-            new_project,
-            "run {i}: the retry reaches the new revision"
-        );
+        assert_eq!(without_stamps(parsed_project(&work)), new_project, "run {i}: the retry reaches the new revision");
     }
     println!("kill points reached: {seen:?}");
     assert!(seen.len() >= 2, "the kills landed on one state only, the test proves little: {seen:?}");

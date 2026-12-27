@@ -44,7 +44,8 @@ git clone https://github.com/openscada-projects/OpenTag && cd OpenTag/engine
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked                       # must stay green
-cargo run -p opentag-engine -- run --config ../demo/config      # two simulated devices
+cp -r ../demo/config /tmp/demo            # a copy: the engine moves the files into a database
+cargo run -p opentag-engine -- run --config /tmp/demo           # two simulated devices
 ```
 
 Pull requests run [CI](.github/workflows/rust-engine.yml): format, clippy, tests, `cargo-deny`, and the Windows build and

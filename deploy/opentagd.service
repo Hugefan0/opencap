@@ -2,7 +2,7 @@
 # "Rust engine (opentag-engine) as a service".
 #
 #   /usr/local/bin/opentag-engine   the engine binary (a release build, or from the release page)
-#   /etc/opentag/                   project.json, node.yaml (opentag-engine init --config /etc/opentag), and users.json,
+#   /etc/opentag/                   opentag.db, the configuration (opentag-engine init --config /etc/opentag), and users.json,
 #                                   the user accounts (opentag-engine user add <name> --role admin --config /etc/opentag)
 #   /etc/opentag/opentag.env        secrets (OPENTAG_MQTT_PASSWORD, ...), mode 0640
 #   /var/lib/opentag/               working directory: data/saf.sqlite (store-and-forward outbox)
@@ -49,9 +49,9 @@ SyslogIdentifier=opentagd
 StateDirectory=opentag
 StateDirectoryMode=0750
 
-# The config API and the web UI rewrite the config files (keeping .bak copies) in /etc/opentag,
+# The configuration (opentag.db) and the accounts (users.json) are written in /etc/opentag,
 # which ProtectSystem=strict would otherwise make read-only. The directory should be sticky
-# (mode 1775, root:opentag) with the config files owned by opentag, so opentag can replace them
+# (mode 1775, root:opentag) with those files owned by opentag, so opentag can replace them
 # but not opentag.env (docs/deployment.md). For a read-only configuration, remove this line and
 # keep /etc/opentag root-owned: the UI then shows editing as off and config writes answer 503.
 ReadWritePaths=/etc/opentag

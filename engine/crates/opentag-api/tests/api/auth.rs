@@ -243,11 +243,11 @@ async fn an_account_has_a_name_and_a_role() {
         assert_eq!((&me["name"], &me["role"], &me["change_password"]), (&json!(who), &json!(role), &json!(false)));
     }
     let refused = a.post("/reload").by(VIEWER).await.expect(403);
-    assert_eq!(detail(&refused), "'wall' has the role viewer: this needs the role admin");
+    assert_eq!(detail(&refused), "'wall' has the role viewer: this needs the permission node.operate");
     assert_eq!(refused["reason"], "role");
     a.post(READ_ONCE).by(VIEWER).await.expect(403);
     let refused = a.post("/api/v1/alarms/ack-all").by(VIEWER).await.expect(403);
-    assert_eq!(detail(&refused), "'wall' has the role viewer: this needs the role operator or admin");
+    assert_eq!(detail(&refused), "'wall' has the role viewer: this needs the permission alarms.ack");
     a.post("/reload").by(ADMIN).await.expect(200);
     assert_eq!(engine.reloads.load(Ordering::SeqCst), 1);
     // as it is stored, however it is typed: the audit log and the two-person rule mean the account
@@ -267,7 +267,7 @@ async fn an_operator_reads_and_changes_no_configuration() {
     assert_eq!((&me["role"], &me["config_writable"]), (&json!("operator"), &json!(false)));
     a.get("/api/v1/status").by(OPERATOR).await.expect(200);
     let refused = a.post("/api/v1/reload").by(OPERATOR).await.expect(403);
-    assert_eq!(detail(&refused), "'shift' has the role operator: this needs the role admin");
+    assert_eq!(detail(&refused), "'shift' has the role operator: this needs the permission node.operate");
     a.post("/api/v1/reload").by(ADMIN).await.expect(200);
 }
 

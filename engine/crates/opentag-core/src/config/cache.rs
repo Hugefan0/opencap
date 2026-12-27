@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::V2_FILES;
+use super::writes::WriteFailure;
+use super::{store, V2_FILES};
 use crate::sync::lock;
 
 /// A file modified this recently is not trusted to be the one read (see the module docs).
@@ -20,7 +21,11 @@ pub const RACY_S: u64 = 2;
 
 /// What the files of a config directory look like on disk; equal fingerprints mean the same bytes (see the module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fingerprint(Vec<Option<FileId>>);
+pub struct Fingerprint {
+    /// The version in force in the database, which says all there is to say about the documents. `None`: they are files.
+    version: Option<(i64, String)>,
+    files: Vec<Option<FileId>>,
+}
 
 /// What one file looks like on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,10 +64,19 @@ impl Fingerprint {
         let mut out = Vec::with_capacity(V2_FILES.len() + scripts.len() + 1);
         // the number of script files first: one more or less is a different directory whatever the others look like
         out.push(Some(FileId { len: scripts.len() as u64, mtime: None, ctime: 0, ino: 0, dev: 0 }));
-        for name in V2_FILES.iter().copied().chain(scripts.iter().map(String::as_str)) {
+        let version = if store::is_there(dir) {
+            let current = store::current(dir).ok()?;
+            Some((current.id, current.revision().to_string()))
+        } else {
+            for name in V2_FILES {
+                out.push(FileId::of(&dir.join(name), now)?);
+            }
+            None
+        };
+        for name in &scripts {
             out.push(FileId::of(&dir.join(name), now)?);
         }
-        Some(Fingerprint(out))
+        Some(Fingerprint { version, files: out })
     }
 }
 
@@ -134,13 +148,10 @@ impl<T: Clone> DirCache<T> {
 
 /// `project.json` as JSON without its `channels` (the bulk of the file, which these callers never read), shared by the read-only
 /// callers of the other sections (alarms, derived tags, log groups, streams, connections); writers read the file themselves.
-pub(crate) fn project_sections(dir: &Path) -> Result<std::sync::Arc<serde_json::Value>, super::writes::WriteFailure> {
+pub(crate) fn project_sections(dir: &Path) -> Result<std::sync::Arc<serde_json::Value>, WriteFailure> {
     static CACHE: OnceLock<DirCache<std::sync::Arc<serde_json::Value>>> = OnceLock::new();
     CACHE.get_or_init(DirCache::default).get_or(dir, || {
-        let (_, mut doc) = super::project_doc::read(dir)?;
-        if let Some(o) = doc.as_object_mut() {
-            o.remove("channels");
-        }
+        let doc = store::project_sections(dir).map_err(WriteFailure::from)?;
         Ok(std::sync::Arc::new(doc))
     })
 }

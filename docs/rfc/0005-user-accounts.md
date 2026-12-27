@@ -270,3 +270,37 @@ rename. When that is root too, the command says which user has to be able to rea
 - **Users from Active Directory or OAuth**, rights per device, and accounts for the OPC UA server (which has its own list).
 - **Sessions that outlive a restart.** They would have to be on the disk.
 - **Proxies whose `X-Forwarded-For` is believed.**
+
+## 12. Roles
+
+Added for release 3.0 on the request of the owner (D-761). Three fixed roles were not enough: who edits a project need not manage accounts, and who
+operates a plant need not edit.
+
+- **A role is a name and a set of permissions.** There are twelve: `read`, `alarms.ack`, `plc.write`, `plc.approve`, `plc.maintain`, `project.edit`,
+  `writes.grant`, `devices.probe`, `node.operate`, `node.settings`, `users.manage` and `writes.switch`. The program defines them; a node cannot add one.
+- **`viewer`, `operator` and `admin` are built in** and do not change. `admin` has every permission.
+- **The contract says what each operation needs** (`x-permission`: any one of the list). The guard reads the permission from the path before the
+  route runs, and a test compares the two for every operation and every role.
+- **Nobody gives what they lack.** Making, changing, assigning or deleting a role, and changing an account, takes every permission that is
+  in the role before and after. On the command line this does not hold.
+- **Another set of permissions signs out** the accounts of the role and cancels their waiting writes, as another role does (section 6).
+- **They are kept in `users.json`,** with the accounts and not with the project, so going back to an older configuration never brings a permission back.
+- **A PLC write needs both:** `plc.write` and the name of the role in the grant of the tag. A role that is made later is in no grant.
+- Permissions for some channels only: section 13.
+
+## 13. Access by station
+
+Added for release 3.0 on the request of the owner (D-764): an admin makes users and gives them read, write and edit, station by station. There are no limits by
+IP address.
+
+- **A station is a channel.** `*` is all of them, also later ones. An account has a role, or `stations`: `{"North": ["read", "write"]}`.
+- **Three rights,** each a fixed set of the permissions of section 12. Read: `read`. Write: `read`, `alarms.ack`, `plc.write`, `plc.approve`. Edit: `read`,
+  `project.edit`, `devices.probe`, and the reload.
+- **What holds for `*` holds for the node.** Everything else is refused for the node.
+- **Refused unless listed.** The contract marks what is open at a station (`x-station`). The guard has the same list, and refuses such an account everything that is not in
+  it, so a new route is closed until its handler looks at the station. Tests go through the contract both ways.
+- **Another station does not exist** for the account: 404 and not 403, no name of it in an answer, no live value. What is seen and not allowed is a 403.
+- **PLC writes:** the account counts as `operator` in the grant of a tag, and the pipeline looks at the station itself, again just before the write is sent.
+- **Nobody gives what they lack:** giving a right takes its permissions for the whole node.
+- **Other access signs out** and cancels waiting writes, as another role does.
+- `users.json` gets version 3 as soon as one account has stations; an older OpenTag refuses such a file.

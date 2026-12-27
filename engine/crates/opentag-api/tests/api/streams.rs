@@ -82,7 +82,7 @@ async fn a_stream_is_created_with_the_rules_of_every_edit() {
     a.get("/api/v1/streams/nope").by(VIEWER).await.expect(404);
     let stored = d.project();
     assert_eq!((&stored["channels"], &stored["streams"][0]["id"]), (&project()["channels"], &json!("plant-a")));
-    assert!(d.join("project.json.bak").exists(), "the file before is kept");
+    assert_eq!(d.versions(), 2, "the version before is kept");
 }
 
 #[tokio::test]

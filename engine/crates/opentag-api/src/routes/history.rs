@@ -15,6 +15,7 @@ use opentag_core::config::logger::Layout;
 use opentag_core::config::logger_edit::{history_sources, HistorySource};
 
 use crate::answer::{self, Answer, Problem};
+use crate::extract::Caller;
 use crate::params::Params;
 use crate::state::App;
 use crate::view::{HistoryFailure, HistoryRequest};
@@ -42,12 +43,13 @@ pub(crate) fn routes() -> Router<App> {
 
 /// `?q=&tag=&all=&limit=&offset=`: the tags whose history can be read back, with the groups that have them. `now` is the
 /// clock of this computer, which the times of the rows are from.
-async fn tags(State(app): State<App>, params: Params) -> Answer {
+async fn tags(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     let list = params.collection()?;
     let query = HistoryTagQuery {
         q: list.q,
         tag: params.text("tag").map(str::to_string),
         all: params.flag("all"),
+        only: caller.sees_only(),
         limit: list.limit,
         offset: list.offset,
     };
@@ -102,8 +104,11 @@ struct Asked {
 }
 
 /// `?tag=&from=&to=&interval=&agg=&limit=&cursor=&before=&silent=&logger=`.
-async fn history(State(app): State<App>, params: Params) -> Answer {
+async fn history(State(app): State<App>, caller: Caller, params: Params) -> Answer {
     let asked = asked(&params)?;
+    if !caller.sees(&asked.tag) {
+        return Err(none_logs(&asked.tag));
+    }
     let engine = app.view.clone();
     let (source, asked) = off_runtime(move || {
         let source = pick(history_sources(app.reader()?.dir())?, asked.logger.as_deref(), &asked.tag)?;
@@ -277,7 +282,10 @@ fn pick(mut sources: Vec<HistorySource>, logger: Option<&str>, tag: &str) -> Res
             ids.join(", ")
         )));
     }
-    sources.pop().ok_or_else(|| {
-        none(format!("no enabled narrow log group on a SQLite destination selects {tag:?}; history reads only those"))
-    })
+    sources.pop().ok_or_else(|| none_logs(tag))
+}
+
+fn none_logs(tag: &str) -> Problem {
+    let text = format!("no enabled narrow log group on a SQLite destination selects {tag:?}; history reads only those");
+    Problem::new(StatusCode::NOT_FOUND, text)
 }

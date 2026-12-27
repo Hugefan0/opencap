@@ -11,6 +11,8 @@
 //! opentag-engine run [--config DIR] [--site NAME ...]      # poll, publish, serve the API
 //! opentag-engine modbus-map generate [--config DIR] ...   # a register map for the Modbus server from the tags
 //! opentag-engine user list|add|password|role|...           # the accounts of the web UI and the API
+//! opentag-engine config show|set|import|export|history|...  # the configuration in opentag.db
+//! opentag-engine role list|add|set|remove                  # what somebody may do
 //! opentag-engine drivers                                   # drivers this build implements (JSON)
 //! opentag-engine service install|uninstall|run [--config]  # Windows: a native service (#57)
 //! ```
@@ -18,8 +20,8 @@
 //! Under systemd (`deploy/opentagd.service`, `Type=notify`) `run` reports readiness once the
 //! config is loaded and the API listens, and reload/stop progress (`sdnotify`).
 //!
-//! `--config` (default `config`) is the directory of a project: `project.json`, and `node.yaml` with the settings of this
-//! node. The configuration files of before the first release are refused (D-424).
+//! `--config` (default `config`) is the directory of the configuration: the project and the settings of this node, in `opentag.db`
+//! (ADR-0024). The configuration files of before the first release are refused (D-424).
 
 /// `println!` that outlives its reader: `opentag-engine check | head -1` closes the pipe early, and the standard macro panics
 /// then (exit 101). The command goes on and exits with its own code. Declared before the modules, so they use it too.
@@ -34,6 +36,7 @@ macro_rules! println {
 
 mod accounts;
 mod check;
+mod config_cmd;
 mod discover;
 mod fieldcheck;
 mod healthcheck;
@@ -249,6 +252,10 @@ enum Cmd {
     Run(run::Args),
     /// The accounts that sign in to the web UI and the API of this node. A running engine sees a change within a second.
     User(user::UserArgs),
+    /// What somebody may do: the roles of this node, and making others than viewer, operator and admin
+    Role(user::RoleArgs),
+    /// The configuration of the node in `opentag.db`: show, export, import, change, history, restore.
+    Config(config_cmd::ConfigArgs),
     /// Exit 0 when the engine's API answers 200 at `$OPENTAG_HEALTH_URL` (default
     /// `http://127.0.0.1:8080/health/live`): the container's HEALTHCHECK, no curl needed.
     Healthcheck,
@@ -280,8 +287,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModbusMapCmd,
     },
-    /// Import a KEPServerEX `project.json` export: writes a project (`project.json`, and `node.yaml` when there is
-    /// none) into an empty directory and the review reports, or merges the export into an existing project with
+    /// Import a KEPServerEX `project.json` export: makes a project (and the settings of the node when there are
+    /// none) in an empty directory and the review reports, or merges the export into an existing project with
     /// `--into`. Never writes a grant.
     ImportKep {
         /// The KEPServerEX JSON export
@@ -291,7 +298,7 @@ enum Cmd {
         /// Where to write the review reports
         #[arg(long, default_value = "reports")]
         reports: PathBuf,
-        /// Merge the export into this existing project v2 (a directory with `project.json`) instead of writing a new
+        /// Merge the export into this existing project v2 (its configuration directory) instead of writing a new
         /// one: a three-way merge against the last import (`.import-base.json`); your edits win, conflicts are listed
         /// (`-c` is not used)
         #[arg(long, value_name = "DIR")]
@@ -303,12 +310,12 @@ enum Cmd {
         #[arg(long, default_value = "yours", value_parser = ["yours", "import"])]
         prefer: String,
     },
-    /// Start a new configuration: writes `project.json` (a project v2 with no channels yet) and `node.yaml` into
+    /// Start a new configuration: makes `opentag.db`, with a project that has no channels yet and the settings of the node, in
     /// an empty directory. Devices, tags and the rest are then added in the web UI or through the API.
     Init {
         #[arg(short, long, default_value = "config")]
         config: PathBuf,
-        /// The node's name (the `instance` of `node.yaml`; also in the MQTT status topic)
+        /// The node's name (its setting `instance`; also in the MQTT status topic)
         #[arg(long, default_value = "opentag-1")]
         instance: String,
         /// The project's title (system tag `_ProjectTitle`)
@@ -670,8 +677,8 @@ fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: 
     use opentag_core::config::kep_import::{import_kep, write_outputs_v2};
     if opentag_core::config::is_v2(config) {
         bail!(
-            "{} exists: that is a project v2; to merge a new export into it use `import-kep <export> --into {}` (add --dry-run to look first)",
-            config.join(opentag_core::config::loader::PROJECT_FILE).display(),
+            "{} has a project; to merge a new export into it use `import-kep <export> --into {}` (add --dry-run to look first)",
+            config.display(),
             config.display()
         );
     }
@@ -701,7 +708,7 @@ fn cmd_import_kep_into(
     use opentag_core::config::writes::ConfigWriter;
     if !opentag_core::config::is_v2(dir) {
         bail!(
-            "{} has no project.json: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir>`)",
+            "{} has no project: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir>`)",
             dir.display()
         );
     }
@@ -715,7 +722,7 @@ fn cmd_import_kep_into(
         // the audit log cuts off an entry that is not finished, and says only in the log what it was
         logging::configure("WARNING", None, To::Stderr);
         // the node's audit log, when its config names one (relative to the working directory, as for `run`)
-        let audit_path = opentag_core::config::loader::load_node(&dir.join("node.yaml"))
+        let audit_path = opentag_core::config::loader::load_node(dir)
             .ok()
             .map(|n| n.api.audit_log)
             .filter(|p| !p.is_empty())
@@ -848,6 +855,8 @@ fn main() {
             }
             Cmd::Discover(args) => Ok(discover::command(args).await),
             Cmd::User(args) => Ok(user::command(&args.config, args.cmd)),
+            Cmd::Config(args) => Ok(config_cmd::command(args)),
+            Cmd::Role(args) => Ok(user::role_command(&args.config, args.cmd)),
             Cmd::Healthcheck => healthcheck::run(),
             Cmd::Witness { listen, pair, secret_env, state_dir } => {
                 redundancy::witness::serve(&listen, &pair, &secret_env, &state_dir).await.map(|()| 0).map_err(|e| anyhow::anyhow!(e))

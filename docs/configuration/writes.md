@@ -40,28 +40,29 @@ A write goes through only when **all** of these are on, and the first one that i
 | Layer | Where | Default |
 |---|---|---|
 | the build | the `writes` feature, compiled into every build ([§1](#1-a-build-that-can-write)) | on |
-| the node | `writes.enabled: true` in `node.yaml` (and `writes.interfaces: [rest]`) | off |
-| the kill switch | no file `writes.disabled` next to `node.yaml` | (file absent) |
+| the node | the setting `writes.enabled: true` (and `writes.interfaces: [rest]`) | off |
+| the kill switch | no file `writes.disabled` in the configuration folder | (file absent) |
 | the device | `writes: {enabled: true, identity: ...}` in `project.json` | off |
 | the tag | its own `write` block ([grants](index.md#write-grants)): roles, `min`/`max`, `max_step`, interlocks, `confirm` | none |
-| the person | an [account](users.md) whose role (`operator` or `admin`) the tag's `write.roles` lists | viewers never write |
+| the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles`. **Write** for the station of the device ([access by station](users.md#access-by-station)) counts as `operator` | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
-The node switch is in `node.yaml` and is set once, on the node: **no page and no API route switches it on.** Everything about the device and
-the tag is set by an admin in the web UI ([below](#making-a-tag-writable)), and is kept in `project.json`.
+**The node switch.** An admin opens the page **Writes**, types their password once more and clicks *Switch writes on*. The audit log has it
+(`writes.switch_on`). This also takes the kill switch away. The page **Settings** and going back to an older version never switch writes on.
 
-```yaml
-# node.yaml
-api:
-  audit_log: data/audit.jsonl
-writes:
-  enabled: true
-  interfaces: [rest]
+An admin can let somebody else do it: make a [role](users.md#roles) with the permission `writes.switch` and give it to them. Over the API it is
+`POST /api/v1/writes/on` with `{"password": "..."}`, and on the computer of the engine:
+
+```bash
+sudo opentag-engine config set writes.interfaces '[rest]' --config /etc/opentag
+sudo opentag-engine config set writes.enabled true --config /etc/opentag         # then reload
 ```
 
+Everything about the device and the tag is set by an admin in the web UI ([below](#making-a-tag-writable)).
+
 **Who makes tags writable.** With writes on, an admin decides that in the web UI, and can give the right to write to their own role. The audit
-log has every such change. If that is not enough on your site, set `writes.manage_grants: file` in `node.yaml`: then the rules can only be changed
-in `project.json`, by somebody who can log on to the computer (D-757). Taking a rule away is always possible.
+log has every such change. If that is not enough on your site, set `writes.manage_grants` to `file`: then the rules can only be changed
+in a `project.json` that is taken in with `opentag-engine config import`, by somebody who can log on to the computer (D-757), and an admin cannot set it back in the web UI. Taking a rule away is always possible.
 
 **Who makes accounts.** An admin can make two operators and be both, and so get past the two-person rule, or past a grant that leaves admins
 out. The audit log shows the accounts being made. If that is not enough on your site, set `api.manage_users: command_line`: then only
@@ -73,13 +74,13 @@ On the page **Writes** of the web UI, an admin clicks *Make a tag writable…*, 
 
 - **Values.** For a number the lowest and the highest value, or *Only certain values*: a list, each with a name if you like. The names are
   yours: `0` *Off*, `1` *Hand*, `2` *Auto*, or `true` *Open*, `false` *Closed*. People then see and pick the name; the PLC gets the value. For a text the most characters.
-- **Who may write**, operators or admins or both, and whether one person confirms, a second one approves, or nobody.
+- **Who may write**, by their roles, and whether one person confirms, a second one approves, or nobody.
 - **The device.** *Allow writes to …* is the switch of the device. When it is switched on, the PLC is asked who it is. What stays ticked is compared before every write, so that
   a value does not go to another PLC at the same address. A PLC that does not say who it is, or is not connected, is written without that check, and the dialog says so. To pin it later, switch
   the device off, save, and switch it on again.
 - **More rules:** interlocks, the most writes a minute, only in a maintenance window, reading back.
 
-*Save* puts the rules into `project.json` and reloads. If other changes of the project are waiting for a reload, they are not loaded with it: *Reload now* does that when you are ready.
+*Save* puts the rules into the project and reloads. If other changes of the project are waiting for a reload, they are not loaded with it: *Reload now* does that when you are ready.
 The same dialog is in the project tree: right-click a tag, *Make writable…* or *Writing rules…*. *Make read-only* takes the rules away.
 
 The page lists every writable tag with its value, what is allowed, the last request and, where it cannot be written now, why. An operator clicks
@@ -99,7 +100,7 @@ They answer 409 while writes are off on the node or `writes.manage_grants` is `f
 
 ### In the file: a worked example
 
-What the dialog saves can also be written by hand, and with `manage_grants: file` only so. An edit of a device or a tag that does not mention its rules leaves them
+What the dialog saves can also be written in a file and taken in with `opentag-engine config import project.json`; with `manage_grants: file` only so. An edit of a device or a tag that does not mention its rules leaves them
 untouched.
 
 The example makes one Modbus TCP holding register, `40121`, a speed setpoint that an operator may write between 0 and
@@ -112,7 +113,7 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
     sudo opentag-engine user add olga --role operator --config /etc/opentag
     ```
 
-   She has to sign in once and choose her own password before she can ask for a write. In `node.yaml`:
+   She has to sign in once and choose her own password before she can ask for a write. In `node.yaml`, or with `config set`:
 
     ```yaml
     api:
@@ -142,7 +143,7 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
     and are in engineering units; `max_step` is checked against the **current good value**, so the tag must be polled and fresh.
     An interlock names another good, fresh tag on the same device; `SPEED_FB != 255` here is the "not faulted" test of this example.
 
-3. **Check it** without starting anything: `opentag-engine check --config <dir>`. It loads both files and names the
+3. **Take it in:** `opentag-engine config import project.json node.yaml --config <dir>`. It checks both as `opentag-engine check` does and names the
    first problem it finds (a grant on a disabled tag, a role that does not exist, `interfaces` the node does not list, a tag whose scale
    cannot be inverted, a driver that cannot write). Fix it and run it again until it is quiet.
 
@@ -152,12 +153,12 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
 5. **Write**: request, then confirm (§3). Each layer you leave out refuses with its own reason: no `writes.enabled` on the
    node `write.node_disabled`, no device switch `write.device_disabled`, no grant `write.no_grant`, a role not in `roles`
    `write.role`. A device with `enabled: false` is `write.device_disabled` too, and one
-   on a disabled channel `write.unknown_device`. To take a grant away, use *Make read-only*, or delete the `write` block
-   from the file and reload. To stop everything at once, use the [kill switch](#4-the-kill-switch), on both
+   on a disabled channel `write.unknown_device`. To take a grant away, use *Make read-only*, or take in a
+   file without the `write` block and reload. To stop everything at once, use the [kill switch](#4-the-kill-switch), on both
    nodes if they are a pair.
 
-Keep `project.json` under version control or back it up before editing: the node keeps the file as it was before each
-API change in `project.json.bak`, but not before your own edit.
+Get the current file with `opentag-engine config export` before you edit it. Every change makes a version that you can
+[go back to](index.md#where-it-is-kept).
 
 ## 3. Writing over REST
 

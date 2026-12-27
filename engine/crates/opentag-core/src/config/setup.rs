@@ -4,7 +4,6 @@
 //! values to `opentag.ui.env` next to it ([`ui_env`](super::ui_env)).
 
 use std::cell::RefCell;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value as Json};
@@ -13,6 +12,7 @@ use super::audit::{Actor, Change};
 use super::loader::{load_node, NODE_FILE};
 use super::models::{MqttCfg, PollerConfig};
 use super::node_text;
+use super::store::{self, Document, Note as Reason, Saved, Version};
 use super::ui_env::{self, UiEnv, UI_ENV_FILE};
 use crate::accounts::{Account, Accounts, Edited, Note, Record, Refused};
 use crate::secrets;
@@ -62,7 +62,7 @@ pub struct FirstLoginDone {
 
 /// What the setup page shows: the broker settings now in `node.yaml`, never a secret.
 pub fn current(dir: &Path) -> Result<Json, String> {
-    let node = load_node(&dir.join(NODE_FILE)).map_err(|e| e.to_string())?;
+    let node = load_node(dir).map_err(|e| e.to_string())?;
     let m = &node.mqtt;
     let stored = ui_env::stored(dir).unwrap_or_default();
     let password_set = m.password_env.as_deref().is_some_and(|name| {
@@ -91,7 +91,7 @@ pub fn first_login(
     let written = RefCell::new(None);
     let not_written = RefCell::new(None);
     let write_and_record = |actor: &Actor, change: &Change| {
-        let done = planned.write(dir).map_err(|e| {
+        let done = planned.write(dir, actor).map_err(|e| {
             *not_written.borrow_mut() = Some(e);
             String::new()
         })?;
@@ -115,7 +115,7 @@ pub fn first_login(
 }
 
 fn load(dir: &Path) -> Result<PollerConfig, SetupError> {
-    load_node(&dir.join(NODE_FILE)).map_err(|e| SetupError::Invalid(e.to_string()))
+    load_node(dir).map_err(|e| SetupError::Invalid(e.to_string()))
 }
 
 /// What to write, all of it checked.
@@ -123,24 +123,25 @@ fn load(dir: &Path) -> Result<PollerConfig, SetupError> {
 struct Planned {
     /// For `opentag.ui.env`.
     env: Vec<(String, String)>,
-    /// The new text of `node.yaml`.
+    /// The new settings of the node, and the version they were made of.
     node: Option<String>,
+    on: Option<Version>,
     restart: bool,
 }
 
 /// What was written, and what was there before.
 struct Written<'a> {
-    dir: &'a Path,
     files: Vec<PathBuf>,
     /// `None`: nothing was written into it.
     env: Option<UiEnv<'a>>,
-    old_node: Option<String>,
+    node: Option<Saved>,
 }
 
 /// The new `mqtt:` block, validated as the engine will load it.
 fn plan_mqtt(dir: &Path, node: &PollerConfig, m: &MqttSetup) -> Result<Planned, SetupError> {
     let mut env = Vec::new();
-    let old_text = fs::read_to_string(dir.join(NODE_FILE)).unwrap_or_default();
+    let on = store::current(dir).ok();
+    let old_text = store::node_text(dir).unwrap_or_default();
     let mut block = node_text::block(&old_text, "mqtt").map_err(SetupError::Invalid)?;
     let set = |block: &mut serde_json::Map<String, Json>, key: &str, v: Json| {
         block.insert(key.to_string(), v);
@@ -182,13 +183,13 @@ fn plan_mqtt(dir: &Path, node: &PollerConfig, m: &MqttSetup) -> Result<Planned, 
         serde_json::from_value(Json::Object(block)).map_err(|e| SetupError::Invalid(format!("mqtt: {e}")))?;
     cfg.validate().map_err(|e| SetupError::Invalid(format!("mqtt: {e}")))?;
     let restart = cfg != node.mqtt || !env.is_empty();
-    Ok(Planned { env, node: Some(new_text), restart })
+    Ok(Planned { env, node: Some(new_text), on, restart })
 }
 
 impl Planned {
-    /// All of it or nothing: the env file first, then `node.yaml` (kept as `node.yaml.bak`).
-    fn write<'a>(&self, dir: &'a Path) -> Result<Written<'a>, SetupError> {
-        let mut written = Written { dir, files: Vec::new(), env: None, old_node: None };
+    /// All of it or nothing: the env file first, then the settings of the node.
+    fn write<'a>(&self, dir: &'a Path, actor: &Actor) -> Result<Written<'a>, SetupError> {
+        let mut written = Written { files: Vec::new(), env: None, node: None };
         if !self.env.is_empty() {
             let mut env = UiEnv::read(dir).map_err(|e| SetupError::Io(format!("cannot read {UI_ENV_FILE}: {e}")))?;
             for (name, value) in &self.env {
@@ -199,14 +200,15 @@ impl Planned {
             written.env = Some(env);
         }
         if let Some(text) = &self.node {
-            let path = dir.join(NODE_FILE);
-            let old_node = fs::read_to_string(&path).ok();
-            if let Err(e) = super::writer::write_files(dir, &[(NODE_FILE, text)]) {
-                written.undo();
-                return Err(SetupError::Io(format!("cannot write {NODE_FILE}: {}", e.message())));
+            let note = Reason { actor, action: "setup.mqtt", target: "mqtt" };
+            match store::save(dir, vec![Document::Node(text)], self.on.as_ref(), &note) {
+                Ok(saved) => written.node = Some(saved),
+                Err(e) => {
+                    written.undo();
+                    return Err(SetupError::Io(format!("cannot write the settings: {e}")));
+                }
             }
-            written.files.push(path);
-            written.old_node = old_node;
+            written.files.push(PathBuf::from(NODE_FILE));
         }
         Ok(written)
     }
@@ -217,14 +219,16 @@ impl Written<'_> {
         if let Some(env) = &self.env {
             env.undo();
         }
-        if let Some(old) = &self.old_node {
-            let _ = super::writer::write_files(self.dir, &[(NODE_FILE, old)]);
+        if let Some(node) = &self.node {
+            let _ = node.undo();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::config::ui_env::parse_env;
 
@@ -266,10 +270,10 @@ mod tests {
         assert!(d.join("users.json").exists());
         let env = fs::read_to_string(d.join(UI_ENV_FILE)).unwrap();
         assert_eq!(parse_env(&env), [("OPENTAG_MQTT_PASSWORD".to_string(), "p w#d".to_string())], "no login is in it");
-        let node = fs::read_to_string(d.join("node.yaml")).unwrap();
+        let node = crate::config::store::text(&d, "node.yaml").unwrap();
         assert!(node.contains("# my node") && node.contains("# the api") && node.contains("instance: t1"), "{node}");
         assert!(!node.contains("p w#d") && !node.contains("good password"), "{node}");
-        let loaded = load_node(&d.join("node.yaml")).unwrap();
+        let loaded = load_node(&d).unwrap();
         assert_eq!(
             (loaded.mqtt.host.as_str(), loaded.mqtt.port, loaded.mqtt.tls, loaded.mqtt.qos),
             ("broker.example", 8883, true, 0)
@@ -310,7 +314,7 @@ mod tests {
             assert_eq!(refused[0], SetupError::Refused(Refused::NotRecorded("the disk is full".into())));
             assert!(matches!(refused[1], SetupError::Refused(Refused::BadName(_))), "{refused:?}");
             assert!(matches!(refused[2..], [SetupError::Invalid(_), SetupError::Invalid(_)]), "{refused:?}");
-            assert_eq!(fs::read_to_string(d.join("node.yaml")).unwrap(), NODE);
+            assert_eq!(crate::config::store::text(&d, "node.yaml").unwrap(), NODE);
             assert_eq!(fs::read_to_string(d.join(UI_ENV_FILE)).ok().as_deref(), old_env);
             assert!(!d.join("users.json").exists());
         }
@@ -334,7 +338,7 @@ mod tests {
             assert!(matches!(login(&d, "anna", mqtt, Ok(())), Err(SetupError::Invalid(_))));
         }
         assert!(!d.join(UI_ENV_FILE).exists() && !d.join("users.json").exists());
-        assert_eq!(fs::read_to_string(d.join("node.yaml")).unwrap(), NODE);
+        assert_eq!(crate::config::store::text(&d, "node.yaml").unwrap(), NODE);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -344,7 +348,7 @@ mod tests {
         fs::write(d.join("node.yaml"), NODE).unwrap();
         for password in ["the first", "the second"] {
             let mqtt = MqttSetup { password: Some(password.into()), ..Default::default() };
-            plan_mqtt(&d, &load(&d).unwrap(), &mqtt).unwrap().write(&d).unwrap();
+            plan_mqtt(&d, &load(&d).unwrap(), &mqtt).unwrap().write(&d, &store::system("test")).unwrap();
         }
         let env = fs::read_to_string(d.join(UI_ENV_FILE)).unwrap();
         assert_eq!(parse_env(&env), [("OPENTAG_MQTT_PASSWORD".to_string(), "the second".to_string())]);
@@ -355,11 +359,13 @@ mod tests {
     fn a_node_without_an_mqtt_block_gets_one_and_an_empty_username_clears_it() {
         let d = dir("add");
         fs::write(d.join("node.yaml"), "instance: t1\n").unwrap();
-        let set = |mqtt: MqttSetup| plan_mqtt(&d, &load(&d).unwrap(), &mqtt).unwrap().write(&d).unwrap();
+        let set = |mqtt: MqttSetup| {
+            plan_mqtt(&d, &load(&d).unwrap(), &mqtt).unwrap().write(&d, &store::system("test")).unwrap()
+        };
         set(MqttSetup { host: Some("192.0.2.5".into()), username: Some("u".into()), ..Default::default() });
-        assert_eq!(load_node(&d.join("node.yaml")).unwrap().mqtt.username.as_deref(), Some("u"));
+        assert_eq!(load_node(&d).unwrap().mqtt.username.as_deref(), Some("u"));
         set(MqttSetup { username: Some(String::new()), ..Default::default() });
-        let n = load_node(&d.join("node.yaml")).unwrap();
+        let n = load_node(&d).unwrap();
         assert_eq!((n.mqtt.host.as_str(), n.mqtt.username), ("192.0.2.5", None));
         fs::remove_dir_all(&d).unwrap();
     }

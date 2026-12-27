@@ -1,7 +1,9 @@
-//! How a change to `project.json` is made, whatever it changes: the `If-Match` revision (428 / 412), one lock, the edit of
-//! the document, the whole directory loaded with the new project in place, an atomic write that keeps
-//! `project.json.bak`, an audit entry. A step that fails leaves the files as they were, and a change that cannot be
-//! audited is not made.
+//! How a change to the project is made, whatever it changes: the `If-Match` revision (428 / 412), one lock, the edit of
+//! the document, the configuration loaded with the new project in place, a new version in the database ([`store`]), an audit
+//! entry. A step that fails leaves the version before in force, and a change that cannot be audited is not made.
+//!
+//! A change of one device is made with a [`Partial`] project first, so that it does not take longer in a large plant. What
+//! that cannot decide is made again with the whole one, which also words every refusal.
 //!
 //! What is changed is in the `*_edit` modules: each gives its edit of the document to [`ConfigWriter::change_devices`]
 //! or, for one of the lists of the project, implements [`ListItem`](super::list_edit::ListItem).
@@ -16,7 +18,8 @@ use super::loader::{self, from_json, LoadedConfig, NODE_FILE, PROJECT_FILE};
 use super::models::DevicesFile;
 use super::project_doc;
 use super::reader::without_nulls;
-use super::writer::{check_if_match, write_files};
+use super::store::{self, Document, Note, Partial, Version};
+use super::writer::check_if_match;
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
 use crate::sync::lock;
 
@@ -27,6 +30,14 @@ pub(super) struct Asked<'a> {
     pub(super) action: &'a str,
     pub(super) target: &'a str,
     pub(super) if_match: Option<&'a str>,
+}
+
+/// What of the project a change is about.
+#[derive(Clone, Copy)]
+pub(super) enum About<'a> {
+    /// The device of this id and nothing else, though the change may look at what names its tags.
+    Device(&'a str),
+    Anything,
 }
 
 /// What an edit did to the document.
@@ -63,15 +74,13 @@ impl ConfigWriter {
     /// comes, changes or goes with it (RFC 0002 section 14.2).
     pub(super) fn change_devices(
         &self,
-        audit: &AuditLog,
-        actor: &Actor,
-        action: &str,
-        target: &str,
-        if_match: Option<&str>,
-        edit: impl FnOnce(&mut Json) -> Result<Applied, WriteFailure>,
+        asked: &Asked<'_>,
+        about: About<'_>,
+        edit: impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
         self.change(
-            &Asked { audit, actor, action, target, if_match },
+            asked,
+            about,
             String::new(),
             |doc| {
                 let grants = Grants::of(doc);
@@ -80,42 +89,54 @@ impl ConfigWriter {
                 through_the_model(doc)?;
                 Ok(applied)
             },
-            |text| self.load_with(text, "channels", ""),
+            |doc| self.load_with(doc, "channels", ""),
         )
     }
 
-    /// One change: `edit` makes it in the document, `load` says whether the engine would start with the new text. `place`
+    /// One change: `edit` makes it in the document, `load` says whether the engine would start with the new one. `place`
     /// is where the change is, for the audit entry.
     pub(super) fn change(
         &self,
         asked: &Asked<'_>,
+        about: About<'_>,
         place: String,
-        edit: impl FnOnce(&mut Json) -> Result<Applied, WriteFailure>,
-        load: impl FnOnce(&str) -> Result<LoadedConfig, WriteFailure>,
+        edit: impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
+        load: impl Fn(&Json) -> Result<LoadedConfig, WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
         let _g = lock(&self.lock);
         let current = config_revision(&self.dir);
         check_if_match(asked.if_match, &current)?;
-        let (old_text, mut doc) = project_doc::read(&self.dir)?;
-        let Applied { before, after, data, warnings: notes, references_updated } = edit(&mut doc)?;
-        let new_text = project_doc::text(doc);
-        let mut warnings = load(&new_text)?.warnings;
-        warnings.extend(notes);
+        let quick = match about {
+            About::Device(id) if !self.whole_projects => self.with_a_part(id, &edit, &load),
+            _ => None,
+        };
+        let Made { on, doc, applied, warnings } = match quick {
+            Some(made) => made,
+            None => {
+                let on = store::current(&self.dir).ok();
+                let mut doc = project_doc::read(&self.dir)?;
+                let applied = edit(&mut doc)?;
+                let warnings = load(&doc)?.warnings;
+                Made { on, doc, applied, warnings }
+            }
+        };
+        let Applied { before, after, data, warnings: notes, references_updated } = applied;
         let mut done = Outcome {
             action: asked.action.into(),
             target: asked.target.into(),
             revision: current,
             files: Vec::new(),
             changes: Vec::new(),
-            warnings,
+            warnings: warnings.into_iter().chain(notes).collect(),
             data,
             comments_lost: Vec::new(),
             references_updated,
         };
-        if new_text == old_text {
+        let note = Note { actor: asked.actor, action: asked.action, target: asked.target };
+        let saved = store::save(&self.dir, vec![Document::Project(doc)], on.as_ref(), &note)?;
+        if !saved.is_new() {
             return Ok(done);
         }
-        write_files(&self.dir, &[(PROJECT_FILE, &new_text)])?;
         done.revision = config_revision(&self.dir);
         done.files.push(PROJECT_FILE.into());
         done.changes.push(json!({"path": place, "old": before, "new": after}));
@@ -123,22 +144,46 @@ impl ConfigWriter {
             done.changes.push(json!({"path": "references", "old": Json::Null, "new": done.references_updated}));
         }
         record(asked.audit, asked.actor, &done.audit_entry(None), || {
-            let _ = write_files(&self.dir, &[(PROJECT_FILE, &old_text)]);
+            let _ = saved.undo();
         })?;
         Ok(done)
     }
 
-    /// The directory as the engine would load it with `project` as the text of its `project.json`; 422 when it would
+    /// The change made with the device `id` and what it depends on. `None` when that does not say how it ends.
+    fn with_a_part(
+        &self,
+        id: &str,
+        edit: &impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
+        load: &impl Fn(&Json) -> Result<LoadedConfig, WriteFailure>,
+    ) -> Option<Made> {
+        let part = Partial::of(&self.dir, id).ok()??;
+        let mut doc = part.doc.clone();
+        let applied = edit(&mut doc).ok()?;
+        let warnings = load(&doc).ok()?.warnings;
+        let doc = part.whole_again(doc)?;
+        Some(Made { on: Some(part.version), doc, applied, warnings })
+    }
+
+    /// The directory as the engine would load it with `project` as its project; 422 when it would
     /// not, with the place in the entry `id` of the list `key` that the message names.
-    pub(super) fn load_with(&self, project: &str, key: &str, id: &str) -> Result<LoadedConfig, WriteFailure> {
+    pub(super) fn load_with(&self, project: &Json, key: &str, id: &str) -> Result<LoadedConfig, WriteFailure> {
         // the person at the API needs what is wrong, not where the node keeps its files
         let node = self.dir.join(NODE_FILE).display().to_string();
         loader::load_with(&self.dir, project).map_err(|e| refused_in(key, e.to_string().replace(&node, NODE_FILE), id))
     }
 }
 
-/// Write the audit entry of a change whose files are written already. A change that cannot be audited is not made: `undo`
-/// puts the files back, and the answer is 503.
+/// A change that would be saved.
+struct Made {
+    /// The version it was made of, `None` while there is no database.
+    on: Option<Version>,
+    doc: Json,
+    applied: Applied,
+    warnings: Vec<String>,
+}
+
+/// Write the audit entry of a change that is saved already. A change that cannot be audited is not made: `undo`
+/// takes it back, and the answer is 503.
 pub(super) fn record(audit: &AuditLog, actor: &Actor, entry: &Change, undo: impl FnOnce()) -> Result<(), WriteFailure> {
     audit.record(actor, entry).map(drop).map_err(|e| {
         undo();
@@ -207,12 +252,12 @@ impl Grants {
     }
 }
 
-fn thing_name(device: &str, tag: Option<&str>) -> String {
+pub(super) fn thing_name(device: &str, tag: Option<&str>) -> String {
     tag.map_or_else(|| device.to_string(), |tag| format!("{device}#{tag}"))
 }
 
 /// Every device (no tag) and tag of the project, with its grant (`null` where it has none).
-fn each_thing(doc: &Json, mut f: impl FnMut(&str, Option<&str>, &Json)) {
+pub(super) fn each_thing(doc: &Json, mut f: impl FnMut(&str, Option<&str>, &Json)) {
     let devices = doc["channels"].as_array().into_iter().flatten().flat_map(|c| c["devices"].as_array());
     for dev in devices.flatten() {
         let id = dev["id"].as_str().unwrap_or_default();

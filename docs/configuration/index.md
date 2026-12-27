@@ -7,10 +7,11 @@
 *Most of this configuration can also be changed in the Project window.*
 
 
-OpenTag reads one config directory (`--config DIR`, default `./config`): a **project**, two files. `opentag-engine
-init --config DIR` writes an empty one; `opentag-engine check --config DIR -v` validates it and prints the read plan.
+OpenTag has one config directory (`--config DIR`, default `./config`). `opentag-engine init --config DIR` makes an empty configuration;
+`opentag-engine check --config DIR -v` validates it and prints the read plan. It is two documents, and the rest of this documentation calls
+them by these names:
 
-| File | Holds |
+| Document | Holds |
 |---|---|
 | `node.yaml` | this node: MQTT broker, outbox, API, payload format, OPC UA server, stream connections |
 | `project.json` | the project: channels, devices and tags (each device with its publish settings), streams, derived tags, alarms, log groups |
@@ -18,9 +19,41 @@ init --config DIR` writes an empty one; `opentag-engine check --config DIR -v` v
 Device ids are `<channel>/<device>`. Per-driver `params` and address syntax are on the
 [driver pages](../drivers/index.md).
 
-Unknown keys are errors. `SIGHUP` or `POST /reload` re-reads the files and restarts only the channels
-whose config changed. The web UI and the config API write `project.json` (atomically, keeping
-`project.json.bak`, with an audit line), so the directory must be writable by the user that runs the engine.
+Unknown keys are errors. `SIGHUP` or `POST /reload` reads the configuration again and restarts only the channels
+whose config changed.
+
+## Where it is kept
+
+Both documents are in one database, **`opentag.db`** in the config directory. It is not edited by hand: every change goes through the
+web UI, the API or the command line, is checked the way the engine will load it, is saved whole or not at all, and makes a **version** with the
+name of whoever made it. The directory must be writable by the user that runs the engine.
+
+| You want to | In the web UI | On the computer of the engine |
+|---|---|---|
+| change the project | **Project** and the pages of streams, alarms, … | `opentag-engine config import project.json` |
+| change the settings of the node | **Settings**, as a form or as text | `opentag-engine config set mqtt.port 8883`, `config unset`, `config get`, `config import node.yaml` |
+| see who changed what, and go back | **History** | `opentag-engine config history`, `config restore 41` |
+| have it as files: a backup, Git, another node | **History**, *Show*, `project.json` or `node.yaml` | `opentag-engine config export --out DIR` |
+
+Add `--config DIR` to each command, and `sudo` where the directory belongs to a service. They also work when the engine does not start or the
+web UI does not open. A running engine takes the change over when it is reloaded.
+
+- **From version 2:** the first start moves the `project.json` and `node.yaml` of the directory into the database and keeps them as
+  `project.json.imported` and `node.yaml.imported`. A file with one of these names that appears later is **not read**; the engine warns and
+  names the command that takes it in.
+- **Some settings change on the computer of the engine only,** because a page that could change them would reach beyond the project: where the accounts and
+  the audit log are, the names of variables with secrets, files and folders, the destinations of the data logger, and the address of a
+  broker whose password is set. The page Settings shows them with the reason.
+- **Going back** makes a new version, so it can be undone the same way. When the older version allowed other PLC writes than
+  now, you are asked which are to hold; nothing comes back unnoticed. The last 500 versions are kept.
+- **What it protects against, and what not.** The file belongs to the user of the engine and nobody else can open it. When something
+  other than OpenTag has changed what is in it, the engine refuses to load it and says so; `opentag-engine config repair` goes back to the
+  newest version that is whole. An administrator of the computer can get around both, as around everything else on it.
+- **Not in the database:** the scripts in `scripts/`, the [accounts and roles](users.md), the secrets, and the audit log. So going back to an
+  older version never brings back an account or a permission.
+- **A directory that cannot be written** (a container with `:ro`) with the two files and no database is read as files, and nothing can be changed there.
+
+`opentag.db` can be copied while no engine runs; `config export` works at any time.
 
 A directory with the files of the old layout (`poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`)
 is not read: the engine says so and names `opentag-engine init`. Import your KEPServerEX export again
@@ -28,7 +61,7 @@ is not read: the engine says so and names `opentag-engine init`. Import your KEP
 
 ## `node.yaml`: this node
 
-Every key is optional; a missing file means all defaults. `opentag-engine init` writes a starting file; the keys below are the whole list.
+Every key is optional and has a default. The keys below are the whole list.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -51,7 +84,7 @@ Every key is optional; a missing file means all defaults. `opentag-engine init` 
 | `saf.memory_max_messages` | 10000 | messages held in memory while the outbox file cannot be used |
 | `check.outage_hours` | 24 | outage the outboxes are sized for in `opentag-engine check` |
 | `api.bind` / `port` | `127.0.0.1` / `8080` | the API and the web UI; on the network they answer once there is a [user account](users.md). There is no HTTPS: a plant network or a VPN, never the internet |
-| `api.users_file` | `null` | the file of the [accounts](users.md#the-file), for a configuration folder that cannot be written: a whole path, or one relative to the **configuration folder** (not to the working directory, as `api.audit_log` is). `null` = `users.json` beside `node.yaml` |
+| `api.users_file` | `null` | the file of the [accounts](users.md#the-file), for a configuration folder that cannot be written: a whole path, or one relative to the **configuration folder** (not to the working directory, as `api.audit_log` is). `null` = `users.json` in the configuration folder |
 | `api.manage_users` | `api` | who may change the accounts: `api` = an admin over the API and in the web UI too, `command_line` = only somebody with `opentag-engine user` on this computer. Everybody may change their own password either way |
 | `api.token_env` | `OPENTAG_API_TOKEN` | from a version with API tokens: read once, to make the account `admin` of the token in this env var ([upgrade](../releases.md#from-api-tokens-to-user-accounts)). Leave it out of a new file |
 | `api.tokens` | `[]` | likewise: read once, to make an account of each of these API tokens `{name, role: viewer\|operator\|admin, token_env}` |
@@ -66,7 +99,7 @@ Every key is optional; a missing file means all defaults. `opentag-engine init` 
 | `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
 | `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
 | `opcua_server.dynamic_tags_anonymous` | `false` | may an anonymous OPC UA session make or read a dynamic tag (a device's `dynamic_tags`, [OPC UA server](../northbound/opcua-server/index.md#dynamic-tags))? Off: `BadUserAccessDenied`; a user name or certificate session is served. Left out of the file while `false` |
-| `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `manage_grants` (`api`: an admin sets the grants in the web UI, or `file`: only in `project.json`), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
+| `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `manage_grants` (`api`: an admin sets the grants in the web UI, or `file`: only on the command line), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 | `connections.<name>` | none | where the output streams send, by a name (a slug); can be changed [over the API](streams.md#connections-over-the-api) too |
 | `streams.*` | on | the limits of the [output streams](streams.md#configuration): `enabled`, `max_streams`, `outbox_dir`, … |
@@ -79,8 +112,7 @@ Changes to `mqtt` connection settings and the LWT topic take effect at restart. 
 
 ## `project.json`: channels, devices, tags
 
-The channels, devices and tags, and what each device publishes under. Write it by hand, import it, or edit it in the
-[web UI](../web-ui.md).
+The channels, devices and tags, and what each device publishes under. Edit it in the [web UI](../web-ui.md), import it, or write it as a file and [take it in](#where-it-is-kept).
 
 ```json
 {
@@ -266,7 +298,7 @@ true.
 | `write.interlocks` | `TAG == value` or `TAG != value`, joined with `&&`, on other tags of the same device |
 | `write.maintenance_only`, `write.read_back` | default `false`, `true` |
 
-A grant is set in the web UI ([making a tag writable](writes.md#making-a-tag-writable)) or by hand. It is refused at load on a disabled tag, on a driver without write support (it is there for `modbus_tcp`,
+A grant is set in the web UI ([making a tag writable](writes.md#making-a-tag-writable)) or in a file that is taken in on the command line. It is refused at load on a disabled tag, on a driver without write support (it is there for `modbus_tcp`,
 `modbus_rtu`, `ab_logix`, `melsec_mc` and `simulator`), and on a tag whose scale cannot be inverted (square-root, empty range).
 
 ## Output streams
@@ -275,9 +307,9 @@ A project can list **output streams** (RFC 0006): each one selects tags, says wh
 
 ### Deleting through the API
 
-`DELETE` of a device, a channel or a tag removes it from `project.json` in one atomic write: `project.json.bak` keeps the
-file as it was, the answer's `changes` lists what was removed and the audit line names the file. A change the loader
-would refuse, or one whose audit line cannot be written, leaves the file as it was. Renaming a device or a channel is
+`DELETE` of a device, a channel or a tag removes it from the project in one save: the version before is in the
+[history](#where-it-is-kept), the answer's `changes` lists what was removed and the audit line names it. A change the loader
+would refuse, or one whose audit line cannot be written, changes nothing. Renaming a device or a channel is
 not offered (delete and create it again).
 
 ## Secrets and environment variables

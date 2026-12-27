@@ -10,10 +10,10 @@ fi
 
 # /etc/opentag is sticky (1775 root:opentag): the engine replaces its config files but not opentag.env.
 install -d -m 1775 -o root -g opentag /etc/opentag
-if [ ! -e /etc/opentag/project.json ] && [ ! -e /etc/opentag/node.yaml ]; then
+# The configuration is in opentag.db; the engine moves the project.json and node.yaml of an older version into it when it starts.
+if [ ! -e /etc/opentag/opentag.db ] && [ ! -e /etc/opentag/project.json ] && [ ! -e /etc/opentag/node.yaml ]; then
     /usr/bin/opentag-engine init --config /etc/opentag >/dev/null
-    chown opentag:opentag /etc/opentag/project.json /etc/opentag/node.yaml
-    chmod 0664 /etc/opentag/project.json /etc/opentag/node.yaml
+    chown opentag:opentag /etc/opentag/opentag.db
 fi
 if [ ! -e /etc/opentag/opentag.env ]; then
     install -m 0640 -o root -g opentag /usr/share/opentag/opentag.env.example /etc/opentag/opentag.env

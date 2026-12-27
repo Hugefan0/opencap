@@ -2222,10 +2222,7 @@
         },
         "roles": {
           "items": {
-            "enum": [
-              "operator",
-              "admin"
-            ],
+            "pattern": "^(?!viewer$)[a-z][a-z0-9_-]{0,31}$",
             "type": "string"
           },
           "title": "Roles",

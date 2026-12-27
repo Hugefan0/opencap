@@ -15,7 +15,7 @@
 //!   `excluded`, `log_groups` (added or updated, never removed, D-572), `revision` (+1) and `generated_*` replaced.
 //!   Devices and log groups that did not change keep their text.
 //! * **Writing** is the normal one: `If-Match` (428/412), one lock, the new file validated by loading the whole directory
-//!   with it in place, an atomic write that keeps `project.json.bak`, an audit entry (`config.import_kep`); an unaudited
+//!   with it in place, a save that makes a version, an audit entry (`config.import_kep`); an unaudited
 //!   or half-written import is put back. The base is written after the project and the project is put back when that
 //!   fails, so a crash can leave a base that is one import behind (the next import then reports more conflicts, it never
 //!   loses an edit) but never a new base with an old project.
@@ -34,7 +34,8 @@ use super::loader::{from_json, PROJECT_FILE};
 use super::models::{Channel, ExcludedDevice, ProjectV2};
 use super::project_doc;
 use super::reader::without_nulls;
-use super::writer::{check_if_match, write_files};
+use super::store::{self, Document, Note, Version};
+use super::writer::check_if_match;
 use super::writes::{ConfigWriter, WriteFailure};
 use crate::files::replace_private;
 use crate::sync::lock;
@@ -210,8 +211,10 @@ pub(super) struct Plan {
     pub merged: Merged,
     pub base: BaseState,
     pub prefer: Prefer,
-    pub old_text: String,
-    pub new_text: String,
+    /// The version the merge was made with, `None` while there is no database.
+    pub on: Option<Version>,
+    /// The new project when it is another one.
+    pub new_doc: Option<Json>,
     pub project_changed: bool,
     pub old_base_text: Option<String>,
     pub new_base_text: String,
@@ -234,10 +237,11 @@ fn base_body(text: &str) -> Json {
 }
 
 impl ConfigWriter {
-    /// The merge of `kep` into the project on disk, the new `project.json` text and the new base. Writes nothing.
+    /// The merge of `kep` into the project on disk, the new project and the new base. Writes nothing.
     pub(super) fn plan_project_import(&self, kep: &Kep, prefer: Prefer) -> Result<Plan, WriteFailure> {
         let v2 = kep.v2.as_ref().ok_or_else(|| WriteFailure::new(500, "the import has no project form"))?;
-        let (old_text, old_doc) = project_doc::read(&self.dir)?;
+        let on = store::current(&self.dir).ok();
+        let old_doc = project_doc::read(&self.dir)?;
         let project: ProjectV2 = from_json(old_doc.clone())
             .map_err(|e| WriteFailure::new(409, format!("{PROJECT_FILE} is invalid; fix it by hand first: {e}")))?;
         let base = read_base(&self.dir);
@@ -274,7 +278,7 @@ impl ConfigWriter {
         merged.notes.extend(log_merge.notes.iter().cloned());
         let logs_changed = log_merge.merged != project.log_groups;
         let project_changed = ours_doc != merged_doc || logs_changed;
-        let mut new_text = old_text.clone();
+        let mut changed_doc = None;
         if project_changed {
             let mut new_doc = old_doc.clone();
             let raw_channels = old_doc.get("channels").and_then(Json::as_array).cloned().unwrap_or_default();
@@ -300,10 +304,11 @@ impl ConfigWriter {
                     };
                 }
             }
-            new_text = project_doc::text(without_nulls(new_doc));
+            let new_doc = without_nulls(new_doc);
             if merged.errors.is_empty() {
-                warnings.extend(self.load_with(&new_text, "channels", "project")?.warnings);
+                warnings.extend(self.load_with(&new_doc, "channels", "project")?.warnings);
             }
+            changed_doc = Some(new_doc);
         }
         let old_base_text = fs::read_to_string(self.dir.join(BASE_FILE)).ok();
         let at = iso(now_s());
@@ -330,8 +335,8 @@ impl ConfigWriter {
             merged,
             base,
             prefer,
-            old_text,
-            new_text,
+            on,
+            new_doc: changed_doc,
             project_changed,
             old_base_text,
             new_base_text,
@@ -399,7 +404,7 @@ impl ConfigWriter {
         Ok(self.project_report(kep, &plan, true))
     }
 
-    /// Write the import into the project: the merge, the new `project.json` (one revision), the new base, an audit
+    /// Write the import into the project: the merge, the new project (one version), the new base, an audit
     /// entry; any failure puts the old files back.
     pub(super) fn write_project_import(
         &self,
@@ -421,7 +426,7 @@ impl ConfigWriter {
                 ));
             }
         }
-        let plan = self.plan_project_import(kep, prefer)?;
+        let mut plan = self.plan_project_import(kep, prefer)?;
         if !plan.merged.errors.is_empty() {
             return Err(WriteFailure::invalid(
                 format!("the merge is not safe to write: {}", plan.merged.errors.join("; ")),
@@ -437,9 +442,14 @@ impl ConfigWriter {
         }
         let files_written: Vec<String> =
             report["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+        let note = Note { actor, action: "config.import_kep", target: &kep.filename };
+        let saved = match plan.new_doc.take() {
+            Some(doc) => Some(store::save(&self.dir, vec![Document::Project(doc)], plan.on.as_ref(), &note)?),
+            None => None,
+        };
         let put_back = |dir: &Path| {
-            if plan.project_changed {
-                let _ = write_files(dir, &[(PROJECT_FILE, plan.old_text.as_str())]);
+            if let Some(saved) = &saved {
+                let _ = saved.undo();
             }
             if plan.base_changed {
                 match &plan.old_base_text {
@@ -452,9 +462,6 @@ impl ConfigWriter {
                 }
             }
         };
-        if plan.project_changed {
-            write_files(&self.dir, &[(PROJECT_FILE, plan.new_text.as_str())])?;
-        }
         if plan.base_changed {
             if let Err(e) = write_base(&self.dir, &plan.new_base_text) {
                 put_back(&self.dir);

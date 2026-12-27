@@ -32,6 +32,16 @@ pub use opentag_testkit::wait::until;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
 
+/// Give the node this `project.json` or `node.yaml`: the file while it has files, a new version once it has its database.
+pub fn put(dir: &Path, name: &str, text: impl AsRef<str>) {
+    use opentag_core::config::store;
+    if store::is_there(dir) {
+        drop(store::import(dir, name, text.as_ref(), &store::system("test")).unwrap());
+    } else {
+        std::fs::write(dir.join(name), text.as_ref()).unwrap();
+    }
+}
+
 /// A port for a program that is started in a moment: free over TCP and UDP (a node of a pair listens on one number over both), and given
 /// to nobody else in this process. It is below the numbers that a system chooses by itself, from 32768 on Linux and from 49152 on
 /// Windows: one of those goes now and then to another socket before the program has it, or is held by a connection that has ended.
@@ -119,7 +129,7 @@ impl Node {
     pub fn from_init(name: &str) -> Node {
         let n = Node::prepare(name, json!({}), false);
         let cfg = n.dir.join("cfg");
-        let node_yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
+        let node_yaml = opentag_core::config::store::text(&cfg, "node.yaml").unwrap();
         std::fs::remove_file(cfg.join("project.json")).unwrap();
         std::fs::remove_file(cfg.join("node.yaml")).unwrap();
         let out = Command::new(ENGINE)
@@ -130,16 +140,20 @@ impl Node {
             .unwrap();
         assert!(out.status.success(), "init: {}", String::from_utf8_lossy(&out.stderr));
         // what init wrote is what the engine runs on; only the test's API settings replace its node.yaml
-        assert!(std::fs::read_to_string(cfg.join("node.yaml")).unwrap().contains("audit_log: data/audit.jsonl"));
-        std::fs::write(cfg.join("node.yaml"), node_yaml).unwrap();
+        assert!(opentag_core::config::store::text(&cfg, "node.yaml").unwrap().contains("audit_log: data/audit.jsonl"));
+        put(&cfg, "node.yaml", node_yaml);
         n
+    }
+
+    /// The versions of the configuration, the newest first.
+    pub fn versions(&self) -> Vec<opentag_core::config::store::Version> {
+        opentag_core::config::store::versions(&self.dir.join("cfg"), None, 100).unwrap()
     }
 
     /// Change the text of `node.yaml`: before [`Node::start`], or before a reload.
     pub fn edit_yaml(&self, edit: impl FnOnce(String) -> String) {
-        let path = self.dir.join("cfg/node.yaml");
-        let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, edit(text)).unwrap();
+        let cfg = self.dir.join("cfg");
+        put(&cfg, "node.yaml", edit(opentag_core::config::store::text(&cfg, "node.yaml").unwrap()));
     }
 
     /// Put these sections at the end of `node.yaml`.

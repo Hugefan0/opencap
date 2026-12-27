@@ -13,7 +13,7 @@ use super::loader::{yaml_from, NODE_FILE};
 
 type Settings = Map<String, Json>;
 
-fn settings(text: &str) -> Result<Settings, String> {
+pub(super) fn settings(text: &str) -> Result<Settings, String> {
     yaml_from(Path::new(NODE_FILE), text).map_err(|e| e.to_string())
 }
 
@@ -29,13 +29,19 @@ pub(super) fn block(text: &str, key: &str) -> Result<Settings, String> {
 /// `text` with `block` under the top-level `key`: in the place of what is there, or at the end. An empty block takes the
 /// key out.
 pub(super) fn with_block(text: &str, key: &str, block: &Settings) -> Result<String, String> {
+    let block = if block.is_empty() { Json::Null } else { Json::Object(block.clone()) };
+    with_value(text, key, &block)
+}
+
+/// [`with_block`] for any value; `null` takes the key out.
+pub(super) fn with_value(text: &str, key: &str, block: &Json) -> Result<String, String> {
     let mut wanted = settings(text)?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines = if block.is_empty() {
+    let lines = if block.is_null() {
         wanted.shift_remove(key);
         String::new()
     } else {
-        wanted.insert(key.into(), Json::Object(block.clone()));
+        wanted.insert(key.into(), block.clone());
         let lines = serde_yaml_ng::to_string(&json!({ key: block })).map_err(|e| format!("{key}: {e}"))?;
         lines.replace('\n', newline)
     };
@@ -47,7 +53,9 @@ pub(super) fn with_block(text: &str, key: &str, block: &Settings) -> Result<Stri
     if settings(&new).is_ok_and(|new| new == wanted) {
         Ok(new)
     } else {
-        Err(format!("{NODE_FILE}: {key} is not written as a block of its own there; change it by hand"))
+        Err(format!(
+            "{NODE_FILE}: {key} is not written as a block of its own there; change it in the text of the settings"
+        ))
     }
 }
 
@@ -158,7 +166,7 @@ mod tests {
             "connections:\n  a: &a {type: file, directory: y}\nother: *a\n",
             "instance: t\n...\n",
         ] {
-            assert!(edited(text).unwrap_err().contains("change it by hand"), "{text}");
+            assert!(edited(text).unwrap_err().contains("change it in the text"), "{text}");
         }
         assert!(edited("instance: [\n").is_err(), "no YAML");
         assert!(block("connections: 3\n", "connections").unwrap_err().contains("not a mapping"));

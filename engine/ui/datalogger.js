@@ -468,7 +468,7 @@
           self.ob.items = r.items || []; self.ob.loaded = true;
         }).catch(function (e) { self.ob.loaded = true; if (e.status !== 404) self.ob.error = e.message; });
       },
-      dlMayControl: function () { return Alpine.store("app").role === "admin"; },
+      dlMayControl: function () { return ui.may("node.operate"); },
       dlOutboxRows: function () {
         return this.ob.items.map(function (o) {
           var dot = { ok: "yes", paused: "unknown", disk_low: "warn", degraded: "no" }[o.state] || "unknown";

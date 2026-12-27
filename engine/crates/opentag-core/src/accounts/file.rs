@@ -11,10 +11,15 @@ use serde_json::{Map, Value as Json};
 
 use super::name;
 use super::password::Hash;
-use crate::config::Role;
+use crate::config::stations::STATIONS;
+use crate::config::{Permissions, Role, Stations};
 
-/// The version this code writes, and the only one it reads.
-const VERSION: u64 = 1;
+/// The version of a file with an account that has access by station. An older OpenTag would not know that, and refuses the file.
+const VERSION: u64 = 3;
+/// The version of one with roles of its own.
+const WITHOUT_STATIONS: u64 = 2;
+/// The version of one without. It is written as long as there are none, so that an older OpenTag can read it.
+const WITHOUT_ROLES: u64 = 1;
 
 /// Somebody who can sign in. It has no JSON form of its own, so that no answer of the API can hold the hash by accident.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +57,16 @@ impl Account {
     }
 
     pub(super) fn is_enabled_admin(&self) -> bool {
-        self.enabled && self.role == Role::Admin
+        self.enabled && self.role.is_admin()
     }
+}
+
+/// A role that is not built in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnRole {
+    pub role: Role,
+    /// What it is for, in the words of whoever made it.
+    pub description: String,
 }
 
 /// Something the command line did. The running engine writes it to the audit log, whose chain of lines has one end.
@@ -72,6 +85,7 @@ pub(super) struct Done {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Users {
     pub accounts: Vec<Account>,
+    pub roles: Vec<OwnRole>,
     /// What became of the API tokens, by their names: the account made of one, or none, because somebody had made or deleted one of
     /// that name. One that is not in here waits for its variable. `None` until an engine has started with this file.
     pub tokens: Option<BTreeMap<String, Option<String>>>,
@@ -79,6 +93,11 @@ pub(super) struct Users {
 }
 
 impl Users {
+    /// The role of this name, built in or not.
+    pub fn role(&self, name: &str) -> Option<Role> {
+        Role::built_in(name).or_else(|| self.roles.iter().map(|own| own.role).find(|role| role.as_str() == name))
+    }
+
     /// The account of this name, in whatever case.
     pub fn find(&self, name: &str) -> Option<&Account> {
         self.accounts.iter().find(|a| name::is_same(&a.name, name))
@@ -122,11 +141,22 @@ impl Users {
                 "it was written by a newer version of OpenTag (its version is {version}, this one reads {VERSION})"
             ));
         }
-        if version != VERSION {
-            return Err(format!("its version is {version}, and there is only {VERSION}"));
+        if version < WITHOUT_ROLES {
+            return Err(format!("its version is {version}, and there are only {WITHOUT_ROLES} to {VERSION}"));
         }
         let document: Document = serde_json::from_str(text).map_err(|e| what_is_wrong(&e))?;
         let mut users = Self { tokens: document.tokens, done: document.done_by_command_line, ..Self::default() };
+        for row in document.roles {
+            let may = Permissions::named(row.permissions.iter().map(String::as_str));
+            let role = may.map_err(|unknown| format!("there is no permission {unknown:?}"));
+            let role = role
+                .and_then(|may| Role::new(&row.name, may))
+                .map_err(|why| format!("the role {:?}: {why}", row.name))?;
+            if users.role(&row.name).is_some() {
+                return Err(format!("there are two roles {}", row.name));
+            }
+            users.roles.push(OwnRole { role, description: row.description });
+        }
         for row in document.users {
             name::check(&row.name).map_err(|why| format!("users[{}]: {why}", users.accounts.len()))?;
             if users.find(&row.name).is_some() {
@@ -135,9 +165,22 @@ impl Users {
             let Some(password) = Hash::from_text(&row.password) else {
                 return Err(format!("the password of {} is no argon2id hash", row.name));
             };
+            let role = match &row.stations {
+                Some(_) if row.role != STATIONS => {
+                    return Err(format!("the account {} has stations and the role {:?}", row.name, row.role));
+                }
+                Some(stations) => {
+                    let stations = Stations::from_json(stations);
+                    Some(Role::at(stations.map_err(|why| format!("the account {}: {why}", row.name))?))
+                }
+                None => users.role(&row.role),
+            };
+            let Some(role) = role else {
+                return Err(format!("the account {} has the role {:?}, and there is none", row.name, row.role));
+            };
             users.accounts.push(Account {
                 name: row.name,
-                role: row.role,
+                role,
                 enabled: row.enabled,
                 change_password: row.change_password,
                 password,
@@ -151,14 +194,20 @@ impl Users {
     pub fn to_text(&self) -> String {
         let row = |a: &Account| Row {
             name: a.name.clone(),
-            role: a.role,
+            role: a.role.as_str().into(),
             enabled: a.enabled,
             change_password: a.change_password,
             password: a.password.as_text().to_string(),
             token_env: a.token_env.clone(),
+            stations: a.role.stations().map(Stations::to_json),
         };
         let document = Document {
-            version: VERSION,
+            version: match () {
+                () if self.accounts.iter().any(|a| a.role.stations().is_some()) => VERSION,
+                () if !self.roles.is_empty() => WITHOUT_STATIONS,
+                () => WITHOUT_ROLES,
+            },
+            roles: self.roles.iter().map(role_row).collect(),
             tokens: self.tokens.clone(),
             users: self.accounts.iter().map(row).collect(),
             done_by_command_line: self.done.clone(),
@@ -173,6 +222,8 @@ struct Document {
     version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roles: Vec<RoleRow>,
     users: Vec<Row>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     done_by_command_line: Vec<Done>,
@@ -182,12 +233,28 @@ struct Document {
 #[serde(deny_unknown_fields)]
 struct Row {
     name: String,
-    role: Role,
+    role: String,
     enabled: bool,
     change_password: bool,
     password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stations: Option<Json>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleRow {
+    name: String,
+    #[serde(default)]
+    description: String,
+    permissions: Vec<String>,
+}
+
+fn role_row(own: &OwnRole) -> RoleRow {
+    let permissions = own.role.may().names().into_iter().map(str::to_string).collect();
+    RoleRow { name: own.role.as_str().into(), description: own.description.clone(), permissions }
 }
 
 /// Where the JSON goes wrong. The message of the parser is given only where it names a field: otherwise it can hold a value.
@@ -208,6 +275,7 @@ fn what_is_wrong(e: &serde_json::Error) -> String {
 mod tests {
     use super::super::password::Cost;
     use super::*;
+    use crate::config::Permission;
     use serde_json::json;
 
     fn account(name: &str, role: Role) -> Account {
@@ -232,10 +300,36 @@ mod tests {
         };
         let users = Users {
             accounts: vec![account("Anna", Role::Admin), ben],
+            roles: Vec::new(),
             tokens: Some(BTreeMap::from([("line 1".into(), Some("line-1".into())), ("wall".into(), None)])),
             done: vec![done],
         };
         assert_eq!(Users::from_text(&users.to_text()).unwrap(), users);
+        assert!(
+            users.to_text().contains("\"version\": 1") && !users.to_text().contains("roles"),
+            "an older OpenTag reads it"
+        );
+        let lead = Role::new("lead", Permissions::of(&[Permission::WritePlc])).unwrap();
+        let roles = vec![OwnRole { role: lead, description: "of a shift".into() }];
+        let users = Users { accounts: vec![account("zoe", lead)], roles, ..users };
+        assert_eq!(Users::from_text(&users.to_text()).unwrap(), users);
+        assert!(users.to_text().contains("\"version\": 2"));
+        for (what, with) in [
+            ("\"plc.write\"", "\"root\""),
+            ("\"role\": \"lead\"", "\"role\": \"boss\""),
+            ("\"name\": \"lead\"", "\"name\": \"admin\""),
+        ] {
+            assert!(Users::from_text(&users.to_text().replace(what, with)).is_err(), "{what}");
+        }
+        // an account with access by station: an OpenTag that does not know that must not read it as something else
+        let stations = Stations::from_json(&json!({"North": ["read"], "*": ["edit"]})).unwrap();
+        let users = Users { accounts: vec![account("sam", Role::at(stations))], ..users };
+        assert_eq!(Users::from_text(&users.to_text()).unwrap(), users);
+        assert!(users.to_text().contains("\"version\": 3"));
+        for (what, with) in [("\"role\": \"stations\"", "\"role\": \"admin\""), ("\"edit\"", "\"root\"")] {
+            assert!(Users::from_text(&users.to_text().replace(what, with)).is_err(), "{what}");
+        }
+        let users = Users { roles: Vec::new(), accounts: vec![account("Anna", Role::Admin)], ..users };
         assert_eq!(Users::from_text(&Users::default().to_text()).unwrap(), Users::default());
         assert_eq!(users.find("aNNa").map(|a| a.name.as_str()), Some("Anna"), "the stored spelling, not the typed one");
     }
@@ -261,10 +355,10 @@ mod tests {
             ("{}".into(), "missing field `version`"),
             (json!({"version": 1}).to_string(), "missing field `users`"),
             (json!({"version": 0, "users": []}).to_string(), "its version is 0"),
-            (json!({"version": 2, "people": {}}).to_string(), "a newer version of OpenTag"),
+            (json!({"version": 4, "people": {}}).to_string(), "a newer version of OpenTag"),
             (json!({"version": 1, "users": [], "groups": []}).to_string(), "unknown field `groups`"),
             (file(json!([user(json!({"locked": true}))])), "unknown field `locked`"),
-            (file(json!([user(json!({"role": "root"}))])), "does not belong there"),
+            (file(json!([user(json!({"role": "root"}))])), "the role \"root\", and there is none"),
             (file(json!([user(json!({"enabled": hash}))])), "does not belong there"),
             (file(json!([user(json!({"name": "desktop"}))])), "reserved"),
             (file(json!([user(json!({"name": "a b"}))])), "users[0]"),

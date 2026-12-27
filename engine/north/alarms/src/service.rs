@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
 
 use opentag_core::config::alarms::{AlarmSpec, AlarmsNodeCfg, ConditionKind};
-use opentag_core::config::Channel;
+use opentag_core::config::{Channel, Stations};
 use opentag_core::sync::lock;
 use opentag_core::value::{iso_utc, mono, now_utc, TagValue};
 
@@ -51,11 +51,14 @@ pub struct Filter {
     pub alarm: Option<String>,
     /// Substring of the tag path, case ignored.
     pub tag: Option<String>,
+    /// Only the alarms of tags of these stations; `None`: all there are.
+    pub only: Option<&'static Stations>,
 }
 
 impl Filter {
     fn matches(&self, r: &Record) -> bool {
-        r.state != AlarmState::Cleared
+        self.only.is_none_or(|only| only.show(&r.tag))
+            && r.state != AlarmState::Cleared
             && (self.states.is_empty() || self.states.contains(&r.state))
             && self.min_severity.is_none_or(|s| r.severity >= s)
             && self.alarm.as_ref().is_none_or(|a| *a == r.alarm)
@@ -73,7 +76,7 @@ pub struct ActiveQuery {
     pub offset: usize,
 }
 
-/// Counts over every condition that is not cleared, whatever the filters.
+/// Counts over every condition that is not cleared and may be seen, whatever the other filters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
     pub active: usize,
@@ -475,7 +478,7 @@ impl Service {
     pub fn active(&self, q: &ActiveQuery) -> ActivePage {
         let core = self.core();
         let mut summary = Summary::default();
-        for r in core.records.values() {
+        for r in core.records.values().filter(|r| q.filter.only.is_none_or(|only| only.show(&r.tag))) {
             match r.state {
                 AlarmState::Active => summary.active += 1,
                 AlarmState::Acknowledged => summary.acknowledged += 1,
@@ -514,6 +517,11 @@ impl Service {
 
     pub fn mark_published(&self, seq: i64) -> Result<(), StoreError> {
         self.core().store.mark_published(seq)
+    }
+
+    /// The tag that an alarm is about, if it was ever raised.
+    pub fn tag_of(&self, key: &str) -> Option<String> {
+        self.core().records.get(key).map(|r| r.tag.clone())
     }
 
     /// Acknowledge one condition. `audit` writes the audit line and runs before anything changes.

@@ -3,7 +3,7 @@
 //! ([`ConfigReader::history_tags`](super::reader::ConfigReader::history_tags)); a request only searches and turns its page
 //! into JSON. Of a tag 16 bytes are kept beside the project, which is shared.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value as Json};
@@ -14,7 +14,7 @@ use super::groups::is_under;
 use super::logger::{CondMode, LogTrigger};
 use super::logger_edit::HistorySource;
 use super::streams::Selection;
-use super::{Channel, Device, ProjectV2, Tag};
+use super::{Channel, Device, ProjectV2, Stations, Tag};
 
 /// The tags of a page: by default.
 const PAGE: usize = 1_000;
@@ -28,6 +28,8 @@ pub struct HistoryTagQuery {
     pub tag: Option<String>,
     /// The tags that no group writes as well.
     pub all: bool,
+    /// Only the tags of these stations; `None`: all there are.
+    pub only: Option<&'static Stations>,
     pub limit: Option<usize>,
     pub offset: usize,
 }
@@ -35,7 +37,8 @@ pub struct HistoryTagQuery {
 impl HistoryTagQuery {
     fn wants(&self, needle: Option<&str>, path: &str, tag: &Tag) -> bool {
         let has = |text: &str| needle.is_none_or(|needle| text.to_lowercase().contains(needle));
-        self.tag.as_deref().is_none_or(|wanted| wanted == path)
+        self.only.is_none_or(|only| only.show(path))
+            && self.tag.as_deref().is_none_or(|wanted| wanted == path)
             && (has(path) || tag.description.as_deref().is_some_and(has))
     }
 }
@@ -121,8 +124,19 @@ impl HistoryTags {
             }
             total += 1;
         }
-        json!({"tags": tags, "total": total, "limit": limit, "offset": query.offset, "groups": self.groups,
+        json!({"tags": tags, "total": total, "limit": limit, "offset": query.offset, "groups": self.groups_of(query.only),
                "revision": self.revision})
+    }
+
+    /// The groups that have a tag `only` shows: the name of another one can say what there is elsewhere.
+    fn groups_of(&self, only: Option<&Stations>) -> Vec<&Json> {
+        let Some(only) = only else { return self.groups.iter().collect() };
+        let seen =
+            self.tags.iter().filter(|place| self.at(**place).is_some_and(|(_, device, _)| only.show(&device.id)));
+        let lists: HashSet<u32> = seen.map(|place| place.list).collect();
+        let ids: HashSet<&str> =
+            lists.iter().flat_map(|list| &self.lists[*list as usize]).map(String::as_str).collect();
+        self.groups.iter().filter(|group| group["id"].as_str().is_some_and(|id| ids.contains(id))).collect()
     }
 }
 

@@ -8100,3 +8100,48 @@ Recipes and sets of setpoints are several values that belong together. Asking an
 - **The web UI asks for a tick and not for every value again.** The API still takes the values again, and the UI sends the ones it showed. For one value the person types it again, as before.
 - At most 50 values. The limits per minute count each value, and a batch that would run into one does not begin. A refused batch counts once towards the suspension.
 - A batch is void after a reload, also for tags without a confirmation.
+
+### D-760 The configuration is in a database
+[ADR-0024](adr/0024-configuration-database.md). The owner asked for it, with the PLC write settings in it too. Besides what is there:
+
+- **A `project.json` or `node.yaml` beside the database is not read.** The engine warns and names `opentag-engine config import`. Reading it would be the direct edit
+  that the owner does not want. So removing a write grant by hand in the old file does nothing any more: the release notes say it.
+- **Changes on the command line are in the audit log.** A running engine writes them there within about a second, one that starts later when it starts; the database remembers up
+  to which version that was done.
+- `POST /api/v1/config/versions/{id}/restore` and the settings routes count as edits of the configuration.
+
+### D-761 Roles with permissions
+RFC 0005 section 12. The owner asked for "a full RBAC for this read write and edit", with a page, and with the same user name and password for the API.
+
+- **Only an admin's role can be handed out by an admin as before,** and roles of one's own on top. Changing a role signs its accounts out.
+- **An admin has every permission, `writes.switch` too, and can give it to anybody.** The owner decided so. It was in no built-in role at first.
+  Two things keep its weight: PLC writes are turned on by `POST /writes/on` only, with the password once more, never by the settings or by going back to an older version;
+  and `writes.manage_grants: file` is not taken back over the API, so a site that leaves its grants to the command line keeps that.
+
+### D-762 The settings of the node can be changed over the API, except some
+This changes D-399 and the like, which left settings such as `opcua_server.anonymous`, `endpoint` and `bind` to the file. With the file gone that would have meant
+the command line for everything. Now whoever has `node.settings` changes them, audited, with the versions to go back to. **Locked over the API**, as a path or in the text:
+
+- `api.tokens`, `token_env`, `users_file`, `manage_users` and `audit_log`: they say who can sign in and where it is recorded;
+- every name of a variable (`*_env`), or a secret of the computer could be sent to a server of one's choice; for the same reason `mqtt.host`, `port`, `tls` and `username` while a password is set;
+- files and folders, and the destinations of the data logger. The connections of streams have routes with rules of their own;
+- the block `writes` takes `writes.switch` besides, `writes.enabled` is turned on with its own route only, and `writes.manage_grants: file` stays (D-761).
+
+A change is refused over the API while the settings in force do not load, because then nothing can be compared.
+
+### D-763 Going back to an older version
+- **PLC writes are never brought back unnoticed.** When the version allows other writes than now, the answer is 409 with the places until the caller says `as_now` or
+  `as_then`. `as_then` takes `writes.grant`, and `writes.switch` where the block of the node differs.
+- Blocks with a locked setting that differs stay as they are now, and the answer says so.
+- It makes a new version. Accounts, roles, secrets and scripts are not part of one.
+- The limit for what the web UI loads at first went from 290 kB to 300 kB, for the pages Roles, Settings and History.
+
+### D-764 Access by station
+RFC 0005 section 13. The owner asked for "an admin which can create users and give them access to simply read write edit. station wise access. no IP limiting".
+
+- **A station is a channel.** The project has nothing else that stands for a place, and every path of a device or a tag begins with it.
+- **Three ticks and not the twelve permissions,** in the place of a role and as the first choice for a new user. Roles stay for what holds for the whole node.
+- **Whoever edits may reload,** or a change would wait for somebody else. A reload takes in all that is saved.
+- **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
+- **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
+- **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.

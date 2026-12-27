@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{actor, audited, broken_audit, directory};
+use common::{actor, audited, broken_audit, directory, put};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::config_revision;
 use opentag_core::config::connection_edit::{read_connection, read_connections, read_trial};
@@ -71,7 +71,7 @@ impl Place {
     }
 
     fn text(&self, file: &str) -> String {
-        fs::read_to_string(self.dir.join(file)).unwrap_or_default()
+        opentag_core::config::store::text(&self.dir, file).unwrap_or_default()
     }
 
     /// The lines of `opentag.ui.env` that set something.
@@ -168,7 +168,7 @@ fn a_secret_is_in_no_other_file_and_in_no_answer() {
     said += &format!("{} {:?}", e.message, e.errors);
     said += &format!("{:?}", p.delete("bus").unwrap().changes);
     for file in fs::read_dir(&p.dir).unwrap() {
-        said += &fs::read_to_string(file.unwrap().path()).unwrap();
+        said += &String::from_utf8_lossy(&fs::read(file.unwrap().path()).unwrap());
     }
     assert!(said.contains("connection.create") && !said.contains(SECRET), "{said}");
 }
@@ -227,7 +227,7 @@ fn a_connection_that_was_renamed_by_hand_keeps_its_secret_for_itself() {
     };
     p.create(named(http("https://a.example", "old"), "mes")).unwrap();
     let renamed = p.text("node.yaml").replace("  mes:", "  mes-old:");
-    fs::write(p.dir.join("node.yaml"), renamed).unwrap();
+    put(&p.dir, "node.yaml", renamed);
     p.create(named(http("https://b.example", "new"), "mes")).unwrap();
     assert_eq!(p.kept(), ["OPENTAG_CONN_MES_TOKEN=old", "OPENTAG_CONN_MES_TOKEN_2=new"]);
     p.delete("mes-old").unwrap();
@@ -261,7 +261,7 @@ fn what_nothing_names_any_more_leaves_the_file_of_the_secrets() {
     let shared = p
         .text("node.yaml")
         .replace("password_env: OPENTAG_CONN_A_PASSWORD\n", "password_env: OPENTAG_CONN_A_PASSWORD_2\n");
-    fs::write(p.dir.join("node.yaml"), shared).unwrap();
+    put(&p.dir, "node.yaml", shared);
     // another kind of connection has no use for them
     p.replace("a", json!({"type": "http", "base_url": "https://a.example"})).unwrap();
     assert_eq!(p.kept(), ["OPENTAG_API_TOKEN=x", password]);
@@ -313,7 +313,7 @@ fn an_edit_needs_the_revision_a_slug_and_a_file_that_loads() {
     renamed["name"] = json!("other");
     let e = refused(p.replace("historian", renamed), 422);
     assert!(e.message.contains("a name never changes"), "{}", e.message);
-    fs::write(p.dir.join("node.yaml"), "instance: [").unwrap();
+    put(&p.dir, "node.yaml", "instance: [");
     let e = refused(p.create(body), 409);
     assert!(e.message.contains("fix it by hand first"), "{}", e.message);
 }
@@ -323,7 +323,7 @@ fn a_comment_inside_the_block_is_lost_and_the_answer_says_so() {
     let p = Place::with_node("comments", &NODE.replace("  erp:", "  # the ERP\n  erp:"));
     let made = p.create(json!({"name": "a", "type": "file", "directory": "data/exports"})).unwrap();
     assert_eq!(made.comments_lost, ["node.yaml"]);
-    assert!(p.text("node.yaml.bak").contains("# the ERP") && !p.text("node.yaml").contains("# the ERP"));
+    assert!(!p.text("node.yaml").contains("# the ERP"));
 }
 
 #[test]
@@ -385,11 +385,11 @@ fn a_trial_gets_the_secret_that_is_kept_only_for_the_connection_as_it_is_saved()
 fn a_file_with_no_connections_gets_its_first_and_loses_its_last() {
     let p = Place::with_node("first", NODE);
     let plain = "instance: t\n# the end\n";
-    fs::write(p.dir.join("node.yaml"), plain).unwrap();
+    put(&p.dir, "node.yaml", plain);
     let project = p.text("project.json").replace("\"streams\"", "\"props\"");
     let mut project: Value = serde_json::from_str(&project).unwrap();
     project.as_object_mut().unwrap().shift_remove("props");
-    fs::write(p.dir.join("project.json"), project.to_string()).unwrap();
+    put(&p.dir, "project.json", project.to_string());
     p.create(json!({"name": "a", "type": "file", "directory": "data/exports/a"})).unwrap();
     assert!(p.text("node.yaml").starts_with(plain), "{}", p.text("node.yaml"));
     p.delete("a").unwrap();

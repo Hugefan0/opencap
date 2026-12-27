@@ -2,7 +2,7 @@
 
 OpenTag is one program, `opentag-engine`. It needs:
 
-- **a config directory** with `project.json` and `node.yaml` ([Configuration](configuration/index.md));
+- **a config directory** with the database `opentag.db` ([Configuration](configuration/index.md));
   `opentag-engine init --config <dir>` writes a new one;
 - **a writable working directory** for the store-and-forward outbox. `saf.path` defaults to
   `data/saf.sqlite`, relative to the working directory. Keep it on persistent storage: it holds every
@@ -48,14 +48,12 @@ The package installs `/usr/bin/opentag-engine`, the systemd service `opentagd`
 The service is **not started** by the install. Set the broker, make the first account, then start it:
 
 ```bash
-sudoedit -u opentag /etc/opentag/node.yaml                   # mqtt: host, port, username
+sudo opentag-engine config set mqtt.host 192.0.2.5 --config /etc/opentag   # your broker; the same for mqtt.port, mqtt.username
 sudoedit /etc/opentag/opentag.env                            # OPENTAG_MQTT_PASSWORD, if the broker wants one
 sudo opentag-engine user add anna --role admin --config /etc/opentag       # asks for a password
 sudo systemctl enable --now opentagd
 journalctl -u opentagd -f -o cat
 ```
-
-(`-u opentag`, because `node.yaml` belongs to that user, and Debian and Ubuntu do not let root write another user's file in this folder.)
 
 Open <http://127.0.0.1:8080/ui/> and sign in. (With a browser on that computer you can leave out `user add` and the broker: the web UI asks
 for both the first time.) To open it from other computers: [On the network](configuration/users.md#on-the-network).
@@ -171,7 +169,7 @@ the default command is `run --config /opentag/config`.
   the folder read-write on a node that writes to PLCs.
 
 - **API and first account.** `api.bind: 127.0.0.1` is reachable only from inside the container, and no browser is in there to make the
-  first account. So put this into `node.yaml`:
+  first account. So put this into the `node.yaml` of the mounted folder:
 
   ```yaml
   api:
@@ -182,7 +180,8 @@ the default command is `run --config /opentag/config`.
   and `OPENTAG_ADMIN_PASSWORD=<10 characters or more>` into the env file. Then sign in as `admin` with that password
   ([Containers](configuration/users.md#containers)). Publish the port on the host's loopback or a VPN address only.
 - **Editing in the web UI** needs a writable config mount: `sudo chown -R 10001:10001 config` and
-  no `:ro`. With `:ro` the UI turns editing off and configuration writes answer 503.
+  no `:ro`. The first start then moves the two files into the database `opentag.db`
+  ([where the configuration is kept](configuration/index.md#where-it-is-kept)). With `:ro` the engine reads the files, and the UI turns editing off and configuration writes answer 503.
 - **Live values** use a WebSocket on the API port. A reverse proxy must pass the upgrade headers and
   keep the `Host` header, or list the public origin in `api.cors_origins` ([On the network](configuration/users.md#on-the-network)).
 - **Serial ports.** Pass the device and its group:

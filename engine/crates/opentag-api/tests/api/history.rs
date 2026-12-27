@@ -11,7 +11,7 @@ use opentag_api::{EngineView, HistoryFailure, HistoryRequest};
 use opentag_datalogger::history::{self, Agg, Error, Query};
 use serde_json::{json, Value};
 
-use crate::client::{detail, Api, Dir, ADMIN, OPERATOR, VIEWER};
+use crate::client::{detail, put_document, Api, Dir, ADMIN, OPERATOR, VIEWER};
 use crate::engine::Engine;
 
 struct Reader;
@@ -81,7 +81,7 @@ const TAG: &str = "Plant%20A%2FPLC1%2FLEVEL";
 /// times.
 fn logged() -> Dir {
     let d = Dir::with_project(&project(), "");
-    std::fs::write(d.join("node.yaml"), node(&d)).unwrap();
+    put_document(&d, "node.yaml", node(&d));
     let db = rusqlite::Connection::open(d.join("h.sqlite")).unwrap();
     db.execute_batch(
         "PRAGMA journal_mode=WAL; CREATE TABLE plant (time TEXT, tag TEXT, value REAL, text TEXT, quality TEXT);
@@ -300,7 +300,7 @@ async fn a_group_that_selects_by_device_or_by_group_of_tags_is_found() {
          "trigger": {"kind": "on_change"}, "destination": "lite"},
     ]);
     let d = logged();
-    std::fs::write(d.join("project.json"), project.to_string()).unwrap();
+    put_document(&d, "project.json", project.to_string());
     let a = Api::of(Arc::new(Reader), &d);
     assert_eq!(a.read(&range("").replace("LEVEL", "Pump.Speed")).await["logger"], "pumps");
     let level = a.read(&range("&before=true&interval=1m&agg=last,quality")).await;

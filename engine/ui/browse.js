@@ -35,11 +35,11 @@
       brDriverOf: function (id) { var c = this.cfg[id]; return c && c.driver ? c.driver : ""; },
       brCanBrowse: function () {
         var id = this.brDevice(), info = id ? this.drvInfo[this.brDriverOf(id)] : null;
-        return this.isAdmin() && !!id && !(info && info.supports_browse === false);
+        return ui.may("devices.probe") && !!id && !(info && info.supports_browse === false);
       },
       brBlocked: function () {
         var id = this.brDevice();
-        if (!this.isAdmin()) return this.editBlockedText();
+        if (!ui.may("devices.probe")) return tr("blocked.probe");
         if (!id) return tr("ws.pick_device");
         var info = this.drvInfo[this.brDriverOf(id)];
         if (info && info.supports_browse === false) return tr("browse.driver_no_browse", { driver: info.name });
@@ -50,7 +50,7 @@
       // ---------------------------------------------------------------- browse a device (UI-09)
       openBrowse: function (auto) {
         var id = this.brDevice();
-        if (!id || !this.isAdmin()) return;
+        if (!id || !ui.may("devices.probe")) return;
         var b = blankBr();
         b.open = true; b.mode = auto ? "auto" : "browse"; b.device = id; b.driver = this.brDriverOf(id);
         this.br = b;
@@ -60,7 +60,7 @@
       },
       // the wizards browse a device that is not saved yet; what is ticked goes back to them, nothing is reviewed or written here
       openBrowseUnsaved: function (device, onPick) {
-        if (!this.isAdmin()) return;
+        if (!ui.may("devices.probe")) return;
         var b = blankBr();
         b.open = true; b.mode = "browse"; b.device = device.id; b.driver = device.driver; b.unsaved = device; b.onPick = onPick;
         this.br = b;
@@ -437,7 +437,7 @@
         if (this.ah.target === "tag" && this.tagDlg && this.tagDlg.open) this.tagDlg.f.address = a;
         this.ah.result = ""; this.ah.resultClass = "";
       },
-      ahCanCheck: function () { return this.isAdmin() && !this.ah.working && this.ah.address.trim() !== ""; },
+      ahCanCheck: function () { return ui.may("devices.probe") && !this.ah.working && this.ah.address.trim() !== ""; },
       // "Check address": the driver's own planner on a draft tag, through the dry run of tags:generate (nothing is saved)
       ahCheck: function () {
         var self = this, a = this.ah;

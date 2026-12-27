@@ -19,7 +19,8 @@ source "$HOME/.cargo/env"
 git clone https://github.com/openscada-projects/OpenTag && cd OpenTag/engine
 cargo build --release --locked
 ./target/release/opentag-engine drivers                          # the drivers this build has
-./target/release/opentag-engine run --config ../demo/config      # two simulated devices
+cp -r ../demo/config my-demo                                         # the engine keeps the project in a database there
+./target/release/opentag-engine run --config my-demo        # two simulated devices
 ```
 
 Open <http://127.0.0.1:8080/ui/> on the same computer. The first time it asks for a user name and a password for you, the first admin, and for

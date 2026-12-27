@@ -807,11 +807,38 @@ table.cn-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width
 .ws-modal.cover + .cover { z-index: 80; }
 .ws-dlg form { display: flex; flex-direction: column; min-height: 0; }
 .role-choice label.check { align-items: baseline; }
+.station-access { max-height: 22rem; overflow: auto; margin: .25rem 0 .75rem 1.6rem; }
+.station-access th:not(:first-child), .station-access td:not(:first-child) { text-align: center; width: 4.5rem; }
+.station-access ul { margin: .5rem 0 0; padding-left: 1.1rem; }
 .user-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .roles { max-width: 900px; margin: 0 0 8px; }
 .roles > div { display: flex; gap: 10px; padding: 2px 0; }
 .roles dt { flex: 0 0 70px; font-weight: 600; }
 .roles dd { margin: 0; }
+/* the pages Settings and History (config.js) */
+.set-block { border: 1px solid var(--line); margin: 0 0 6px; background: var(--panel); }
+.set-block > summary { padding: 7px 10px; cursor: pointer; }
+.set-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 1.2fr) minmax(200px, 2fr); gap: 4px 16px; padding: 8px 12px; border-top: 1px solid var(--line); align-items: start; }
+.set-row.edited { background: var(--warn-bg); }
+.set-row input[type=text], .set-row textarea, .set-row select { width: 100%; }
+.set-row p { margin: 2px 0 0; }
+.set-row label { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+#history-dlg .ws-dlg-foot .left + .left { margin-left: 0; margin-right: auto; }
+#history-dlg .ws-dlg-foot .left:first-child { margin-right: 0; }
+.set-yaml { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.set-bar { position: sticky; bottom: 0; padding: 8px 0; background: var(--bg); }
+.history-changes { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .set-row { grid-template-columns: 1fr; } }
+/* the page Roles (roles.js) */
+.perm-table th, .perm-table td { padding: 5px 12px; vertical-align: top; }
+.perm-table tbody th { text-align: left; font-weight: 500; min-width: 260px; white-space: normal; }
+.perm-table thead th:not(:first-child), .perm-table td { text-align: center; }
+.perm-table td.yes { color: var(--ok); font-weight: 700; }
+.perm-table td.no { color: var(--muted); }
+.perm-table .perm-group th { padding-top: 14px; font-weight: 700; }
+.perm-lock { color: var(--warn); }
+.role-list { list-style: none; margin: 0 0 12px; padding: 0; max-width: 900px; }
+.role-list li { display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 640px) { .who { padding: 4px 0; } .who-menu { left: 0; right: auto; } .user-actions { justify-content: flex-end; } }
 /* the page Writes and its rules (writes.js) */
 .wr-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }

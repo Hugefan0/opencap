@@ -150,6 +150,8 @@ static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
         // the login page, the first login, and the dialog over a page whose session has ended (RFC 0005)
         file!("signin.js", "text/javascript; charset=utf-8"),
         // the page Users: the accounts of the node, for an admin (RFC 0005)
+        file!("config.js", "text/javascript; charset=utf-8"),
+        file!("roles.js", "text/javascript; charset=utf-8"),
         file!("users.js", "text/javascript; charset=utf-8"),
         // the page Writes, and the dialogs of the write path: change a value, make a tag writable, the requests that wait (RFC 0002)
         file!("writes.js", "text/javascript; charset=utf-8"),
@@ -362,7 +364,7 @@ mod tests {
         // the page and what it loads at once, with some room to grow; it was 960 kB before it was compressed (D-734)
         let first = FILES.iter().filter(|f| !f.path.starts_with("vendor/monaco-") && !f.path.starts_with("editor"));
         let size: usize = first.map(|f| f.sent().gzip.as_ref().unwrap().len()).sum();
-        assert!(size < 290_000, "{size} bytes to open the web UI");
+        assert!(size < 300_000, "{size} bytes to open the web UI");
     }
 
     #[test]

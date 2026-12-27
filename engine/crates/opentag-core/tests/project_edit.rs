@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::{actor, audited, broken_audit, directory, project, project_text};
+use common::{actor, audited, broken_audit, directory, project, project_text, put};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::config_revision;
 use opentag_core::config::tag_edit::OnDuplicate;
@@ -33,7 +33,7 @@ fn setup_with_grant(name: &str) -> (PathBuf, ConfigWriter, AuditLog) {
     directory(&format!("project-edit-{name}"), &plant, "instance: t\n")
 }
 
-/// A project is edited through the API (D-228), in `project.json` and with `If-Match`, a `.bak` and an audit line.
+/// A project is edited through the API (D-228), in `project.json` and with `If-Match`, a version of its own and an audit line.
 #[test]
 fn a_project_v2_is_edited_in_project_json_with_the_other_sections_kept() {
     let mut plant = plant();
@@ -51,7 +51,7 @@ fn a_project_v2_is_edited_in_project_json_with_the_other_sections_kept() {
     assert_eq!(w.create_channel(&audit, &actor(), &channel, None).unwrap_err().status, 428);
     let o = w.create_channel(&audit, &actor(), &channel, Some(&rev)).unwrap();
     assert_eq!(o.files, ["project.json"]);
-    assert!(d.join("project.json.bak").exists());
+    assert_eq!(opentag_core::config::store::versions(&d, None, 9).unwrap().len(), 2);
     // every other section is as it was, and in its place
     let after = project(&d);
     let keys: Vec<&String> = after.as_object().unwrap().keys().collect();
@@ -229,7 +229,7 @@ fn many_tags_are_deleted_or_patched_in_one_write() {
 fn a_delete_that_fails_leaves_the_project_as_it_was() {
     let (d, w, _) = setup("delundo");
     let before = project_text(&d);
-    // the audit log cannot be written: nothing stays changed, and no .bak is left misleading
+    // the audit log cannot be written: nothing stays changed
     let broken = broken_audit(&d);
     let rev = config_revision(&d);
     let e = w.delete_device(&broken, &actor(), "Site 001/PUMP", Some(&rev)).unwrap_err();
@@ -414,7 +414,7 @@ fn an_update_cannot_set_such_a_value_but_a_file_that_has_one_can_still_be_change
     // a value already in the file (edited by hand, or imported)
     let mut p = project(&d);
     p["channels"][0]["devices"][0]["timeout_ms"] = json!(0);
-    fs::write(d.join("project.json"), p.to_string()).unwrap();
+    put(&d, "project.json", p.to_string());
     let rev = config_revision(&d);
     let patch = |body: Json, rev: &str| w.update_device(&audit, &actor(), "Site 001/PUMP", &body, true, Some(rev));
     let e = patch(json!({"retries": -2}), &rev).unwrap_err();

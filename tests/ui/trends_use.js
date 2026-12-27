@@ -182,7 +182,7 @@ async function roles(browser, page, t, base) {
   await viewer.setViewportSize({ width: 800, height: 800 });
   await shot(viewer, "trends-narrow");
   check(!outside.length, "nothing of the bar at the top is outside a window from 641 to 1401 pixels: " + outside.join(", "));
-  check(!(await link(viewer).isVisible()) && (await v.notes()).includes("An administrator can let a log group"), "a viewer is told who can do it: " + (await v.notes()));
+  check(!(await link(viewer).isVisible()) && (await v.notes()).includes("Somebody who may change the project can let a log group"), "a viewer is told who can do it: " + (await v.notes()));
   await ctx.close();
 }
 

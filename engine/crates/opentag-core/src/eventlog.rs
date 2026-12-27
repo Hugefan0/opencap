@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
+use crate::config::Stations;
 use crate::sync::lock;
 use serde_json::{json, Map, Value};
 
@@ -35,6 +36,8 @@ pub struct EventQuery {
     pub source: Option<String>,
     /// Page size, `DEFAULT_LIMIT` when unset, capped at `MAX_LIMIT`.
     pub limit: Option<usize>,
+    /// Only the events about a device or a channel of these stations; `None`: all there are.
+    pub only: Option<&'static Stations>,
     /// Cursor: only events with `seq` below this (the previous page's `next_before`).
     pub before: Option<u64>,
 }
@@ -104,6 +107,12 @@ impl EventRing {
                     break;
                 }
             }
+            if let Some(only) = q.only {
+                let about = [s("device"), s("channel")].into_iter().find(|path| !path.is_empty());
+                if !about.is_some_and(|path| only.show(path)) {
+                    continue;
+                }
+            }
             if let Some(src) = &q.source {
                 let ev = s("event");
                 let hit = ev == src
@@ -170,6 +179,19 @@ mod tests {
         assert_eq!(events(&by_dev), ["device.online"]);
         let since = r.query(&EventQuery { since: Some("2026-01-01T00:00:02.000000Z".into()), ..Default::default() });
         assert_eq!(events(&since), ["mqtt_disconnected", "device.offline"]);
+    }
+
+    #[test]
+    fn whoever_has_access_to_some_stations_hears_of_those() {
+        let r = ring();
+        r.push_line(&json!({"timestamp": "2026-01-01T00:00:04Z", "event": "channel.x", "channel": "a"}).to_string());
+        r.push_line(&line("2026-01-01T00:00:05.000000Z", "info", "device.online", "ab/1"));
+        let stations = Stations::from_json(&json!({"a": ["read"]})).unwrap();
+        let only = crate::config::Role::at(stations).sees_only();
+        let seen = r.query(&EventQuery { only, ..Default::default() });
+        // nothing of the node, and nothing of another station
+        assert_eq!(events(&seen), ["channel.x", "device.offline", "device.online"]);
+        assert_eq!(seen["items"][2]["device"], "a/1");
     }
 
     #[tokio::test]

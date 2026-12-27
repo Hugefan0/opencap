@@ -12,9 +12,13 @@ use serde_json::{json, Value};
 use opentag_core::config::audit::AuditFilter;
 
 use crate::answer::{self, Answer};
+use crate::extract::Caller;
 use crate::params::Params;
 use crate::state::App;
 use crate::work::off_runtime;
+
+use super::devices::keep_seen;
+use super::node::{pending_for, ELSEWHERE};
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -41,8 +45,32 @@ async fn export(State(app): State<App>, params: Params) -> Answer {
     .await
 }
 
-async fn summary(State(app): State<App>) -> Answer {
-    off_runtime(move || answer::revised(app.reader()?.summary()?)).await
+async fn summary(State(app): State<App>, caller: Caller) -> Answer {
+    off_runtime(move || {
+        let reader = app.reader()?;
+        let mut summary = reader.summary()?;
+        if caller.sees_only().is_some() {
+            // of the node only that it is there, and the counts of what the caller sees
+            // a project that cannot be read has none
+            let mut devices = reader.list_devices(None).map_or(Value::Null, |mut found| found["devices"].take());
+            let mut channels = reader.list_channels().map_or(Value::Null, |mut found| found["channels"].take());
+            keep_seen(&caller, &mut devices, "id");
+            keep_seen(&caller, &mut channels, "name");
+            let devices = devices.as_array().map_or(&[][..], Vec::as_slice);
+            let tags: u64 = devices.iter().filter_map(|device| device["tags"].as_u64()).sum();
+            let channels = channels.as_array().map_or(0, Vec::len);
+            summary["counts"] = json!({"channels": channels, "devices": devices.len(), "tags": tags, "excluded": 0});
+            summary["config_dir"] = json!("");
+            summary["files"] = json!({});
+            summary["errors"] = json!([]);
+            summary["warnings"] = json!([]);
+            if summary["error"].is_string() {
+                summary["error"] = json!(ELSEWHERE);
+            }
+        }
+        answer::revised(summary)
+    })
+    .await
 }
 
 /// The revisions made through the API, the newest first: the entries of the audit log that changed files.
@@ -65,8 +93,8 @@ async fn revisions(State(app): State<App>, params: Params) -> Answer {
 }
 
 /// Is what is on disk what runs, and what would a reload do?
-async fn pending(State(app): State<App>) -> Answer {
-    off_runtime(move || answer::json(app.view.config_status())).await
+async fn pending(State(app): State<App>, caller: Caller) -> Answer {
+    off_runtime(move || answer::json(pending_for(&app, &caller))).await
 }
 
 /// `?site=&verbose=`: what `opentag-engine check` says, as JSON.

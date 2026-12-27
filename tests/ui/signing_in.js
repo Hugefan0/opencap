@@ -9,6 +9,7 @@
 process.argv.splice(3, 0, "unused");
 const { spawnSync } = require("child_process");
 const w = require("./live_world.js");
+const { stored } = require("./stored.js");
 const { fs, path, check, shot, waitFor, http, person, PASSWORD, ADMIN, problems } = w;
 const { GONE, NEW_PASSWORD, words, shows, visible, hidden, session, keyboardAt, fill, node, visitor, readable, expecting } = require("./accounts_world.js");
 
@@ -137,7 +138,7 @@ async function firstLogin(browser, pseudo) {
   await visible(page, "#view-streams");
   await shows(page, "#flash", "setup.done_restart", { name: "anna" });
   check((await page.innerText("#who-button")).includes("anna · admin"), "whoever made the first account is signed in, on the page that was asked for");
-  check(fs.readFileSync(path.join(n.dir, "node.yaml"), "utf8").includes("192.0.2.20"), "the broker is in node.yaml");
+  check(stored(path.resolve(process.argv[2]), n.dir, "node.yaml").includes("192.0.2.20"), "the broker is in node.yaml");
   await visible(far, "#view-login form");
   check(true, "the page on the other computer goes on by itself");
   for (const p of [page, far]) await p.context().close();

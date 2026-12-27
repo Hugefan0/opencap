@@ -1,6 +1,7 @@
 # 0013. Project file v2: one project document plus node settings
 
-- Status: Proposed. Reconciled with the config API as built in #63 (see "Status after #63"); implementation is #37
+- Status: Proposed. Reconciled with the config API as built in #63 (see "Status after #63"); implementation is #37.
+  Amended by [ADR-0024](0024-configuration-database.md): the two documents are kept in a database
 - Date: 2026-11-17
 - Deciders: technical lead
 

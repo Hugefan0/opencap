@@ -51,7 +51,7 @@ async function visitor(browser, pseudo, label, { size, headers } = {}) {
 async function readable(page, scope, what) {
   const bad = await page.evaluate((s) => [...document.querySelectorAll(`${s} input`)].filter((i) => i.checkVisibility()).filter((i) => {
     const said = (i.getAttribute("aria-describedby") || "").split(" ").map((id) => document.getElementById(id)).filter((e) => e && e.checkVisibility() && e.innerText.trim());
-    return ![...i.labels].some((l) => l.innerText.trim()) || (i.getAttribute("aria-invalid") === "true" && !said.length);
+    return (!i.ariaLabel && ![...i.labels].some((l) => l.innerText.trim())) || (i.getAttribute("aria-invalid") === "true" && !said.length);
   }).map((i) => i.name), scope);
   check(bad.length === 0, `a screen reader has a name for every field and the words of each error: ${what} ${bad.join()}`);
 }
