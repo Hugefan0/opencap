@@ -30,7 +30,7 @@ stage() {   # stage <dir>: the payload shared by both formats
     install -d "$d/usr/share/opentag"
     cp -r "$root/demo/config" "$d/usr/share/opentag/example-config"
     # what a run of the demo in this checkout left there
-    rm -f "$d/usr/share/opentag/example-config"/{users.json,users.json.lock,opentag.ui.env,opentag.ui.env.lock}
+    rm -f "$d/usr/share/opentag/example-config"/{opentag.db,opentag.db-journal,users.json,users.json.lock,opentag.ui.env,opentag.ui.env.lock}
     find "$d/usr/share/opentag/example-config" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
     install -D -m 0644 "$root/LICENSE" "$d/usr/share/doc/opentag-engine/LICENSE"
     install -D -m 0644 "$root/NOTICE" "$d/usr/share/doc/opentag-engine/NOTICE"

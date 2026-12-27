@@ -69,7 +69,7 @@ Wait-Healthy
 $h = Get-Health
 Assert ($h.status -eq 'ok') "API /health answers ok: $($h | ConvertTo-Json -Compress)"
 Assert ((Test-Path (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\OpenTag\OpenTag Web UI.url'))) 'Start menu entry for the web UI'
-Assert (Test-Path "$data\config\node.yaml") 'starter config in ProgramData\opentag\config'
+Assert (Test-Path "$data\config\opentag.db") 'starter config in ProgramData\opentag\config'
 Assert ((Test-Path "$data\data") -and (Test-Path "$data\logs")) 'data and logs folders exist'
 Assert (Test-Path "$data\logs\opentag-engine.log") 'the service writes its log file'
 Assert ((Firewall-Rules).Count -eq 0) 'no firewall rule unless the feature is selected'
@@ -118,7 +118,9 @@ Say "ok: killed process $old, restarted as $(Engine-Pid)"
 
 # ---- 4. upgrade over the install, with the firewall feature -----------------------------------------------
 Set-Content "$data\data\keep.txt" 'project data must survive an upgrade and an uninstall'
-Add-Content "$data\config\node.yaml" "`n# edited by the smoke test"
+& $exe config set log_level DEBUG --config "$data\config"
+Assert ($LASTEXITCODE -eq 0) 'an administrator changes a setting'
+function Kept { ((& $exe config get log_level --config "$data\config") -join '').Trim() -eq 'DEBUG' }
 Msiexec 'i' $UpgradeMsi @('ADDLOCAL=ALL')
 Wait-Until 'the service to run again' 60 { (Svc).Status -eq 'Running' }
 Wait-Healthy
@@ -126,7 +128,7 @@ $upVersion = (Get-Item $UpgradeMsi).BaseName -replace '^opentag-engine-([0-9.]+)
 Assert ((Arp $upVersion)) "Add/Remove Programs shows $upVersion"
 Assert (@(Arp $null).Count -eq 1) 'exactly one opentag engine product after the upgrade'
 Assert (Test-Path "$data\data\keep.txt") 'project data kept by the upgrade'
-Assert ((Get-Content "$data\config\node.yaml" -Raw) -match 'edited by the smoke test') 'config kept by the upgrade (not overwritten)'
+Assert (Kept) 'config kept by the upgrade (not overwritten)'
 Assert ((Svc-Info).StartName -eq 'NT AUTHORITY\LocalService') 'still LocalService after the upgrade'
 $rules = Firewall-Rules
 Assert ($rules.Count -eq 2) "two firewall rules with the firewall feature: $(($rules | ForEach-Object DisplayName) -join ', ')"
@@ -140,12 +142,12 @@ Assert (-not (Test-Path (Join-Path $env:ProgramData 'Microsoft\Windows\Start Men
 Assert ((Firewall-Rules).Count -eq 0) 'firewall rules removed'
 Assert (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\opentag-engine')) 'event log source removed'
 Assert (-not (Arp $null)) 'removed from Add/Remove Programs'
-Assert ((Test-Path "$data\data\keep.txt") -and (Test-Path "$data\config\node.yaml") -and (Test-Path "$data\logs")) 'project data, config and logs kept'
+Assert ((Test-Path "$data\data\keep.txt") -and (Test-Path "$data\config\opentag.db") -and (Test-Path "$data\logs")) 'project data, config and logs kept'
 
 # ---- 6. reinstall over the kept data, then uninstall with REMOVEDATA=1 -----------------------------------------
 Msiexec 'i' $Msi
 Wait-Healthy
-Assert ((Get-Content "$data\config\node.yaml" -Raw) -match 'edited by the smoke test') 'a reinstall keeps the existing config'
+Assert (Kept) 'a reinstall keeps the existing config'
 Msiexec 'x' $Msi @('REMOVEDATA=1')
 Assert (-not (Svc)) 'service removed'
 Assert (-not (Test-Path $data)) 'REMOVEDATA=1 deleted the data folder'

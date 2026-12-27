@@ -17,7 +17,7 @@ fn main() {
     let config = PathBuf::from(option("--config").expect("--config"));
     if args[1] == "init" {
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("node.yaml"), option("--instance").unwrap()).unwrap();
+        fs::write(config.join("opentag.db"), option("--instance").unwrap()).unwrap();
         return;
     }
     assert!(args[1] == "run" && args.iter().any(|a| a == "--child"), "{args:?}");

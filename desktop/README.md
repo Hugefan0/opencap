@@ -198,10 +198,10 @@ are, and this app does not look at them:** it begins with an empty project and a
 
 | Copied | What comes of it |
 |---|---|
-| `engine/config/` | The project and the settings of the engine. No file needs another name, and a variable that is named in them keeps that name. `token_env: OPENCAP_API_TOKEN` has no use any more and can stay |
+| `engine/config/` | The project and the settings of the engine. The engine moves `project.json` and `node.yaml` into its database `opentag.db` when it starts, and keeps them as `*.imported`. No file needs another name, and a variable that is named in them keeps that name. `token_env: OPENCAP_API_TOKEN` has no use any more and can stay |
 | `engine/data/` | Messages that wait for the broker are sent, under the topics they had. The alarms and the audit log go on |
 | `profiles.json` | The list of the other engines, without their passwords |
-| `settings.json` | The preferences. With this file the engine also keeps its port, the one in `node.yaml` |
+| `settings.json` | The preferences. With this file the engine also keeps its port, the one in its settings |
 
 **To delete when all is well:** the old folders; the old entries of the keychain (their names end in `.org.opencap.desktop` in the
 Credential Manager of Windows); and on Windows the links `opencap-desktop` in the Start menu and on the desktop, which the MSI leaves
