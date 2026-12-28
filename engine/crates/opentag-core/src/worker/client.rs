@@ -278,7 +278,7 @@ impl Runner {
         };
         cs.seen = Some(version);
         cs.recheck = sorted.recheck;
-        let Some(lists) = sorted.lists else { return None };
+        let lists = sorted.lists?;
         for (block, from) in &sorted.moves {
             let last = cs.read.get(from).copied();
             cs.moved.entry(*block).or_insert(last);
