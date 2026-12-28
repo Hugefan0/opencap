@@ -306,6 +306,10 @@ fn every_entry_says_what_a_person_needs() {
             if COMMON.contains(&field.as_str()) {
                 say(format!("`{field}` is on every line and is not listed"));
             }
+            // a field of that name takes the place of the name of the node (D-771)
+            if field == "instance" && name != "poller_started" {
+                say("`instance` is the name of the node: give the field another name".into());
+            }
         }
         for (what, text) in [("message", &e.message), ("cause", &e.cause)] {
             if text.trim().is_empty() {

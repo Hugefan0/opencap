@@ -13,6 +13,8 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
   says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
 - **What a line of the event log means:** a new page lists all of them with the cause and what to do ([Event log messages](commissioning/event-log.md)).
 - **In the log at `debug`,** the lines of the drivers have other names: `modbus_tcp.connect` for `modbus connect`. The names at `info` and above are as before.
+- **The log line `bacnet_ip.identity`** has the number of the BACnet device as `device_instance`. It was `instance`, which hid the name of the node on that line: change a filter that uses it.
+- **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
 
 ## 3.0.0
 

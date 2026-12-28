@@ -2911,9 +2911,9 @@
       "levels": ["info"],
       "source": "bacnet_ip",
       "since": "1.0.0",
-      "required": {"device": "string", "instance": "integer"},
+      "required": {"device": "string", "device_instance": "integer"},
       "optional": {},
-      "message": "The identity of {device} was read (instance {instance}).",
+      "message": "The identity of {device} was read (instance {device_instance}).",
       "cause": "Somebody asked for the identity of the device, on its page, with `opentag-engine identity` or in a field check.",
       "fix": ""
     },
