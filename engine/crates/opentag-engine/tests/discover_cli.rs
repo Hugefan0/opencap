@@ -3,7 +3,8 @@
 //!
 //! In every test one of the devices is at 127.0.0.1. So no two tests can have the same port, and none asks the devices of another.
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use opentag_testkit::{EnipOptions, EnipSim, UdpBehaviour};
 use serde_json::{json, Value};
@@ -13,10 +14,14 @@ const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
 /// All that a search may send: List Identity, without a session and without data. In its sender context are 500 ms and `OpnTag`.
 const QUESTION: &[u8; 24] = b"\x63\0\0\0\0\0\0\0\0\0\0\0\xF4\x01OpnTag\0\0\0\0";
 
-fn command(args: &[&str]) -> Command {
+/// Starts it. One at a time: until a new process runs its own program it holds a copy of every pipe of this one, and then the
+/// output of another test's engine that was closed is still open.
+fn start(args: &[&str]) -> Child {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let mut command = Command::new(ENGINE);
     command.arg("discover").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    command
+    command.spawn().unwrap()
 }
 
 /// The exit code, and what was printed to the output and to the errors.
@@ -27,8 +32,8 @@ fn said(output: Output) -> (Option<i32>, String, String) {
 
 /// Runs it while the devices of the test go on answering.
 async fn discover(args: &[&str]) -> (Option<i32>, String, String) {
-    let mut command = command(args);
-    said(tokio::task::spawn_blocking(move || command.output().unwrap()).await.unwrap())
+    let running = start(args);
+    said(tokio::task::spawn_blocking(move || running.wait_with_output().unwrap()).await.unwrap())
 }
 
 /// Nothing came to the device but the question, `times` times.
@@ -121,7 +126,7 @@ async fn a_range_without_a_device_is_no_error() {
 /// device answers from the moment when that is so.
 async fn discover_unread(device: &EnipSim, args: &[&str], read: [bool; 2]) -> (Option<i32>, String, String) {
     device.set_udp_behaviour(UdpBehaviour::Silent);
-    let mut running = command(args).spawn().unwrap();
+    let mut running = start(args);
     if !read[0] {
         drop(running.stdout.take());
     }
@@ -166,7 +171,7 @@ async fn a_search_whose_result_nobody_reads_asks_nobody_any_more() {
 #[test]
 fn what_cannot_be_searched_is_refused_with_the_reason_and_exit_code_2() {
     let refused = |args: &[&str]| {
-        let (code, out, err) = said(command(args).output().unwrap());
+        let (code, out, err) = said(start(args).wait_with_output().unwrap());
         assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}: {err}");
         err
     };
@@ -198,8 +203,7 @@ async fn ctrl_c_ends_it_and_no_question_follows() {
     silent.set_udp_behaviour(UdpBehaviour::Silent);
     let range = format!("127.0.0.1:{}", silent.port());
     // the second question would come after five seconds
-    let running =
-        command(&["--driver", "ab_logix", "--range", &range, "--timeout-ms", "5000", "--json"]).spawn().unwrap();
+    let running = start(&["--driver", "ab_logix", "--range", &range, "--timeout-ms", "5000", "--json"]);
     eventually("the first question", 60, || !silent.datagrams().is_empty()).await;
     assert!(Command::new("kill").args(["-INT", &running.id().to_string()]).status().unwrap().success());
     let output = tokio::task::spawn_blocking(move || running.wait_with_output().unwrap()).await.unwrap();

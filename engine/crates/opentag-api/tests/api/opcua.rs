@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use opentag_api::{CertAction, CertFailure, EngineView};
+use opentag_api::{CertAction, CertFailure, EngineView, TraceFailure, TraceRequest};
 use serde_json::{json, Value};
 
 use crate::client::{empty_project, revision, Api, Dir, ADMIN, OPERATOR, VIEWER};
@@ -17,9 +17,46 @@ const THUMB: &str = "0123456789abcdef0123456789abcdef01234567";
 #[derive(Default)]
 struct Server {
     actions: Mutex<Vec<CertAction>>,
+    /// What was asked of the trace, and who started the one that runs.
+    traces: Mutex<Vec<(TraceRequest, String)>>,
 }
 
 impl EngineView for Server {
+    fn trace_start(
+        &self,
+        server: &str,
+        request: TraceRequest,
+        who: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        if server != "opcua" {
+            return Err(TraceFailure::UnknownServer);
+        }
+        let mut traces = self.traces.lock().unwrap();
+        if !traces.is_empty() {
+            return Err(TraceFailure::Conflict("a trace runs already".into()));
+        }
+        record(&json!({"duration_s": request.duration_s})).map_err(TraceFailure::NotRecorded)?;
+        traces.push((request, who.to_string()));
+        Ok(json!({"running": true}))
+    }
+
+    fn trace_stop(
+        &self,
+        _server: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        record(&json!({})).map_err(TraceFailure::NotRecorded)?;
+        Ok(json!({"running": false}))
+    }
+
+    fn trace_read(&self, server: &str, after: u64, limit: usize) -> Result<Value, TraceFailure> {
+        if server != "opcua" {
+            return Err(TraceFailure::UnknownServer);
+        }
+        Ok(json!({"running": true, "items": [], "next": after, "limit": limit}))
+    }
+
     fn opcua_server(&self) -> Value {
         json!({"enabled": true, "running": true, "last_error": null,
                "sessions": {"current": 1, "max": 100}, "limits": {"max_sessions": 100}})
@@ -123,4 +160,42 @@ async fn certificate_decisions_are_for_admins_and_are_audited() {
     a.post("/api/v1/opcua-server/certificates/abc/trust").by(ADMIN).await.expect(422);
     let actions = ["trust", "reject", "delete"].map(|action| format!("opcua_server.certificate.{action}"));
     assert_eq!(d.actions(), actions);
+}
+
+const TRACE: &str = "/api/v1/diagnostics/north/opcua/trace";
+
+#[tokio::test]
+async fn the_protocol_trace_is_for_the_node_settings_and_its_start_and_stop_are_audited() {
+    let (d, a, server) = setup();
+    for who in [OPERATOR, VIEWER] {
+        a.get(TRACE).by(who).await.expect(403);
+        a.post(TRACE).by(who).await.expect(403);
+        a.delete(TRACE).by(who).await.expect(403);
+    }
+    assert!(server.traces.lock().unwrap().is_empty());
+    for bad in [
+        json!({"duration_s": 3601}),
+        json!({"duration_s": 0}),
+        json!({"max_entries_per_s": 0}),
+        json!({"max_nodes": 101}),
+        json!({"include_values": "yes"}),
+        json!({"password": true}),
+        json!([]),
+    ] {
+        a.post(TRACE).by(ADMIN).json(bad).await.expect(422);
+    }
+    a.post("/api/v1/diagnostics/north/modbus/trace").by(ADMIN).await.expect(404);
+    a.get("/api/v1/diagnostics/north/modbus/trace").by(ADMIN).await.expect(404);
+    assert!(d.actions().is_empty(), "nothing is recorded of what was refused");
+    a.post(TRACE).by(ADMIN).await.expect(200);
+    a.post(TRACE).by(ADMIN).json(json!({"duration_s": 60})).await.expect(409);
+    let (request, who) = server.traces.lock().unwrap()[0].clone();
+    assert_eq!(request, TraceRequest::default(), "10 minutes, 500 entries a second, no values");
+    assert_eq!((request.duration_s, request.include_values), (600, false));
+    assert_eq!(who, ADMIN);
+    let read = a.get(&format!("{TRACE}?after=7&limit=20")).by(ADMIN).await.expect(200);
+    assert_eq!((read["next"].as_u64(), read["limit"].as_u64()), (Some(7), Some(20)));
+    a.get(&format!("{TRACE}?limit=5001")).by(ADMIN).await.expect(422);
+    a.delete(TRACE).by(ADMIN).await.expect(200);
+    assert_eq!(d.actions(), ["diagnostics.trace.start", "diagnostics.trace.stop"]);
 }

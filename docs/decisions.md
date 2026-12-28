@@ -8223,6 +8223,25 @@ Issue #215. It replaces the last sentence of D-350: k, w, the timers and the per
 - **`runtime.worker_threads`** (1 to 1024) is read once, before the runtime is made, and applies after a restart (`restart_needed`). It wins over `TOKIO_WORKER_THREADS`.
 - **`engine_worker_threads`** is what the runtime says it has, not what was asked for.
 
+### D-783 The protocol trace of the OPC UA server and the Trace tab (#137)
+An admin records for a few minutes what OPC UA clients ask and what they get (`/api/v1/diagnostics/north/opcua/trace`, the *Trace* tab of the event log).
+
+- **A runtime action that ends by itself, not a config key** (the open question of plan 12): 10 minutes by default, at most 60, `node.settings` for the read too (it shows the
+  nodes of every station), audited, in memory, gone after a restart. The same model is meant for comm capture.
+- **Two sources, joined only when certain.** `async-opcua-server` 0.19 has no hook for a request and it is not forked. A layer on `tracing` reads the span the stack opens for each
+  message (service, session, status, duration); the node manager around the tags gives the nodes. The service runs in a task outside the span, so nodes are joined to a request
+  only when one request of its session and service was in flight; else they are an entry of their own. What is not seen is empty, with a note, never guessed.
+- **Not visible:** the answers to `Publish` (and so no notifications, the "callbacks" of #137), the status of some session and channel answers and of requests refused before their
+  service, nodes of other namespaces than the tags', and the statuses of browsed nodes. The list is in the OPC UA server page.
+- **A buffer of its own, not the event log of D-116.** 500 entries a second would push every other event out of the ring of 5,000 and fill the log files. Entries have
+  `source: north.opcua_server.trace`; 10,000 of them, about 8 MiB, the oldest go first. Over `max_entries_per_s` they are counted in one *N entries dropped* entry a second.
+- **Off costs one relaxed load** where a request reaches the tags; the callsites of the stack are switched off through the interest cache of `tracing`.
+- **Never a password or a token:** only the parsed fields of an event are kept, never its message. Values of Read and Write only with `include_values`.
+- **Overhead when on,** measured ad hoc (no benchmark in the repository times a request to the OPC UA server): `cargo test --release -p opentag-north-opcua --test trace read_overhead -- --ignored
+  --nocapture`, one client reading in a loop on loopback, 4 shared cores under load, best of 7 rounds. Read of 1 node 21.2 → 27.6 µs (+6 µs, +30 %), of 100 nodes 73 → 82 µs
+  (+12 %; with values 85 µs, +16 %), of 1,000 nodes 615 → 655 µs (+7 %). An earlier run of 3 rounds gave +2.6 µs, +37 % (100 nodes) and -12 % (1,000 nodes): on this machine the
+  numbers scatter by some 30 %, so read them as "a few microseconds a request".
+
 ### D-784 What the configuration API has of #132, and jobs
 #132 asked for node settings, north agents and jobs under names of its own. Much of it was built as D-761 to D-763, and nothing is built a second time.
 

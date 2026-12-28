@@ -30,6 +30,7 @@ pub mod manager;
 pub mod pki;
 pub mod server;
 pub mod status;
+pub mod trace;
 pub mod translate;
 pub mod trust;
 pub mod values;

@@ -10,7 +10,7 @@ use opentag_alarms::Service as Alarms;
 use opentag_api::{
     BrowseFailure, BrowseTarget, CertAction, CertFailure, DerivedFailure, DiscoveryFailure, DiscoveryRequest,
     DiscoveryRun, EngineView, FieldCheckFailure, FieldCheckRequest, HistoryFailure, HistoryRequest, OutboxFailure,
-    OutboxOp, ReadOnceError, StreamFailure, StreamOp,
+    OutboxOp, ReadOnceError, StreamFailure, StreamOp, TraceFailure, TraceRequest,
 };
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::loader::from_json;
@@ -313,6 +313,28 @@ impl EngineView for Poller {
     fn opcua_certificate_action(&self, thumbprint: &str, action: CertAction) -> Result<Value, CertFailure> {
         let cfg = rlock(&self.loaded).poller.opcua_server.clone();
         opcua::certificate_action(&cfg, thumbprint, action)
+    }
+
+    fn trace_start(
+        &self,
+        server: &str,
+        request: TraceRequest,
+        who: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        opcua::trace_start(&self.opcua, server, request, who, record)
+    }
+
+    fn trace_stop(
+        &self,
+        server: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        opcua::trace_stop(server, record)
+    }
+
+    fn trace_read(&self, server: &str, after: u64, limit: usize) -> Result<Value, TraceFailure> {
+        opcua::trace_read(server, after, limit)
     }
 
     fn north_server_status(&self, name: &str) -> Option<Value> {

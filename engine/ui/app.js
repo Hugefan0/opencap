@@ -812,6 +812,19 @@
     var top = coverOnTop();
     if (top && !top.contains(ev.target)) { ev.stopImmediatePropagation(); if (ev.key !== "Tab") focusDialog(top.id); }
   }, true);
+  // a script of the bundle that the page does not load by itself; one request, also when asked twice
+  var scripts = {};
+  function loadScript(src) {
+    if (!scripts[src]) {
+      scripts[src] = new Promise(function (done, fail) {
+        var el = document.createElement("script");
+        el.src = src; el.onload = done;
+        el.onerror = function () { delete scripts[src]; el.remove(); fail(new Error(src)); };
+        document.head.appendChild(el);
+      });
+    }
+    return scripts[src];
+  }
   function mixin(name, more) {
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
@@ -1005,6 +1018,7 @@
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
+    Alpine.data("traceView", function () { return Object.assign({}, helpers, mixin("trace", {})); });
     Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { shellFlash: shellFlash, routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
     Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
 
@@ -1372,7 +1386,7 @@
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, cfgKnown: false, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
-        events: [], eventsState: "loading", evMin: "info", hint: "",
+        events: [], eventsState: "loading", evMin: "info", evTab: "events", traceReady: false, hint: "",
         wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", errors: [], fieldError: "", info: "" },
         gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", enabled: true, scan: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
@@ -2986,6 +3000,17 @@
             self.eventsState = "ok";
           }).catch(function (e) { self.events = []; self.eventsState = e.status === 404 ? "missing" : "error"; });
         },
+        // the Trace tab (#137): its script is fetched when the tab is first opened, and the tab is shown when it is there
+        showEvents: function () { this.evTab = "events"; },
+        showTrace: function () {
+          var self = this;
+          this.evTab = "trace";
+          loadScript("trace.js").then(function () { self.traceReady = true; });
+        },
+        evTabClass: function (name) { return this.evTab === name ? "tab on" : "tab"; },
+        evTabAria: function (name) { return this.evTab === name ? "true" : "false"; },
+        isEvents: function () { return this.isPane("events") && this.evTab === "events"; },
+        isTrace: function () { return this.isPane("events") && this.evTab === "trace" && this.traceReady && mayAll("node.settings"); },
         // the rows the panes show: at or above the chosen severity
         shownEvents: function () {
           var rank = { info: 0, warning: 1, error: 2 }, min = rank[this.evMin] || 0;

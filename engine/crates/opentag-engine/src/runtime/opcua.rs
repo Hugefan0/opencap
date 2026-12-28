@@ -7,13 +7,14 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tracing::error;
 
-use opentag_api::{CertAction, CertFailure};
+use opentag_api::{CertAction, CertFailure, TraceFailure, TraceRequest};
 use opentag_core::config::{OpcUaServerCfg, PollerConfig};
 use opentag_core::health::State;
 use opentag_core::secrets;
 use opentag_core::sync::{lock, rlock};
 use opentag_core::system_tags::NorthState;
 use opentag_core::worker::fence_closed;
+use opentag_north_opcua::trace::{self, TraceOptions};
 use opentag_north_opcua::trust::{self, TrustError};
 use opentag_north_opcua::{OpcUaNorth, OpcUaStatus, KIND};
 
@@ -175,6 +176,57 @@ pub(super) fn certificate_action(
         TrustError::BadThumbprint => CertFailure::BadThumbprint,
         TrustError::Io(m) => CertFailure::Failed(m),
     })
+}
+
+/// Only the OPC UA server has a protocol trace (#137).
+fn traced(server: &str) -> Result<(), TraceFailure> {
+    if server == KIND {
+        Ok(())
+    } else {
+        Err(TraceFailure::UnknownServer)
+    }
+}
+
+/// `POST /api/v1/diagnostics/north/opcua/trace`.
+pub(super) fn trace_start(
+    agent: &OpcUaAgent,
+    server: &str,
+    request: TraceRequest,
+    who: &str,
+    record: &mut dyn FnMut(&Value) -> Result<(), String>,
+) -> Result<Value, TraceFailure> {
+    traced(server)?;
+    if !lock(&agent.status).as_ref().is_some_and(OpcUaStatus::running) {
+        return Err(TraceFailure::Conflict("the OPC UA server is not running".into()));
+    }
+    if trace::global().active() {
+        return Err(TraceFailure::Conflict("a trace runs already: stop it first".into()));
+    }
+    let TraceRequest { duration_s, max_entries_per_s, max_nodes, include_values } = request;
+    record(&json!({"duration_s": duration_s, "max_entries_per_s": max_entries_per_s, "max_nodes": max_nodes,
+                   "include_values": include_values}))
+    .map_err(TraceFailure::NotRecorded)?;
+    let options = TraceOptions { duration_s, max_entries_per_s, max_nodes, include_values };
+    trace::global().start(options, who).map_err(|why| TraceFailure::Conflict(why.into()))
+}
+
+pub(super) fn trace_stop(
+    server: &str,
+    record: &mut dyn FnMut(&Value) -> Result<(), String>,
+) -> Result<Value, TraceFailure> {
+    traced(server)?;
+    // ending a capture does not wait for the audit log: it is ended even when that cannot be written, and the answer says so
+    let recorded = record(&json!({}));
+    let mut status = trace::global().stop();
+    if let Err(why) = recorded {
+        status["warning"] = json!(format!("not written to the audit log: {why}"));
+    }
+    Ok(status)
+}
+
+pub(super) fn trace_read(server: &str, after: u64, limit: usize) -> Result<Value, TraceFailure> {
+    traced(server)?;
+    Ok(trace::global().read(after, limit))
 }
 
 /// The port of an `opc.tcp://host:port/path` endpoint.

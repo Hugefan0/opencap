@@ -16,6 +16,8 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
   says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
 - **What a line of the event log means:** a new page lists all of them with the cause and what to do ([Event log messages](commissioning/event-log.md)).
+- **Protocol trace of the OPC UA server:** an admin records for a few minutes what clients ask and what they are told, in the new **Trace** tab of the event log
+  ([how, and what it cannot show](northbound/opcua-server/index.md#protocol-trace)).
 - **Scan mode of a device:** `demand` reads nothing until somebody asks, `client` reads as often as the fastest OPC UA client wants
   ([how](configuration/index.md#scan-mode)). The import takes both over from KEPServerEX: most devices come in as `client`, and their tags keep their scan rates.
 - **An OPC UA client that vanishes** no longer leaves its monitored items counted and its dynamic tags read until a restart.

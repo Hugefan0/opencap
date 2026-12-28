@@ -334,6 +334,9 @@ carry the same numbers ([system tags](system-tags.md)).
 The Event Log pane lists the engine's recent events, newest first: device connect and state changes, MQTT, reloads and
 errors. Filter by severity. The same list is available from `GET /api/v1/events`.
 
+An admin has a second tab there, **Trace**: for a few minutes it records what OPC UA clients ask the node
+([protocol trace](northbound/opcua-server/index.md#protocol-trace)).
+
 ## North servers
 
 The **North servers** tab shows the servers that SCADA clients connect to, one card each: the

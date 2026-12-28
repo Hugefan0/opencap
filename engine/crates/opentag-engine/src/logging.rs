@@ -22,7 +22,9 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::EnvFilter;
 
 use opentag_core::reasons;
@@ -78,18 +80,32 @@ pub fn configure(level: &str, instance: Option<&str>, to: To) {
     if let Some(name) = instance {
         let _ = INSTANCE.set(name.to_string());
     }
-    let lines = tracing_subscriber::fmt().event_format(LineFormat::new()).with_env_filter(EnvFilter::new(filter));
     let _ = match to {
-        To::Stdout => lines.with_writer(std::io::stdout).try_init(),
-        To::Stderr => lines.with_writer(std::io::stderr).try_init(),
+        To::Stdout => install(filter, std::io::stdout),
+        To::Stderr => install(filter, std::io::stderr),
         To::File(path) => match Rotating::open(path, LIMIT) {
-            Ok(file) => lines.with_writer(Mutex::new(file)).try_init(),
+            Ok(file) => install(filter, Mutex::new(file)),
             Err(e) => {
                 eprintln!("cannot write the log to {}: {e}", path.display());
-                lines.with_writer(std::io::stderr).try_init()
+                install(filter, std::io::stderr)
             }
         },
     };
+}
+
+/// The log, filtered by `filter`, and beside it the protocol trace of the OPC UA server (D-783), which has a filter of
+/// its own: it takes the stack's debug events while a trace runs, and nothing of them reaches the log.
+fn install<W>(filter: String, to: W) -> Result<(), tracing_subscriber::util::TryInitError>
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    let lines = tracing_subscriber::fmt::layer()
+        .event_format(LineFormat::new())
+        .with_writer(to)
+        .with_filter(EnvFilter::new(filter));
+    let registry = tracing_subscriber::registry().with(lines);
+    let registry = registry.with(opentag_north_opcua::trace::layer());
+    registry.try_init()
 }
 
 /// A panic is a line of the log too: nobody reads the standard error of a service, and the engine goes on after most of them.

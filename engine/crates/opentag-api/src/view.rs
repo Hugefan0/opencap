@@ -286,6 +286,38 @@ pub enum CertFailure {
     Failed(String),
 }
 
+/// What `POST /api/v1/diagnostics/north/{server}/trace` asks for (#137, D-783).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceRequest {
+    pub duration_s: u64,
+    pub max_entries_per_s: u32,
+    pub max_nodes: usize,
+    pub include_values: bool,
+}
+
+impl TraceRequest {
+    pub const MAX_DURATION_S: u64 = 3600;
+    pub const MAX_RATE: u64 = 5000;
+    pub const MAX_NODES: u64 = 100;
+}
+
+impl Default for TraceRequest {
+    fn default() -> Self {
+        Self { duration_s: 600, max_entries_per_s: 500, max_nodes: 10, include_values: false }
+    }
+}
+
+/// Why a protocol trace was not started, stopped or read.
+#[derive(Debug)]
+pub enum TraceFailure {
+    /// 404: this node has no trace for a server of this name
+    UnknownServer,
+    /// 409
+    Conflict(String),
+    /// 503: the audit log could not be written, so nothing was done
+    NotRecorded(String),
+}
+
 /// What the API shows of the engine and what it can ask it to do. A method that is not `async` and reads files or goes
 /// through every device is called off the async threads (`work`), except [`readiness`](Self::readiness): a probe does not wait.
 #[async_trait]
@@ -459,6 +491,29 @@ pub trait EngineView: Send + Sync + 'static {
     /// Trust, reject or delete one client certificate by its thumbprint; the answer is the certificate as listed.
     fn opcua_certificate_action(&self, _thumbprint: &str, _action: CertAction) -> Result<Value, CertFailure> {
         Err(CertFailure::Conflict("this engine has no OPC UA server".into()))
+    }
+    /// `POST /api/v1/diagnostics/north/{server}/trace`: begin a protocol trace of a north server. `record` writes the audit
+    /// record before anything begins.
+    fn trace_start(
+        &self,
+        _server: &str,
+        _request: TraceRequest,
+        _who: &str,
+        _record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
+    }
+    /// `DELETE` of the same: end it early. What was caught stays readable.
+    fn trace_stop(
+        &self,
+        _server: &str,
+        _record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
+    }
+    /// `GET` of the same: the status and the entries after `after`.
+    fn trace_read(&self, _server: &str, _after: u64, _limit: usize) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
     }
     /// `POST /api/v1/reload`: load the configuration on disk. `who` is the name of the account and `via` `api` or `ui`, for the
     /// `config_reloaded` line. `Err`: it was refused and the running one goes on.

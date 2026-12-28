@@ -9995,6 +9995,202 @@
             "description": "what the request would have answered with, once it is `done`"
           }
         }
+      },
+      "ProtocolTraceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "duration_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 600
+          },
+          "max_entries_per_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 500,
+            "description": "Over this, entries are counted and reported as one `dropped` entry"
+          },
+          "max_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10,
+            "description": "Nodes named in one entry; `node_count` says how many there were"
+          },
+          "include_values": {
+            "type": "boolean",
+            "default": false,
+            "description": "Record the values of Read and Write. Passwords and tokens are never recorded."
+          }
+        },
+        "title": "ProtocolTraceRequest"
+      },
+      "ProtocolTraceEntry": {
+        "type": "object",
+        "title": "ProtocolTraceEntry",
+        "required": [
+          "seq",
+          "source",
+          "time",
+          "kind"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string",
+            "const": "north.opcua_server.trace"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "request",
+              "nodes",
+              "dropped"
+            ],
+            "description": "`nodes`: nodes that could not be given to one request with certainty; `dropped`: the rate limit"
+          },
+          "service": {
+            "type": "string",
+            "description": "For example `Read`, `Browse`, `CreateSession`, `Publish`"
+          },
+          "session": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_handle": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "node_count": {
+            "type": "integer"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "node"
+              ],
+              "properties": {
+                "node": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string",
+            "description": "Why something of the request is empty"
+          }
+        }
+      },
+      "ProtocolTrace": {
+        "type": "object",
+        "title": "ProtocolTrace",
+        "required": [
+          "running",
+          "source",
+          "entries",
+          "dropped",
+          "last_seq"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProtocolTraceRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "integer",
+            "description": "Entries held"
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProtocolTraceEntry"
+            },
+            "description": "Only of a read"
+          },
+          "next": {
+            "type": "integer",
+            "description": "Only of a read"
+          },
+          "warning": {
+            "type": "string"
+          }
+        }
       }
     },
     "responses": {
@@ -28786,6 +28982,276 @@
         ],
         "x-station": [
           "read"
+        ]
+      }
+    },
+    "/api/v1/diagnostics/north/{server}/trace": {
+      "get": {
+        "operationId": "read_north_trace_api_v1_diagnostics_north__server__trace_get",
+        "summary": "Read North Trace",
+        "description": "The state of the protocol trace and its entries after `after`, the oldest first. `next` is the `after` of the next read. The entries stay until another trace starts or the engine restarts. Needs `node.settings`: the trace shows what every client asks.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "description": "Number of the last entry already read",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "At most this many entries",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "default": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`after` or `limit` is out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "x-permission": [
+          "node.settings"
+        ]
+      },
+      "post": {
+        "operationId": "start_north_trace_api_v1_diagnostics_north__server__trace_post",
+        "summary": "Start North Trace",
+        "description": "Start a protocol trace of the OPC UA server on an empty buffer. It ends by itself after `duration_s` seconds and is gone after a restart. The body and each of its fields may be left out. Audited as `diagnostics.trace.start`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtocolTraceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a trace runs already, or the server is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "a field is unknown or out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "description": "the audit log cannot be written, nothing was started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": [
+          "node.settings"
+        ]
+      },
+      "delete": {
+        "operationId": "stop_north_trace_api_v1_diagnostics_north__server__trace_delete",
+        "summary": "Stop North Trace",
+        "description": "End the trace early; what was caught stays readable. Also answers 200 when none runs. Audited as `diagnostics.trace.stop`; when that cannot be written the trace is ended all the same and `warning` says so.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "x-permission": [
+          "node.settings"
         ]
       }
     }

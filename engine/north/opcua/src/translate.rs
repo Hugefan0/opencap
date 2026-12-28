@@ -6,7 +6,8 @@
 //! path (Ignition, WinCC) waited 13 s for 200 paths at connect time (D-580). The stack gives `InMemoryNodeManagerImpl` no
 //! hook for the service, so the tag node manager is wrapped by [`IndexedTags`], which answers `TranslateBrowsePaths`
 //! itself and passes every other service to the stack's node manager unchanged (the pattern `WithConditions` uses for the
-//! core node manager, D-582).
+//! core node manager, D-582). Being around every service, it is also where a protocol trace learns the nodes of a request
+//! ([`crate::trace`], D-783).
 //!
 //! **The answer is the stack's answer.** [`step`] is the stack's per-element loop, rewritten over owned values, with one
 //! change: for a forward element with a browse name, from a node that has [`MIN_INDEXED`] or more forward references, the
@@ -32,6 +33,10 @@
 //! tree (the devices are added before the server runs, and the services that would change the tree, which the stack refuses
 //! for this node manager, empty it too). A build that raced with a change is used for its own request and not kept.
 
+use opcua::server::node_manager::memory::InMemoryNodeManagerImpl;
+use opcua::types::Variant;
+
+use crate::trace::{self, Capture, Detail, NodeNote};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -314,6 +319,129 @@ pub struct IndexedTags {
 }
 
 impl IndexedTags {
+    async fn create_items(
+        &self,
+        context: &RequestContext,
+        items: &mut [&mut CreateMonitoredItem],
+    ) -> Result<(), StatusCode> {
+        let Some(dynamic) = &self.dynamic else { return self.tags.create_monitored_items(context, items).await };
+        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
+        let mut held: Vec<(usize, Held)> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            match dynamic.ensure(&self.tags, &context.token, context.session_id, &item.item_to_monitor().node_id) {
+                Judged::NotDynamic => {}
+                Judged::Refused(code) => refused.push((i, code)),
+                Judged::Node(h) => held.push((i, h)),
+            }
+        }
+        // a tag that has a value already starts the item with it; the others start at "waiting for initial data" and the
+        // server's loop delivers the first value as a change
+        for (_, h) in &held {
+            dynamic.deliver(&self.tags, &context.subscriptions, h);
+        }
+        let done = self.tags.create_monitored_items(context, items).await;
+        for (i, code) in refused {
+            items[i].set_status(code);
+        }
+        let accepted: Vec<_> = held
+            .into_iter()
+            .filter(|(i, _)| items[*i].status_code().is_good())
+            .map(|(i, h)| (items[i].handle(), h.node))
+            .collect();
+        dynamic.items_added(&accepted);
+        done
+    }
+
+    async fn translate(
+        &self,
+        context: &RequestContext,
+        nodes: &mut [&mut BrowsePathItem<'_>],
+    ) -> Result<(), StatusCode> {
+        if !self.indexed {
+            return self.tags.translate_browse_paths_to_node_ids(context, nodes).await;
+        }
+        let space = self.tags.address_space().read();
+        let tree = context.type_tree.read();
+        for item in nodes.iter_mut() {
+            translate_item(&space, &*tree, &self.index, context.current_node_manager_index, item);
+        }
+        Ok(())
+    }
+
+    async fn read_tags(
+        &self,
+        context: &RequestContext,
+        max_age: f64,
+        timestamps_to_return: TimestampsToReturn,
+        nodes_to_read: &mut [&mut ReadNode],
+        values: Option<&mut Values>,
+    ) -> Result<(), StatusCode> {
+        let Some(dynamic) = &self.dynamic else {
+            return self.read_stack(context, max_age, timestamps_to_return, nodes_to_read, values).await;
+        };
+        // dynamic tags: make the nodes the request names, wait for the first value of a Value read of a new one, then let the
+        // stack read as it always does
+        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
+        let mut waits: Vec<Held> = Vec::new();
+        for (i, n) in nodes_to_read.iter().enumerate() {
+            match dynamic.ensure(&self.tags, &context.token, context.session_id, &n.node().node_id) {
+                Judged::NotDynamic => {}
+                Judged::Refused(code) => refused.push((i, code)),
+                Judged::Node(held) => {
+                    if n.node().attribute_id == AttributeId::Value && !waits.contains(&held) {
+                        waits.push(held);
+                    }
+                }
+            }
+        }
+        // concurrently: the waits of one request overlap, they do not add up
+        futures_util::future::join_all(waits.iter().map(|h| dynamic.wait_first(h))).await;
+        for held in &waits {
+            dynamic.deliver(&self.tags, &context.subscriptions, held);
+        }
+        let done = self.read_stack(context, max_age, timestamps_to_return, nodes_to_read, values).await;
+        for (i, code) in refused {
+            nodes_to_read[i].set_error(code);
+        }
+        done
+    }
+
+    /// The read of the stack. For a trace that records values it is made in the two steps the stack makes it in, since
+    /// the value of a [`ReadNode`] cannot be read back from it (D-783).
+    async fn read_stack(
+        &self,
+        context: &RequestContext,
+        max_age: f64,
+        timestamps_to_return: TimestampsToReturn,
+        nodes_to_read: &mut [&mut ReadNode],
+        values: Option<&mut Values>,
+    ) -> Result<(), StatusCode> {
+        let Some(values) = values else {
+            return self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await;
+        };
+        let (mut of_values, mut others) = (Vec::new(), Vec::new());
+        for (i, node) in nodes_to_read.iter_mut().enumerate() {
+            if node.node().attribute_id == AttributeId::Value {
+                of_values.push((i, &mut **node));
+            } else {
+                others.push(&mut **node);
+            }
+        }
+        if !others.is_empty() {
+            self.tags.read(context, max_age, timestamps_to_return, &mut others).await?;
+        }
+        if !of_values.is_empty() {
+            let ids: Vec<_> = of_values.iter().map(|(_, node)| node.node()).collect();
+            let space = self.tags.address_space();
+            let read = self.tags.inner().read_values(context, space, &ids, max_age, timestamps_to_return).await;
+            for ((i, node), value) in of_values.into_iter().zip(read) {
+                values.keep(i, value.value.as_ref());
+                node.set_result(value);
+            }
+        }
+        Ok(())
+    }
+
     fn new(tags: Arc<TagNodeManager>, indexed: bool, dynamic: Option<Arc<DynamicNodes>>) -> Self {
         Self { tags, index: ChildIndex::default(), indexed, dynamic }
     }
@@ -354,6 +482,41 @@ impl NodeManagerBuilder for IndexedTagsBuilder {
     }
 }
 
+/// The first values of a Read, as text, for a trace that records them.
+struct Values(Vec<Option<String>>);
+
+impl Values {
+    fn new(first: usize) -> Self {
+        Self(vec![None; first])
+    }
+
+    fn keep(&mut self, index: usize, value: Option<&Variant>) {
+        if let Some(slot) = self.0.get_mut(index) {
+            *slot = value.map(trace::text);
+        }
+    }
+
+    fn take(&mut self, index: usize) -> Option<String> {
+        self.0.get_mut(index).and_then(Option::take)
+    }
+}
+
+fn plain(node: &NodeId, status: Option<StatusCode>) -> NodeNote {
+    NodeNote { node: trace::shown(node), status: status.map(trace::shown), value: None }
+}
+
+/// Hands the nodes of one call to the trace: the first of them, and how many there were.
+fn note(
+    context: &RequestContext,
+    capture: Capture,
+    services: &[&str],
+    count: usize,
+    nodes: impl Iterator<Item = NodeNote>,
+) {
+    let detail = Detail { user: trace::shown(&context.token.0), count, nodes: nodes.take(capture.max_nodes).collect() };
+    trace::global().nodes(context.session_id, services, detail);
+}
+
 #[async_trait]
 impl NodeManager for IndexedTags {
     fn owns_node(&self, id: &NodeId) -> bool {
@@ -373,6 +536,10 @@ impl NodeManager for IndexedTags {
     }
 
     fn namespaces_for_user(&self, context: &RequestContext) -> Vec<NamespaceMetadata> {
+        // the stack asks this while a session is activated: the only place that says which session that is (D-783)
+        if trace::global().active() {
+            tracing::debug!(target: trace::TARGET, session = context.session_id, "opcua_trace.session");
+        }
         self.tags.namespaces_for_user(context)
     }
 
@@ -391,33 +558,17 @@ impl NodeManager for IndexedTags {
         timestamps_to_return: TimestampsToReturn,
         nodes_to_read: &mut [&mut ReadNode],
     ) -> Result<(), StatusCode> {
-        let Some(dynamic) = &self.dynamic else {
-            return self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await;
+        let Some(capture) = trace::global().capture() else {
+            return self.read_tags(context, max_age, timestamps_to_return, nodes_to_read, None).await;
         };
-        // dynamic tags: make the nodes the request names, wait for the first value of a Value read of a new one, then let the
-        // stack read as it always does
-        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
-        let mut waits: Vec<Held> = Vec::new();
-        for (i, n) in nodes_to_read.iter().enumerate() {
-            match dynamic.ensure(&self.tags, &context.token, context.session_id, &n.node().node_id) {
-                Judged::NotDynamic => {}
-                Judged::Refused(code) => refused.push((i, code)),
-                Judged::Node(held) => {
-                    if n.node().attribute_id == AttributeId::Value && !waits.contains(&held) {
-                        waits.push(held);
-                    }
-                }
-            }
-        }
-        // concurrently: the waits of one request overlap, they do not add up
-        futures_util::future::join_all(waits.iter().map(|h| dynamic.wait_first(h))).await;
-        for held in &waits {
-            dynamic.deliver(&self.tags, &context.subscriptions, held);
-        }
-        let done = self.tags.read(context, max_age, timestamps_to_return, nodes_to_read).await;
-        for (i, code) in refused {
-            nodes_to_read[i].set_error(code);
-        }
+        let mut values = capture.include_values.then(|| Values::new(capture.max_nodes));
+        let done = self.read_tags(context, max_age, timestamps_to_return, nodes_to_read, values.as_mut()).await;
+        let notes = nodes_to_read.iter().enumerate().map(|(i, n)| NodeNote {
+            node: trace::shown(&n.node().node_id),
+            status: Some(trace::shown(n.status())),
+            value: values.as_mut().and_then(|v| v.take(i)),
+        });
+        note(context, capture, &["Read"], nodes_to_read.len(), notes);
         done
     }
 
@@ -482,6 +633,14 @@ impl NodeManager for IndexedTags {
                 }
             }
         }
+        if let Some(capture) = trace::global().capture() {
+            let notes = nodes_to_write.iter().map(|n| NodeNote {
+                node: trace::shown(&n.value().node_id),
+                status: Some(trace::shown(n.status())),
+                value: n.value().value.value.as_ref().filter(|_| capture.include_values).map(trace::text),
+            });
+            note(context, capture, &["Write"], nodes_to_write.len(), notes);
+        }
         done
     }
 
@@ -494,7 +653,12 @@ impl NodeManager for IndexedTags {
     }
 
     async fn browse(&self, context: &RequestContext, nodes_to_browse: &mut [BrowseNode]) -> Result<(), StatusCode> {
-        self.tags.browse(context, nodes_to_browse).await
+        let done = self.tags.browse(context, nodes_to_browse).await;
+        if let Some(capture) = trace::global().capture() {
+            let notes = nodes_to_browse.iter().map(|n| plain(n.node_id(), None));
+            note(context, capture, &["Browse", "BrowseNext"], nodes_to_browse.len(), notes);
+        }
+        done
     }
 
     async fn translate_browse_paths_to_node_ids(
@@ -502,15 +666,14 @@ impl NodeManager for IndexedTags {
         context: &RequestContext,
         nodes: &mut [&mut BrowsePathItem],
     ) -> Result<(), StatusCode> {
-        if !self.indexed {
-            return self.tags.translate_browse_paths_to_node_ids(context, nodes).await;
+        let done = self.translate(context, nodes).await;
+        if let Some(capture) = trace::global().capture() {
+            // the first turn of each path: the node it begins at
+            let first = || nodes.iter().filter(|n| n.iteration_number() == 0);
+            let notes = first().map(|n| plain(n.node_id(), Some(n.status())));
+            note(context, capture, &["TranslateBrowsePathsToNodeIds"], first().count(), notes);
         }
-        let space = self.tags.address_space().read();
-        let tree = context.type_tree.read();
-        for item in nodes.iter_mut() {
-            translate_item(&space, &*tree, &self.index, context.current_node_manager_index, item);
-        }
-        Ok(())
+        done
     }
 
     async fn register_nodes(
@@ -518,10 +681,18 @@ impl NodeManager for IndexedTags {
         context: &RequestContext,
         nodes: &mut [&mut RegisterNodeItem],
     ) -> Result<(), StatusCode> {
-        self.tags.register_nodes(context, nodes).await
+        let done = self.tags.register_nodes(context, nodes).await;
+        if let Some(capture) = trace::global().capture() {
+            let notes = nodes.iter().map(|n| plain(n.node_id(), None));
+            note(context, capture, &["RegisterNodes"], nodes.len(), notes);
+        }
+        done
     }
 
     async fn unregister_nodes(&self, context: &RequestContext, nodes: &[&NodeId]) -> Result<(), StatusCode> {
+        if let Some(capture) = trace::global().capture() {
+            note(context, capture, &["UnregisterNodes"], nodes.len(), nodes.iter().map(|n| plain(n, None)));
+        }
         self.tags.unregister_nodes(context, nodes).await
     }
 
@@ -530,45 +701,36 @@ impl NodeManager for IndexedTags {
         context: &RequestContext,
         items: &mut [&mut CreateMonitoredItem],
     ) -> Result<(), StatusCode> {
-        let Some(dynamic) = &self.dynamic else { return self.tags.create_monitored_items(context, items).await };
-        let mut refused: Vec<(usize, StatusCode)> = Vec::new();
-        let mut held: Vec<(usize, Held)> = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            match dynamic.ensure(&self.tags, &context.token, context.session_id, &item.item_to_monitor().node_id) {
-                Judged::NotDynamic => {}
-                Judged::Refused(code) => refused.push((i, code)),
-                Judged::Node(h) => held.push((i, h)),
-            }
+        let done = self.create_items(context, items).await;
+        if let Some(capture) = trace::global().capture() {
+            let notes = items.iter().map(|i| plain(&i.item_to_monitor().node_id, Some(i.status_code())));
+            note(context, capture, &["CreateMonitoredItems"], items.len(), notes);
         }
-        // a tag that has a value already starts the item with it; the others start at "waiting for initial data" and the
-        // server's loop delivers the first value as a change
-        for (_, h) in &held {
-            dynamic.deliver(&self.tags, &context.subscriptions, h);
-        }
-        let done = self.tags.create_monitored_items(context, items).await;
-        for (i, code) in refused {
-            items[i].set_status(code);
-        }
-        let accepted: Vec<_> = held
-            .into_iter()
-            .filter(|(i, _)| items[*i].status_code().is_good())
-            .map(|(i, h)| (items[i].handle(), h.node))
-            .collect();
-        dynamic.items_added(&accepted);
         done
     }
-
     async fn modify_monitored_items(&self, context: &RequestContext, items: &[&MonitoredItemUpdateRef]) {
+        if let Some(capture) = trace::global().capture() {
+            let notes = items.iter().map(|i| plain(i.node_id(), Some(i.status_code())));
+            note(context, capture, &["ModifyMonitoredItems"], items.len(), notes);
+        }
         self.tags.modify_monitored_items(context, items).await
     }
 
     async fn set_monitoring_mode(&self, context: &RequestContext, mode: MonitoringMode, items: &[&MonitoredItemRef]) {
+        if let Some(capture) = trace::global().capture() {
+            let notes = items.iter().map(|i| plain(i.node_id(), None));
+            note(context, capture, &["SetMonitoringMode"], items.len(), notes);
+        }
         self.tags.set_monitoring_mode(context, mode, items).await
     }
 
     async fn delete_monitored_items(&self, context: &RequestContext, items: &[&MonitoredItemRef]) {
         if let Some(dynamic) = &self.dynamic {
             dynamic.items_removed(items.iter().map(|i| i.handle()));
+        }
+        if let Some(capture) = trace::global().capture() {
+            let notes = items.iter().map(|i| plain(i.node_id(), None));
+            note(context, capture, &["DeleteMonitoredItems", "DeleteSubscriptions"], items.len(), notes);
         }
         self.tags.delete_monitored_items(context, items).await
     }
@@ -578,7 +740,12 @@ impl NodeManager for IndexedTags {
     }
 
     async fn call(&self, context: &RequestContext, methods_to_call: &mut [&mut MethodCall]) -> Result<(), StatusCode> {
-        self.tags.call(context, methods_to_call).await
+        let done = self.tags.call(context, methods_to_call).await;
+        if let Some(capture) = trace::global().capture() {
+            let notes = methods_to_call.iter().map(|m| plain(m.method_id(), Some(m.status())));
+            note(context, capture, &["Call"], methods_to_call.len(), notes);
+        }
+        done
     }
 
     // The services that change the tree empty the index whatever their answer (the stack refuses them for this node

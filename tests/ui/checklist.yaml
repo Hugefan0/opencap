@@ -249,6 +249,28 @@ checks:
         - not_see: "#ws-log"
         - menu: [View, event log]
         - see: "#ws-log"
+    - check: An admin traces the OPC UA server for a few minutes
+      as: ada
+      steps:
+        - open: "#/tree/events"
+        - click: "#ev-tab-trace"
+        - see: {in: "#tc-status", text: No trace is running.}
+        - click: Start trace
+        - see: {in: "#tc-status", text: Tracing until}
+        - click: Pause
+        - see: {in: "#tc-mode", text: Paused}
+        - fill: {"input[name=tc-find]": Read}
+        - download: {click: "button[name=tc-export]", name: opentag-trace-, has: opentag_trace}
+        - click: Stop trace
+        - see: {in: "#tc-status", text: No trace is running.}
+        - click: "#ev-tab-events"
+        - see: "#ws-pane-events"
+    - check: A viewer has no Trace tab
+      as: vera
+      steps:
+        - open: "#/tree/events"
+        - see: "#ws-pane-events"
+        - not_see: "#ev-tab-trace"
     - check: Properties and About
       as: vera
       steps:

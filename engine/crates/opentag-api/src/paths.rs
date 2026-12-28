@@ -99,6 +99,10 @@ pub(crate) fn needs(method: &Method, path: &str) -> Needs {
     if is_discovery(path) {
         return one(ProbeDevices);
     }
+    // the protocol trace says what every client of the node asks (D-783)
+    if below("/api/v1/diagnostics") {
+        return one(NodeSettings);
+    }
     if below("/api/v1/node") {
         return one(NodeSettings);
     }
@@ -373,9 +377,10 @@ mod tests {
 
     /// What the contract has besides reads and changes of the project: it acts on this node only, so a standby does it too.
     /// An operation that is in neither list would be taken by a standby and lost at the next copy of the project.
-    const ON_THIS_NODE: [&str; 53] = [
+    const ON_THIS_NODE: [&str; 55] = [
         "delete /api/v1/channels/{channel}/discover",
         "delete /api/v1/connections/{name}",
+        "delete /api/v1/diagnostics/north/{server}/trace",
         "delete /api/v1/opcua-server/certificates/{thumbprint}",
         "delete /api/v1/roles/{name}",
         "delete /api/v1/streams/{id}/dead",
@@ -394,6 +399,7 @@ mod tests {
         "post /api/v1/devices/{device_id}/browse",
         "post /api/v1/devices/{device_id}/field-check",
         "post /api/v1/devices/{device_id}/read-once",
+        "post /api/v1/diagnostics/north/{server}/trace",
         "post /api/v1/login",
         "post /api/v1/logout",
         "post /api/v1/north/{agent}/outbox/pause",

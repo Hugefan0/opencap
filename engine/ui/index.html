@@ -362,7 +362,60 @@
             </template>
           </tbody>
         </table>
-        <table class="grid" id="ws-pane-events" x-show="isPane('events')">
+        <div class="ws-tabs" role="tablist" x-show="isPane('events') &amp;&amp; mayAll('node.settings')">
+          <button type="button" role="tab" id="ev-tab-events" :class="evTabClass('events')" :aria-selected="evTabAria('events')" @click="showEvents()" x-text="t('ws.event_log')"></button>
+          <button type="button" role="tab" id="ev-tab-trace" :class="evTabClass('trace')" :aria-selected="evTabAria('trace')" @click="showTrace()" x-text="t('trace.tab')"></button>
+        </div>
+        <template x-if="isTrace()">
+          <div id="tc" x-data="traceView">
+            <div class="tc-bar">
+              <span id="tc-status" x-text="tc.status"></span>
+              <label><span x-text="t('trace.minutes')"></span> <input type="number" name="tc-minutes" min="1" max="60" x-model="tc.minutes"></label>
+              <label class="check"><input type="checkbox" name="tc-values" x-model="tc.values"> <span x-text="t('trace.values')"></span></label>
+              <button type="button" name="tc-start" class="small primary" :disabled="tc.busy || tc.running" @click="tcStart()" x-text="t('trace.start')"></button>
+              <button type="button" name="tc-stop" class="small" :disabled="tc.busy || !tc.running" @click="tcStop()" x-text="t('trace.stop')"></button>
+              <button type="button" name="tc-pause" class="small" x-show="!tc.file" @click="tcPause()" x-text="tcPauseText()"></button>
+              <button type="button" name="tc-export" class="small" @click="tcExport()" x-text="t('trace.export')"></button>
+              <label class="button small"><span x-text="t('trace.open')"></span><input type="file" name="tc-file" accept=".jsonl" class="tc-file" @change="tcOpenFile($event)"></label>
+              <button type="button" name="tc-close" class="small" x-show="tc.file" @click="tcCloseFile()" x-text="t('trace.close')"></button>
+            </div>
+            <div class="tc-bar">
+              <input type="search" name="tc-find" x-model="tc.find" :placeholder="t('trace.find')" :aria-label="t('trace.find')" @keydown.enter="tcNext()">
+              <button type="button" name="tc-prev" class="small" @click="tcPrevious()" x-text="t('trace.previous')"></button>
+              <button type="button" name="tc-next" class="small" @click="tcNext()" x-text="t('trace.next')"></button>
+              <label class="check"><input type="checkbox" name="tc-case" x-model="tc.matchCase"> <span x-text="t('trace.match_case')"></span></label>
+              <label class="check"><input type="checkbox" name="tc-details" x-model="tc.details"> <span x-text="t('trace.details')"></span></label>
+              <span class="muted small" id="tc-found" x-text="tcFound()"></span>
+            </div>
+            <div class="tc-bar" id="tc-filter">
+              <span x-text="t('trace.services')"></span>
+              <template x-for="s in tcServices()" :key="s">
+                <label class="check"><input type="checkbox" :name="s" :checked="tcShows(s)" @change="tcToggle(s)"> <span x-text="s"></span></label>
+              </template>
+              <button type="button" name="tc-all" class="small" @click="tcShowAll()" x-text="t('trace.all_services')"></button>
+              <select name="tc-set" x-model="tc.set" @change="tcPickSet()" :aria-label="t('trace.sets')">
+                <option value="" x-text="t('trace.sets')"></option>
+                <template x-for="s in tc.sets" :key="s.name"><option :value="s.name" x-text="s.name"></option></template>
+              </select>
+              <button type="button" name="tc-set-delete" class="small" :disabled="!tc.set" @click="tcDeleteSet()" x-text="t('trace.delete_set')"></button>
+              <input type="text" name="tc-set-name" x-model="tc.setName" :placeholder="t('trace.set_name')" :aria-label="t('trace.set_name')">
+              <button type="button" name="tc-set-save" class="small" @click="tcSaveSet()" x-text="t('trace.save_set')"></button>
+              <button type="button" name="tc-sets-export" class="small" @click="tcExportSets()" x-text="t('trace.export_sets')"></button>
+              <label class="button small"><span x-text="t('trace.import_sets')"></span><input type="file" name="tc-sets-file" accept=".json" class="tc-file" @change="tcImportSets($event)"></label>
+            </div>
+            <p class="error ws-note" x-show="tc.error" x-text="tc.error"></p>
+            <p class="muted ws-note"><span id="tc-count" x-text="tcCount()"></span> <span id="tc-mode" x-text="tcModeText()"></span> <span id="tc-dropped" x-text="tcDroppedText()"></span></p>
+            <table class="grid" id="tc-rows">
+              <thead><tr><th x-text="t('ws.col_time')"></th><th x-text="t('trace.col_service')"></th><th x-text="t('trace.col_session')"></th><th x-text="t('trace.col_user')"></th><th x-text="t('trace.col_status')"></th><th class="num" x-text="t('trace.col_ms')"></th><th x-text="t('trace.col_nodes')"></th><th x-text="t('trace.col_note')"></th></tr></thead>
+              <tbody>
+                <template x-for="r in tcRows()" :key="r.key">
+                  <tr :class="tcRowClass(r)" :data-key="r.key"><td class="nowrap" x-text="r.time"></td><td x-text="r.service"></td><td x-text="r.session"></td><td x-text="r.user"></td><td x-text="r.status"></td><td class="num" x-text="r.ms"></td><td class="tc-nodes" x-text="r.nodes"></td><td class="muted small" x-text="r.note"></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <table class="grid" id="ws-pane-events" x-show="isEvents()">
           <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_time')"></th><th x-text="t('ws.col_source')"></th><th x-text="t('ws.col_event')"></th></tr></thead>
           <tbody>
             <template x-for="(ev, i) in shownEvents()" :key="i">

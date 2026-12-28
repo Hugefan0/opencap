@@ -19,6 +19,7 @@ mod config;
 mod connections;
 mod derived;
 pub(crate) mod devices;
+mod diagnostics;
 mod drivers;
 mod health;
 mod history;
@@ -59,6 +60,7 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(channels::routes())
         .merge(devices::routes())
         .merge(derived::routes())
+        .merge(diagnostics::routes())
         .merge(streams::routes())
         .merge(connections::routes())
         .merge(config::routes())
