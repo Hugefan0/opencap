@@ -16,15 +16,18 @@
 //!   becomes the element type with `array: [n]` or `[rows, cols]`, the size being read from the address
 //!   (`400001 [10]`, `N7:0 [2][5]`, [`super::kep_arrays`], D-508); a row whose array has no size the driver can
 //!   read fails with the reason.
-//! - `Client Access`: `Read Only` written. `Read/Write` is imported as read-only with a warning (an import never
-//!   creates a write grant, RFC 0002 §14.2).
-//! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: `None`, `Linear` or `Square Root`
+//! - `Client Access`: `RO` written, as KEPServerEX does. `R/W` is imported as read-only with a warning (an import never
+//!   creates a write grant, RFC 0002 §14.2). The long forms `Read Only` and `Read/Write`, which opentag wrote until 3.0,
+//!   are read, too.
+//! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: empty (or `None`), `Linear` or `Square Root`
 //!   with `Raw Low/High`, `Scaled Low/High`, `Clamp Low/High`, `Negate Value`, `Eng Units`.
 //! - `Tag Name`: a group path is dot-joined, which is also opentag's tag name.
 //! - Tolerated on read: a UTF-8 BOM, column order, column-name case and spaces, extra columns, missing optional
 //!   columns, blank lines. `Tag Name`, `Address` and `Data Type` are required.
 //! - opentag extension: an `Enabled` column is appended **only** when a tag is disabled, so a disabled tag
 //!   survives write then read; delete the column before importing the file into KEPServerEX.
+//!
+//! The header and the spellings are those of exports in public repositories (#168, D-073).
 //!
 //! A row that cannot be imported is reported with its line number; the other rows are still checked.
 
@@ -235,12 +238,13 @@ fn row_to_tag(
     }
 
     let access = norm(get("Client Access"));
-    if matches!(access.as_str(), "read/write" | "readwrite" | "read write") {
+    if matches!(access.as_str(), "r/w" | "rw" | "read/write" | "readwrite" | "read write") {
         warn(format!(
-            "tag {}: Client Access 'Read/Write' imported as read-only (opentag never writes from an import, RFC 0002)",
-            q(&name)
+            "tag {}: Client Access {} imported as read-only (opentag never writes from an import, RFC 0002)",
+            q(&name),
+            q(get("Client Access"))
         ));
-    } else if !matches!(access.as_str(), "" | "read only" | "readonly") {
+    } else if !matches!(access.as_str(), "" | "ro" | "r" | "read only" | "readonly") {
         warn(format!("tag {}: unknown Client Access {}; imported as read-only", q(&name), q(get("Client Access"))));
     }
 
@@ -517,9 +521,9 @@ fn row(tag: &Tag, with_enabled: bool) -> Vec<String> {
             None => dtype_to_kep(tag.dtype).to_string(),
         },
         "1".into(),
-        "Read Only".into(),
+        "RO".into(),
         tag.scan_ms.filter(|m| *m != 0).map(|m| m.to_string()).unwrap_or_default(),
-        s.map_or("None", |s| if s.kind == ScaleType::Linear { "Linear" } else { "Square Root" }).to_string(),
+        s.map_or("", |s| if s.kind == ScaleType::Linear { "Linear" } else { "Square Root" }).to_string(),
         s.map(|s| num(s.raw_lo)).unwrap_or_default(),
         s.map(|s| num(s.raw_hi)).unwrap_or_default(),
         s.map(|s| num(s.eng_lo)).unwrap_or_default(),

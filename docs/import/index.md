@@ -233,10 +233,10 @@ opentag-engine tags export "Plant A/PLC1" plc1.csv [-c config]
 opentag-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--default-type int16]
 ```
 
-`export` writes the device's tags (UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
+`export` writes the device's tags with the words KEPServerEX uses (`RO`, an empty `Scaling`; UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
 before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `project.json`: nothing is
 written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
-driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
+driver's planner (a bad address is a warning). `R/W` tags are imported as read-only: an import never creates a
 [write grant](../rfc/0002-write-safety.md). Char, Byte, BCD, LBCD and Date become `int8`, `uint8`, `bcd16`, `bcd32` and `date` when the
 device's driver reads the type (D-470; the table is on the [drivers page](../drivers/index.md)); where it does not, Char and
 Byte become `int16`/`uint16` and BCD, LBCD and Date are imported disabled, with a warning either way. `Default` needs

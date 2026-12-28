@@ -76,7 +76,7 @@ fn the_sample_file_reads_fully() {
     assert_eq!(by("Meter.Raw").dtype, DType::Bcd16);
     assert!(r.tags.iter().all(|t| t.enabled));
     assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.starts_with("line 6:") && w.contains("Read/Write")));
+    assert!(r.warnings.iter().any(|w| w.starts_with("line 6:") && w.contains("R/W")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 7:") && w.contains("Char") && w.contains("int16")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 8:") && w.contains("Byte")));
 }
@@ -247,7 +247,7 @@ fn the_written_text_is_exact() {
     assert_eq!(
         render_kep_csv(&tags),
         format!(
-            "{EXPECTED_HEADER}\r\nFLOW,400001,Float,1,Read Only,,None,,,,,,,,,\"say \"\"hi\"\", ok\",\r\nG.LVL,400003,Word,1,Read Only,500,Linear,0,32767,0,2.5,Double,0,1,m,,0\r\n"
+            "{EXPECTED_HEADER}\r\nFLOW,400001,Float,1,RO,,,,,,,,,,,\"say \"\"hi\"\", ok\",\r\nG.LVL,400003,Word,1,RO,500,Linear,0,32767,0,2.5,Double,0,1,m,,0\r\n"
         )
     );
 }
@@ -347,4 +347,25 @@ fn read_then_write_is_stable_and_utf8_crlf_without_a_bom() {
 #[test]
 fn an_import_creates_no_write_grant() {
     assert!(parse(&fixture()).tags.iter().all(|t| t.write.is_none()));
+}
+
+/// The shape of the files KEPServerEX writes: a byte order mark, name, address and description in quotes, `RO` and
+/// `R/W`, a scan rate, and nothing in the columns of the scaling (#168).
+#[test]
+fn a_file_as_kepserverex_writes_it_is_read_without_a_doubt_but_the_writes() {
+    let text = format!(
+        "\u{feff}{EXPECTED_HEADER}\r\n\"G.A\",\"400001\",Word,1,RO,100,,,,,,,,,,\"\",\r\n\"G.B\",\"400002\",Float,1,R/W,100,,,,,,,,,,\"\",\r\n"
+    );
+    let r = parse(&text);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        r.tags.iter().map(|t| (t.name.as_str(), t.scan_ms)).collect::<Vec<_>>(),
+        [("G.A", Some(100)), ("G.B", Some(100))]
+    );
+    assert!(r.tags.iter().all(|t| t.scale.is_none() && t.write.is_none()));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings[0].contains("'R/W' imported as read-only"), "{:?}", r.warnings);
+    // and what is written has the same spellings
+    let out = render_kep_csv(&r.tags[..1]);
+    assert_eq!(out.lines().nth(1), Some("G.A,400001,Word,1,RO,100,,,,,,,,,,,"));
 }
