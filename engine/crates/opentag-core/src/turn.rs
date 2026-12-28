@@ -328,7 +328,7 @@ mod tests {
         let (a, b) = (groups.join("g", "turn-kept-A", 2), groups.join("g", "turn-kept-B", 1));
         let more = a.more();
         let first = now(&a);
-        let mut other = Box::pin(b.take());
+        let mut other = std::pin::pin!(b.take());
         assert!(other.as_mut().now_or_never().is_none(), "one request at a time");
         drop(first);
         assert!(other.as_mut().now_or_never().is_none(), "A has announced its second one");
@@ -339,7 +339,7 @@ mod tests {
         // announced, and then not sent: a delay of its own
         let more = a.more();
         drop(now(&a));
-        let mut other = Box::pin(b.take());
+        let mut other = std::pin::pin!(b.take());
         assert!(other.as_mut().now_or_never().is_none());
         a.pass();
         drop(other.as_mut().now_or_never().expect("A gave the rest away"));
