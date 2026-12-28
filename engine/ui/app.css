@@ -216,8 +216,8 @@ table.kv .ok { color: var(--ok); } table.kv .bad { color: var(--bad); } table.kv
 /* project tree: groups, rows that are configured but not running */
 button.tree-group { background: none; border: 0; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
 .tree-row.dim .tree-label, tr.dim td { color: var(--muted); }
-.dot.state-not_polled, .dot.state-disabled { background: var(--muted); opacity: 0.5; }
-.state-not_polled, .state-disabled { background: var(--code-bg); color: var(--muted); }
+.dot.state-not_polled, .dot.state-demand, .dot.state-disabled { background: var(--muted); opacity: 0.5; }
+.state-not_polled, .state-demand, .state-disabled { background: var(--code-bg); color: var(--muted); }
 #tree-tags code { word-break: normal; overflow-wrap: anywhere; }
 
 /* ---- Configuration window (the project tree page): menu bar, toolbar, tree | table, event log, status bar ---- */

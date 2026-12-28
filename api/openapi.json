@@ -179,6 +179,15 @@
             ],
             "title": "Last Good"
           },
+          "scan_mode": {
+            "description": "Only for a device that is not periodic (D-769). One that is read on demand and was not asked yet is `offline` without a `last_error`.",
+            "enum": [
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "state": {
             "anyOf": [
               {
@@ -547,6 +556,17 @@
             "title": "Retries",
             "type": "integer"
           },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "scan_ms": {
             "default": 1000,
             "title": "Scan Ms",
@@ -682,6 +702,17 @@
             "default": 2,
             "title": "Retries",
             "type": "integer"
+          },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
           },
           "scan_ms": {
             "default": 1000,
@@ -913,6 +944,23 @@
               }
             ]
           },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "default": "periodic",
+                "enum": [
+                  "periodic",
+                  "demand",
+                  "client"
+                ],
+                "title": "Scan Mode",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "scan_ms": {
             "anyOf": [
               {
@@ -1066,6 +1114,17 @@
             "default": 2,
             "title": "Retries",
             "type": "integer"
+          },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
           },
           "scan_ms": {
             "default": 1000,
@@ -1652,6 +1711,15 @@
             "description": "Only for a device with tags delivered between scans (D-460): live (a subscription is established), subscribed_tags, refused (tag -> the device's reason; these tags are polled), updates and overflow (counters since the process started), queued, queue_capacity.",
             "title": "Push",
             "type": "object"
+          },
+          "scan_mode": {
+            "description": "Only for a device that is not periodic (D-769). One that is read on demand and was not asked yet is `offline` without a `last_error`.",
+            "enum": [
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
           },
           "state": {
             "anyOf": [
@@ -9869,7 +9937,7 @@
   "info": {
     "description": "Admin and configuration API of opentag (contract: api/README.md). Somebody who asks for more than the open routes signs in with a user account (RFC 0005): with a session of `POST /api/v1/login`, or with HTTP Basic. An account has a role for the whole node, or access to some stations (section 13): `x-permission` is what an operation takes of a role, `x-station` what it takes of the latter at one station; without `x-station` they are refused with 403. An operation about a device, a tag or a channel of a station that somebody does not see answers 404, and the lists leave it out.",
     "title": "opentag",
-    "version": "3.3.0"
+    "version": "3.4.0"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -1359,6 +1359,8 @@
     }
     function csvCell(v) { v = v === undefined || v === null ? "" : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
+    // a device that is read on demand and was not asked yet, or answered: that is no fault, so not "offline"
+    function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.last_error ? "demand" : d.state; }
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_DEVICE_ROWS = 300;        // device rows drawn per channel (the selected one always); the filter narrows the rest (D-660)
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
@@ -1668,7 +1670,7 @@
             if (self.cfgKnown && !self.cfgChannels[c.name]) return;                // deleted from the configuration, still polled until Reload
             var devices = c.devices.filter(function (d) { return !self.cfgKnown || self.cfgDevices[d.id]; }).map(function (d) {
               var cd = self.cfgDevices[d.id];
-              return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : d;      // configured off: not "offline"
+              return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : Object.assign({}, d, { state: devState(d) });      // configured off: not "offline"
             });
             devices.forEach(function (d) { polled[d.id] = true; });
             (byChannel[c.name] || []).forEach(function (cd) { if (!polled[cd.id]) devices.push(notPolled(cd)); });
@@ -2176,8 +2178,8 @@
           });
         },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
-        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"]; },
-        blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "scan_mode", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"]; },
+        blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", scan_mode: "periodic", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
           if (!this.canEdit() || !ch) return;
@@ -2306,8 +2308,9 @@
           this.focusDv();
         },
         dvIsDup: function () { return !!this.devDlg.dup; },
-        // dynamic tags (TAG-13): the device's `dynamic_tags` block as the dialog's three fields
+        // the scan mode (left out of the file while it is periodic), and dynamic tags (TAG-13) as the dialog's three fields
         dvDynamicFields: function (f, d) {
+          f.scan_mode = d.scan_mode || "periodic";
           var dt = d.dynamic_tags || {};
           f.dynamic = dt.enabled === true;
           f.dynamic_max = dt.max === undefined || dt.max === null ? "" : String(dt.max);
@@ -2337,6 +2340,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
           var perr = {}, params = parseJsonField(f.params, "params", perr);
           if (params === undefined) errs.params = perr.params; else out.params = params || {};
+          if (f.scan_mode !== "periodic" || (this.devDlg.orig && this.devDlg.orig.scan_mode)) out.scan_mode = f.scan_mode;
           // dynamic tags: a device that never had them and has them off keeps the block out of its file
           var orig = this.devDlg.orig, had = !!(orig && orig.dynamic_tags);
           if (f.dynamic || had) {
@@ -2360,6 +2364,7 @@
           ["driver", "host", "enabled", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) {
             if (vals[k] !== undefined && vals[k] !== o[k]) patch[k] = vals[k];
           });
+          if (vals.scan_mode && vals.scan_mode !== (o.scan_mode || "periodic")) patch.scan_mode = vals.scan_mode;
           var oldP = o.params || {}, newP = vals.params || {}, pp = {}, any = false;
           Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
           Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
@@ -2929,6 +2934,7 @@
           var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
           if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); }
           else if (t === "scan_mode" && cd) {
+            add(tr("tree.scan_mode"), tr("scan_mode." + (cd.scan_mode || "periodic")));
             add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
             var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
             add(tr("ws.tag_scan_overrides"), own);
@@ -3253,7 +3259,7 @@
             }
             if (d) {
               add(tr("common.channel"), d.channel); add(tr("common.driver"), d.driver); add(tr("common.host"), d.host); add(tr("common.port"), d.port);
-              var st = d.enabled === false ? "disabled" : d.state;
+              var st = d.enabled === false ? "disabled" : devState(d);
               add(tr("common.enabled"), this.yesNo(d.enabled)); add(tr("common.state"), this.stateText(st), "state-" + (st || "offline"));
               add(tr("tree.connection"), tr(d.connected ? "device.connected" : "device.not_connected"));
               add(tr("common.tags"), d.tags); add(tr("tree.blocks"), d.blocks);
@@ -3265,6 +3271,7 @@
               if (d.bad_config && d.bad_config.length) add(tr("common.bad_config_tags"), d.bad_config.join(", "), "warn");
             }
             if (cd) {
+              if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scan_mode." + cd.scan_mode));
               add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
               add(tr("tree.timeout"), this.ms(cd.timeout_ms)); add(tr("tree.retries"), cd.retries);
               add(tr("tree.demotion"), tr("tree.demotion_text", { n: cd.demote_after, time: this.ms(cd.demote_for_ms) }));
