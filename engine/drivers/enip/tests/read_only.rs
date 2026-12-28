@@ -47,7 +47,9 @@ fn no_source_names_a_write_a_connection_or_another_service() {
 fn the_socket_is_written_only_from_conn_rs_and_only_once() {
     let files = sources();
     assert_eq!(count(&files, "write_all("), [("conn.rs", 1)], "only conn.rs sends bytes, in one place");
-    assert_eq!(named_in(&files, "TcpStream"), ["conn.rs"], "only conn.rs has a socket");
+    for name in ["TcpStream", "connect_tcp"] {
+        assert_eq!(named_in(&files, name), ["conn.rs"], "only conn.rs has a socket ({name})");
+    }
     let conn = &file(&files, "conn.rs").code;
     assert!(conn.contains("write_all(frame)") && conn.contains("encode_request("));
 }

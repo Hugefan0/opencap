@@ -17,6 +17,7 @@ pub mod plan;
 pub mod write;
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -29,6 +30,7 @@ use tracing::debug;
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opentag_core::net;
 use opentag_core::value::{now_utc, TagValue};
 
 pub use address::{parse_address, ModbusAddress};
@@ -124,6 +126,7 @@ pub struct ModbusTcpDriver {
     device: Device,
     pub params: ModbusParams,
     ctx: Option<Context>,
+    peer: Option<SocketAddr>,
 }
 
 enum Data {
@@ -134,7 +137,7 @@ enum Data {
 impl ModbusTcpDriver {
     /// Refuses bad params; the conformance vectors `modbus/plan` pin the texts.
     pub fn new(device: &Device) -> Result<Self, String> {
-        Ok(Self { params: ModbusParams::from_map(&device.params)?, device: device.clone(), ctx: None })
+        Ok(Self { params: ModbusParams::from_map(&device.params)?, device: device.clone(), ctx: None, peer: None })
     }
 
     fn timeout(&self) -> Duration {
@@ -240,16 +243,23 @@ impl Driver for ModbusTcpDriver {
         true
     }
 
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer.filter(|_| self.ctx.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let started = Instant::now();
-        let target = (self.device.host.clone(), u16::try_from(self.device.port).unwrap_or(0));
-        let res = tokio::time::timeout(self.timeout(), tokio::net::TcpStream::connect(target)).await;
+        let port = u16::try_from(self.device.port).unwrap_or(0);
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
+        let res = tokio::time::timeout(self.timeout(), net::connect_tcp(&self.device.host, port, bind)).await;
         let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         let reason = match res {
             Err(_) => format!("no answer within {} ms", self.device.timeout_ms),
             Ok(Err(e)) => format!("refused or unreachable ({e})"),
-            Ok(Ok(stream)) => {
+            Ok(Ok((stream, peer))) => {
+                self.peer = Some(peer);
                 let _ = stream.set_nodelay(true);
                 let unit = Slave(self.params.unit_id as u8);
                 self.ctx = Some(tokio_modbus::client::tcp::attach_slave(stream, unit));

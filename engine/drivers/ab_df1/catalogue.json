@@ -46,6 +46,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); transport tcp only"},
       "ack_timeout_ms": {
         "default": 1000,
         "description": "wait for the link-level ACK",

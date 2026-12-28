@@ -32,6 +32,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "allow_insecure_password": {
         "default": false,
         "description": "send the user name and password over security policy None, unencrypted; off: the connection is refused",

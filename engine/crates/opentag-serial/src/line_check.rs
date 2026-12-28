@@ -34,7 +34,8 @@ fn check_shared_lines(devices: &[&Device]) -> Result<(), String> {
     let mut lines: HashMap<LineKey, Vec<(&Device, Endpoint)>> = HashMap::new();
     for device in devices {
         let Ok(endpoint) = endpoint_for(device) else { continue };
-        let key = endpoint.key();
+        // one line behind a gateway whichever local address a device reaches it from (D-781)
+        let key = Endpoint { bind: None, ..endpoint.clone() }.key();
         if !lines.contains_key(&key) {
             order.push(key.clone());
         }

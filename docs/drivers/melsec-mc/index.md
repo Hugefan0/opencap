@@ -17,6 +17,7 @@
 | `pc` | int | 255 | `DEVICE_ID_STRING` `:XXX` PC number (not imported; 255 = the connected station) |
 | `dest_moduleio` | int | 1023 (0x3FF) | `mitsubishi_ethernet.DEVICE_CPU` (0x3FF = own CPU, 0x3E0..0x3E3 = CPU No. 1..4; not imported yet) |
 | `dest_modulesta` | int | 0 | — (3E request destination module station) |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 BCD (D-470): `bcd16` reads one word and `bcd32` two (low word first) as binary-coded decimal; a digit above 9 is
 `bad_decode`. `int8`, `uint8` and `date` are refused when the tags are planned: a MELSEC word is 16 bits and the MC

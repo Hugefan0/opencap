@@ -295,6 +295,31 @@ The INFO level logs only state changes, plus one `device.stats` line per device 
 `stats_interval_s` (default 300 s). Set `log_level` to `DEBUG` only while
 investigating: it logs every request.
 
+## Host names and a local address
+
+A device's `host` may be a name. The engine asks the operating system for it at every connect and reconnect and keeps no
+answer of its own. How fast a device that moved is found depends on two things:
+
+- **When the engine reconnects.** A TCP connection to the old address ends by an error or a timeout first. A UDP device keeps the
+  address it was opened with until its connection is dropped, which happens on an error or when the device is demoted
+  (`demote_after`; with `demote_after: 0` or scan mode `demand`, a silent UDP device is not looked up again until a reload).
+- **How long the operating system keeps the name.** It caches a DNS answer for the time-to-live the DNS server gave it, so the
+  clean way is a short TTL on the records of the devices. Entries of the hosts file are not affected by a TTL.
+
+**Linux with systemd-resolved** (`resolvectl status` shows whether it answers): `resolvectl flush-caches` empties the cache once.
+To keep no cache, put `Cache=no` under `[Resolve]` in `/etc/systemd/resolved.conf.d/no-cache.conf` and restart
+`systemd-resolved`; this affects every program on the computer. `StaleRetentionSec=` (0 by default) keeps answers beyond their
+TTL when the DNS server cannot be reached: leave it at 0 if that must not happen.
+
+**Windows:** the DNS Client service keeps answers for their TTL. `ipconfig /flushdns` empties the cache once. The registry
+value `MaxCacheTtl` (DWORD, seconds) under `HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters` caps how long it keeps
+one; restart the computer after changing it, and check the value against Microsoft's documentation for your Windows version.
+
+**A computer with more than one network adapter** can give each device the local address to connect from, `params.bind_address`
+([parameter](driver_params.md#local-address-and-host-names)). It names an address, not an adapter: give the adapter a fixed
+address. The routing table still decides which adapter carries the packets, so add a route where the two would differ. The
+KEPServerEX import does not copy the channel's network adapter; it lists it in `import_summary.json`.
+
 ## Commissioning a Siemens S7 or Mitsubishi PLC
 
 The S7 and MC drivers are tested against simulators only (D-058). On the first real PLC of

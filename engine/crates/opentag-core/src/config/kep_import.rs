@@ -27,7 +27,7 @@
 //! - "Allen-Bradley DF1" devices become `ab_df1` with `transport: unmapped` (host = the COM port name):
 //!   the engine skips them until `params.transport`, `host` and `port` in the project say how to reach the COM port.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -2053,6 +2053,23 @@ fn build_device(
 }
 
 /// The free text of a channel or a device; an empty one is none (D-778).
+/// The network adapter a KEPServerEX channel is tied to names a part of the old computer: it is not copied, only listed,
+/// so that somebody sets `params.bind_address` where the choice mattered (D-781).
+fn adapter_note(ch: &Obj, channel_name: &str) -> Vec<String> {
+    let kinds = ["ETHERNET", "SERIAL"];
+    let keys = kinds.map(|k| format!("servermain.CHANNEL_{k}_COMMUNICATIONS_NETWORK_ADAPTER_STRING"));
+    let names: BTreeSet<&str> = keys.iter().filter_map(|k| ch.get(k)?.as_str()).filter(|s| !s.is_empty()).collect();
+    let note = |name: &str| {
+        format!(
+            "channel {}: KEPServer network adapter {} is not copied; set params.bind_address on its devices to the local \
+             address they must use",
+            py_repr_str(channel_name),
+            py_repr_str(name)
+        )
+    };
+    names.into_iter().map(note).collect()
+}
+
 fn description_of(node: &Obj) -> Option<String> {
     node.get(K_DESC).filter(|v| py_truthy(v)).map(py_str)
 }
@@ -2136,6 +2153,7 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
             continue;
         }
         problems.extend(kep_medium::channel_note(ch, &channel_name, &kep_driver));
+        problems.extend(adapter_note(ch, &channel_name));
         if channel_name.starts_with('_') {
             problems.push(format!(
                 "channel {}: names starting with '_' are reserved for system tags; kept",

@@ -18,6 +18,8 @@ pub mod params;
 pub mod plan;
 pub mod wire;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -254,13 +256,19 @@ impl Driver for FinsDriver {
         Some(self.timeout() * 2 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let port = u16::try_from(self.device.port).unwrap_or(0);
         let p = &self.params;
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
         let opened = match p.transport {
-            Transport::Udp => Conn::udp(&self.device.host, port, p.local_port, self.route(), p.src_node).await,
-            Transport::Tcp => Conn::tcp(&self.device.host, port, self.route(), p.src_node, self.timeout()).await,
+            Transport::Udp => Conn::udp(&self.device.host, port, bind, p.local_port, self.route(), p.src_node).await,
+            Transport::Tcp => Conn::tcp(&self.device.host, port, bind, self.route(), p.src_node, self.timeout()).await,
         };
         match opened {
             Ok(conn) => {

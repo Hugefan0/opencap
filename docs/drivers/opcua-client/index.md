@@ -28,6 +28,7 @@
 | `application_uri` | str | "urn:opentag:client" | — (must match the client certificate's URI) |
 | `max_items` | int | 100 | — (monitored items per CreateMonitoredItems, nodes per Read, tags per block) |
 | `session_timeout_ms` | int | 60000 | — (requested session timeout; a dropped session is cleaned up on the server after it) |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 Credentials are **never** copied from the KEPServer export into any generated file.
 

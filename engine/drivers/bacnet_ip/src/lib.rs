@@ -24,9 +24,10 @@ pub mod decode;
 pub mod params;
 pub mod plan;
 
+use opentag_core::net;
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -260,6 +261,8 @@ impl CovPush {
 
 pub(crate) struct Session {
     pub(crate) link: Link,
+    /// Where the device's datagrams go (D-781).
+    reached: Option<SocketAddr>,
     push: Option<Arc<CovPush>>,
     pub(crate) info: DeviceInfo,
     subscriptions: HashMap<ObjectId, Subscription>,
@@ -352,7 +355,7 @@ pub struct BacnetDriver {
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddrV4, String> {
-    let found = tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?;
+    let found = net::resolve(host, port, None).await.map_err(|e| format!("cannot resolve {host}: {e}"))?;
     found
         .into_iter()
         .find_map(|a| match a {
@@ -724,7 +727,8 @@ impl BacnetDriver {
         };
         // with a BBMD a discovery never talks to `host`
         let station = if p.discover && bbmd.is_some() { None } else { Some(resolve(&self.device.host, port).await?) };
-        let mut link = Link::open(p.bind_port(port), self.shared.process, bbmd).await?;
+        let local = (p.bind.unwrap_or(Ipv4Addr::UNSPECIFIED), p.bind_port(port));
+        let mut link = Link::open(local, self.shared.process, bbmd).await?;
         link.register(p.bbmd_ttl, timeout).await.map_err(|e| e.text(timeout))?;
         let found = if p.discover {
             let reach = match (bbmd, station) {
@@ -785,7 +789,8 @@ impl BacnetDriver {
                 return Err(format!("the device answering is instance {}, not {want}", info.instance));
             }
         }
-        Ok(Session { link, push: None, info, subscriptions: HashMap::new(), object_list: None })
+        let reached = link.peer().map(|p| SocketAddr::V4(p.addr));
+        Ok(Session { link, reached, push: None, info, subscriptions: HashMap::new(), object_list: None })
     }
 
     /// What I-Am would have said, read from the device object (a device that broadcasts its I-Am to another port,
@@ -877,6 +882,10 @@ impl Driver for BacnetDriver {
     /// Registration, Who-Is and up to three reads of the device object.
     fn connect_timeout(&self) -> Option<Duration> {
         Some(self.timeout() * 5 + Duration::from_secs(1))
+    }
+
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.session.as_ref().and_then(|s| s.reached)
     }
 
     async fn connect(&mut self) -> Result<(), DriverError> {

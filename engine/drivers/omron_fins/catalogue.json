@@ -61,6 +61,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/omron-fins/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "dest_network": {
         "default": 0,
         "description": "DNA",

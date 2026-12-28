@@ -12,10 +12,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
+use opentag_core::net;
 use opentag_core::sync::lock;
 use opentag_dnp3::link::{Decoder, Frame};
 use opentag_serial::{new_owner_id, open_stream, Endpoint, IoGuard, Kind, Lease, LinkPool};
@@ -131,6 +132,8 @@ struct Port {
     listeners: Listeners,
     open: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
+    /// Where the bytes go over the network (D-781).
+    reached: Option<SocketAddr>,
 }
 
 impl Drop for Port {
@@ -146,30 +149,33 @@ impl Port {
         let endpoint = &target.endpoint;
         match endpoint.kind {
             Kind::Tcp => {
-                let connect = TcpStream::connect((endpoint.host.as_str(), endpoint.port));
-                let stream = match tokio::time::timeout(timeout, connect).await {
+                let connect = net::connect_tcp(&endpoint.host, endpoint.port, endpoint.bind);
+                let (stream, reached) = match tokio::time::timeout(timeout, connect).await {
                     Err(_) => return Err(format!("no TCP connection within {} ms", timeout.as_millis())),
                     Ok(Err(e)) => return Err(e.to_string()),
                     Ok(Ok(s)) => s,
                 };
                 let _ = stream.set_nodelay(true);
                 let (read, write) = stream.into_split();
-                Ok(Self::run(Output::Stream(Box::new(write)), false, |r| async move { r.stream(read).await }))
+                let mut port =
+                    Self::run(Output::Stream(Box::new(write)), false, |r| async move { r.stream(read).await });
+                port.reached = Some(reached);
+                Ok(port)
             }
             Kind::Serial => {
-                let (read, write) = tokio::io::split(open_stream(endpoint, timeout).await?);
+                let (read, write) = tokio::io::split(open_stream(endpoint, timeout).await?.0);
                 Ok(Self::run(Output::Stream(Box::new(write)), true, |r| async move { r.stream(read).await }))
             }
             Kind::Udp => {
-                let any: IpAddr = match peer {
-                    Some(SocketAddr::V6(_)) => std::net::Ipv6Addr::UNSPECIFIED.into(),
-                    _ => std::net::Ipv4Addr::UNSPECIFIED.into(),
-                };
                 let port = target.local_port;
-                let bound = UdpSocket::bind((any, port)).await;
+                let to = peer.ok_or_else(|| "no address for the outstation".to_string())?;
+                let bound = net::bind_udp(to, endpoint.bind, port).await;
                 let socket = Arc::new(bound.map_err(|e| format!("cannot open the local UDP port {port}: {e}"))?);
                 let input = socket.clone();
-                Ok(Self::run(Output::Datagrams(socket), false, |r| async move { r.datagrams(&input).await }))
+                let mut port =
+                    Self::run(Output::Datagrams(socket), false, |r| async move { r.datagrams(&input).await });
+                port.reached = peer;
+                Ok(port)
             }
         }
     }
@@ -191,7 +197,7 @@ impl Port {
                 let _ = l.frames.send(Err(why.clone())).await;
             }
         });
-        Self { output, listeners, open, reader: Some(reader) }
+        Self { output, listeners, open, reader: Some(reader), reached: None }
     }
 
     /// Close the port and wait until it is closed, so that it can be opened again.
@@ -260,6 +266,8 @@ pub struct Held {
     lease: Option<Lease<Port>>,
     /// A serial line: one request at a time on all of it, whichever device it is for.
     takes_turns: bool,
+    /// The network address the device's frames go to (D-781).
+    pub reached: Option<SocketAddr>,
 }
 
 /// The line is this device's until this is dropped.
@@ -294,19 +302,22 @@ impl Held {
 pub async fn open(target: &Target, addresses: Addresses, timeout: Duration) -> Result<(Held, Wire), String> {
     let endpoint = &target.endpoint;
     let peer = match endpoint.kind {
-        Kind::Udp => Some(resolve(&endpoint.host, endpoint.port, timeout).await?),
+        Kind::Udp => Some(resolve(endpoint, timeout).await?),
         Kind::Tcp | Kind::Serial => None,
     };
     let key = match endpoint.kind {
         Kind::Serial => endpoint.key(),
         Kind::Udp if target.local_port != 0 => {
+            // devices that bind different local addresses cannot share a socket
             let family = if peer.is_some_and(|p| p.is_ipv6()) { "ipv6" } else { "ipv4" };
-            (Kind::Udp, family.to_string(), target.local_port)
+            let local = endpoint.bind.map_or_else(|| family.to_string(), |b| b.to_string());
+            (Kind::Udp, local, target.local_port)
         }
         Kind::Tcp | Kind::Udp => {
             let port = Port::open(target, peer, timeout).await?;
             let wire = port.listen(addresses, peer);
-            return Ok((Held { own: Some(port), lease: None, takes_turns: false }, wire));
+            let reached = port.reached;
+            return Ok((Held { own: Some(port), lease: None, takes_turns: false, reached }, wire));
         }
     };
     let owner = new_owner_id();
@@ -321,17 +332,19 @@ pub async fn open(target: &Target, addresses: Addresses, timeout: Duration) -> R
             continue;
         }
         let wire = io.conn().listen(addresses, peer);
+        let reached = io.conn().reached;
         drop(io);
         let takes_turns = endpoint.kind == Kind::Serial;
-        return Ok((Held { own: None, lease: Some(lease), takes_turns }, wire));
+        return Ok((Held { own: None, lease: Some(lease), takes_turns, reached }, wire));
     }
     Err("the port closes as soon as it is open".into())
 }
 
-async fn resolve(host: &str, port: u16, timeout: Duration) -> Result<SocketAddr, String> {
-    match tokio::time::timeout(timeout, tokio::net::lookup_host((host, port))).await {
+async fn resolve(endpoint: &Endpoint, timeout: Duration) -> Result<SocketAddr, String> {
+    let host = &endpoint.host;
+    match tokio::time::timeout(timeout, net::resolve(host, endpoint.port, endpoint.bind)).await {
         Err(_) => Err(format!("no address for {host} within {} ms", timeout.as_millis())),
         Ok(Err(e)) => Err(format!("no address for {host}: {e}")),
-        Ok(Ok(mut found)) => found.next().ok_or_else(|| format!("no address for {host}")),
+        Ok(Ok(found)) => found.first().copied().ok_or_else(|| format!("no address for {host}")),
     }
 }

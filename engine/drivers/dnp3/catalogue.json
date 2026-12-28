@@ -75,6 +75,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/dnp3/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); transport tcp or udp"},
       "analog_variation": {
         "default": 0,
         "description": "also read analog inputs as g30 variation 1-6 (5: float, 6: double); 0: the outstation's default",

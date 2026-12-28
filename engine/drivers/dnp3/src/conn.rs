@@ -77,6 +77,8 @@ pub struct Session {
     on_end: EndSlot,
     /// `None` once the port was left.
     held: Option<Held>,
+    /// The network address the frames go to (D-781).
+    pub reached: Option<std::net::SocketAddr>,
 }
 
 type EndSlot = Arc<Mutex<Option<PushSink>>>;
@@ -116,7 +118,8 @@ impl Session {
             link.run(rx).await;
             flag.store(false, Ordering::SeqCst);
         });
-        Ok(Self { commands: tx, alive, task, on_end, held: Some(held) })
+        let reached = held.reached;
+        Ok(Self { commands: tx, alive, task, on_end, held: Some(held), reached })
     }
 
     /// End the connection and leave the port, which can be opened again when this returns.

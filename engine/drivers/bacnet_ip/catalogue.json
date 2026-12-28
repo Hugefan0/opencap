@@ -50,6 +50,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/bacnet-ip/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); IPv4, not with discover without a bbmd"},
       "bbmd": {
         "description": "a BBMD to register with as a foreign device: host or host:port (null: none)",
         "type": [

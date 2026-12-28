@@ -11,6 +11,32 @@ them exactly), and an unknown key is ignored.
 
 KEPServer keys are shown without the driver prefix where obvious.
 
+## Local address and host names
+
+`host` may be an IP address or a name. A name is looked up **at every connect and reconnect**, and the engine keeps no
+resolved address in between, so a device that moves under a DNS or hosts-file name is followed
+([how long the operating system keeps a name](deployment.md#host-names-and-a-local-address)). The log line `device.connected`
+has the address that was reached in `address` (not for `ab_pccc` behind a name without an IPv4 address, and not for serial
+ports, SNMP and the simulator).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `bind_address` | str \| null | null | the local address the device's connections leave from: an IPv4 or IPv6 address of this computer, written as numbers. Empty or null: the operating system chooses |
+
+`modbus_tcp`, `modbus_rtu` and `ab_df1` (`transport: tcp`), `dnp3` (`tcp`, `udp`), `iec104` (all connections of a redundancy
+group), `ab_logix`, `enip`, `s7`, `melsec_mc`, `omron_fins`, `ads`, `bacnet_ip` and `opcua_client` take it. No adapter names and
+no zone index (`fe80::1%3`).
+
+- A value that is not an address, or a name of an adapter, is a configuration error. So is a value on a driver that cannot use
+  it: `ab_pccc` (libplctag opens its own socket), `snmp` (its library does) and a serial port.
+- The family must fit: an IPv4 `bind_address` reaches only IPv4 addresses. Of a name, only the addresses of that family are tried.
+- When this computer does not have the address, the device is not connected and nothing goes over another address:
+  `channel.bind_failed` is logged once, the device status shows why, the other devices go on, and it is tried again with the usual
+  backoff. `opentag-engine check` reports it as an error.
+- It sets the source address. Which network adapter carries the packets is still decided by the routing table of the computer.
+- `bacnet_ip` is IPv4 only, and `bind_address` cannot be combined with `discover` unless a `bbmd` is set (a socket bound to one
+  address does not hear the broadcast answers).
+
 ## modbus_tcp
 | key | type | default | KEPServer source |
 |---|---|---|---|

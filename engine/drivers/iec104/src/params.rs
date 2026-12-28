@@ -1,6 +1,8 @@
 //! Typed view of `Device.params` for iec104 (docs/driver_params.md). Unknown keys are ignored; `null` means the
 //! default. The timers and windows have the standard names and values of IEC 60870-5-104 (k, w, t0 to t3).
 
+use opentag_core::net;
+
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -19,6 +21,8 @@ const MAX_STANDBYS: usize = 7;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iec104Params {
+    /// `bind_address` (D-781).
+    pub bind: Option<std::net::IpAddr>,
     /// The stations (common addresses) that are interrogated; the common addresses the tags name are added.
     pub common_addresses: Vec<u16>,
     pub originator: u8,
@@ -145,7 +149,7 @@ impl Iec104Params {
     pub fn endpoints(&self, device: &Device) -> Vec<Endpoint> {
         let own = (device.host.clone(), u16::try_from(device.port).unwrap_or(0));
         let all = std::iter::once(own).chain(self.standby_connections.iter().cloned());
-        all.map(|(host, port)| Endpoint { host, port, tls: self.tls.clone() }).collect()
+        all.map(|(host, port)| Endpoint { host, port, bind: self.bind, tls: self.tls.clone() }).collect()
     }
 
     pub fn from_device(device: &Device) -> Result<Self, String> {
@@ -167,6 +171,7 @@ impl Iec104Params {
                 .ok_or_else(|| p.bad("time_zone", "not an IANA zone name such as UTC or Europe/Berlin"))
         });
         Ok(Self {
+            bind: net::bind_address(&device.params).map_err(|e| format!("iec104: {e}"))?,
             common_addresses,
             originator: p.int("originator_address", 0..=u8::MAX)?.unwrap_or(0),
             k,

@@ -9,6 +9,9 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 **What is new**
 
+- **A local address per device** (`params.bind_address`) for computers with several networks, and `device.connected` says which address was
+  reached ([how](driver_params.md#local-address-and-host-names)). Host names are looked up at every connect. `ab_pccc` and `snmp` cannot bind.
+  The KEPServerEX import lists a channel's network adapter instead of dropping it silently.
 - **Descriptions of channels and devices,** shown and edited in the web UI, in the API and in `_System._Description`; the import takes them over from KEPServerEX.
   A channel also tells which drivers its devices use and how many tags it has.
 - **Scaled data type** (`scale.dtype`): a scaled value can be a whole number (round half to even; out of range is `bad_decode`) or

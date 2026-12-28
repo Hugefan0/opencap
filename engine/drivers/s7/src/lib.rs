@@ -22,6 +22,8 @@ pub mod szl;
 #[cfg(feature = "writes")]
 pub mod write;
 
+use opentag_core::net;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
@@ -286,12 +288,18 @@ impl Driver for S7Driver {
         Some(self.timeout() * 3 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let started = Instant::now();
         let p = &self.params;
         let tsap = proto::remote_tsap(p.connection_type, p.rack, p.slot);
-        match Conn::open(&self.device.host, self.port, tsap, p.max_pdu as u16, self.timeout()).await {
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
+        match Conn::open(&self.device.host, self.port, bind, tsap, p.max_pdu as u16, self.timeout()).await {
             Ok(c) => {
                 let pdu = c.pdu;
                 debug!(device = %self.device.id, pdu, ms = started.elapsed().as_millis() as u64, "s7.connect_ok");

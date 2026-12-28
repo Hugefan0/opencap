@@ -52,5 +52,10 @@ opentag-driver-ab-df1 = { path = "../../drivers/ab_df1", optional = true }
 opentag-driver-ab-pccc-eip = { path = "../../drivers/ab_pccc_eip", optional = true }
 opentag-driver-dnp3 = { path = "../../drivers/dnp3", optional = true }
 
+[dev-dependencies]
+opentag-core = { workspace = true, features = ["test-hooks"] }
+opentag-testkit = { path = "../opentag-testkit" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+
 [lints]
 workspace = true

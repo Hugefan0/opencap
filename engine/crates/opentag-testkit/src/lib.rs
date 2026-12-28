@@ -26,6 +26,7 @@ pub mod modbus;
 pub mod mqtt;
 pub mod pki;
 pub mod proxy;
+pub mod relay;
 pub mod rtu;
 pub mod s7;
 #[cfg(unix)]

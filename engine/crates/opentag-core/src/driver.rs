@@ -335,6 +335,12 @@ pub trait Driver: Send {
         None
     }
 
+    /// The network address the live connection goes to, for the log (D-781). `None` when there is no connection or it is
+    /// not over a network.
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
+
     /// One connect attempt. `ConnectionLost` on failure.
     async fn connect(&mut self) -> Result<(), DriverError> {
         Err(DriverError::NotImplemented(format!("{}: connect() not implemented yet", self.name())))

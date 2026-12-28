@@ -133,6 +133,7 @@ refused when the tags are planned: the values of IEC 104 are binary.
 | `tls_server_name` | str \| null | null | the name or address in the station's certificate; null: the host of the connection |
 | `ca_file` | str \| null | null | path of the certificates of the authorities that sign the station's certificate; needed with `tls` |
 | `certificate`, `private_key` | str \| null | null | paths of OpenTag's certificate (with its chain) and key; needed with `tls` |
+| `bind_address` | str \| null | null | local IP address to connect from (all connections of a group) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 The timers have the names and the defaults of IEC 60870-5-104 (k, w, t0 to t3). Fractions of a second down to 0.05 are
 accepted for tests. The device's `timeout_ms` is not used by the link: t1 is.

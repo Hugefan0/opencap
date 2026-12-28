@@ -391,6 +391,10 @@ impl Driver for DnpDriver {
         Some(self.timeout() * if serial { 20 } else { 4 } + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.live().and_then(|s| s.reached)
+    }
+
     /// Connected means the outstation answered an integrity poll: a wrong address fails here, not at the first scan.
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;

@@ -23,6 +23,7 @@ Addresses use KEPServerEX's "Omron FINS Ethernet" syntax : `D100`, `CIO10.05`,
 | `tc_bcd` | bool | true | timer/counter present values are BCD (CS/CJ default); false for CPUs set to binary timers |
 | `multi_read` | bool | true | read single-element ranges (scattered words, flags, IR, DR) with one MULTIPLE MEMORY AREA READ (0104) |
 | `local_port` | int | 0 | UDP: local port to bind; 9600 for units in static or IP-table mode that reply to the FINS port |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 dtypes: `bool` (bits and flags), `int16`/`uint16`, `int32`/`uint32`/`float32` (two words), 64-bit types (four words),
 `string`. An index register (`IR3`, `IR3[4]`) is one 32-bit element and takes `int32`, `uint32` and `float32` only.

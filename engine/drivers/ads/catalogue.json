@@ -61,6 +61,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. ADS has no password: the PLC needs a route for this client's AMS NetId. See docs/drivers/ads/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "ams_net_id": {
         "description": "the PLC's AMS NetId, six numbers such as 192.168.1.10.1.1 (null: the host's IPv4 address and .1.1)",
         "type": [

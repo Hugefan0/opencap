@@ -126,6 +126,8 @@ pub struct Iec104Driver {
     station: Arc<Mutex<Station>>,
     endpoints: Vec<Endpoint>,
     group: Option<Group>,
+    /// Where the active connection went when the device connected (D-781).
+    reached: Option<std::net::SocketAddr>,
     switchovers: Arc<AtomicU64>,
     last_general: Option<Instant>,
     last_counter: Option<Instant>,
@@ -141,6 +143,7 @@ impl Iec104Driver {
             station: Arc::default(),
             endpoints: params.endpoints(device),
             group: None,
+            reached: None,
             switchovers: Arc::default(),
             last_general: None,
             last_counter: None,
@@ -283,6 +286,10 @@ impl Driver for Iec104Driver {
 
     /// Connected means the station confirmed STARTDT and answered the interrogations: a wrong common address fails
     /// here, not at the first scan.
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.reached.filter(|_| self.group.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         lock(&self.station).reset();
@@ -309,7 +316,9 @@ impl Driver for Iec104Driver {
             switchovers: self.switchovers.clone(),
         };
         let group = Group::open(setup).await;
-        self.group = Some(group.map_err(|e| DriverError::ConnectionLost(format!("{w}: connect failed: {e}")))?);
+        let group = group.map_err(|e| DriverError::ConnectionLost(format!("{w}: connect failed: {e}")))?;
+        self.reached = group.active().await.ok().flatten().map(|link| link.peer);
+        self.group = Some(group);
         self.interrogated(Kind::General);
         if self.reads_counters() {
             self.interrogated(Kind::Counter);

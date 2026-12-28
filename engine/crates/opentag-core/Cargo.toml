@@ -35,6 +35,8 @@ unicode-normalization.workspace = true
 # every release build contains it, and it is off at run time until the node, the device and the tag allow a write.
 [features]
 writes = []
+# a resolver that tests can set (`net::hooks`): only dev-dependencies turn it on (D-781)
+test-hooks = []
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }

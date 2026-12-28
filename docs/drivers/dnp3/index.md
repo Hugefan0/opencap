@@ -132,6 +132,7 @@ set), and the restart bit is never cleared.
 | `link_confirm` | bool | false | user data with link-layer confirmation |
 | `local_port` | 0-65535 | 0 | `udp`: the local port the outstation answers to; 0: any free one |
 | `baudrate`, `bytesize`, `parity`, `stopbits` | | 19200, 8, `N`, 1 | `serial`: the line |
+| `bind_address` | str \| null | null | local IP address to connect from (`tcp`, `udp`) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 `timeout_ms` is the longest wait for a reply, or for
 the next fragment of one; after two requests in a row without a reply the connection is closed and opened again.

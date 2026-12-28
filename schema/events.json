@@ -431,6 +431,17 @@
       "fix": ""
     },
     {
+      "name": "channel.bind_failed",
+      "levels": ["error"],
+      "source": "channel",
+      "since": "3.0.0",
+      "required": {"channel": "string", "device": "string", "address": "string", "error": "string"},
+      "optional": {},
+      "message": "{device} is not polled: it cannot use the local address {address}: {error}",
+      "cause": "`params.bind_address` of the device is not an address of this computer (the network adapter is away, or the address changed), or it is not of the family of the device's address. Nothing is sent over another address. It is tried again with the usual backoff, and this line is written once for each time the address goes away.",
+      "fix": "Give the computer that address again, or set `bind_address` to one it has, or remove it so that the operating system chooses. `opentag-engine check` shows the same."
+    },
+    {
       "name": "channel.on_cycle_error",
       "levels": ["warning"],
       "source": "channel",
@@ -447,7 +458,7 @@
       "source": "device",
       "since": "1.0.0",
       "required": {"channel": "string", "device": "string", "host": "string", "port": "integer", "ms": "number"},
-      "optional": {},
+      "optional": {"address": "string"},
       "message": "{device} is connected.",
       "cause": "The first connection, or the first one after an interruption.",
       "fix": ""

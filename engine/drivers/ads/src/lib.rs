@@ -29,6 +29,8 @@ mod subscribe;
 pub mod symbols;
 pub mod value;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -600,6 +602,10 @@ impl Driver for AdsDriver {
         Some(self.timeout() * 3 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let w = self.where_();
@@ -610,9 +616,12 @@ impl Driver for AdsDriver {
         let target = AmsAddr { net_id: target_net, port: self.params.ams_port };
         let port = u16::try_from(self.device.port).unwrap_or(DEFAULT_PORT);
         let frame_limit = self.params.max_upload_bytes + 4096;
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
         let conn = Conn::open(
             &self.device.host,
             port,
+            bind,
             target,
             self.params.source_net_id,
             self.params.source_port,

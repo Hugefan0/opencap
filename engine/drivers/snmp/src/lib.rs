@@ -24,6 +24,8 @@ pub mod plan;
 pub mod trap;
 pub mod value;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -221,6 +223,8 @@ fn refused(status: u32) -> DecodeError {
 impl SnmpDriver {
     /// Refuses bad params, so the device is refused when it is planned.
     pub fn new(device: &Device) -> Result<Self, String> {
+        // D-781: snmp2 opens its socket itself, on any local address
+        net::refuse_bind_address(&device.params, "snmp", "its SNMP library opens its own socket")?;
         Self::with_env(device, Arc::new(secrets::value))
     }
 

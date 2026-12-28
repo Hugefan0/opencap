@@ -36,8 +36,12 @@ fn only_wire_rs_has_a_socket_or_a_port_and_each_kind_is_written_once() {
     let files = sources();
     assert_eq!(count(&files, "write_all("), [("wire.rs", 1)], "one place writes to a stream");
     assert_eq!(count(&files, "send_to("), [("wire.rs", 1)], "one place sends datagrams");
-    for name in ["TcpStream", "UdpSocket", "open_stream"] {
+    for name in ["connect_tcp", "bind_udp", "UdpSocket", "open_stream"] {
         assert_eq!(named_in(&files, name), ["wire.rs"], "only wire.rs has {name}");
+    }
+    // the other ways to a socket, D-781's helpers among them, are not used at all
+    for name in ["TcpStream", "TcpSocket", "connect_udp"] {
+        assert!(named_in(&files, name).is_empty(), "{name}");
     }
 }
 

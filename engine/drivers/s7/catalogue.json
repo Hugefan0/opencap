@@ -74,6 +74,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "byte_order_big": {
         "default": true,
         "description": "false = Kepware 'Little Endian': the bytes of 16/32/64-bit values reversed",

@@ -5,6 +5,9 @@
 //! A timeout drops the connection (the caller does): S7 replies are matched by a PDU reference,
 //! but a late reply to an abandoned request must never be taken for another one.
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -42,6 +45,8 @@ impl std::fmt::Display for NetError {
 #[derive(Debug)]
 pub struct Conn {
     stream: TcpStream,
+    /// The address the connection went to (D-781).
+    pub peer: SocketAddr,
     timeout: Duration,
     seq: u16,
     dst_ref: u16,
@@ -77,12 +82,13 @@ impl Conn {
     pub async fn open(
         host: &str,
         port: u16,
+        bind: Option<IpAddr>,
         remote_tsap: u16,
         pdu_request: u16,
         timeout_d: Duration,
     ) -> Result<Self, String> {
         let ms = timeout_d.as_millis();
-        let mut stream = match timeout(timeout_d, TcpStream::connect((host, port))).await {
+        let (mut stream, peer) = match timeout(timeout_d, net::connect_tcp(host, port, bind)).await {
             Err(_) => return Err(format!("no answer within {ms} ms")),
             Ok(Err(e)) => return Err(io_error_text(&e)),
             Ok(Ok(s)) => s,
@@ -99,7 +105,7 @@ impl Conn {
             Ok(Ok(p)) => p,
         };
         let dst_ref = proto::parse_connection_confirm(&payload)?;
-        let mut conn = Self { stream, timeout: timeout_d, seq: 0, dst_ref, pdu: usize::from(pdu_request) };
+        let mut conn = Self { stream, peer, timeout: timeout_d, seq: 0, dst_ref, pdu: usize::from(pdu_request) };
         let seq = conn.next_seq();
         let reply = conn.request(&proto::setup_communication(seq, pdu_request), seq).await.map_err(|e| match e {
             NetError::Timeout => format!("no setup communication reply within {ms} ms"),

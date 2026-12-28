@@ -2825,7 +2825,9 @@ dependencies = [
  "opentag-driver-simulator",
  "opentag-driver-snmp",
  "opentag-serial",
+ "opentag-testkit",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -6,9 +6,10 @@ mod advice;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use opentag_core::config::{load_config, ConfigError, ScanMode};
+use opentag_core::config::{load_config, Channel, ConfigError, Device, ScanMode};
 use opentag_core::driver::DriverFactory;
 use opentag_core::estimate::{estimate_channel, estimate_groups};
+use opentag_core::net;
 use opentag_core::pyfmt::{py_fixed, py_percent0};
 use opentag_core::registry::{device_plan_json, DevicePlan, Registry};
 use opentag_core::secrets;
@@ -108,6 +109,16 @@ fn fmt_rates(dp: &DevicePlan) -> String {
 
 fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+
+/// The enabled devices whose `params.bind_address` this computer cannot use (D-781): `(device id, why)`.
+fn bind_problems(channels: &[Channel]) -> Vec<(String, String)> {
+    let problem = |d: &Device| match net::bind_address(&d.params) {
+        Ok(bind) => bind.and_then(|bind| d.paths().iter().find_map(|at| net::bind_problem(bind, &at.host))),
+        Err(why) => Some(why),
+    };
+    let enabled = channels.iter().filter(|c| c.enabled).flat_map(|c| &c.devices).filter(|d| d.enabled);
+    enabled.filter_map(|d| problem(d).map(|why| (d.id.clone(), why))).collect()
 }
 
 /// Returns the process exit code: 0 = config valid, 1 = config invalid. Lines go to `out`,
@@ -334,6 +345,10 @@ pub fn run_check(
     for e in &outboxes.errors {
         err(format!("outbox error: {e}"));
     }
+    let unbound = bind_problems(&channels);
+    for (id, why) in &unbound {
+        err(format!("bind_address error: {id}: {why}"));
+    }
     let scripts = script_file_problems(config_dir, &loaded);
     for e in &scripts {
         err(format!("script error: {e}"));
@@ -354,7 +369,8 @@ pub fn run_check(
             out(format!("  … {} more", loaded.warnings.len() - MAX_WARNINGS_SHOWN));
         }
     }
-    i32::from(!outboxes.errors.is_empty() || !scripts.is_empty() || accounts.error.is_some())
+    let failed = !unbound.is_empty() || !outboxes.errors.is_empty() || !scripts.is_empty() || accounts.error.is_some();
+    i32::from(failed)
 }
 
 /// `GET /api/v1/project/validate`: the `check` numbers as JSON.
@@ -429,6 +445,9 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
         groups.push(json!({"name": name, "channels": channels, "wire_requests": sum.wire_requests,
             "est_cycle_ms": round(sum.cycle_ms, 1), "load": round(sum.load, 4), "overloaded": over}));
     }
+    // one that is no address already stands above, as the reason the driver gave
+    let unbound = bind_problems(&channels).into_iter().filter(|(id, _)| registry.plans[id].error.is_none());
+    errors.extend(unbound.map(|(id, why)| format!("{id}: {why}")));
     let outboxes = outbox_check(&loaded, &channels);
     errors.extend(outboxes.errors.iter().map(|e| format!("outbox: {e}")));
     errors.extend(script_file_problems(config_dir, &loaded).into_iter().map(|e| format!("script: {e}")));
@@ -466,6 +485,34 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
 #[cfg(test)]
 mod report_tests {
     use super::*;
+
+    #[test]
+    fn a_bind_address_that_is_not_on_this_computer_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("opentag-check-bind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let device = |name: &str, bind: &str| {
+            format!(
+                r#"{{"id":"A/{name}","channel":"A","name":"{name}","driver":"modbus_tcp","host":"192.0.2.7","port":502,
+                "params":{{"bind_address":"{bind}"}},"tags":[{{"name":"T","address":"400001","dtype":"int16"}}]}}"#
+            )
+        };
+        let devices = [device("Here", "127.0.0.1"), device("Away", "192.0.2.9"), device("Name", "eth0")].join(",");
+        let project = format!(r#"{{"version":2,"channels":[{{"name":"A","devices":[{devices}]}}]}}"#);
+        std::fs::write(dir.join("project.json"), project).unwrap();
+        let factory = opentag_drivers::default_factory();
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        let code = run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l));
+        assert_eq!(code, 1);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(errs[0].starts_with("bind_address error: A/Away: cannot bind to the local address 192.0.2.9"));
+        assert!(errs[1].contains("'eth0' is not an IPv4 or IPv6 address"), "{errs:?}");
+        let report = check_report(&dir, None, false, &factory);
+        assert_eq!(report["ok"], json!(false), "{report}");
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "each device once: {errors:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_missing_or_unknown_site_is_reported_as_not_ok() {

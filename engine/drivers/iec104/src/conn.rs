@@ -12,12 +12,14 @@
 //! A connection starts stopped, as the standard has it, and is a standby then: it exchanges test frames and nothing else
 //! until [`Handle::start`].
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -66,6 +68,8 @@ pub enum InterrogationError {
 pub struct Endpoint {
     pub host: String,
     pub port: u16,
+    /// The local address the connection leaves from (D-781); all connections of a redundancy group use it.
+    pub bind: Option<IpAddr>,
     pub tls: Option<Tls>,
 }
 
@@ -91,7 +95,7 @@ type Reader = Box<dyn AsyncRead + Send + Unpin>;
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 
 impl Endpoint {
-    async fn connect(&self) -> Result<(Reader, Writer), String> {
+    async fn connect(&self) -> Result<(Reader, Writer, SocketAddr), String> {
         // the files first: what is wrong with them is said also while the station is away
         let tls = match &self.tls {
             None => None,
@@ -102,15 +106,15 @@ impl Endpoint {
                 Some((read_files(&tls.files, Files::connector).await?, name))
             }
         };
-        let stream = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(|e| e.to_string())?;
+        let (stream, peer) = net::connect_tcp(&self.host, self.port, self.bind).await.map_err(|e| e.to_string())?;
         let _ = stream.set_nodelay(true);
         let Some((connector, name)) = tls else {
             let (read, write) = stream.into_split();
-            return Ok((Box::new(read), Box::new(write)));
+            return Ok((Box::new(read), Box::new(write), peer));
         };
         let stream = connector.connect(name, stream).await.map_err(|e| format!("TLS: {e}"))?;
         let (read, write) = tokio::io::split(stream);
-        Ok((Box::new(read), Box::new(write)))
+        Ok((Box::new(read), Box::new(write), peer))
     }
 }
 
@@ -143,6 +147,8 @@ pub struct Handle {
     commands: mpsc::Sender<Command>,
     /// Why the connection ended.
     ended: watch::Receiver<Option<String>>,
+    /// The address the connection went to.
+    pub peer: SocketAddr,
 }
 
 const CLOSED: &str = "the connection is closed";
@@ -150,7 +156,7 @@ const CLOSED: &str = "the connection is closed";
 impl Session {
     /// TCP connect and the TLS handshake (within t0). The connection is stopped: a standby.
     pub async fn open(endpoint: &Endpoint, settings: Settings, station: Arc<Mutex<Station>>) -> Result<Self, String> {
-        let (read, write) = match tokio::time::timeout(settings.t0, endpoint.connect()).await {
+        let (read, write, peer) = match tokio::time::timeout(settings.t0, endpoint.connect()).await {
             Err(_) => return Err(format!("no connection within t0 ({} s)", settings.t0.as_secs_f64())),
             Ok(connected) => connected?,
         };
@@ -184,7 +190,7 @@ impl Session {
             let why = link.run(read, rx).await;
             ended_tx.send_replace(Some(why));
         });
-        Ok(Self { handle: Handle { commands: tx, ended }, task })
+        Ok(Self { handle: Handle { commands: tx, ended, peer }, task })
     }
 
     pub fn handle(&self) -> &Handle {

@@ -46,6 +46,7 @@
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. The timers and windows are those of IEC 60870-5-104 (k, w, t0 to t3). Read only: the client only interrogates. See docs/drivers/iec104/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "ca_file": {
         "description": "path of the certificates of the authorities that sign the station's certificate (PEM or DER); changed on the computer of the engine only",
         "type": "string"

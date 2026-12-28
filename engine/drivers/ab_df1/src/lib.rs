@@ -16,6 +16,7 @@ pub mod link;
 pub mod params;
 pub mod request;
 
+use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,7 @@ pub struct AbDf1Driver {
     owner: u64,
     lease: Option<Lease<Df1Link>>,
     endpoint: Option<Endpoint>,
+    peer: Option<SocketAddr>,
     rejected: std::collections::HashSet<String>,
 }
 
@@ -60,6 +62,7 @@ impl AbDf1Driver {
             owner: new_owner_id(),
             lease: None,
             endpoint: None,
+            peer: None,
             rejected: Default::default(),
         })
     }
@@ -143,6 +146,10 @@ impl Driver for AbDf1Driver {
     }
 
     /// Open (or join) the line: one attempt, bounded by `device.timeout_ms`.
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer.filter(|_| self.lease.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let endpoint = endpoint_for(&self.device).map_err(|e| DriverError::ConnectionLost(e.to_string()))?;
@@ -151,14 +158,17 @@ impl Driver for AbDf1Driver {
         let (timeout, check, dup) = (self.timeout(), self.params.error_check, self.params.duplicate_detect);
         let (kind, host, port) = endpoint.key();
         let opener = || async {
-            let stream = open_stream(&endpoint, timeout).await?;
-            Ok::<_, String>(Df1Link::new(stream, check, dup))
+            let (stream, peer) = open_stream(&endpoint, timeout).await?;
+            let mut link = Df1Link::new(stream, check, dup);
+            link.peer = peer;
+            Ok::<_, String>(link)
         };
         match LINES.acquire(("ab_df1", kind, host, port), self.owner, opener).await {
             Ok(lease) => {
                 // another device on the same line must use the same frame check
                 if let Some(mut io) = lease.io().await {
                     let line_check = io.conn().check;
+                    self.peer = io.conn().peer;
                     if line_check != check {
                         drop(io);
                         return Err(DriverError::ConnectionLost(format!(

@@ -1,8 +1,10 @@
 //! Byte streams for an [`Endpoint`]: TCP (serial-over-TCP gateway) or a local serial port.
 
 use std::fmt::Debug;
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use opentag_core::net;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::endpoint::{serial_device_path, Endpoint, Kind};
@@ -12,20 +14,22 @@ use crate::settings::{Parity, SerialSettings};
 pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send + Debug {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + Debug> ByteStream for T {}
 
+/// An open line and, over the network, the address it reached (D-781).
+pub type Opened = (Box<dyn ByteStream>, Option<SocketAddr>);
+
 /// Open the endpoint, bounded by `timeout`. The error text says why (no `connect failed:`
 /// prefix: the driver adds its own context).
-pub async fn open_stream(endpoint: &Endpoint, timeout: Duration) -> Result<Box<dyn ByteStream>, String> {
+pub async fn open_stream(endpoint: &Endpoint, timeout: Duration) -> Result<Opened, String> {
     let ms = timeout.as_millis();
     match endpoint.kind {
         Kind::Tcp => {
-            match tokio::time::timeout(timeout, tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port)))
-                .await
-            {
+            let connect = net::connect_tcp(&endpoint.host, endpoint.port, endpoint.bind);
+            match tokio::time::timeout(timeout, connect).await {
                 Err(_) => Err(format!("no answer within {ms} ms")),
                 Ok(Err(e)) => Err(format!("refused or unreachable ({e})")),
-                Ok(Ok(stream)) => {
+                Ok(Ok((stream, peer))) => {
                     let _ = stream.set_nodelay(true);
-                    Ok(Box::new(stream))
+                    Ok((Box::new(stream), Some(peer)))
                 }
             }
         }
@@ -39,7 +43,7 @@ pub async fn open_stream(endpoint: &Endpoint, timeout: Duration) -> Result<Box<d
                 Err(_) => Err(format!("no answer within {ms} ms")),
                 Ok(Err(e)) => Err(format!("cannot open {path}: {e}")),
                 Ok(Ok(Err(e))) => Err(format!("cannot open {path}: {e}")),
-                Ok(Ok(Ok(port))) => Ok(Box::new(port)),
+                Ok(Ok(Ok(port))) => Ok((Box::new(port), None)),
             }
         }
     }
@@ -97,7 +101,13 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_open_errors_say_why() {
-        let ep = Endpoint { kind: Kind::Tcp, host: "127.0.0.1".into(), port: 1, settings: SerialSettings::default() };
+        let ep = Endpoint {
+            kind: Kind::Tcp,
+            host: "127.0.0.1".into(),
+            port: 1,
+            bind: None,
+            settings: SerialSettings::default(),
+        };
         // Windows retries a refused loopback connect for about a second before it gives up.
         let err = open_stream(&ep, Duration::from_secs(2)).await.unwrap_err();
         assert!(err.starts_with("refused or unreachable") || err.starts_with("no answer within"), "{err}");
@@ -110,6 +120,7 @@ mod tests {
             kind: Kind::Serial,
             host: "/dev/opentag-no-such-tty".into(),
             port: 0,
+            bind: None,
             settings: SerialSettings::default(),
         };
         let err = open_stream(&ep, Duration::from_millis(500)).await.unwrap_err();

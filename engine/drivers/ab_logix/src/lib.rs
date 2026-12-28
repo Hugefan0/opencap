@@ -34,6 +34,7 @@ use tracing::{debug, info, warn};
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opentag_core::net;
 use opentag_core::pyfmt::py_repr_str;
 use opentag_core::value::{now_utc, Quality, TagValue, Value};
 
@@ -371,13 +372,18 @@ impl Driver for AbLogixDriver {
         })
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.session.as_ref().map(|s| s.conn.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let started = Instant::now();
         let lost = |this: &Self, reason: String| {
             DriverError::ConnectionLost(format!("{}: connect failed: {reason}", this.where_()))
         };
-        let conn = match Conn::open(&self.params.host, self.params.port, self.timeout()).await {
+        let bind = net::bind_address(&self.device.params).map_err(|e| lost(self, e))?;
+        let conn = match Conn::open(&self.params.host, self.params.port, bind, self.timeout()).await {
             Ok(c) => c,
             Err(e) => {
                 let err = lost(self, e.to_string());

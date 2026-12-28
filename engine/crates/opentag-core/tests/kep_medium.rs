@@ -1,7 +1,7 @@
 //! The physical medium of a serial channel in a KEPServerEX export (#108, D-779). Synthetic channels; the addresses are
 //! documentation addresses.
 
-use opentag_core::config::kep_import::{import_kep, write_outputs_v2, ImportResult};
+use opentag_core::config::kep_import::{import_kep, project_v2_text, v2_from_import, write_outputs_v2, ImportResult};
 use opentag_core::config::{load_config, Device, DeviceDefaults};
 use serde_json::{json, Map, Value};
 
@@ -136,4 +136,24 @@ fn udp_modem_no_medium_and_an_unknown_code_are_reported_and_nothing_reads_them()
     assert!(loaded.devices().all(|d| !d.enabled), "{:?}", loaded.warnings);
     let report = std::fs::read_to_string(reports.join("import_summary.json")).unwrap();
     assert!(report.contains("serial_media") && report.contains("is on a modem"), "{report}");
+}
+
+/// D-781: the adapter a channel is tied to names a part of the old computer. It is listed, never copied.
+#[test]
+fn a_network_adapter_of_a_channel_is_listed_and_not_copied() {
+    const ADAPTER: &str = "servermain.CHANNEL_ETHERNET_COMMUNICATIONS_NETWORK_ADAPTER_STRING";
+    let adapter = json!({ADAPTER: "Example Plant Adapter #2"});
+    let export = json!({"project": {"channels": [
+        channel("Tied", adapter, json!({})), channel("Free", json!({ADAPTER: ""}), json!({})),
+    ]}});
+    let mut got = Imported::of("adapter", export);
+    assert!(got.says("channel 'Tied': KEPServer network adapter 'Example Plant Adapter #2' is not copied"));
+    assert!(!got.says("channel 'Free': KEPServer network adapter"), "{:?}", got.result.problems);
+    assert_eq!(got.device("Tied").params.get("bind_address"), None);
+    let (config, reports) = (got.dir.join("config"), got.dir.join("reports"));
+    write_outputs_v2(&mut got.result, &config, &reports).unwrap();
+    let project = project_v2_text(&v2_from_import(&got.result).project);
+    assert!(project.contains("Tied") && !project.contains("Example Plant Adapter"), "{project}");
+    let summary = std::fs::read_to_string(reports.join("import_summary.json")).unwrap();
+    assert!(summary.contains("Example Plant Adapter #2"), "{summary}");
 }

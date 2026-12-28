@@ -63,7 +63,6 @@ derived.total_dropped
 derived.total_reset
 device.block_rejected
 device.browse_requested
-device.connected
 device.field_check_requested
 device.idle
 device.invalid_tags

@@ -79,7 +79,8 @@ pub fn create_driver(device: &Device) -> Result<Box<dyn Driver>, String> {
         return Err(format!("unknown driver {}", py_repr_str(name)));
     };
     match entry.create {
-        Some(create) => create(device),
+        // D-781: a bind_address that is no address is refused here for every driver, never ignored
+        Some(create) => opentag_core::net::bind_address(&device.params).and_then(|_| create(device)),
         None => {
             Err(format!("driver {} is not compiled in (build with Cargo feature {})", py_repr_str(name), entry.feature))
         }

@@ -8367,6 +8367,27 @@ Issue #115 (TAG-11; the types of TAG-04 are D-470). `scale.dtype` is any number 
   the tag has, which is the rounded one, so a step can be up to half a unit larger than `max_step` against the unrounded value.
 - **Import.** KEPServerEX's codes are those of its data types; Double stays unnamed. A project that was imported before keeps what it has.
 
+### D-781 A local address per device, and host names looked up at every connect (#106)
+
+**Decision.** `params.bind_address` is per device, not per channel (the open question of plan 04): a channel is a unit of polling,
+and its devices may stand in different networks. It is a parameter of the drivers, so no schema of a device changes.
+`opentag_core::net` resolves the host on each call, binds, connects and gives back the address reached
+(`Driver::peer_address`, logged by `device.connected`); no driver keeps a resolved address over a reconnect.
+
+- **Only a literal address,** of the family of the target. An adapter name is not accepted: it means something else on every computer.
+- **Never another route.** The worker asks before each connect whether this computer has the address. If not, the driver is not
+  called, the failure takes the normal backoff (an adapter can come back), and `channel.bind_failed` is logged at ERROR once per
+  outage, not at each attempt. `check` reports the same as an error.
+- **Refused where the library opens the socket itself:** `ab_pccc` (libplctag), `snmp` (snmp2), and serial ports. `opcua_client`
+  can: async-opcua takes a connector of our own, for discovery and for the session.
+- **`bacnet_ip`** had no local interface setting, only `local_port`, so `bind_address` is that setting. IPv4 only; not with
+  `discover` without a `bbmd`, since a socket bound to one address does not hear broadcasts. Devices share a UDP socket per
+  address and port; DNP3 lines are shared per endpoint and address.
+- **With other addresses (D-767)** the one in use has to fit, and `check` looks at all of them.
+- It sets the source address. Which adapter sends is the routing table's choice; binding to an interface would need privileges.
+- The SNMP trap listener keeps its own `trap_bind`.
+- The KEPServerEX import lists a channel's network adapter and does not copy it.
+
 ### D-782 Priority, CPUs and worker threads
 #144. The engine calls no OS priority or affinity API: the service manager does that, and [deployment.md](deployment.md#priority-and-cpu-pinning) says how.
 

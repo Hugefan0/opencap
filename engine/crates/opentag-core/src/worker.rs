@@ -76,7 +76,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::client_rates::ClientRates;
 use crate::config::timing::{connect_limit, ConnectLimit};
@@ -370,6 +370,8 @@ struct RunnerState {
     link_up: bool,
     last_error: Option<String>,
     connect_error: Option<String>,
+    /// `channel.bind_failed` was logged and the address has not been there since (D-781): once per outage.
+    bind_failed: bool,
     cycle_ms: Option<f64>,
     /// The blocks polled at each rate group's period (subscribed blocks are in `Runner::sub_blocks`).
     groups: Vec<Vec<BlockRef>>,
@@ -576,6 +578,7 @@ impl Runner {
             link_up: false,
             last_error: None,
             connect_error: None,
+            bind_failed: false,
             cycle_ms: None,
             fallback: vec![Vec::new(); groups.len()],
             groups,
@@ -1075,13 +1078,25 @@ impl Runner {
         let fenced = st.fenced;
         self.end_subscription(st, w); // a driver's connect() drops its previous session
         st.paths.connecting();
+        // D-781: without its local address the device is not connected at all, rather than over another route
+        let unbound = crate::net::bind_address(&self.device.params)
+            .ok()
+            .flatten()
+            .and_then(|a| crate::net::bind_problem(a, &st.paths.active().host).map(|why| (a, why)));
         let drv = self.ensure_driver(st, w)?;
         let (budget, limit) = connect_limit(&self.device, drv.connect_timeout());
         let t0 = mono();
-        let res = {
+        let res = if let Some((address, why)) = &unbound {
+            if !st.bind_failed {
+                error!(channel = %w.channel, device = %self.id, address = %address, error = %why, reason = "unreachable",
+                       "channel.bind_failed");
+            }
+            Ok(Err(DriverError::ConnectionLost(why.clone())))
+        } else {
             let _wire = w.request(&self.device, fenced).await;
             tokio::time::timeout(budget, drv.connect()).await
         };
+        st.bind_failed = unbound.is_some();
         let mut reason = match res {
             Ok(Ok(())) => None,
             Ok(Err(DriverError::NotImplemented(m))) => {
@@ -1128,7 +1143,9 @@ impl Runner {
         if !st.link_up {
             st.link_up = true;
             let at = st.paths.active();
-            info!(channel = %w.channel, device = %self.id, host = %at.host, port = at.port, ms, "device.connected");
+            // the address the driver reached: the host name is resolved at every connect (D-781)
+            let address = st.driver.as_ref().and_then(|d| d.peer_address()).map(tracing::field::display);
+            info!(channel = %w.channel, device = %self.id, host = %at.host, port = at.port, address, ms, "device.connected");
         } else {
             debug!(channel = %w.channel, device = %self.id, ms, "device.reconnected");
         }

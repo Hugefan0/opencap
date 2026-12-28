@@ -17,6 +17,7 @@ pub mod estimate;
 pub mod eventlog;
 pub mod health;
 pub mod metrics;
+pub mod net;
 pub mod params;
 mod path;
 pub mod push;

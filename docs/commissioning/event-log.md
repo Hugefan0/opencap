@@ -342,6 +342,16 @@ Fields: `error` (string).
 
 ## A channel and its polling task
 
+### `channel.bind_failed`
+
+`error`, since 3.0.0. `device` is not polled: it cannot use the local address `address`: `error`
+
+**Why:** `params.bind_address` of the device is not an address of this computer (the network adapter is away, or the address changed), or it is not of the family of the device's address. Nothing is sent over another address. It is tried again with the usual backoff, and this line is written once for each time the address goes away.
+
+**What to do:** Give the computer that address again, or set `bind_address` to one it has, or remove it so that the operating system chooses. `opentag-engine check` shows the same.
+
+Fields: `channel` (string), `device` (string), `address` (string), `error` (string).
+
 ### `channel.on_cycle_error`
 
 `warning`, since 1.0.0. What follows a poll of `device` failed.
@@ -486,7 +496,7 @@ Fields: `channel` (string), `device` (string), `count` (integer), `tags` (string
 
 **Why:** The first connection, or the first one after an interruption.
 
-Fields: `channel` (string), `device` (string), `host` (string), `port` (integer), `ms` (number).
+Fields: `channel` (string), `device` (string), `host` (string), `port` (integer), `ms` (number); sometimes `address` (string).
 
 ### `device.resumed`
 

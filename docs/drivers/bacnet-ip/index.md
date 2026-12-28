@@ -109,6 +109,7 @@ a tag's source time is when the reply or notification arrived.
 | `local_port` | int | 0 (any; `port` for a broadcast `discover`) | local UDP port; devices that name the same port share one socket |
 | `cov_lifetime` | int 10-86400 | 300 | SubscribeCOV lifetime of `COV` tags, s; renewed at half |
 | `cov_poll` | int 0-86400 | 60 | read a COV object anyway after this long without news, s; 0 = never |
+| `bind_address` | str \| null | null | local IP address to connect from (IPv4; not with `discover` without `bbmd`) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 The ones you are most likely to need:
 

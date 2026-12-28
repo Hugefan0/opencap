@@ -20,6 +20,7 @@ Addresses, block planning and decoding are `ab_pccc`'s, so `max_elements` (100),
 | `read_fnc` | `a2` \| `a1` | `a2` | — (protected typed logical read with 3 / 2 address fields) |
 | `duplicate_detect` | bool | true | — (drop a frame whose SRC/CMD/STS/TNS repeat the previous one) |
 | `close_on_timeout` | bool | false | — (replies are matched by TNS, so a late reply is harmless; demotion still closes the line) |
+| `bind_address` | str \| null | null | local IP address to connect from (`transport: tcp`) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 The whole transaction (frame, NAK/ENQ recoveries, reply) must fit in `device.timeout_ms`.
 

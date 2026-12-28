@@ -66,6 +66,8 @@ pub enum LinkError {
 pub struct Df1Link {
     stream: Box<dyn ByteStream>,
     pub check: Check,
+    /// the address the line's connection went to (D-781)
+    pub peer: Option<std::net::SocketAddr>,
     decoder: FrameDecoder,
     duplicate_detect: bool,
     pub stats: LinkStats,
@@ -82,6 +84,7 @@ impl Df1Link {
         Self {
             stream,
             check,
+            peer: None,
             decoder: FrameDecoder::new(check),
             duplicate_detect,
             stats: LinkStats::default(),

@@ -11,6 +11,7 @@
 //! `history_update` or a node-management service.
 
 pub mod browse;
+mod connect;
 pub mod keys;
 pub mod params;
 pub mod pki;
@@ -37,6 +38,7 @@ use opentag_core::driver::{
     Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, PushSink, ReadResult, SubscribeRequest,
     Subscribed,
 };
+use opentag_core::net;
 use opentag_core::secrets;
 use opentag_core::sync::lock;
 use opentag_core::value::{Quality, TagValue};
@@ -161,6 +163,8 @@ pub struct OpcUaClientDriver {
     pub params: OpcUaParams,
     env: EnvFn,
     session: Option<Arc<Session>>,
+    /// Where the session's connection went (D-781).
+    reached: connect::Reached,
     event_loop: Option<JoinHandle<opcua::types::StatusCode>>,
     /// The sink of the session's subscriptions: the session's event loop reports its own end through it, so
     /// the worker reconnects at once instead of at the next scan.
@@ -190,6 +194,7 @@ impl OpcUaClientDriver {
             params: OpcUaParams::from_device(device)?,
             env,
             session: None,
+            reached: Default::default(),
             event_loop: None,
             session_sink: Arc::new(Mutex::new(None)),
             has_subscriptions: false,
@@ -289,6 +294,10 @@ impl Driver for OpcUaClientDriver {
         Some(self.timeout() * 2 + Duration::from_secs(2))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.session.as_ref().and_then(|_| *lock(&self.reached))
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let lost =
@@ -341,13 +350,28 @@ impl Driver for OpcUaClientDriver {
             SecurityPolicy::None => tracing::error_span!("opcua_without_certificate"),
             _ => tracing::Span::none(),
         };
-        let mut client = span.in_scope(|| b.client()).map_err(|e| lost(self, e.join("; ")))?;
+        let client = span.in_scope(|| b.client()).map_err(|e| lost(self, e.join("; ")))?;
         let policy = p.policy.to_str();
+        let bind = net::bind_address(&self.device.params).map_err(|e| lost(self, e))?;
+        // the stack would report a failed bind as a status code alone
+        if let Some(why) = bind.and_then(|b| net::bind_problem(b, &self.device.host)) {
+            return Err(lost(self, why));
+        }
+        let source = connect::Source { bind, reached: self.reached.clone() };
+        // what `Client::connect_to_matching_endpoint` does, over the driver's own TCP connect (D-781)
         let started = tokio::time::timeout(
             self.timeout(),
-            client
-                .connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode), identity)
-                .instrument(span.clone()),
+            async {
+                let endpoints = client.get_server_endpoints_from_url(source.connector(&p.endpoint)).await?;
+                client
+                    .session_builder()
+                    .with_endpoints(endpoints)
+                    .connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode))?
+                    .with_connector(source)
+                    .user_identity_token(identity)
+                    .build(client.certificate_store().clone())
+            }
+            .instrument(span.clone()),
         )
         .await;
         let (session, event_loop) = match started {
