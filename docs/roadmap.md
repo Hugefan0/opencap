@@ -8,7 +8,7 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 
 Last brought up to date with `main` on 2026-12-17.
 
-!!! warning "Early release (2.0.1)"
+!!! warning "Early release (3.0.0)"
     Every driver below is tested against simulators and, where one exists, an independent implementation of the protocol.
     **No driver has been validated on field equipment yet.** Compare one `read` with a value you know from the PLC before you
     rely on the numbers. [`opentag-engine field-check`](commissioning/field-check.md) is the tool for that first run, and

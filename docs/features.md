@@ -1,6 +1,6 @@
 # Features
 
-Everything OpenTag 2.0.1 does today, grouped by what you want to do. Each section links to the page that explains it.
+Everything OpenTag 3.0.0 does today, grouped by what you want to do. Each section links to the page that explains it.
 What is planned is on the [roadmap](roadmap.md).
 
 !!! warning "Early release"
@@ -62,7 +62,7 @@ simulators; run the live check before you use them on a real PLC.
 |---|---|---|
 | **Web UI** | Project tree, wizards, tag editor, Quick Client, diagnostics, event log, alarms, data logger, trends, streams, OPC UA server page, import, audit log, dark theme | [Web UI guide](web-ui.md) |
 | **First login** | A fresh node asks for the first admin's user name and password, and for the MQTT broker, in the browser | [User accounts](configuration/users.md#the-first-account) |
-| **User accounts** | People and scripts sign in with a name and a password. Three built-in roles (viewer, operator, admin) and your own, made of twelve permissions; managed in the web UI, over the API or with `opentag-engine user` and `role` | [User accounts](configuration/users.md) |
+| **User accounts** | People and scripts sign in with a name and a password. Three built-in roles (viewer, operator, admin) and your own, made of twelve permissions; or Read, Write and Edit for some stations only; managed in the web UI, over the API or with `opentag-engine user` and `role` | [User accounts](configuration/users.md) |
 | **REST API** | The same API the UI uses, with `If-Match` revisions on every write | [API reference](api/index.md) |
 | **Health and metrics** | `/health`, `/health/ready`, `/health/live` and Prometheus `/metrics` | [Install and run](install.md) |
 | **Audit and event logs** | A hash-chained audit log of every configuration change and an event log of the node | [Web UI guide](web-ui.md) |

@@ -4,7 +4,7 @@ resolver = "2"
 members = ["core", "src-tauri"]
 
 [workspace.package]
-version = "2.0.1"          # the engine's, which comes with it (docs/release.md)
+version = "3.0.0"          # the engine's, which comes with it (docs/release.md)
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
