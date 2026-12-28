@@ -148,6 +148,16 @@ The channels, devices and tags, and what each device publishes under. Edit it in
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
 good read for 3 × that rate becomes `stale`.
 
+`scale` turns the raw value into engineering units. The result is a `float64` unless **`scale.dtype`** names another number type (the
+KEPServerEX "Scaled data type"): then it is that type everywhere, in payloads, OPC UA, Sparkplug and the data logger. A whole-number
+type rounds half to even (2.5 is 2, 3.5 is 4); a value the type cannot hold is `bad_decode`, never cut off. A write to such a tag of a
+whole-number type takes whole numbers only and is confirmed only by the same number read back. Changing it changes the column type the
+data logger wants for the tag, as changing `dtype` does.
+
+A channel, a device, a tag and a tag group can each have a `description`, a note for people. The web UI shows and edits those of
+channels and devices, the API carries them, and OPC UA clients read them in `_System._Description`. A channel has no driver of
+its own: the API and the UI list the drivers of its devices, and count its tags.
+
 ### Scan mode
 
 `scan_mode` of a device says who decides when it is read. It is left out of the file while it is `periodic`.
@@ -343,7 +353,7 @@ true.
 | `writes.enabled`, `writes.identity` | the device switch (default off); with it on, `identity` is the pinned identity object, or `"none"` for a protocol that has none |
 | `write.roles` | at least one of `operator`, `admin` |
 | `write.interfaces` | at least one of `rest`, `opcua_server`, `modbus_server`, `dnp3`, `iec104`, `sparkplug`; must be listed in the node's `writes.interfaces` once the node enables writes |
-| `write.min`, `write.max` | required for numbers, inclusive, engineering units; an unscaled integer must fit its dtype |
+| `write.min`, `write.max` | required for numbers, inclusive, engineering units; an unscaled integer must fit its dtype (a value outside `scale.dtype` is refused when it is written) |
 | `write.max_step`, `write.allowed`, `write.max_length` | step limit per write; allowed values of the tag's type; a string needs `max_length` or `allowed` |
 | `write.labels` | names of values, `[{"value": 0, "label": "Off"}, …]`: what people see and pick instead of the value. At most 200, of up to 64 characters, each value and each name once; a value must be one that the grant allows. A name allows nothing by itself: that is `allowed` |
 | `write.max_per_minute` | 1 to 600, default 6 |

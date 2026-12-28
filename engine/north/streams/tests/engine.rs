@@ -32,6 +32,7 @@ fn channel() -> Channel {
     Channel {
         name: "Plant A".into(),
         enabled: true,
+        description: None,
         devices: vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)],
     }
 }

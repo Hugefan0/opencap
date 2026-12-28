@@ -67,7 +67,8 @@ fn the_sample_file_reads_fully() {
             clamp_lo: true,
             clamp_hi: true,
             negate: false,
-            units: Some("m".into())
+            units: Some("m".into()),
+            dtype: None
         }))
     );
     assert_eq!(by("LEVEL_2").scale.as_ref().map(|s| (s.kind, s.negate)), Some((ScaleType::Sqrt, true)));
@@ -309,12 +310,17 @@ fn write_then_read_gives_the_same_tags_for_many_shapes() {
                     clamp_hi: g.next() % 2 == 0,
                     negate: g.next() % 2 == 0,
                     units: g.pick(&[None, Some("m".to_string()), Some("%".into()), Some("°C".into())]).clone(),
+                    dtype: None,
                 });
                 let group = *g.pick(&["", "G1.", "G1.Sub."]);
+                let dtype = *g.pick(&dtypes);
+                // D-780: the scaled type of a number goes through the file too
+                let scaled = *g.pick(&[None, Some(DType::Float32), Some(DType::Int32), Some(DType::Uint64)]);
+                let scale = scale.map(|s| Scale { dtype: scaled.filter(|_| dtype.is_number()), ..s });
                 Tag {
                     name: format!("{group}T{i}"),
                     address: (400_001 + i).to_string(),
-                    dtype: *g.pick(&dtypes),
+                    dtype,
                     scan_ms: *g.pick(&[None, Some(100), Some(5000)]),
                     scale: scale.map(Box::new),
                     enabled: g.next() % 10 < 8,

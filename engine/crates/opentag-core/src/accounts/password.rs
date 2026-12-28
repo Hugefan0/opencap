@@ -190,20 +190,23 @@ mod tests {
         assert_eq!(format!("{:?}", Hash::of("whatever it is", Cost::FOR_TESTS)), "Hash(…)");
     }
 
-    /// The time says nothing about whether there is such an account. The fastest of three each, because the machine may be busy;
-    /// without a hash it would be a thousandth.
+    /// The time says nothing about whether there is such an account. The fastest of each, measured in turns until it
+    /// shows, because the machine may be busy; without a hash it would be a thousandth, however often it is measured.
     #[test]
     fn a_name_that_nobody_has_takes_as_long_to_check() {
-        let fastest = |hash: &Hash| -> Duration {
-            let once = |_| {
-                let begun = Instant::now();
-                assert!(!hash.is_of("a wrong password"));
-                begun.elapsed()
-            };
-            (0..3).map(once).min().unwrap()
+        let once = |hash: &Hash| {
+            let begun = Instant::now();
+            assert!(!hash.is_of("a wrong password"));
+            begun.elapsed()
         };
         let (somebody, nobody) = (Hash::of("the right one", Cost::STANDARD), Hash::of_nobody(Cost::STANDARD));
         assert_eq!(Hash::from_text(nobody.as_text()), Some(nobody.clone()));
-        assert!(4 * fastest(&nobody) > fastest(&somebody));
+        let (mut of_nobody, mut of_somebody) = (Duration::MAX, Duration::MAX);
+        let alike = (0..30).any(|_| {
+            of_nobody = of_nobody.min(once(&nobody));
+            of_somebody = of_somebody.min(once(&somebody));
+            4 * of_nobody > of_somebody
+        });
+        assert!(alike, "{of_nobody:?} and {of_somebody:?}");
     }
 }

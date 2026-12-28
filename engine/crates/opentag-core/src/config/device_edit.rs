@@ -294,7 +294,7 @@ impl ConfigWriter {
         )
     }
 
-    /// `PATCH /channels/{name}`: switch a channel on or off, or give it another name (see [`move_edit`](super::move_edit)).
+    /// `PATCH /channels/{name}`: switch a channel on or off, describe it, or give it another name (see [`move_edit`](super::move_edit)).
     pub fn update_channel(
         &self,
         audit: &AuditLog,
@@ -317,7 +317,7 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let patch = object(patch, "channel")?;
-        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled")) {
+        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled" | "description")) {
             return Err(WriteFailure::invalid(
                 format!("{k}: not a channel setting (use the device endpoints for devices)"),
                 &[k.as_str()],
@@ -333,6 +333,9 @@ impl ConfigWriter {
             Some(Json::Bool(b)) => Some(*b),
             Some(_) => return Err(WriteFailure::invalid("Input should be a valid boolean", &["enabled"])),
         };
+        if patch.get("description").is_some_and(|d| !d.is_string() && !d.is_null()) {
+            return Err(WriteFailure::invalid("Input should be a valid string", &["description"]));
+        }
         let mut along = None;
         let mut has_access = 0;
         if let Some(new) = &new_name {
@@ -362,6 +365,9 @@ impl ConfigWriter {
                 let before = own(channel);
                 if let Some(e) = enabled {
                     channel["enabled"] = json!(e);
+                }
+                if let Some(d) = patch.get("description") {
+                    merge_patch(channel, &json!({ "description": d })); // null removes it (D-778)
                 }
                 let Some(new) = &new_name else { return Ok(Applied::changed(before, own(channel))) };
                 let moved = rename_channel(doc, &self.node_text()?, name, new)?;

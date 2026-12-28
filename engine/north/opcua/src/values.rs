@@ -6,12 +6,16 @@ use opcua::types::{Array, DataTypeId, DataValue, DateTime, StatusCode, Variant, 
 use opentag_core::config::{DType, Tag};
 use opentag_core::value::{Quality, TagValue, Value};
 
-/// OPC UA built-in type of a tag's variable. Scaled values are always Double.
+/// OPC UA built-in type of a tag's variable. A scaled value is a Double, or what `scale.dtype` says (D-780).
 pub fn data_type_id(tag: &Tag) -> DataTypeId {
-    if tag.scale.is_some() {
-        return DataTypeId::Double;
-    }
-    match tag.dtype {
+    let dtype = match &tag.scale {
+        Some(scale) => match scale.dtype {
+            Some(d) => d,
+            None => return DataTypeId::Double,
+        },
+        None => tag.dtype,
+    };
+    match dtype {
         DType::Bool => DataTypeId::Boolean,
         DType::Int16 => DataTypeId::Int16,
         DType::Uint16 => DataTypeId::UInt16,
@@ -318,5 +322,21 @@ mod unit_tests {
         assert_eq!(unece_unit_id("degC"), 0x0043_454C); // "CEL"
         assert_eq!(unece_unit_id("bar"), 0x0042_4152);
         assert_eq!(unece_unit_id("furlongs"), -1);
+    }
+}
+
+#[cfg(test)]
+mod scale_dtype_tests {
+    use super::*;
+    use opentag_core::config::Scale;
+
+    #[test]
+    fn a_scaled_variable_is_a_double_or_what_the_scale_names() {
+        let mut tag = Tag::new("T", "400001", DType::Uint16);
+        tag.scale = Some(Box::new(Scale::default()));
+        assert_eq!(data_type_id(&tag), DataTypeId::Double);
+        tag.scale = Some(Box::new(Scale { dtype: Some(DType::Int32), ..Scale::default() }));
+        assert_eq!(data_type_id(&tag), DataTypeId::Int32);
+        assert_eq!(coerce(data_type_id(&tag), &Value::Int(7)), Ok(Variant::from(7i32)));
     }
 }

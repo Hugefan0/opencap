@@ -161,7 +161,10 @@ mod tests {
     fn an_alarm_on_a_tag_that_can_wait_is_a_warning() {
         let alarm = |tag: &str| AlarmSpec::new("a", tag, AlarmKind::Digital);
         let warn = |mode, tag: &str| {
-            warnings(&[Channel { name: "C".into(), enabled: true, devices: vec![device(mode)] }], &[alarm(tag)])
+            warnings(
+                &[Channel { name: "C".into(), enabled: true, description: None, devices: vec![device(mode)] }],
+                &[alarm(tag)],
+            )
         };
         assert!(warn(ScanMode::Periodic, "C/D/Free").is_empty());
         assert!(warn(ScanMode::Demand, "C/D/Own")[0].contains("scan_mode demand"));

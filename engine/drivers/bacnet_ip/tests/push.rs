@@ -86,7 +86,7 @@ async fn start(tags: &[(&str, &str, DType)], params: Json, scan_ms: i64, prepare
     device.params = params.as_object().unwrap().clone();
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-    let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+    let channel = Channel { name: "S".into(), enabled: true, description: None, devices: vec![device] };
     let store = Arc::new(TagStore::new());
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
     worker.start();
@@ -360,7 +360,7 @@ async fn an_array_tag_stays_polled_next_to_a_cov_tag() {
         device.demote_after = 1000;
         let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
         let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-        let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+        let channel = Channel { name: "S".into(), enabled: true, description: None, devices: vec![device] };
         let store = Arc::new(TagStore::new());
         let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
         worker.start();

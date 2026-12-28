@@ -362,6 +362,7 @@
       if (!sc || typeof sc !== "object") return "";
       var n = function (v, d) { v = v === undefined || v === null ? d : Number(v); return String(Math.round(v * 1e6) / 1e6); };
       var out = tr("tree.scale_summary", { type: sc.type || "linear", raw_lo: n(sc.raw_lo, 0), raw_hi: n(sc.raw_hi, 1000), eng_lo: n(sc.eng_lo, 0), eng_hi: n(sc.eng_hi, 1000) });
+      if (sc.dtype) out += " " + tr("tree.scale_as", { dtype: sc.dtype });
       if (sc.units) out += " " + sc.units;
       var flags = [];
       if (sc.clamp_lo || sc.clamp_hi) flags.push(tr("tree.scale_clamped"));
@@ -1051,7 +1052,7 @@
             var devices = ch.devices.filter(function (d) {
               return !q || (d.id + " " + d.driver + " " + (d.state || "offline")).toLowerCase().indexOf(q) !== -1;
             });
-            if (devices.length) out.push({ name: ch.name, devices: devices });
+            if (devices.length) out.push({ name: ch.name, tags: ch.tags, devices: devices });
           });
           return out;
         },
@@ -2462,7 +2463,7 @@
         tagFieldKeys: function () { return ["name", "address", "dtype", "array", "scan_ms", "description", "enabled", "scale"]; },
         blankTag: function (prefix) {
           return { name: prefix || "", address: "", dtype: "float32", array: "", scan_ms: "", description: "", enabled: true,
-                   scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false };
+                   scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false, sdtype: "" };
         },
         openNewTag: function (bulk) {
           var dev = this.selDeviceId();
@@ -2483,7 +2484,7 @@
           if (sc) {
             f.scaled = true; f.stype = sc.type || "linear";
             ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) { if (sc[k] !== undefined && sc[k] !== null) f[k] = String(sc[k]); });
-            f.units = sc.units || ""; f.clamp_lo = !!sc.clamp_lo; f.clamp_hi = !!sc.clamp_hi; f.negate = !!sc.negate;
+            f.units = sc.units || ""; f.sdtype = sc.dtype || ""; f.clamp_lo = !!sc.clamp_lo; f.clamp_hi = !!sc.clamp_hi; f.negate = !!sc.negate;
           }
           this.dlg = { open: false, tab: "general", kind: "" };
           this.tagDlg = { open: true, mode: "edit", device: dev, name: t.name, orig: JSON.parse(JSON.stringify(t)), f: f, bulk: "", errors: {}, error: "", busy: false };
@@ -2560,6 +2561,7 @@
         tgOk: function () { return tr(this.tagDlg.mode === "edit" ? "ws.save" : "ws.create"); },
         tgErr: function (k) { return this.tagDlg.errors[k] || ""; },
         tgScaled: function () { return !!this.tagDlg.f.scaled; },
+        tgScaleDtypes: function () { return DTYPES.filter(function (d) { return ["bool", "string", "date"].indexOf(d) < 0; }); },
         tgCanSubmit: function () {
           var d = this.tagDlg;
           if (d.busy) return false;
@@ -2601,6 +2603,7 @@
             });
             if (f.units && String(f.units).trim()) scale.units = String(f.units).trim();
             scale.clamp_lo = !!f.clamp_lo; scale.clamp_hi = !!f.clamp_hi; scale.negate = !!f.negate;
+            if (f.sdtype) scale.dtype = f.sdtype;
             if (ok) out.scale = scale;
           }
           return out;
@@ -3058,7 +3061,7 @@
             c.devices.forEach(function (d) { drivers[d.driver] = true; n += (self.cfgDevices[d.id] ? self.cfgDevices[d.id].tags : 0); if (d.state && d.state !== "ok" && d.state !== "disabled" && d.state !== "not_polled") bad += 1; });
             var cc = self.cfgChannels[c.name];
             return { name: c.name, href: "#/tree/ch/" + encId(c.name), drivers: Object.keys(drivers).sort().join(", ") || "—", devices: c.devices.length, tags: n,
-                     enabled: cc ? self.yesNo(cc.enabled) : "—", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
+                     enabled: cc ? self.yesNo(cc.enabled) : "—", description: (cc && cc.description) || "", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
           });
         },
         deviceRows: function () {
@@ -3067,7 +3070,7 @@
           return this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }).map(function (d) {
             var cd = self.cfgDevices[d.id] || {};
             return { name: self.deviceLabel(d), href: self.devTreeHref(d), driver: d.driver || cd.driver || "—", host: cd.host || "—", scan: cd.scan_ms ? self.ms(cd.scan_ms) : "—",
-                     tags: cd.tags === undefined ? "—" : cd.tags, state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
+                     tags: cd.tags === undefined ? "—" : cd.tags, description: cd.description || "", state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
           });
         },
         sysRows: function () {
@@ -3275,6 +3278,7 @@
                 var tagsN = 0, enabledDevs = 0;
                 ch.devices.forEach(function (d) { var cd = self.cfgDevices[d.id]; if (cd) { tagsN += cd.tags; if (cd.enabled) enabledDevs += 1; } });
                 add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.tags"), tagsN);
+                add(tr("tree.description"), cc.description);
                 add(tr("tree.devices_enabled"), enabledDevs + " / " + ch.devices.length);
               }
             }
@@ -3298,6 +3302,7 @@
               if (d.plan_error) add(tr("tree.plan_error"), d.plan_error, "bad");
               if (d.bad_config && d.bad_config.length) add(tr("common.bad_config_tags"), d.bad_config.join(", "), "warn");
             }
+            if (cd || cs) add(tr("tree.description"), (cd || cs).description);
             if (cd) {
               if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scanmode." + cd.scan_mode));
               add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
@@ -3482,7 +3487,7 @@
     // ------------------------------------------------------------ channel page
     Alpine.data("channelView", function () {
       return Object.assign({}, helpers, {
-        name: "", channel: null, rev: "", form: { name: "", enabled: true }, errors: {}, general: [], note: "",
+        name: "", channel: null, rev: "", form: { name: "", enabled: true, description: "" }, errors: {}, general: [], note: "",
         drivers: [], dev: { name: "", driver: "modbus_tcp", host: "", port: "502", params: "" }, devErrors: {}, devGeneral: [], loadError: "",
         init: function () { routed(this, this.load); this.load(); },
         destroy: function () { unrouted(this); },
@@ -3493,20 +3498,20 @@
           return Promise.all([call("GET", "/api/v1/channels/" + enc(this.name)), call("GET", "/api/v1/project/status")]).then(function (res) {
             var c = res[0];
             self.channel = c; self.rev = c.revision; self.drivers = res[1].drivers;
-            self.form = { name: c.name, enabled: c.enabled };
+            self.form = { name: c.name, enabled: c.enabled, description: c.description || "" };
           }).catch(function (e) { self.loadError = e.message; });
         },
         save: function () {
           var self = this;
           this.errors = {}; this.general = []; this.note = "";
-          call("PATCH", "/api/v1/channels/" + enc(this.name), { body: { enabled: this.form.enabled }, rev: this.rev }).then(function (r) {
+          call("PATCH", "/api/v1/channels/" + enc(this.name), { body: { enabled: this.form.enabled, description: this.form.description.trim() || null }, rev: this.rev }).then(function (r) {
             self.rev = r.revision;
             return r;
           }).then(function (r) {
             changed();
             self.note = savedNote(r);
             self.load().then(function () { self.note = savedNote(r); });
-          }).catch(function (e) { var s = splitErrors(e, ["name", "enabled"]); self.errors = s.fields; self.general = s.general; });
+          }).catch(function (e) { var s = splitErrors(e, ["name", "enabled", "description"]); self.errors = s.fields; self.general = s.general; });
         },
         remove: function () {
           var self = this, n = (this.channel && this.channel.devices.length) || 0;
@@ -3530,11 +3535,16 @@
           });
         },
         devices: function () { return (this.channel && this.channel.devices) || []; },
+        // its drivers and how many tags are configured below it (D-778)
+        sizeText: function () {
+          var c = this.channel;
+          return c ? tr("channel.size", { drivers: (c.drivers || []).join(", ") || "—", tags: c.tags, on: c.tags_enabled }) : "";
+        },
       });
     });
 
     // ------------------------------------------------------------ device editor
-    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "params", "publish"].concat(DEVICE_INTS);
+    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "description", "params", "publish"].concat(DEVICE_INTS);
     var TAG_FIELDS = ["name", "address", "dtype", "scan_ms", "enabled", "description", "scale"];
 
     function tagForm(t) {
@@ -3594,6 +3604,7 @@
           DEVICE_INTS.forEach(function (k) { f[k] = d[k] === undefined ? "" : String(d[k]); });
           f.enabled = d.enabled !== false;
           f.params = pretty(d.params);
+          f.description = d.description || "";
           this.form = f;
           this.tags = d.tags;
           // how the device is published: SubDeviceId, topic, env and mode are fields of the device (its `publish` block)
@@ -3615,6 +3626,7 @@
           ["driver", "host"].forEach(function (k) { body[k] = String(self.form[k]).trim(); });
           DEVICE_INTS.forEach(function (k) { body[k] = typedNumber(self.form[k]); });
           body.enabled = !!this.form.enabled;
+          body.description = this.form.description.trim() || null;
           var dp = mergeDiff(this.dev.params || {}, params || {});
           if (Object.keys(dp).length) body.params = dp;
           // how the device is published: SubDeviceId, topic, env and mode; the rest of the block (interval, heartbeat, deadband, format) stays

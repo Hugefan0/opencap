@@ -315,7 +315,7 @@ async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
     dev.min_scan_ms = 1;
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(OpcUaClientDriver::new(d)?) as Box<dyn Driver>));
     let plans = IndexMap::from([(dev.id.clone(), Arc::new(plan_device(&dev, &factory)))]);
-    let channel = Channel { name: dev.channel.clone(), enabled: true, devices: vec![dev.clone()] };
+    let channel = Channel { name: dev.channel.clone(), enabled: true, description: None, devices: vec![dev.clone()] };
     let store = Arc::new(TagStore::new());
     let mut events = store.subscribe("test");
     let opts = WorkerOptions { start_jitter: 0.0, stats_interval_s: 0.0, ..Default::default() };

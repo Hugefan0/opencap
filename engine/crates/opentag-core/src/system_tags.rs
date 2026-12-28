@@ -254,7 +254,7 @@ impl ChannelState {
         ChannelState {
             name: channel.name.clone(),
             enabled: channel.enabled,
-            description: None,
+            description: channel.description.clone(),
             in_flight: 0,
             max_in_flight: 0,
             devices: channel.devices.iter().map(DeviceState::of).collect(),
@@ -315,7 +315,7 @@ impl DeviceState {
             retries: device.retries,
             demote_after: device.demote_after,
             demote_for_ms: device.demote_for_ms,
-            description: None,
+            description: device.description.clone(),
             tags_enabled: device.tags.iter().filter(|t| t.enabled).count() as u64,
             tags_scanned: 0,
             counts_bytes: false,
@@ -1070,6 +1070,20 @@ mod tests {
             device_tags(&channel, &channel.devices[0], Utc::now(), &mut tags).unwrap();
             assert_eq!(tags["C.D._System._ScanMode"], SysValue::Str(says.into()));
         }
+    }
+
+    #[test]
+    fn the_description_tags_say_what_the_project_says_of_a_channel_and_a_device() {
+        let mut device = Device::new("C/D", "C", "D", "simulator", "sim", 0, Vec::new());
+        device.description = Some("pump house".into());
+        let channel =
+            Channel { name: "C".into(), enabled: true, description: Some("intake".into()), devices: vec![device] };
+        let state = ChannelState::of(&channel);
+        let mut tags = Tags::new();
+        channel_tags(&state, &mut tags);
+        device_tags(&state, &state.devices[0], Utc::now(), &mut tags).unwrap();
+        assert_eq!(tags["C._System._Description"], SysValue::Str("intake".into()));
+        assert_eq!(tags["C.D._System._Description"], SysValue::Str("pump house".into()));
     }
 
     #[test]

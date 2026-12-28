@@ -704,6 +704,7 @@ pub fn virtual_channels(list: &[DerivedSpec]) -> Vec<Channel> {
         .map(|(c, devs)| Channel {
             name: c.clone(),
             enabled: true,
+            description: None,
             devices: devs
                 .into_iter()
                 .map(|(d, tags)| {
@@ -736,6 +737,7 @@ mod tests {
         vec![Channel {
             name: "Plant A".into(),
             enabled: true,
+            description: None,
             devices: vec![Device::new(
                 "Plant A/PLC1",
                 "Plant A",

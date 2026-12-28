@@ -166,7 +166,9 @@ async fn another_station_is_not_there_and_its_name_is_in_no_answer() {
     let names =
         |list: &Value, of: &str| list.as_array().unwrap().iter().map(|item| item[of].clone()).collect::<Vec<_>>();
     let get = async |path: &str| a.get(path).by("zoe").await.expect(200);
-    assert_eq!(names(&get("/api/v1/channels").await["channels"], "name"), [HERE]);
+    let channels = get("/api/v1/channels").await;
+    assert_eq!(names(&channels["channels"], "name"), [HERE]);
+    assert_eq!((&channels["channels"][0]["tags"], &channels["total"]), (&json!(1), &json!(1)), "no other's numbers");
     let devices = get("/api/v1/devices").await;
     assert_eq!((names(&devices["devices"], "id"), &devices["total"]), (vec![json!("Line 1/PLC")], &json!(1)));
     assert_eq!(get("/api/v1/devices?channel=Hidden 9").await["devices"], json!([]));

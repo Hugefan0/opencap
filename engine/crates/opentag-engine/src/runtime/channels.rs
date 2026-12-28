@@ -252,7 +252,9 @@ impl Poller {
                 }
                 out
             };
-            json!({"name": channel.name, "devices": channel.devices.iter().map(device).collect::<Vec<Value>>()})
+            // configured tags, as `tags` of the channel routes (D-778)
+            let tags: usize = channel.devices.iter().map(|d| d.tags.len()).sum();
+            json!({"name": channel.name, "tags": tags, "devices": channel.devices.iter().map(device).collect::<Vec<Value>>()})
         });
         Value::Array(channels)
     }

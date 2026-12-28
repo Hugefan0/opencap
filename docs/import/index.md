@@ -19,7 +19,7 @@ JSON from the KEPServerEX Configuration) into an **empty** config directory and 
 It refuses a directory that already holds a project; `--into` merges a new export into one (below).
 
 Mapped drivers: Modbus TCP/IP Ethernet, Allen-Bradley ControlLogix (symbolic and data-table) and Micro800, Siemens
-TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial: skipped until you add the device with
+TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial: behind a terminal server it imports as `tcp`, else skipped until you give the device
 the transport, host and port that reach its COM port) and Omron FINS Ethernet, and the drivers listed in the
 [driver pages](../drivers/index.md). Simulator, MQTT Client and U-CON devices, devices with
 data collection off and devices without a usable host are listed as excluded. **An import never creates a write
@@ -110,6 +110,7 @@ The review is the same report as the command's (counts, drivers, excluded device
 |---|---|
 | Channel | channel (`project.json`); one request on the wire at a time per channel |
 | Device | device, id `<channel>/<device>` |
+| Channel and device description | `description` of the channel and the device |
 | Tag group path | dot-joined tag name (`Group.Sub.TAG`) |
 | Tag group (its description, and a group with no tags) | a group object of the device, `groups: [{path, description}]` ([tag groups](../configuration/index.md#tag-groups)); a group whose name cannot be kept (an empty name, a level starting with `_`, a name that is also a tag) is listed in the report and is not made a group object (its tags are imported as before) |
 | Tag address / data type | `address` / `dtype` (native address syntax kept) |
@@ -124,12 +125,21 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Retry attempts | `retries` = attempts − 1 (KEPServerEX counts the first request) |
 | Auto-demotion | `demote_after` (failed cycles), `demote_for_ms` |
 | Tag scaling (linear, square root, clamps, negate) | `scale` |
+| Scaled data type | `scale.dtype`; Double, the default, is left out. A type that is not a number is reported and Double used. The tag CSV carries it too |
 | Driver-specific device properties | `params` ([drivers](../drivers/index.md)) |
+| Physical medium **COM port** (DF1) | `params.transport: unmapped` with the COM port and the line settings: the device is skipped until you say how to reach the port |
+| Physical medium **Ethernet encapsulation**, TCP/IP (DF1) | `params.transport: tcp`, `host` and `port` of the terminal server; the device's address wins over the channel's. A port the export does not have is 2101, KEPServerEX's default (said in the report) |
+| Physical medium **Ethernet encapsulation** over UDP | reported; the device stays skipped until you set a TCP transport |
+| Physical medium **Modem** | reported; the device is written with `enabled: false`, the line settings kept. opentag dials no modem |
+| No physical medium, or a code that is not known | reported; the device stays skipped |
 | IoT Gateway MQTT agent | `node.yaml` `mqtt` and each device's `publish`; payloads: [MQTT and payload](../northbound/index.md) |
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
 Not carried over (this is the list of what is **not imported**): array tags of BACnet/IP, SNMP, DNP3 and IEC 104 and any
-array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, IoT Gateway REST agents and the user manager. The Data Logger's log groups are imported ([below](#data-logger-log-groups)); what of them is not carried over is in their own report. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; OpenTag serves the tag under its own `<channel>.<device>.<tag>` id).
+array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, IoT Gateway REST agents and the user manager. The Data Logger's log groups are imported ([below](#data-logger-log-groups)); what of them is not carried over is in their own report. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed, and in `not_imported.aliases.entries` each with the path it points to, so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; OpenTag serves the tag under its own `<channel>.<device>.<tag>` id).
+
+The medium and the terminal server properties are read as public clients of the KEPServerEX Configuration API name them; **no real export of an
+encapsulated channel was seen**, so check host and port after the first import. The report names the devices of each kind in `serial_media`, in the dry run of the web UI too.
 
 ### Array tags
 

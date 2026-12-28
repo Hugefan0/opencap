@@ -176,7 +176,7 @@
       <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.state')"></th><th x-text="t('common.last_good')"></th><th x-text="t('common.errors')"></th><th x-text="t('common.cycle')"></th></tr></thead>
       <template x-for="ch in sites()" :key="ch.name">
         <tbody class="site">
-          <tr class="group"><td colspan="6"><strong x-text="ch.name"></strong> <small class="muted" x-text="t('dashboard.devices_n', {n: count(ch.devices)})"></small></td></tr>
+          <tr class="group"><td colspan="6"><strong x-text="ch.name"></strong> <small class="muted" x-text="t('dashboard.devices_n', {n: count(ch.devices)})"></small> <small class="muted dash-tags" x-text="t('dashboard.tags_n', {n: ch.tags})"></small></td></tr>
           <template x-for="d in ch.devices" :key="d.id">
             <tr>
               <td :data-label="t('common.device')"><a :href="deviceHref(d.id)" x-text="deviceName(d, ch)"></a></td>
@@ -276,22 +276,22 @@
       <p class="muted ws-note" x-show="paneNote()" x-text="paneNote()"></p>
       <div class="ws-grid-wrap">
         <table class="grid" id="ws-channels" x-show="isPane('channels')">
-          <thead><tr><th class="c-ico"></th><th x-text="t('common.channel')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.devices')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.enabled')"></th></tr></thead>
+          <thead><tr><th class="c-ico"></th><th x-text="t('common.channel')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.devices')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.enabled')"></th><th x-text="t('tree.description')"></th></tr></thead>
           <tbody>
             <template x-for="c in channelRows()" :key="c.name">
               <tr tabindex="0" :class="trClass(c)" @click="chPick(c)" @dblclick="chOpen(c)" @keydown="chKey($event, c)" @contextmenu="chCtx($event, c)">
-                <td class="c-ico"><span :class="c.icon"></span></td><td x-text="c.name"></td><td x-text="c.drivers"></td><td class="num" x-text="c.devices"></td><td class="num" x-text="c.tags"></td><td x-text="c.enabled"></td>
+                <td class="c-ico"><span :class="c.icon"></span></td><td x-text="c.name"></td><td x-text="c.drivers"></td><td class="num" x-text="c.devices"></td><td class="num" x-text="c.tags"></td><td x-text="c.enabled"></td><td x-text="c.description"></td>
               </tr>
             </template>
           </tbody>
         </table>
         <table class="grid" id="ws-devices" x-show="isPane('devices')">
-          <thead><tr><th class="c-ico"></th><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.host')"></th><th x-text="t('tree.scan')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.state')"></th></tr></thead>
+          <thead><tr><th class="c-ico"></th><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.host')"></th><th x-text="t('tree.scan')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.state')"></th><th x-text="t('tree.description')"></th></tr></thead>
           <tbody>
             <template x-for="d in deviceRows()" :key="d.href">
               <tr tabindex="0" :class="trClass(d)" @click="devPick(d)" @dblclick="devOpen(d)" @keydown="devKey($event, d)" @contextmenu="devCtx($event, d)">
                 <td class="c-ico"><span :class="'dot state-' + d.state"></span></td><td x-text="d.name"></td><td x-text="d.driver"></td><td x-text="d.host"></td><td class="num" x-text="d.scan"></td><td class="num" x-text="d.tags"></td>
-                <td><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td>
+                <td><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td><td x-text="d.description"></td>
               </tr>
             </template>
           </tbody>
@@ -732,6 +732,7 @@
               <label class="field"><span x-text="t('ws.raw_hi')"></span> <input type="text" name="tag-raw-hi" x-model="tagDlg.f.raw_hi"><span class="error small" x-show="tgErr('scale.raw_hi')" x-text="tgErr('scale.raw_hi')"></span></label>
               <label class="field"><span x-text="t('ws.eng_lo')"></span> <input type="text" name="tag-eng-lo" x-model="tagDlg.f.eng_lo"><span class="error small" x-show="tgErr('scale.eng_lo')" x-text="tgErr('scale.eng_lo')"></span></label>
               <label class="field"><span x-text="t('ws.eng_hi')"></span> <input type="text" name="tag-eng-hi" x-model="tagDlg.f.eng_hi"><span class="error small" x-show="tgErr('scale.eng_hi')" x-text="tgErr('scale.eng_hi')"></span></label>
+              <label class="field"><span x-text="t('ws.scale_dtype')"></span> <select name="tag-scale-dtype" x-model="tagDlg.f.sdtype"><option value="" x-text="t('ws.scale_dtype_default')"></option><template x-for="n in tgScaleDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select></label>
               <label class="field"><span x-text="t('ws.scale_units')"></span> <input type="text" name="tag-units" autocomplete="off" x-model="tagDlg.f.units"></label>
               <label class="field check"><span x-text="t('ws.clamp_lo')"></span> <input type="checkbox" name="tag-clamp-lo" x-model="tagDlg.f.clamp_lo"></label>
               <label class="field check"><span x-text="t('ws.clamp_hi')"></span> <input type="checkbox" name="tag-clamp-hi" x-model="tagDlg.f.clamp_hi"></label>
@@ -1426,9 +1427,11 @@
       <p class="flash flash-ok inline" x-show="note" x-text="note"></p>
       <label><span x-text="t('common.name')"></span> <input name="name" x-model="form.name" disabled :title="t('common.name_fixed')"><span class="field-error" x-show="err('name')" x-text="err('name')"></span></label>
       <div class="field"><label class="check"><input type="checkbox" name="enabled" x-model="form.enabled"> <span x-text="t('channel.enabled_devices_json')"></span></label></div>
+      <label class="wide"><span x-text="t('tree.description')"></span> <input name="description" x-model="form.description" autocomplete="off"><span class="field-error" x-show="err('description')" x-text="err('description')"></span></label>
       <div class="buttons" x-show="canEdit()"><button type="submit" x-text="t('channel.save_channel')"></button></div>
     </fieldset>
   </form>
+  <p class="muted small" id="channel-size" x-text="sizeText()"></p>
   <h2 x-text="t('common.devices')"></h2>
   <div class="table-wrap">
     <table class="responsive">
@@ -1490,6 +1493,7 @@
       <label><span x-text="t('common.host')"></span> <input name="host" x-model="form.host" required><span class="field-error" x-show="err('host')" x-text="err('host')"></span></label>
       <label><span x-text="t('common.port')"></span> <input name="port" x-model="form.port" inputmode="numeric"><span class="field-error" x-show="err('port')" x-text="err('port')"></span></label>
       <div class="field"><label class="check"><input type="checkbox" name="enabled" x-model="form.enabled"> <span x-text="t('common.enabled')"></span></label></div>
+      <label class="wide"><span x-text="t('tree.description')"></span> <input name="description" x-model="form.description" autocomplete="off"><span class="field-error" x-show="err('description')" x-text="err('description')"></span></label>
       <label><span x-text="t('edit.scan_ms')"></span> <input name="scan_ms" x-model="form.scan_ms" inputmode="numeric"><span class="field-error" x-show="err('scan_ms')" x-text="err('scan_ms')"></span></label>
       <label><span x-text="t('edit.min_scan_ms')"></span> <input name="min_scan_ms" x-model="form.min_scan_ms" inputmode="numeric" :title="t('edit.request_data_no_faster')"><span class="field-error" x-show="err('min_scan_ms')" x-text="err('min_scan_ms')"></span></label>
       <label><span x-text="t('edit.timeout_ms')"></span> <input name="timeout_ms" x-model="form.timeout_ms" inputmode="numeric"><span class="field-error" x-show="err('timeout_ms')" x-text="err('timeout_ms')"></span></label>

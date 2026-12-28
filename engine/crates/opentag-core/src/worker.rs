@@ -104,11 +104,11 @@ pub fn safety_timeout_s(timeout_ms: i64) -> f64 {
     timeout_ms.max(0) as f64 / 1000.0 * SAFETY_FACTOR + SAFETY_MARGIN_S
 }
 
-/// Apply `scale` to a number, or element-wise to an array. bool and str pass through.
+/// Apply `scale` to a number, or element-wise to an array, giving `scale.dtype` (D-780). bool and str pass through.
 pub fn scale_value(scale: &Scale, value: &Value) -> Result<Value, String> {
     match value {
         Value::List(items) => Ok(Value::List(items.iter().map(|v| scale_value(scale, v)).collect::<Result<_, _>>()?)),
-        v if v.is_number() => Ok(Value::Float(scale.apply(v.as_f64().expect("number"))?)),
+        v if v.is_number() => scale.typed(scale.apply(v.as_f64().expect("number"))?),
         v => Ok(v.clone()),
     }
 }
@@ -2240,6 +2240,7 @@ mod tests {
         Channel {
             name: "S".into(),
             enabled: true,
+            description: None,
             devices: vec![Device::new("S/D", "S", "D", "fake", "192.0.2.1", 1, tags)],
         }
     }

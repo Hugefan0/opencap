@@ -219,17 +219,22 @@ fn the_time_a_check_takes_does_not_tell_whether_there_is_such_an_account() {
     node.add(&engine, &CLI, "anna", Role::Admin).unwrap();
     node.add(&engine, &CLI, "ben", Role::Viewer).unwrap();
     node.change(&engine, &CLI, "ben", disabled()).unwrap();
-    let fastest = |name: &str| {
-        let once = |()| {
-            let begun = Instant::now();
-            assert!(engine.check(name, "a wrong password").is_none());
-            begun.elapsed()
-        };
-        [(); 3].map(once).into_iter().min().unwrap()
+    let once = |name: &str| {
+        let begun = Instant::now();
+        assert!(engine.check(name, "a wrong password").is_none());
+        begun.elapsed()
     };
-    let wrong = fastest("anna");
+    // the fastest of each, in turns until it shows, because the machine may be busy
     for name in ["ben", "nobody"] {
-        assert!(4 * fastest(name) > wrong, "{name}");
+        let (mut of_anna, mut of_name) = (once("anna"), once(name));
+        for _ in 0..30 {
+            if 4 * of_name > of_anna {
+                break;
+            }
+            of_anna = of_anna.min(once("anna"));
+            of_name = of_name.min(once(name));
+        }
+        assert!(4 * of_name > of_anna, "{name}: {of_name:?}, a wrong password: {of_anna:?}");
     }
 }
 

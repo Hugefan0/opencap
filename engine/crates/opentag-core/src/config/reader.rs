@@ -4,7 +4,7 @@
 //!
 //! Nothing here writes. `status` of an error is the HTTP status the API answers with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use super::history_tags::HistoryTags;
 use super::loader::{is_v2, load_project, ConfigError, PROJECT_FILE};
 use super::logger_edit::history_sources;
 use super::writes::WriteFailure;
-use super::{config_revision, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
+use super::{config_revision, groups, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
 use super::{Channel, DType, Device, ProjectV2};
 use crate::pyfmt::py_repr_str as r;
 
@@ -213,18 +213,45 @@ impl ConfigReader {
     }
 
     fn device_summary(dev: &Device) -> Json {
-        json!({
+        let mut out = json!({
             "id": dev.id, "channel": dev.channel, "name": dev.name, "driver": dev.driver,
             "host": dev.host, "port": dev.port, "enabled": dev.enabled,
             "scan_ms": dev.scan_ms, "tags": dev.tags.len(), "sub_device_id": dev.publish.sub_device_id,
-        })
+        });
+        if let Some(d) = &dev.description {
+            out["description"] = json!(d);
+        }
+        out
+    }
+
+    /// What a channel says of itself (D-778): its description when it has one, the drivers of its devices, and how many
+    /// tags are configured under it and how many of those are switched on, by themselves and by their groups. Whether
+    /// the channel or the device is enabled does not count. A walk over flags, nothing is copied.
+    fn channel_summary(channel: &Channel) -> Map<String, Json> {
+        let drivers: BTreeSet<&str> = channel.devices.iter().map(|d| d.driver.as_str()).collect();
+        let tags: usize = channel.devices.iter().map(|d| d.tags.len()).sum();
+        let enabled: usize = channel.devices.iter().map(groups::enabled_tags).sum();
+        let mut out = Map::new();
+        out.insert("name".into(), json!(channel.name));
+        out.insert("enabled".into(), json!(channel.enabled));
+        if let Some(d) = &channel.description {
+            out.insert("description".into(), json!(d));
+        }
+        out.insert("drivers".into(), json!(drivers));
+        out.insert("tags".into(), json!(tags));
+        out.insert("tags_enabled".into(), json!(enabled));
+        out
     }
 
     pub fn list_channels(&self) -> Result<Json, ReadError> {
         let st = self.state()?;
         let channels: Vec<Json> = Self::channels(&st)
             .iter()
-            .map(|c| json!({"name": c.name, "enabled": c.enabled, "devices": c.devices.len()}))
+            .map(|c| {
+                let mut out = Self::channel_summary(c);
+                out.insert("devices".into(), json!(c.devices.len()));
+                Json::Object(out)
+            })
             .collect();
         Ok(json!({"channels": channels, "revision": st.revision}))
     }
@@ -234,7 +261,10 @@ impl ConfigReader {
         for c in Self::channels(&st) {
             if c.name == name {
                 let devices: Vec<Json> = c.devices.iter().map(Self::device_summary).collect();
-                return Ok(json!({"name": name, "enabled": c.enabled, "devices": devices, "revision": st.revision}));
+                let mut out = Self::channel_summary(c);
+                out.insert("devices".into(), json!(devices));
+                out.insert("revision".into(), json!(st.revision));
+                return Ok(Json::Object(out));
             }
         }
         Err(ReadError::not_found(format!("unknown channel {}", r(name))))

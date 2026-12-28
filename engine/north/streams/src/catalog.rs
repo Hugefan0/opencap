@@ -70,7 +70,7 @@ impl Catalog {
                 device: dev.name.clone(),
                 tag: t.name.clone(),
                 path: format!("{device_id}/{}", t.name),
-                dtype: dtype_name(t.dtype).to_string(),
+                dtype: dtype_name(t.scale_dtype().unwrap_or(t.dtype)).to_string(),
                 unit: t.scale.as_ref().and_then(|s| s.units.clone()).filter(|u| !u.is_empty()),
                 system: ch.name.starts_with('_') || is_system_name(&t.name),
             });

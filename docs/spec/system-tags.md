@@ -256,7 +256,7 @@ All `config` class, read-only mirrors of the effective config.
 | Tag | dtype | Present | Value | KEPServerEX |
 |---|---|---|---|---|
 | `_Enabled` | bool | always | channel enabled | — |
-| `_Description` | string | always | channel description; `""` until channels have one | same name |
+| `_Description` | string | always | channel description; `""` for a channel without one | same name |
 | `_Driver` | string | always | the driver when every device of the channel uses the same one, else `""` | — |
 | `_DeviceCount` | uint32 | always | devices configured on the channel | — |
 | `_ComId` | uint32 | serial line | `N` when the shared COM port is `COM<N>`: the `com_port` param (KEPServerEX import), else the serial device path; `0` otherwise | same name |
@@ -332,7 +332,7 @@ All `config` class.
 | `_Enabled` | bool | device enabled (a device on a disabled channel reports its own flag) | same name, read-only here |
 | `_Driver` | string | `driver` | — |
 | `_DeviceId` | string | `<host>:<port>`; for `transport: serial`, `<host>` (the device path) | same name, other format (§12) |
-| `_Description` | string | `description` (DEV-02); `""` until devices have one | same name |
+| `_Description` | string | `description` (DEV-02); `""` for a device without one | same name |
 | `_Simulated` | bool | `driver == "simulator"` (DEV-04) | same name |
 | `_ScanMode` | string | `scan_mode` (D-769): `"tag_scan_rate"` for `periodic` (tags at their own `scan_ms`, else the device's), `"demand"`, `"client"` | same name, other values |
 | `_ScanRateMs` | uint32 | `scan_ms` | same name |

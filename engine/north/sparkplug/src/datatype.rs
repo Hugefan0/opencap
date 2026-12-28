@@ -383,6 +383,8 @@ mod tests {
     fn dtype_mapping() {
         assert_eq!(datatype_for(DType::Int16, false, false).unwrap(), D::Int16);
         assert_eq!(datatype_for(DType::Int16, true, false).unwrap(), D::Double);
+        // D-780: a scale that names its type gives that one (the node passes it as an unscaled tag of it)
+        assert_eq!(datatype_for(DType::Int32, false, false).unwrap(), D::Int32);
         assert_eq!(datatype_for(DType::Float32, false, true).unwrap(), D::FloatArray);
         assert_eq!(datatype_for(DType::Bool, false, true).unwrap(), D::BooleanArray);
         assert!(datatype_for(DType::Bool, true, false).is_err());

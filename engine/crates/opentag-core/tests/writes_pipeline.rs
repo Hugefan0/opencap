@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::grants::{Confirm, DeviceWrites, TagWrite, WriteLimits, WritesCfg};
-use opentag_core::config::{station_of, DType, Device, Permission, Permissions, Role, Stations, Tag};
+use opentag_core::config::{station_of, DType, Device, Permission, Permissions, Role, Scale, Stations, Tag};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
 use opentag_core::writes::service::{
     BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
@@ -2217,4 +2217,28 @@ async fn the_second_person_needs_the_station_too() {
     let writer = at_stations("will", json!({station.as_str(): ["write"]}));
     assert_eq!(r.svc.approve(&writer, id).await.unwrap()["state"], "written");
     assert_eq!(r.sends(), 1);
+}
+
+/// D-780: a tag that reads as a whole number takes a whole number, writes the raw value the scale gives for it, and only
+/// that number read back confirms it (one raw step is 10 here, which the half step of D-280 would have let through).
+#[tokio::test]
+async fn a_write_to_a_tag_with_a_whole_number_scale_is_exact_or_refused() {
+    let r = rig("scale-dtype", Confirm::None);
+    r.host.device.lock().unwrap().tags[0].scale =
+        Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 100.0, dtype: Some(DType::Int8), ..Default::default() }));
+    let op = operator("olga");
+    assert_eq!(code(r.svc.request(&op, r.req("SETPOINT", json!(70.5))).await), Code::Type);
+    assert_eq!(r.sends(), 0, "nothing rounded on the way to the device");
+
+    *r.host.read_back_override.lock().unwrap() = Some(Value::Int(71));
+    let done = r.svc.request(&op, r.req("SETPOINT", json!(70))).await.unwrap();
+    assert_eq!(done["state"], "read_back_mismatch");
+    assert_eq!(r.host.frames.lock().unwrap()[0], ("SETPOINT".to_string(), Value::Int(7)));
+
+    r.advance(30);
+    r.host.set("SETPOINT", Value::Int(50));
+    *r.host.read_back_override.lock().unwrap() = Some(Value::Int(80));
+    let done = r.svc.request(&op, r.req("SETPOINT", json!(75))).await.unwrap();
+    assert_eq!(done["state"], "written", "75 is raw 8 (7.5, rounded), which reads 80: {done}");
+    assert_eq!(done["preview"]["effective"], json!(80.0), "{done}");
 }

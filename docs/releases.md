@@ -9,6 +9,13 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 **What is new**
 
+- **Descriptions of channels and devices,** shown and edited in the web UI, in the API and in `_System._Description`; the import takes them over from KEPServerEX.
+  A channel also tells which drivers its devices use and how many tags it has.
+- **Scaled data type** (`scale.dtype`): a scaled value can be a whole number (round half to even; out of range is `bad_decode`) or
+  `float32`, and the KEPServerEX import and the tag CSV keep it ([configuration](configuration/index.md)). A project imported again
+  takes over a scaled type it did not have before.
+- **Serial devices behind a terminal server** (KEPServerEX's Ethernet encapsulation) import as `transport: tcp`. UDP, modem and unknown media are named in the report,
+  and aliases are listed with the path they point to ([how settings map](import/index.md#how-kepserverex-settings-map)).
 - **Browse without waiting:** with `Prefer: respond-async` the browse of a device is a job to ask after ([how](api/index.md#long-actions-jobs)).
   A change of the node's settings over the API says which of them need a restart (`restart_needed`).
 - **Threads and CPUs:** the setting `runtime.worker_threads` and the gauge `engine_worker_threads`; how to set priority and CPU pinning is in

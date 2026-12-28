@@ -106,3 +106,44 @@ async fn channels_devices_and_tags_are_made_changed_and_deleted_and_the_audit_lo
     let revisions = a.read("/api/v1/project/revisions").await;
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), done.len());
 }
+
+#[tokio::test]
+async fn a_channel_and_a_device_are_described_and_a_channel_tells_its_drivers_and_tag_counts() {
+    let (_d, a) = new_project();
+    let made = json!({"name": "B", "description": "intake"});
+    a.edit("POST", "/api/v1/channels", made).await.expect(201);
+    for (name, driver) in [("M", "modbus_tcp"), ("S", "simulator"), ("S2", "simulator")] {
+        let device = json!({"name": name, "driver": driver, "host": "192.0.2.5", "port": 502});
+        a.edit("POST", "/api/v1/channels/B/devices", device).await.expect(201);
+    }
+    let tag =
+        |name: &str, enabled: bool| json!({"name": name, "address": "400001", "dtype": "int16", "enabled": enabled});
+    let tags = json!([tag("On", true), tag("Off", false), tag("G.Under", true)]);
+    a.edit("POST", "/api/v1/devices/B/M/tags", tags).await.expect(201);
+    a.edit("PATCH", "/api/v1/devices/B/M/groups/G", json!({"enabled": false})).await.expect(200);
+
+    let want = json!({"name": "B", "enabled": true, "description": "intake", "drivers": ["modbus_tcp", "simulator"],
+                      "tags": 3, "tags_enabled": 1});
+    let listed = a.read("/api/v1/channels").await;
+    let mut row = want.clone();
+    row["devices"] = json!(3);
+    assert_eq!(listed["channels"], json!([row]));
+    let one = a.read("/api/v1/channels/B").await;
+    for (key, value) in want.as_object().unwrap() {
+        assert_eq!(&one[key], value, "{key}");
+    }
+
+    let device = "/api/v1/devices/B/M";
+    a.edit("PATCH", device, json!({"description": "pump PLC"})).await.expect(200);
+    assert_eq!(a.read(device).await["device"]["description"], "pump PLC");
+    a.edit("PATCH", device, json!({"description": null})).await.expect(200);
+    assert_eq!(a.read(device).await["device"].get("description"), None);
+    a.edit("PATCH", device, json!({"description": 3})).await.expect(422);
+
+    a.edit("PATCH", "/api/v1/channels/B", json!({"description": "outfall"})).await.expect(200);
+    let now = a.read("/api/v1/channels/B").await;
+    assert_eq!((&now["description"], &now["enabled"]), (&json!("outfall"), &json!(true)));
+    a.edit("PATCH", "/api/v1/channels/B", json!({"description": 3})).await.expect(422);
+    a.edit("PATCH", "/api/v1/channels/B", json!({"description": null})).await.expect(200);
+    assert_eq!(a.read("/api/v1/channels/B").await.get("description"), None);
+}

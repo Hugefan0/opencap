@@ -266,6 +266,19 @@
     "Channel": {
       "additionalProperties": false,
       "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`.",
+          "title": "Description"
+        },
         "devices": {
           "items": {
             "$ref": "#/$defs/Device"
@@ -660,6 +673,19 @@
           "default": 30000,
           "title": "Demote For Ms",
           "type": "integer"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`.",
+          "title": "Description"
         },
         "driver": {
           "enum": [
@@ -1208,6 +1234,36 @@
           "default": false,
           "title": "Clamp Lo",
           "type": "boolean"
+        },
+        "dtype": {
+          "anyOf": [
+            {
+              "enum": [
+                "bool",
+                "int16",
+                "uint16",
+                "int32",
+                "uint32",
+                "int64",
+                "uint64",
+                "float32",
+                "float64",
+                "string",
+                "int8",
+                "uint8",
+                "bcd16",
+                "bcd32",
+                "date"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The type of the value after scaling (D-780): a whole-number type rounds half to even, and a value it cannot hold is bad_decode. Absent or null: float64. It and the tag's own type must be numbers (not bool, string or date).",
+          "title": "Dtype"
         },
         "eng_hi": {
           "default": 1000.0,

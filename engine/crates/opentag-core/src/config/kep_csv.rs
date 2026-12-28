@@ -296,6 +296,19 @@ fn row_to_tag(
     if let Some(kind) = kind {
         let units = get("Eng Units").trim().to_string();
         let d = Scale::default();
+        // D-780; Double, KEPServerEX's default, is what a scale gives anyway
+        let type_text = get("Scaled Data Type").trim().to_string();
+        let ntype = norm(&type_text);
+        let scaled =
+            match KEP_TYPES.iter().find(|(n, _)| *n == ntype).and_then(|(_, c)| kep_code_dtype(*c, "simulator")) {
+                _ if ntype.is_empty() => None,
+                Some((DType::Float64, _)) => None,
+                Some((t, _)) if t.is_number() && dtype.is_number() => Some(t),
+                _ => {
+                    warn(format!("tag {}: Scaled Data Type {} is not used; Double is", q(&name), q(&type_text)));
+                    None
+                }
+            };
         let s = Scale {
             kind,
             raw_lo: number(get("Raw Low"), "Raw Low", d.raw_lo)?,
@@ -306,6 +319,7 @@ fn row_to_tag(
             clamp_hi: flag(get("Clamp High"), "Clamp High")?,
             negate: flag(get("Negate Value"), "Negate Value")?,
             units: Some(units).filter(|u| !u.is_empty()),
+            dtype: scaled,
         };
         if s.raw_hi == s.raw_lo {
             warn(format!("tag {}: scaling Raw High equals Raw Low; every read will be bad_decode", q(&name)));
@@ -547,7 +561,7 @@ fn row(tag: &Tag, with_enabled: bool) -> Vec<String> {
         s.map(|s| num(s.raw_hi)).unwrap_or_default(),
         s.map(|s| num(s.eng_lo)).unwrap_or_default(),
         s.map(|s| num(s.eng_hi)).unwrap_or_default(),
-        if s.is_some() { "Double".into() } else { String::new() },
+        s.map(|s| dtype_to_kep(s.dtype.unwrap_or(DType::Float64)).to_string()).unwrap_or_default(),
         s.map(|s| flag(s.clamp_lo)).unwrap_or_default(),
         s.map(|s| flag(s.clamp_hi)).unwrap_or_default(),
         s.and_then(|s| s.units.clone()).unwrap_or_default(),
@@ -612,6 +626,9 @@ pub fn tag_json_without_defaults(tag: &Tag) -> serde_json::Value {
         }
         if let Some(u) = &s.units {
             so.insert("units".into(), json!(u));
+        }
+        if let Some(d) = s.dtype {
+            so.insert("dtype".into(), json!(d.as_str()));
         }
         o.insert("scale".into(), Value::Object(so));
     }

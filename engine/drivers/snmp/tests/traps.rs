@@ -418,7 +418,7 @@ async fn under_the_worker_a_trap_reaches_the_store_long_before_the_next_scan() {
     let id = dev.id.clone();
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(SnmpDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(id.clone(), Arc::new(plan_device(&dev, &factory)))].into_iter().collect();
-    let channel = Channel { name: "NET".into(), enabled: true, devices: vec![dev] };
+    let channel = Channel { name: "NET".into(), enabled: true, description: None, devices: vec![dev] };
     let store = Arc::new(TagStore::new());
     let opts = WorkerOptions { start_jitter: 0.0, stats_interval_s: 0.0, ..Default::default() };
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts);

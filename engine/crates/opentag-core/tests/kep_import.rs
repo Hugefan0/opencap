@@ -607,6 +607,23 @@ fn the_scan_mode_of_a_device_is_imported() {
     assert!(said.len() == 1 && said[0].starts_with("C/Demand: "), "{said:?}");
 }
 
+#[test]
+fn the_descriptions_of_a_channel_and_a_device_are_imported() {
+    let text = "common.ALLTYPES_DESCRIPTION";
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", text: "Pump station PLC",
+                     "tags": [tag("LEVEL", "400001", 4)]});
+    let r = import_text("described", &project("Modbus TCP/IP Ethernet", json!({text: "Intake, building 1"}), dev));
+    let ch = &r.devices_file.channels[0];
+    assert_eq!(ch.description.as_deref(), Some("Intake, building 1"));
+    assert_eq!(ch.devices[0].description.as_deref(), Some("Pump station PLC"));
+
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", text: "",
+                     "tags": [tag("LEVEL", "400001", 4)]});
+    let r = import_text("undescribed", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+    let ch = &r.devices_file.channels[0];
+    assert_eq!((&ch.description, &ch.devices[0].description), (&None, &None), "an empty text is none");
+}
+
 /// #215: the addresses of PTC's manual (2025, pages 18 to 23) become opentag's.
 #[test]
 fn the_tags_of_an_iec104_device_get_opentags_addresses() {

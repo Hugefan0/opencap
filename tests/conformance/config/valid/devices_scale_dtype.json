@@ -1,0 +1,33 @@
+{
+  "document": "devices",
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "COUNT",
+                "address": "400001",
+                "dtype": "bcd16",
+                "scale": {
+                  "raw_hi": 9999.0,
+                  "eng_hi": 9999.0,
+                  "dtype": "int32"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

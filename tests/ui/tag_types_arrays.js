@@ -214,6 +214,21 @@ async function run(base) {
   await until(async () => (await tagOf(base, "Row")).array === undefined, "the removed shape");
   check(true, "an empty Array field makes the tag a single value again");
 
+  // ---------------------------------------------------------------- the scaled data type (D-780), which an edit must not drop
+  await openEditTag(page, "Row");
+  await page.check("#ws-tdlg input[name=tag-scaled]");
+  await page.selectOption("#ws-tdlg select[name=tag-scale-dtype]", "int16");
+  await submit(page);
+  await page.waitForSelector("#ws-tdlg", { state: "hidden" });
+  await until(async () => ((await tagOf(base, "Row")).scale || {}).dtype === "int16", "the saved scaled type");
+  await openEditTag(page, "Row");
+  check((await page.inputValue("#ws-tdlg select[name=tag-scale-dtype]")) === "int16", "the dialog shows the scaled data type");
+  await page.fill("#ws-tdlg input[name=tag-description]", "counted");
+  await submit(page);
+  await page.waitForSelector("#ws-tdlg", { state: "hidden" });
+  await until(async () => (await tagOf(base, "Row")).description === "counted", "the edited description");
+  check((await tagOf(base, "Row")).scale.dtype === "int16", "another edit keeps the scaled data type");
+
   // ---------------------------------------------------------------- a driver that reads single values only
   await page.goto(base + "/ui/#/tree/dev/Sim/Agent");
   await page.waitForSelector("#ws-tags tbody tr");

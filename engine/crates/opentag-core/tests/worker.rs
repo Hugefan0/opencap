@@ -372,7 +372,7 @@ fn setup_with(devices: Vec<Device>, channel_enabled: bool, opts: WorkerOptions) 
         .map(|(name, devs)| {
             let plans: IndexMap<String, Arc<DevicePlan>> =
                 devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-            let ch = Channel { name, enabled: channel_enabled, devices: devs };
+            let ch = Channel { name, enabled: channel_enabled, description: None, devices: devs };
             ChannelWorker::new(&ch, &plans, store.clone(), factory.clone(), opts.clone())
         })
         .collect();
@@ -872,7 +872,7 @@ async fn worker_publishes_cycles_and_a_restarted_worker_takes_over() {
     let factory = s.rig.factory();
     let plans: IndexMap<String, Arc<DevicePlan>> =
         devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-    let ch = Channel { name: "S".into(), enabled: true, devices: devs };
+    let ch = Channel { name: "S".into(), enabled: true, description: None, devices: devs };
     let new = ChannelWorker::new(&ch, &plans, s.store.clone(), factory, opts());
     let version = s.store.version("S/D");
     old.read_once("S/D").await.unwrap(); // still talks to the device, but its writer is stale
@@ -1022,7 +1022,7 @@ fn setup_dynamic(devices: Vec<Device>, mut o: WorkerOptions) -> (Setup, Arc<Dyna
         .map(|(name, devs)| {
             let plans: IndexMap<String, Arc<DevicePlan>> =
                 devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-            let ch = Channel { name, enabled: true, devices: devs };
+            let ch = Channel { name, enabled: true, description: None, devices: devs };
             ChannelWorker::new(&ch, &plans, store.clone(), factory.clone(), o.clone())
         })
         .collect();
@@ -1239,7 +1239,7 @@ async fn a_restarted_channel_worker_takes_the_wanted_set_from_the_registry() {
         [("S/D".to_string(), Arc::new(plan_device(&d, &factory)))].into_iter().collect();
     let mut o = opts();
     o.dynamic = Some(reg.clone());
-    let ch = Channel { name: "S".into(), enabled: true, devices: vec![d] };
+    let ch = Channel { name: "S".into(), enabled: true, description: None, devices: vec![d] };
     let w2 = ChannelWorker::new(&ch, &plans, s.store.clone(), factory, o);
     let n = s.rig.script("S/D").good_reads.get("d").copied().unwrap_or(0);
     w2.start();
@@ -1275,4 +1275,25 @@ async fn a_dynamic_tag_is_never_scaled_and_stale_after_three_periods() {
     s.rig.script("S/D").hang = true;
     eventually("stale", 5.0, || dyn_value(&s, "S/D", "d.1@int32").is_some_and(|t| t.quality == Quality::Stale)).await;
     w.stop().await;
+}
+
+/// D-780: `scale.dtype` is the type of the value the worker stores, so of every payload; what it cannot hold is bad_decode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scaled_value_has_the_type_the_scale_names_or_is_bad_decode() {
+    let mut d = device("S/D", &[("HALF", "a.0"), ("BIG", "a.1"), ("LIST", "a.2")]);
+    for t in &mut d.tags {
+        t.scale = Some(Box::new(Scale { raw_hi: 10.0, eng_hi: 5.0, dtype: Some(DType::Int16), ..Default::default() }));
+    }
+    let s = setup(vec![d]);
+    {
+        let mut sc = s.rig.script("S/D");
+        sc.constant.insert("HALF".into(), Value::Int(5));
+        sc.constant.insert("BIG".into(), Value::Int(100_000));
+        sc.constant.insert("LIST".into(), Value::List(vec![Value::Int(3), Value::Int(7)]));
+    }
+    let snap = s.workers[0].read_once("S/D").await.unwrap();
+    assert_eq!(snap["HALF"].value, Some(Value::Int(2)), "2.5 goes to the even number");
+    assert_eq!(snap["HALF"].value.as_ref().unwrap().to_json().to_string(), "2", "an integer in a payload");
+    assert_eq!((snap["BIG"].quality, &snap["BIG"].value), (Quality::BadDecode, &None));
+    assert_eq!(snap["LIST"].value, Some(Value::List(vec![Value::Int(2), Value::Int(4)])), "1.5 and 3.5");
 }

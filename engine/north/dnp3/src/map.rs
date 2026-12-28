@@ -91,7 +91,7 @@ impl PointMap {
                 missing.push(e.tag.clone());
                 continue;
             };
-            let (static_default, event_default) = defaults(e.kind, tag.dtype);
+            let (static_default, event_default) = defaults(e.kind, tag.scale_dtype().unwrap_or(tag.dtype));
             let class = e.class_or_default();
             points.push(Point {
                 kind: e.kind,

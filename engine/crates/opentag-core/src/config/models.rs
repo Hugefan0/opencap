@@ -20,6 +20,7 @@ use serde_json::{Map, Value as Json};
 use super::drivers::{driver_info, driver_name_error};
 use super::roles::Role;
 use crate::pyfmt::{py_repr_list, py_repr_str};
+use crate::value::Value;
 
 /// Each device's diagnostics live under `<channel>.<device>._System` (OPC UA server, D-046), so
 /// no tag or tag group may use that name (compared without case).
@@ -293,6 +294,9 @@ pub struct Scale {
     pub negate: bool,
     #[serde(default)]
     pub units: Option<String>,
+    /// The type of the scaled value (D-780), a number. Absent: `float64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtype: Option<DType>,
 }
 
 impl Default for Scale {
@@ -307,11 +311,26 @@ impl Default for Scale {
             clamp_hi: false,
             negate: false,
             units: None,
+            dtype: None,
         }
     }
 }
 
 impl Scale {
+    /// What [`apply`](Self::apply) gave, as the scale's type (D-780). A whole-number type rounds half to even; a value
+    /// the type cannot hold is an error, never clamped or wrapped.
+    pub fn typed(&self, value: f64) -> Result<Value, String> {
+        let Some(dtype) = self.dtype else { return Ok(Value::Float(value)) };
+        let Some((lo, hi)) = dtype.int_range() else { return crate::decode::float(value, dtype) };
+        let rounded = value.round_ties_even();
+        // the cast saturates, so a huge number stays out of range
+        let n = rounded as i128;
+        if !rounded.is_finite() || !(lo..=hi).contains(&n) {
+            return Err(format!("{value} does not fit {dtype}"));
+        }
+        Ok(i64::try_from(n).map_or(Value::UInt(n as u64), Value::Int))
+    }
+
     /// Raw value to engineering units. The order of the steps decides the last digits of the result, which the vectors
     /// in `tests/conformance/scaling/` pin. `Err`: the scale has no raw span to map from.
     pub fn apply(&self, raw: f64) -> Result<f64, String> {
@@ -361,6 +380,11 @@ pub struct Tag {
 }
 
 impl Tag {
+    /// `scale.dtype`: what consumers get is this type, where the scale names one (D-780).
+    pub fn scale_dtype(&self) -> Option<DType> {
+        self.scale.as_ref().and_then(|s| s.dtype)
+    }
+
     pub fn new(name: &str, address: &str, dtype: DType) -> Self {
         Self {
             name: name.into(),
@@ -502,6 +526,9 @@ pub struct Device {
     pub id: String,
     pub channel: String,
     pub name: String,
+    /// A note for people, nothing reads it but the API, the UI and `_System._Description` (#103, D-778).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub driver: String,
     pub host: String,
     pub port: i64,
@@ -607,6 +634,7 @@ impl Device {
             id: id.into(),
             channel: channel.into(),
             name: name.into(),
+            description: None,
             driver: driver.into(),
             host: host.into(),
             port,
@@ -654,6 +682,12 @@ impl Device {
         for t in &self.tags {
             super::arrays::tag_dims(&self.driver, t)
                 .map_err(|e| format!("{}: tag {}: {e}", self.id, py_repr_str(&t.name)))?;
+            if let Some(d) = t.scale_dtype() {
+                if !d.is_number() || !t.dtype.is_number() {
+                    let why = format!("scale.dtype {d} on a {} tag: both must be numbers", t.dtype);
+                    return Err(format!("{}: tag {}: {why}", self.id, py_repr_str(&t.name)));
+                }
+            }
         }
         if let Some(word) = reserved_word(&self.name, &RESERVED_DEVICE_NAMES) {
             return Err(format!(
@@ -713,6 +747,9 @@ pub struct Channel {
     pub name: String,
     #[serde(default = "d_true")]
     pub enabled: bool,
+    /// As a device's (D-778).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub devices: Vec<Device>,
 }
 

@@ -32,6 +32,7 @@ pub mod kep_csv;
 pub mod kep_iec104;
 pub mod kep_import;
 pub mod kep_logger;
+mod kep_medium;
 pub mod list_edit;
 pub mod loader;
 pub mod logger;

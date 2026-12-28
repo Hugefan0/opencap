@@ -438,9 +438,12 @@ checks:
         - click: "#ws-tdlg .ws-dlg-foot button.primary"
         - see: not a Modbus address
         - fill: {"input[name=tag-address]": "400002"}
+        - tick: "input[name=tag-scaled]"
+        - select: {"select[name=tag-scale-dtype]": int32}
         - click: "#ws-tdlg .ws-dlg-foot button.primary"
         - not_see: "#ws-tdlg"
         - see: {in: "#ws-tags", text: Pressure 400002 uint16}
+        - engine_says: {get: /api/v1/devices/Boiler House/Boiler1/tags, has: '"dtype":"int32"'}
     - check: A description edited in the table is saved
       as: ada
       steps:
@@ -557,6 +560,16 @@ checks:
         - not_see: "#ws-gdlg"
         - see: {in: "#ws-tags", text: Renamed}
         - not_see: {in: "#ws-tags", text: Bulk1}
+    - check: A channel is described, and says how many tags it has
+      as: ada
+      steps:
+        - open: "#/channel/Water Plant"
+        - see: {in: "#channel-size", text: Tags configured}
+        - fill: {"#channel-form input[name=description]": Intake pumps}
+        - click: Save channel
+        - engine_says: {get: /api/v1/channels/Water Plant, has: '"description":"Intake pumps"'}
+        - open: "#/tree"
+        - see: {in: "#ws-channels", text: Intake pumps}
     - check: A device is renamed after a look at what changes, and renamed back
       as: ada
       steps:

@@ -347,6 +347,7 @@ fn channels() -> Vec<Channel> {
     vec![Channel {
         name: "P".into(),
         enabled: true,
+        description: None,
         devices: vec![Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags)],
     }]
 }

@@ -105,7 +105,8 @@
          "clamp_lo": true,
          "clamp_hi": true,
          "negate": false,
-         "units": "m"
+         "units": "m",
+         "dtype": "float32"
         },
         "enabled": true
        },
@@ -122,7 +123,8 @@
          "eng_hi": 50.0,
          "clamp_lo": false,
          "clamp_hi": false,
-         "negate": false
+         "negate": false,
+         "dtype": "float32"
         },
         "enabled": true
        },

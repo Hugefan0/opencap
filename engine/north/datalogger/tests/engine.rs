@@ -21,7 +21,7 @@ fn device() -> Device {
 }
 
 fn channels() -> Vec<Channel> {
-    vec![Channel { name: "P".into(), enabled: true, devices: vec![device()] }]
+    vec![Channel { name: "P".into(), enabled: true, description: None, devices: vec![device()] }]
 }
 
 struct Rig {

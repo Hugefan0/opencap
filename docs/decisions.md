@@ -6638,6 +6638,8 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
   (`Outgoing::Publish`), as the contiguous written prefix. What a QoS 0 write cannot tell (the broker read it or not) stays lost; it is far fewer
   rows than before (the window, 256, at most, instead of the whole outbox).
 - `TCP_NODELAY` is set on the Sparkplug connection through `opentag_north::mqtt::set_nodelay`, the helper the main link now uses too.
+- **Corrected 2026-12-28:** the window bounds what is not yet written. Written rows that the broker did not read are in the buffers of the two sockets, which can hold
+  more than 256 small rows (386 were seen on a busy machine). The bound is those buffers; the loss is still one run of rows at the break.
 
 ### D-641 The replay: the outbox is handed over incrementally and deleted as it is written
 Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
@@ -8213,6 +8215,36 @@ Issue #215. It replaces the last sentence of D-350: k, w, the timers and the per
 - **The time zone is not read,** because its key is in none of the sources. The report says so for every device.
 - **A BACnet device ID is `<network>.<instance>`,** `1.100` for example, says PTC's [BACnet/IP manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/bacnet-ip-manual.pdf)
   (2025). The import wanted the instance alone and left out every device with a network. A network other than the channel's own becomes `params.network`.
+
+### D-778 Descriptions of channels and devices, and what a channel tells of its size
+Issue #103. `description` is optional text on a channel and on a device; a file without it is as before. Nothing reads it but the API, the UI, `_System._Description` and the import.
+
+- **A channel has no driver.** `drivers` is the sorted list of those of its devices.
+- **`tags` counts what is configured; `tags_enabled` those whose own switch and tag groups are on.** Whether the channel or the device is enabled does not count: both are shown beside it,
+  and a disabled channel would otherwise read as empty. The counts are made from the parsed project on each request, one walk over flags.
+- **They are numbers of one channel,** so station access (D-764) holds as for the channel itself. The status of a channel has `tags` for the dashboard.
+- **An edited description restarts its channel,** like every other change of a channel.
+
+### D-779 The physical medium of a KEPServerEX serial channel
+Issue #108. Encapsulation over TCP/IP becomes `transport: tcp`; UDP, modems, no medium and unknown codes stay `unmapped` and are reported.
+
+- **Codes and keys** are those of [atc-kepware](https://github.com/atc-net/atc-kepware), a public client of the Configuration API (`Bulletin900SerialPhysicalMediumType`: none 0, COM 1,
+  modem 2, encapsulation 3; `DEVICE_ETHERNET_COMMUNICATIONS_IP`, `_PORT`, `_PROTOCOL` with UDP 0, TCP/IP 1). One real export has code 1; none has an encapsulated channel. A channel that
+  does not name a medium is a COM port, as before. Properties are read by their ending; a channel-level address is taken when the device has none.
+- **A modem device is written disabled,** the others stay enabled and are skipped by the load for `unmapped`: to set a transport is then enough for them.
+- **Only DF1 is a serial driver the import maps.** A modem or unknown medium is reported for a channel of any driver.
+- **The aliases were listed by name already;** the report now has the path of each too. They are not adopted.
+
+### D-780 The scaled data type
+Issue #115 (TAG-11; the types of TAG-04 are D-470). `scale.dtype` is any number type, on a number tag; absent is `float64`, as before.
+
+- **Rounding** is half to even, the range check is that of the type (BCD: its digits), and what fails is `bad_decode`; an array fails whole.
+- **Consumers** see the named type: payloads, OPC UA, Sparkplug, the Modbus and DNP3 servers, the logger's columns, the stream catalogue. The
+  `dtype` of a tag in the REST API stays the one of the device.
+- **Writes** to a tag with a whole-number scaled type take a whole number inside the type, exactly: nothing is rounded on the way in, and only
+  the same number read back confirms (the half raw step of a float-valued scale does not apply). `max_step` and interlocks compare the value
+  the tag has, which is the rounded one, so a step can be up to half a unit larger than `max_step` against the unrounded value.
+- **Import.** KEPServerEX's codes are those of its data types; Double stays unnamed. A project that was imported before keeps what it has.
 
 ### D-782 Priority, CPUs and worker threads
 #144. The engine calls no OS priority or affinity API: the service manager does that, and [deployment.md](deployment.md#priority-and-cpu-pinning) says how.

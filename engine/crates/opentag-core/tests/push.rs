@@ -342,7 +342,7 @@ impl Rig {
         let devs = self.channels[channel].clone();
         let plans: IndexMap<String, Arc<DevicePlan>> =
             devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &self.factory)))).collect();
-        let ch = Channel { name: channel.to_string(), enabled: true, devices: devs };
+        let ch = Channel { name: channel.to_string(), enabled: true, description: None, devices: devs };
         ChannelWorker::new(&ch, &plans, self.store.clone(), self.factory.clone(), opts)
     }
 

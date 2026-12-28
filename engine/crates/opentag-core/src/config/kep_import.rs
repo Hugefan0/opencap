@@ -40,6 +40,7 @@ use super::dtype_support::{kep_code_dtype, KepTypeNote};
 use super::kep_arrays::array_type_name;
 use super::kep_arrays::{element_code, split_array_address};
 use super::kep_iec104::{self, Kep104};
+use super::kep_medium;
 use super::loader::{LEGACY_FILES, NODE_FILE, PROJECT_FILE};
 use super::models::TagGroup;
 use super::models::{
@@ -1104,24 +1105,26 @@ fn map_df1(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
             kep_serial.insert(name.to_string(), v.clone());
         }
     }
-    let com_id = int(kep_serial.get("COM_ID"), None);
+    // a modem, a terminal server or no medium (D-779); `None` is a COM port, which has a number
+    let link = kep_medium::link(ch, dev, dev_id, &mut problems);
+    let com_id = int(kep_serial.get("COM_ID"), None).filter(|_| link.is_none());
     let com = com_id.filter(|c| *c > 0).map(|c| format!("COM{c}"));
-    if com.is_none() {
+    if com.is_none() && link.is_none() {
         problems.push(format!("{dev_id}: no COM port in the KEPServer channel; set the device's transport by hand"));
     }
     let baudrate = int(kep_serial.get("BAUD_RATE"), Some(19200));
     let bytesize = int(kep_serial.get("DATA_BITS"), Some(8));
     let parity = df1_parity(kep_serial.get("PARITY"), dev_id, &mut problems);
     let stopbits = int(kep_serial.get("STOP_BITS"), Some(1));
-    if !kep_serial.contains_key("BAUD_RATE") {
+    if !kep_serial.contains_key("BAUD_RATE") && link.as_ref().is_none_or(|l| l.terminal.is_none()) {
         problems.push(format!(
             "{dev_id}: no serial baud rate in the export; using 19200 8N1 (only used for a local serial port)"
         ));
     }
     let df1 = df1_keys(ch, dev);
-    let link = re(&LINK, r"(?i)(DUPLEX|LINK_PROTOCOL|PROTOCOL_MODE|_PROTOCOL$)");
+    let protocol = re(&LINK, r"(?i)(DUPLEX|LINK_PROTOCOL|PROTOCOL_MODE|_PROTOCOL$)");
     for (key, value) in &df1 {
-        if link.is_match(after_dot(key)) && py_str(value).to_uppercase().contains("HALF") {
+        if protocol.is_match(after_dot(key)) && py_str(value).to_uppercase().contains("HALF") {
             problems.push(format!(
                 "{dev_id}: KEPServer uses DF1 half-duplex ({key}={}); ab_df1 speaks full duplex only: the device will not answer until the link is full duplex",
                 py_repr_json(value)
@@ -1132,7 +1135,7 @@ fn map_df1(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
         ("station", json!(station)),
         ("src_station", json!(0)),
         ("error_check", json!(df1_error_check(&df1, dev_id, &mut problems))),
-        ("transport", json!("unmapped")),
+        ("transport", json!(link.as_ref().map_or("unmapped", |l| l.transport))),
         ("com_port", com.clone().map_or(Json::Null, Json::from)),
         ("baudrate", opt_int(baudrate)),
         ("bytesize", opt_int(bytesize)),
@@ -1142,15 +1145,21 @@ fn map_df1(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
         ("max_gap", json!(4)),
         ("request_size", json!(232)),
     ]);
-    let where_ = com.clone().unwrap_or_else(|| "its serial port".to_string());
-    problems.push(format!(
-        "{dev_id}: DF1 on {where_} is not mapped to a transport yet; the device is skipped until you add it with the transport, host and port that reach {where_} (docs/driver_params.md)"
-    ));
+    if link.is_none() {
+        let where_ = com.clone().unwrap_or_else(|| "its serial port".to_string());
+        problems.push(format!(
+            "{dev_id}: DF1 on {where_} is not mapped to a transport yet; the device is skipped until you add it with the transport, host and port that reach {where_} (docs/driver_params.md)"
+        ));
+    }
     let mut source = obj(vec![("kep_serial", Json::Object(kep_serial))]);
+    if let Some(link) = &link {
+        source.insert(kep_medium::SOURCE_KEY.into(), json!(link.medium));
+    }
     if !df1.is_empty() {
         source.insert("kep_df1".into(), Json::Object(df1.into_iter().collect()));
     }
-    Ok(Mapped { driver: "ab_df1", host: com.unwrap_or_default(), port: 0, params, source, problems })
+    let (host, port) = link.and_then(|l| l.terminal).unwrap_or_else(|| (com.unwrap_or_default(), 0));
+    Ok(Mapped { driver: "ab_df1", host, port, params, source, problems })
 }
 
 /// A FINS device property by the end of its key (the driver prefix in project.json is not verified).
@@ -1525,6 +1534,21 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
 
 // --- tags ---------------------------------------------------------------------------------
 
+/// KEPServerEX's "Scaled Data Type" (D-780). Double, its default, is what a scale gives anyway.
+fn scaled_dtype(code: Option<&Json>, dev_id: &str, name: &str, problems: &mut Vec<String>) -> Option<DType> {
+    let code = int(code, None)?;
+    match kep_dtype(code) {
+        Some(DType::Float64) => None,
+        Some(d) if d.is_number() => Some(d),
+        _ => {
+            let name = py_repr_str(name);
+            let kind = kep_type_name(code);
+            problems.push(format!("{dev_id}: tag {name}: scaled data type {kind} is not a number; Double is used"));
+            None
+        }
+    }
+}
+
 fn map_scale(raw: &Obj, dev_id: &str, name: &str, problems: &mut Vec<String>) -> Option<Scale> {
     let key = |s: &str| format!("{K_SCALE}{s}");
     let kind = int(raw.get(&key("TYPE")), Some(0)).unwrap_or(0);
@@ -1548,6 +1572,7 @@ fn map_scale(raw: &Obj, dev_id: &str, name: &str, problems: &mut Vec<String>) ->
         clamp_hi: b("CLAMP_HIGH"),
         negate: b("NEGATE_VALUE"),
         units,
+        dtype: scaled_dtype(raw.get(&key("SCALED_DATA_TYPE")), dev_id, name, problems),
     };
     if scale.raw_hi == scale.raw_lo {
         problems.push(format!(
@@ -1710,7 +1735,10 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
         seen.insert(name.clone());
         let scan = if per_tag_scan { int(raw.get(K_TAG_SCAN), None) } else { None };
         let desc = raw.get(K_DESC).filter(|v| py_truthy(v)).map(py_str);
-        let scale = map_scale(raw, dev_id, &name, problems);
+        let mut scale = map_scale(raw, dev_id, &name, problems);
+        if let Some(s) = scale.as_mut().filter(|_| !dtype.is_number()) {
+            s.dtype = None;
+        }
         tags.push(Tag {
             name,
             address,
@@ -1857,12 +1885,15 @@ fn build_device(
         ("kep_scan_mode", json!(kep_mode)),
     ]);
     source.extend(mapped.source);
+    // nothing dials a modem: its device is written switched off (D-779)
+    let on_modem = source.get(kep_medium::SOURCE_KEY).and_then(Json::as_str) == Some("modem");
     let tags = map_tags(dev, mapped.driver, &dev_id, per_tag_scan, problems);
     let groups = map_groups(dev, &dev_id, &tags, problems);
     Ok(Device {
         id: dev_id,
         channel: channel_name.to_string(),
         name: device_name.to_string(),
+        description: description_of(dev),
         driver: mapped.driver.to_string(),
         host: mapped.host,
         port: mapped.port,
@@ -1886,7 +1917,7 @@ fn build_device(
         } else {
             defaults.demote_for_ms
         },
-        enabled: true,
+        enabled: !on_modem,
         publish: Default::default(),
         tags,
         groups,
@@ -1894,6 +1925,11 @@ fn build_device(
         writes: None,
         dynamic_tags: None,
     })
+}
+
+/// The free text of a channel or a device; an empty one is none (D-778).
+fn description_of(node: &Obj) -> Option<String> {
+    node.get(K_DESC).filter(|v| py_truthy(v)).map(py_str)
 }
 
 fn same_address_rows(channel_name: &str, device_name: &str, dev: &Obj, included: bool) -> Vec<SameAddressRow> {
@@ -1974,6 +2010,7 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
             empty_channels.push(channel_name.clone());
             continue;
         }
+        problems.extend(kep_medium::channel_note(ch, &channel_name, &kep_driver));
         if channel_name.starts_with('_') {
             problems.push(format!(
                 "channel {}: names starting with '_' are reserved for system tags; kept",
@@ -2045,7 +2082,12 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
             }
         }
         if !included_devices.is_empty() {
-            channels.push(Channel { name: channel_name, enabled: true, devices: included_devices });
+            channels.push(Channel {
+                name: channel_name,
+                enabled: true,
+                description: description_of(ch),
+                devices: included_devices,
+            });
         }
     }
 
@@ -2131,6 +2173,9 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
     if !not_imported.is_empty() {
         summary["not_imported"] = Json::Object(not_imported);
     }
+    if let Some(media) = kep_medium::summary(&kept_devices) {
+        summary["serial_media"] = media;
+    }
     let mut log_groups = Vec::new();
     if let Some(log) = log {
         summary["log_groups"] = log.report;
@@ -2169,7 +2214,9 @@ fn not_imported_parts(project: &Obj) -> Map<String, Json> {
     let mut out = Map::new();
     if let Some(Json::Array(a)) = list("aliases") {
         let names: Vec<Json> = a.iter().filter_map(|x| x.get(K_NAME).cloned()).collect();
-        out.insert("aliases".into(), json!({"count": a.len(), "names": names}));
+        let entries: Vec<Json> =
+            a.iter().map(|x| json!({"name": x.get(K_NAME), "target": x.get("servermain.ALIAS_MAPPED_TO")})).collect();
+        out.insert("aliases".into(), json!({"count": a.len(), "names": names, "entries": entries}));
     }
     if let Some(v) = list("_advancedtags") {
         out.insert(

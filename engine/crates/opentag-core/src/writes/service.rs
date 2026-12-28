@@ -1489,6 +1489,10 @@ impl WriteService {
                 else {
                     return false;
                 };
+                // D-780: both sides are whole numbers rounded the same way, so only the same one confirms
+                if c.tag.scale_dtype().is_some_and(|d| d.int_range().is_some()) {
+                    return want == g;
+                }
                 let quantum = match (&c.tag.scale, c.tag.dtype) {
                     (Some(s), d) if !matches!(d, crate::config::DType::Float32 | crate::config::DType::Float64) => {
                         let span = (s.raw_hi - s.raw_lo).abs();

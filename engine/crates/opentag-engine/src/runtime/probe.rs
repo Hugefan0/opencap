@@ -34,7 +34,7 @@ impl Poller {
             return Err(e);
         }
         let plans = [(device.id.clone(), Arc::new(plan))].into_iter().collect();
-        let channel = Channel { name: device.channel.clone(), enabled: true, devices: vec![device] };
+        let channel = Channel { name: device.channel.clone(), enabled: true, description: None, devices: vec![device] };
         let store = Arc::new(TagStore::new());
         Ok(ChannelWorker::new(&channel, &plans, store, self.factory.clone(), WorkerOptions::default()))
     }

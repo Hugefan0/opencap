@@ -298,9 +298,22 @@
       "ChannelListItem": {
         "additionalProperties": true,
         "properties": {
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Left out while the channel has none."
+          },
           "devices": {
             "title": "Devices",
             "type": "integer"
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Drivers",
+            "description": "The drivers of its devices, sorted, each once (D-778)."
           },
           "enabled": {
             "title": "Enabled",
@@ -309,12 +322,25 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of all its devices."
+          },
+          "tags_enabled": {
+            "type": "integer",
+            "title": "Tags Enabled",
+            "description": "Those whose own switch and tag groups are on. The switches of the channel and the device are not looked at."
           }
         },
         "required": [
           "name",
           "enabled",
-          "devices"
+          "devices",
+          "drivers",
+          "tags",
+          "tags_enabled"
         ],
         "title": "ChannelListItem",
         "type": "object"
@@ -322,6 +348,11 @@
       "ChannelResource": {
         "additionalProperties": true,
         "properties": {
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Left out while the channel has none."
+          },
           "devices": {
             "items": {
               "additionalProperties": true,
@@ -329,6 +360,14 @@
             },
             "title": "Devices",
             "type": "array"
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Drivers",
+            "description": "The drivers of its devices, sorted, each once (D-778)."
           },
           "enabled": {
             "title": "Enabled",
@@ -341,13 +380,26 @@
           "revision": {
             "title": "Revision",
             "type": "string"
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of all its devices."
+          },
+          "tags_enabled": {
+            "type": "integer",
+            "title": "Tags Enabled",
+            "description": "Those whose own switch and tag groups are on. The switches of the channel and the device are not looked at."
           }
         },
         "required": [
           "revision",
           "name",
           "enabled",
-          "devices"
+          "devices",
+          "drivers",
+          "tags",
+          "tags_enabled"
         ],
         "title": "ChannelResource",
         "type": "object"
@@ -365,11 +417,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of its devices."
           }
         },
         "required": [
           "name",
-          "devices"
+          "devices",
+          "tags"
         ],
         "title": "ChannelStatus",
         "type": "object"
@@ -377,6 +435,18 @@
       "ConfigChannel": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+          },
           "devices": {
             "items": {
               "$ref": "#/components/schemas/ConfigDevice"
@@ -405,6 +475,18 @@
         "additionalProperties": false,
         "description": "A new channel, optionally with devices (their `id` and `channel` are derived).",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+          },
           "devices": {
             "items": {
               "$ref": "#/components/schemas/ConfigDeviceCreate"
@@ -428,8 +510,20 @@
       },
       "ConfigChannelPatch": {
         "additionalProperties": false,
-        "description": "Rename or enable/disable a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
+        "description": "Rename, describe or enable/disable a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`. null removes it."
+          },
           "enabled": {
             "anyOf": [
               {
@@ -472,6 +566,18 @@
             "default": 30000,
             "title": "Demote For Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           },
           "driver": {
             "enum": [
@@ -619,6 +725,18 @@
             "default": 30000,
             "title": "Demote For Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           },
           "driver": {
             "enum": [
@@ -783,6 +901,18 @@
                 "type": "null"
               }
             ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           },
           "driver": {
             "anyOf": [
@@ -1032,6 +1162,18 @@
             "title": "Demote For Ms",
             "type": "integer"
           },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+          },
           "driver": {
             "enum": [
               "modbus_tcp",
@@ -1243,6 +1385,36 @@
             "default": false,
             "title": "Clamp Lo",
             "type": "boolean"
+          },
+          "dtype": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bool",
+                  "int16",
+                  "uint16",
+                  "int32",
+                  "uint32",
+                  "int64",
+                  "uint64",
+                  "float32",
+                  "float64",
+                  "string",
+                  "int8",
+                  "uint8",
+                  "bcd16",
+                  "bcd32",
+                  "date"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The type of the value after scaling (D-780): a whole-number type rounds half to even, and a value it cannot hold is bad_decode. Absent or null: float64. It and the tag's own type must be numbers (not bool, string or date).",
+            "title": "Dtype"
           },
           "eng_hi": {
             "default": 1000.0,
