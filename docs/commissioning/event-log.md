@@ -354,11 +354,11 @@ Fields: `channel` (string), `device` (string).
 
 ### `channel.started`
 
-`info`, since 1.0.0. Channel `channel` polls `devices` devices.
+`info`, since 1.0.0. Channel `channel` polls `devices` devices, and `on_demand` are read on demand.
 
 **Why:** The engine started, or a reload changed the channel.
 
-Fields: `channel` (string), `devices` (integer).
+Fields: `channel` (string), `devices` (integer), `on_demand` (integer).
 
 ### `channel.closed`
 

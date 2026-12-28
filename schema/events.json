@@ -413,9 +413,9 @@
       "levels": ["info"],
       "source": "channel",
       "since": "1.0.0",
-      "required": {"channel": "string", "devices": "integer"},
+      "required": {"channel": "string", "devices": "integer", "on_demand": "integer"},
       "optional": {},
-      "message": "Channel {channel} polls {devices} devices.",
+      "message": "Channel {channel} polls {devices} devices, and {on_demand} are read on demand.",
       "cause": "The engine started, or a reload changed the channel.",
       "fix": ""
     },
