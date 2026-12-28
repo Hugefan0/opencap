@@ -181,6 +181,7 @@ impl Poller {
             on_cycle: Some(on_cycle),
             fence: Some(self.fence.clone()),
             dynamic: Some(self.dynamic.clone()),
+            client_rates: Some(self.client_rates.clone()),
             ..Default::default()
         };
         let worker = ChannelWorker::new(channel, &plans, self.store.clone(), self.factory.clone(), options);
@@ -261,6 +262,11 @@ pub(super) fn device_status_json(worker: &ChannelWorker, id: &str) -> Value {
         "cycle_ms": s.cycle_ms, "last_error": s.last_error, "last_reason": s.last_reason,
         "connected": s.connected,
     });
+    // only for a device that is not periodic (#111): one that is read on demand is not offline because of a fault
+    let mode = worker.scan_mode(id);
+    if !mode.is_periodic() {
+        out["scan_mode"] = json!(mode.as_str());
+    }
     // only for a device with subscribed tags (D-460): a polled device's status is as it was
     if let Some(p) = &s.push {
         out["push"] = json!({

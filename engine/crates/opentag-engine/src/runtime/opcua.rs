@@ -110,7 +110,8 @@ impl NorthAgent for OpcUaAgent {
         let mut server = server
             .with_service_level(self.level.clone())
             .with_dynamic_tags(engine.dynamic.clone())
-            .with_dynamic_gate(can_be_asked(engine));
+            .with_dynamic_gate(can_be_asked(engine))
+            .with_client_rates(&engine.client_rates);
         // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
         if let Ok(alarms) = engine.alarms.service() {
             server = server.with_alarms(alarms);

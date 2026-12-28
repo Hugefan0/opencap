@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 use tokio::task::{spawn_blocking, JoinHandle};
 use tracing::{error, info, warn};
 
+use opentag_core::client_rates::ClientRates;
 use opentag_core::config::ui_env::load_ui_env;
 use opentag_core::config::{read_config, Device, LoadedConfig};
 use opentag_core::driver::DriverFactory;
@@ -76,6 +77,8 @@ pub struct Poller {
     channels: RwLock<Channels>,
     /// Dynamic tags (TAG-13, D-650): what OPC UA clients hold, per device with the feature on. The workers poll them.
     dynamic: Arc<DynamicTags>,
+    /// How often the OPC UA clients want the tags of the devices with `scan_mode: client` (#111).
+    client_rates: Arc<ClientRates>,
     derived: derived::Derived,
     readiness: health::Readiness,
     /// System and diagnostic tags (#56): the only writer of the `_System` virtual devices.
@@ -131,6 +134,7 @@ impl Poller {
             store,
             channels: RwLock::new(Channels::none(&factory)),
             dynamic: DynamicTags::new(factory.clone()),
+            client_rates: ClientRates::new(),
             factory,
             derived: Default::default(),
             readiness: health::Readiness::starting(),

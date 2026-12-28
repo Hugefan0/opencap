@@ -5,7 +5,7 @@ mod accounts;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use opentag_core::config::{load_config, ConfigError};
+use opentag_core::config::{load_config, ConfigError, ScanMode};
 use opentag_core::driver::DriverFactory;
 use opentag_core::pyfmt::{py_fixed, py_percent0};
 use opentag_core::registry::{device_plan_json, DevicePlan, Registry};
@@ -89,6 +89,9 @@ fn script_file_problems(config_dir: &Path, loaded: &opentag_core::config::Loaded
 }
 
 fn fmt_rates(dp: &DevicePlan) -> String {
+    if dp.device.scan_mode == ScanMode::Demand {
+        return "demand".into();
+    }
     let parts: Vec<String> = dp
         .groups
         .iter()
@@ -177,6 +180,14 @@ pub fn run_check(
                 py_fixed(dp.est_cycle_ms(rtt), 0),
                 py_percent0(load)
             ));
+            if let Some(most) = dp.client_load(rtt) {
+                out(format!(
+                    "      scan_mode client: {} tag(s) follow the OPC UA clients, at most every {} ms (load up to {})",
+                    device.client_tags(),
+                    opentag_core::worker::client_floor_ms(device),
+                    py_percent0(most)
+                ));
+            }
             let (off, off_tags, rated) = opentag_core::config::groups::group_effects(device);
             if off + rated > 0 {
                 // D-511, D-512: say what the group objects do, since a tag's own row does not show it
