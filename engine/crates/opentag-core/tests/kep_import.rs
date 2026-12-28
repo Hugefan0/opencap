@@ -373,7 +373,7 @@ fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
     };
     let project = json!({"project": {"channels": [{
         "common.ALLTYPES_NAME": "BMS", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
-        "bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS": "192.0.2.1",
+        "bacnet.CHANNEL_IP_ADDRESS_OF_REMOTE_BBMD": "192.0.2.1",
         "devices": [device("AHU1", "1201"), device("Odd", "<192.0.2.9>.1")]}]}});
     let r = import_text("bacnet", &project);
     let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
@@ -381,7 +381,7 @@ fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
     assert_eq!(d["driver"], "bacnet_ip");
     assert_eq!((&d["host"], &d["port"]), (&json!("255.255.255.255"), &json!(47808)));
     assert_eq!(d["params"], json!({"device_instance": 1201, "discover": true}));
-    assert_eq!(d["source"]["kep_bacnet"]["bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS"], "192.0.2.1");
+    assert_eq!(d["source"]["kep_bacnet"]["bacnet.CHANNEL_IP_ADDRESS_OF_REMOTE_BBMD"], "192.0.2.1");
     let tags: Vec<(&str, &str, &str)> = d["tags"]
         .as_array()
         .unwrap()
@@ -459,8 +459,8 @@ fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
     let tag = |name: &str, address: &str| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": 8});
     let project = json!({"project": {"channels": [{
         "common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
-        "iec_60870_5_104_client.CHANNEL_DESTINATION_HOST": "192.0.2.50",
-        "iec_60870_5_104_client.CHANNEL_DESTINATION_PORT": 2405,
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_PORT": 2405,
         "devices": [
             {"common.ALLTYPES_NAME": "S47", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
              "servermain.DEVICE_ID_STRING": "47", "tags": [tag("U", "47.1001")]},
@@ -477,6 +477,108 @@ fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
     assert_eq!(a["params"], json!({"common_addresses": [47]}));
     assert!(r.problems.iter().any(|p| p.contains("RTU/S47") && p.contains("not verified")), "{:?}", r.problems);
     assert!(r.problems.iter().any(|p| p.contains("RTU/S0") && p.contains("no common address")), "{:?}", r.problems);
+}
+
+/// One IEC 104 device of a synthetic project, and its lines of the report.
+fn iec104(name: &str, channel: serde_json::Value, device: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+    let mut ch = json!({"common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50"});
+    let mut dev = json!({"common.ALLTYPES_NAME": "S", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.DEVICE_COMMON_ADDRESS": 3});
+    for (into, from) in [(&mut ch, channel), (&mut dev, device)] {
+        for (k, v) in from.as_object().unwrap() {
+            into[format!("iec_60870_5_104_master.{k}")] = v.clone();
+        }
+    }
+    ch["devices"] = json!([dev]);
+    let r = import_text(name, &json!({"project": {"channels": [ch]}}));
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    (channels[0]["devices"][0]["params"].clone(), r.problems)
+}
+
+#[test]
+fn the_link_and_the_interrogation_periods_of_an_iec104_channel_are_imported() {
+    let (params, problems) = iec104(
+        "iec104-link",
+        json!({"CHANNEL_CONNECT_TIMEOUT": 3, "CHANNEL_COT_SIZE": 2, "CHANNEL_ORIGINATOR_ADDRESS": 7, "CHANNEL_T1_SEC": 20,
+               "CHANNEL_T2_SEC": 12, "CHANNEL_T3_SEC": 25, "CHANNEL_K": 10, "CHANNEL_W": 6}),
+        json!({"DEVICE_PERIODIC_GI_INTERVAL": 720, "DEVICE_PERIODIC_CI_INTERVAL": 0, "DEVICE_GI_INITIALIZATION": 2,
+               "DEVICE_CI_INITIALIZATION": 2, "DEVICE_TIME_SYNC_INITIALIZATION": 0, "DEVICE_TEST_PROCEDURE": false}),
+    );
+    assert_eq!(
+        params,
+        json!({"common_addresses": [3], "originator_address": 7, "k": 10, "w": 6, "t0_s": 3, "t1_s": 20, "t2_s": 12,
+               "t3_s": 25, "gi_interval_s": 43200, "counter_interval_s": 0})
+    );
+    assert!(!problems.iter().any(|p| p.contains("never sends") || p.contains("standard value")), "{problems:?}");
+}
+
+#[test]
+fn an_iec104_setting_that_would_send_something_to_the_station_goes_into_the_report_only() {
+    let (params, problems) = iec104(
+        "iec104-sync",
+        json!({"CHANNEL_COT_SIZE": 1}),
+        json!({"DEVICE_TIME_SYNC_INITIALIZATION": 2, "DEVICE_TEST_PROCEDURE": true, "DEVICE_GI_INITIALIZATION": 0}),
+    );
+    assert_eq!(params, json!({"common_addresses": [3]}));
+    for said in [
+        "DEVICE_TIME_SYNC_INITIALIZATION",
+        "DEVICE_TEST_PROCEDURE",
+        "one octet",
+        "no general interrogation",
+        "time_zone",
+    ] {
+        assert!(problems.iter().any(|p| p.contains(said)), "{said}: {problems:?}");
+    }
+}
+
+#[test]
+fn an_iec104_setting_the_driver_would_refuse_is_left_at_its_default_and_told() {
+    let (params, problems) = iec104(
+        "iec104-refused",
+        json!({"CHANNEL_K": 5, "CHANNEL_T1_SEC": 8, "CHANNEL_T3_SEC": 0}),
+        json!({"DEVICE_PERIODIC_GI_INTERVAL": 50000}),
+    );
+    // w is 8 and t2 is 10 when the export does not say: above this k, and not below this t1
+    assert_eq!(params, json!({"common_addresses": [3]}));
+    for said in
+        ["W 8 is above K 5", "T2 10 s is not below T1 8 s", "CHANNEL_T3_SEC 0", "DEVICE_PERIODIC_GI_INTERVAL 50000"]
+    {
+        assert!(problems.iter().any(|p| p.contains(said)), "{said}: {problems:?}");
+    }
+}
+
+#[test]
+fn a_bacnet_device_id_names_the_network_and_the_instance() {
+    let device = |name: &str, id: &str| {
+        json!({"common.ALLTYPES_NAME": name, "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+               "servermain.DEVICE_ID_STRING": id, "tags": []})
+    };
+    let project = |local: serde_json::Value| {
+        json!({"project": {"channels": [{
+            "common.ALLTYPES_NAME": "BMS", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+            "bacnet.CHANNEL_NETWORK_NUMBER": local,
+            "devices": [device("A", "1.100"), device("B", "20.7"), device("C", "0.7"), device("D", "1.4194303")]}]}})
+    };
+    let params = |r: &opentag_core::config::kep_import::ImportResult| {
+        let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+        let of = |d: &serde_json::Value| (d["name"].as_str().unwrap().to_string(), d["params"].clone());
+        channels[0]["devices"].as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let r = import_text("bacnet-id", &project(json!(1)));
+    assert_eq!(
+        params(&r),
+        [
+            ("A".to_string(), json!({"device_instance": 100, "discover": true})),
+            ("B".to_string(), json!({"device_instance": 7, "discover": true, "network": 20})),
+        ],
+        "C and D name no device"
+    );
+    assert!(r.problems.iter().any(|p| p.contains("BMS/B") && p.contains("network 20")), "{:?}", r.problems);
+    // the channel itself is on network 20
+    let r = import_text("bacnet-id-20", &project(json!(20)));
+    assert_eq!(params(&r)[0].1["network"], json!(1));
+    assert_eq!(params(&r)[1].1, json!({"device_instance": 7, "discover": true}));
 }
 
 #[test]

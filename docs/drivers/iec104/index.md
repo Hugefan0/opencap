@@ -161,8 +161,9 @@ that is not in its interrogation answer cannot be found.
 ## Importing from KEPServerEX
 
 A device of the KEPServerEX driver "IEC 60870-5-104 Client" is imported as `iec104` (port 2404 unless it names another).
-The host, the port and the common address are read by the suffix of their property key, and the report says that this is
-**not verified against a real export**. Tag addresses are kept as they are; one that is not in the `CA.IOA` form reads
+The host, the port, the common address, k, w, the timers, the originator address and the interrogation periods are taken over
+([which key becomes what](../../driver_params.md)). The keys are **not verified against a real export**, and
+the report says so. It also names what is left out: clock synchronisation, the test command, and the time zone, which you set as `time_zone`. Tag addresses are kept as they are; one that is not in the `CA.IOA` form reads
 `bad_config`, and the report says so. Browse the device to generate tags instead.
 
 ## Limits

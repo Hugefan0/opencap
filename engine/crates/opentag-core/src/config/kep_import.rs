@@ -1254,31 +1254,49 @@ fn map_dnp3(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
 /// so what concerns the port and a BBMD is kept in `source` for the operator, not guessed into settings.
 fn map_bacnet(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     let raw = dev.get(K_ID).map_or_else(String::new, py_str).trim().to_string();
-    let instance = raw.parse::<i64>().ok().filter(|i| is_digits(&raw) && (0..=4_194_302).contains(i));
-    let Some(instance) = instance else {
+    let number = |s: &str, range: std::ops::RangeInclusive<i64>| {
+        s.parse::<i64>().ok().filter(|n| is_digits(s) && range.contains(n))
+    };
+    // "<network>.<instance>", as in "1.100" (PTC's BACnet/IP manual); the instance alone is read, too (D-777)
+    let id = match raw.split_once('.') {
+        Some((net, instance)) => number(net, 1..=65_534).map(Some).zip(number(instance, 0..=4_194_302)),
+        None => number(&raw, 0..=4_194_302).map(|instance| (None, instance)),
+    };
+    let Some((network, instance)) = id else {
         return Err(excl(format!(
-            "no usable BACnet device instance in DEVICE_ID_STRING ({}, expected 0-4194302)",
+            "no usable BACnet device instance in DEVICE_ID_STRING ({}, expected <network>.<instance> with an instance of 0-4194302)",
             py_repr_str(&raw)
         )));
     };
     let mut problems = vec![format!(
         "{dev_id}: KEPServer finds BACnet device {instance} with Who-Is; mapped with discover=true and host 255.255.255.255: set the subnet's broadcast address, or the device's own address and discover=false"
     )];
+    let mut params = obj(vec![("device_instance", json!(instance)), ("discover", json!(true))]);
+    // the channel's own network (1 unless it says otherwise) is the local one: no router in between
+    let local = int(ch.get("bacnet.CHANNEL_NETWORK_NUMBER"), Some(1)).unwrap_or(1);
+    if let Some(network) = network.filter(|n| *n != local) {
+        params.insert("network".into(), json!(network));
+        problems.push(format!(
+            "{dev_id}: the device is on BACnet network {network} and the channel on {local}: params.network is set, a router must pass Who-Is on"
+        ));
+    }
     let mut kept = Obj::new();
     for (key, value) in ch.iter().chain(dev.iter()) {
         let upper = key.to_uppercase();
-        if ["BBMD", "FOREIGN", "UDP_PORT", "PORT_NUMBER", "NETWORK_NUMBER"].iter().any(|k| upper.contains(k)) {
+        if ["BBMD", "FOREIGN", "TIME_TO_LIVE", "UDP_PORT", "PORT_NUMBER", "NETWORK_NUMBER"]
+            .iter()
+            .any(|k| upper.contains(k))
+        {
             kept.insert(key.clone(), value.clone());
         }
     }
     let mut source = Obj::new();
     if !kept.is_empty() {
         problems.push(format!(
-            "{dev_id}: BACnet network settings of the export are not converted (see the device's source.kep_bacnet): set port, params.bbmd and params.network by hand"
+            "{dev_id}: BACnet network settings of the export are not converted (see the device's source.kep_bacnet): set port, params.bbmd and params.bbmd_ttl by hand"
         ));
         source.insert("kep_bacnet".into(), Json::Object(kept));
     }
-    let params = obj(vec![("device_instance", json!(instance)), ("discover", json!(true))]);
     Ok(Mapped { driver: "bacnet_ip", host: "255.255.255.255".into(), port: 47808, params, source, problems })
 }
 
@@ -1354,10 +1372,10 @@ fn map_ads(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
 }
 
 /// A KEPServerEX IEC 60870-5-104 Client device: the channel holds the endpoint (host, port), the device is one station
-/// (sector), named by its common address. None of the properties' keys is verified against a real export, so the host,
-/// port and common address are read by key suffix and the operator is told to check them; the tag addresses are kept
-/// as they are and read `bad_config` unless they are in opentag's form (`<CA>.<IOA>`): PTC's address syntax is not
-/// known here. Timers and windows are left at the standard values.
+/// (sector), named by its common address. The property keys are those of public clients of the KEPServerEX Configuration API
+/// (D-777); no real export was seen, so they are read by key suffix and the operator is told to check them. The tag
+/// addresses are kept as they are and read `bad_config` unless they are in opentag's form (`<CA>.<IOA>`): PTC's manual
+/// could not be read here, and its address table is not guessed.
 fn map_iec104(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     let mut problems = Vec::new();
     let id = dev.get(K_ID).map_or_else(String::new, py_str).trim().to_string();
@@ -1378,13 +1396,113 @@ fn map_iec104(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
         }
         None => problems.push(format!("{dev_id}: no common address found: set params.common_addresses (default 1)")),
     }
+    iec104_link(ch, dev, dev_id, &mut params, &mut problems);
+    iec104_interrogation(ch, dev, dev_id, &mut params, &mut problems);
     problems.push(format!(
-        "{dev_id}: IEC 60870-5-104 properties are read by key suffix (not verified against a real export): check host {host}, port {port} and the common address; k, w and t0 to t3 are at the standard values"
+        "{dev_id}: IEC 60870-5-104 properties are not verified against a real export: check host {host}, port {port} and the common address"
     ));
     problems.push(format!(
-        "{dev_id}: IEC 104 tag addresses are kept as they are; opentag reads <CA>.<IOA> (for example 47.1001, 47.1001.M_ME_NC_1): an address in another form reads bad_config. Browse the device to generate the tags. Commands and set points are never sent"
+        "{dev_id}: IEC 104 tag addresses are kept as they are; opentag reads <CA>.<IOA> (for example 47.1001, 47.1001.M_ME_NC_1): an address in another form, KEPServerEX's own <type>.<IOA>.<sub-type> included, reads bad_config. Browse the device to generate the tags. Commands and set points are never sent"
     ));
     Ok(Mapped { driver: "iec104", host, port, params, source: Obj::new(), problems })
+}
+
+/// The link settings of an IEC 104 channel: k, w, t0 to t3 and the originator address (D-777). A setting that is not in the
+/// export stays at the driver's default. A pair the driver would refuse (w above k, t2 not below t1) is left at the
+/// standard values and reported, so the import never makes a device that does not start.
+fn iec104_link(ch: &Obj, dev: &Obj, dev_id: &str, params: &mut Obj, problems: &mut Vec<String>) {
+    let mut read = |suffix: &str, range: std::ops::RangeInclusive<i64>| {
+        let raw = dnp_prop(ch, dev, &[suffix])?;
+        let value = int(Some(raw), None).filter(|v| range.contains(v));
+        if value.is_none() {
+            problems.push(format!(
+                "{dev_id}: {suffix} {} is not one opentag takes; the standard value is used",
+                py_repr_json(raw)
+            ));
+        }
+        value
+    };
+    let (k, w) = (read("CHANNEL_K", 1..=32_767), read("CHANNEL_W", 1..=32_767));
+    let (t1, t2) = (read("CHANNEL_T1_SEC", 1..=255), read("CHANNEL_T2_SEC", 1..=255));
+    let t0 = read("CHANNEL_CONNECT_TIMEOUT", 1..=255);
+    let t3 = read("CHANNEL_T3_SEC", 1..=172_800);
+    let originator = read("CHANNEL_ORIGINATOR_ADDRESS", 0..=255);
+    let mut set = |key: &str, value: Option<i64>| {
+        if let Some(v) = value {
+            params.insert(key.into(), json!(v));
+        }
+    };
+    if w.unwrap_or(8) <= k.unwrap_or(12) {
+        set("k", k);
+        set("w", w);
+    } else {
+        problems.push(format!(
+            "{dev_id}: W {} is above K {}: both are left at the standard values (k 12, w 8)",
+            w.unwrap_or(8),
+            k.unwrap_or(12)
+        ));
+    }
+    if t2.unwrap_or(10) < t1.unwrap_or(15) {
+        set("t1_s", t1);
+        set("t2_s", t2);
+    } else {
+        problems.push(format!(
+            "{dev_id}: T2 {} s is not below T1 {} s: both are left at the standard values (t1 15 s, t2 10 s)",
+            t2.unwrap_or(10),
+            t1.unwrap_or(15)
+        ));
+    }
+    set("t0_s", t0);
+    set("t3_s", t3);
+    set("originator_address", originator);
+    if int(dnp_prop(ch, dev, &["CHANNEL_COT_SIZE"]), None) == Some(1) {
+        problems.push(format!(
+            "{dev_id}: the channel uses a cause of transmission of one octet; opentag speaks IEC 60870-5-104 with two, so the station will not be understood"
+        ));
+    }
+}
+
+/// The interrogation periods of an IEC 104 device (minutes in KEPServerEX), and what opentag leaves out because it would send
+/// something to the station that is more than a question: clock synchronisation and the test command (ADR-0017, D-777).
+fn iec104_interrogation(ch: &Obj, dev: &Obj, dev_id: &str, params: &mut Obj, problems: &mut Vec<String>) {
+    for (suffix, key, start, what) in [
+        ("DEVICE_PERIODIC_GI_INTERVAL", "gi_interval_s", "DEVICE_GI_INITIALIZATION", "general"),
+        ("DEVICE_PERIODIC_CI_INTERVAL", "counter_interval_s", "DEVICE_CI_INITIALIZATION", "counter"),
+    ] {
+        if let Some(raw) = dnp_prop(ch, dev, &[suffix]) {
+            match int(Some(raw), None).filter(|m| (0..=43_200).contains(m)) {
+                Some(minutes) => {
+                    params.insert(key.into(), json!(minutes * 60));
+                }
+                None => problems.push(format!(
+                    "{dev_id}: {suffix} {} is not 0 to 43200 minutes; {key} stays at its default",
+                    py_repr_json(raw)
+                )),
+            }
+        }
+        if int(dnp_prop(ch, dev, &[start]), None) == Some(0) {
+            problems.push(format!(
+                "{dev_id}: KEPServer sends no {what} interrogation at the start; opentag always asks once after it connects{}",
+                if what == "counter" { ", when a tag reads a counter" } else { "" }
+            ));
+        }
+    }
+    let mut left_out = Vec::new();
+    if int(dnp_prop(ch, dev, &["DEVICE_TIME_SYNC_INITIALIZATION"]), Some(0)) != Some(0) {
+        left_out.push("clock synchronisation (DEVICE_TIME_SYNC_INITIALIZATION)");
+    }
+    if dnp_prop(ch, dev, &["DEVICE_TEST_PROCEDURE"]).is_some_and(py_truthy) {
+        left_out.push("the periodic test command (DEVICE_TEST_PROCEDURE)");
+    }
+    if !left_out.is_empty() {
+        problems.push(format!(
+            "{dev_id}: not imported, because opentag never sends it to a station: {}. A station that got its time from KEPServer needs another clock source",
+            left_out.join(" and ")
+        ));
+    }
+    problems.push(format!(
+        "{dev_id}: the time zone of the station's time tags is not read from the export: set params.time_zone (UTC until then)"
+    ));
 }
 
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;

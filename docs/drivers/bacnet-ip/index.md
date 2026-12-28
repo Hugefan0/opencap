@@ -176,10 +176,10 @@ device, not a real one.
 
 ## Importing from KEPServerEX
 
-A KEPServerEX BACnet/IP device is named by its device instance and found with Who-Is, so the export holds
-no IP address. The importer writes `device_instance`, `discover: true` and the broadcast address
+A KEPServerEX BACnet/IP device is named by its network and device instance (`1.100`) and found with Who-Is, so the export holds
+no IP address. A network other than the channel's own becomes `params.network`. The importer writes `device_instance`, `discover: true` and the broadcast address
 `255.255.255.255`, and says so in the report: set your subnet's broadcast address, or the device's own
-address with `discover: false`. Tag addresses are kept as they are. Port, BBMD and network settings of the
+address with `discover: false`. Tag addresses are kept as they are. Port and BBMD settings of the
 channel are not converted (they are kept in the device's `source` for you to enter).
 
 ## Limits

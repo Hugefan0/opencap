@@ -1558,13 +1558,22 @@ reader of the KEPServerEX manual would expect:
 `src/opentag/config/kep_csv.py` reads and writes a device's tags as KEPServerEX's tag CSV. Header, in this order:
 `Tag Name,Address,Data Type,Respect Data Type,Client Access,Scan Rate,Scaling,Raw Low,Raw High,Scaled Low,Scaled High,
 Scaled Data Type,Clamp Low,Clamp High,Eng Units,Description,Negate Value` (written on one line, CRLF, UTF-8 without a
-BOM; read tolerates a BOM, any column order and case, extra and missing optional columns). The spelling is from the
-public KEPServerEX manual's CSV import/export description; no real export was used. Data type names map with
+BOM; read tolerates a BOM, any column order and case, extra and missing optional columns). The header was taken from
+the public KEPServerEX manual and has since been compared with real exports (#168, below). Data type names map with
 `kep_import.py`'s tables (Char/Byte widened with a warning, BCD/LBCD/Date imported disabled). Where it differs from what a
 reader would expect:
 - **`Default` data type** needs the device's default, which a CSV does not carry: `read_kep_csv(..., default_dtype=)` /
   `--default-type`; without one the row fails (kep_import skips such a tag too).
-- **`Read/Write` access** is imported as read-only with a warning (ADR-0008); the export always writes `Read Only`.
+- **`R/W` access** is imported as read-only with a warning (ADR-0008); the export always writes `RO`.
+- **Compared with exports in public repositories (#168).** PTC's own
+  [example file](https://github.com/PTCInc/universal-device-driver-examples/blob/main/File%20Access/FileReader_TagImport.csv), a
+  [file named as an export](https://github.com/zhouston86/industrial_iot_demo/blob/main/kepware/export-sample.csv) and eleven others have exactly
+  this header. They write `RO` and `R/W`, not `Read Only` and `Read/Write`; nothing in `Scaling` and the columns after it for
+  a tag without scaling, not `None`; `1` or `0` in `Respect Data Type`; mostly a byte order mark, and quotes around name, address and
+  description. OpenTag took `R/W` for an unknown word until then. It writes the short forms now and still reads the long ones. None of the files has a tag
+  with scaling or an array: the words `Linear`, `Square Root` and `Word Array` are from Kepware's
+  [export script](https://github.com/Velotic-Field/kepware-example-scripts/blob/main/Config%20API/Convert%20Tags%20to%20Kepware%20CSV/tag_export.py),
+  and `1` or `0` for the clamps and the negation from the [help page](https://support.ptc.com/help/kepware/kepware_server/en/kepware/server/csv-import-export.html).
 - **A failing row fails the import.** Every bad row is reported with its physical line number (`KepCsvError.errors`), the
   CLI exits 1 and writes no JSON, so a half-converted tag list is never used by accident.
 - **Address check is a warning, not an error:** each tag is planned alone with the driver's default parameters; a
@@ -8184,3 +8193,19 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
   identity itself. The catalogue test refuses `instance` as a field of an event; `poller_started` has it with the name of the node.
 - Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
   by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
+
+### D-777 What the import takes from an IEC 60870-5-104 Client channel, and the BACnet device ID
+Issue #215. It replaces the last sentence of D-350: k, w, the timers and the periods are imported now.
+
+- **The property keys start with `iec_60870_5_104_master.`,** the name the driver had before. They are in two public clients of the Configuration API:
+  [atc-kepware](https://github.com/atc-net/atc-kepware/tree/main/src/Atc.Kepware.Configuration/KepwareContracts/Connectivity/Iec608705104Client) has the properties with their ranges, and
+  the [driver list](https://github.com/rlabbevelotic/kepware-configapi-sdk-dotnet/blob/main/Kepware.Api.Test/_data/doc_drivers.json) in the test data of a .NET SDK has the namespace. No real export was seen, so
+  the keys are still read by their ending and the report still asks to check host, port and common address.
+- **The tag addresses are not converted.** PTC's manual could not be opened from here, only extracts of it through a search engine. They agree on the form type, object address,
+  sub-type and options, but not on every type name, and the table of the types and the pages are missing. A wrong guess would read the wrong point with good quality. Kept as they are, the
+  addresses read `bad_config`, which everybody sees.
+- **A setting that sends more than a question stays in the report:** the clock synchronisation and the test command. OpenTag has nothing that could send them (D-341).
+- **What the driver would refuse is not written:** a W above K or a T2 not below T1 leaves both at the standard values, with a line in the report.
+- **The time zone is not read,** because its key is in none of the sources. The report says so for every device.
+- **A BACnet device ID is `<network>.<instance>`,** `1.100` for example, says PTC's [BACnet/IP manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/bacnet-ip-manual.pdf)
+  (2025). The import wanted the instance alone and left out every device with a network. A network other than the channel's own becomes `params.network`.

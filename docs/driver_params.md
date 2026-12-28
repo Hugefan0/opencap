@@ -230,7 +230,27 @@ interrogations are sent (general, counter with FRZ 0, read): never a command, se
 
 Quality: IV, OV, an invalid counter or a non-finite float is `bad_decode`; NT is `stale`; SB and BL stay `good`. dtypes:
 `bool`, the integer and float types, `string` (for `.TIME`). KEPServerEX import: driver "IEC 60870-5-104 Client",
-properties read by key suffix and not verified; tag addresses are kept as they are.
+tag addresses are kept as they are. The property keys come from public clients of KEPServerEX's Configuration API, not from a real export (D-777).
+Each starts with `iec_60870_5_104_master.`:
+
+| KEPServerEX property | becomes |
+|---|---|
+| `CHANNEL_DESTINATION_HOST`, `CHANNEL_DESTINATION_PORT` | `host`, `port` |
+| `CHANNEL_CONNECT_TIMEOUT` | `t0_s` |
+| `CHANNEL_T1_SEC`, `CHANNEL_T2_SEC`, `CHANNEL_T3_SEC` | `t1_s`, `t2_s`, `t3_s` |
+| `CHANNEL_K`, `CHANNEL_W` | `k`, `w` |
+| `CHANNEL_ORIGINATOR_ADDRESS` | `originator_address` |
+| `CHANNEL_COT_SIZE` | nothing; 1 is reported, because OpenTag speaks the standard's two octets |
+| `CHANNEL_RX_BUFFER_SIZE`, `CHANNEL_INCREMENTAL_TIMEOUT`, `CHANNEL_FIRST_CHAR_WAIT` | nothing: the engine has no such setting |
+| `DEVICE_COMMON_ADDRESS` | `common_addresses` (0 is no station: reported) |
+| `DEVICE_PERIODIC_GI_INTERVAL`, `DEVICE_PERIODIC_CI_INTERVAL` | `gi_interval_s`, `counter_interval_s` (minutes become seconds) |
+| `DEVICE_GI_INITIALIZATION`, `DEVICE_CI_INITIALIZATION` | nothing; 0 (none) is reported, because OpenTag always asks once after it connects |
+| `DEVICE_TIME_SYNC_INITIALIZATION`, `DEVICE_TEST_PROCEDURE`, `DEVICE_TEST_PROCEDURE_PERIOD` | nothing: OpenTag never sends them; reported when they are on |
+| `DEVICE_POLLED_READS` | nothing: values come with interrogations and as the station sends them |
+| `DEVICE_REQUEST_TIMEOUT`, `DEVICE_ATTEMPT_COUNT`, `DEVICE_INTERROGATION_REQUEST_TIMEOUT`, `DEVICE_INTERROGATION_ATTEMPT_COUNT` | nothing: set `gi_timeout_s` if an interrogation takes longer than 30 s |
+| `DEVICE_PLAYBACK_EVENTS`, `DEVICE_PLAYBACK_BUFFER_SIZE`, `DEVICE_PLAYBACK_RATE` | nothing: OpenTag keeps the newest value |
+
+The time zone of the station is not read: the report asks to set `time_zone`.
 
 ## enip  (generic EtherNet/IP, CIP explicit messaging; read-only)
 Addresses `asm:<instance>`, `attr:<class>/<instance>/<attribute>` or `all:<class>/<instance>`, with `+<byte offset>`, `.<bit>` and
