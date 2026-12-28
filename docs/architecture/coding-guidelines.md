@@ -69,7 +69,8 @@ Every row ends with a decision entry when a reader would ask why, and with its p
 | **Something the API asks the engine** | a method of `EngineView` **with a default** in `crates/opentag-api/src/view.rs`, implemented in `crates/opentag-engine/src/runtime/view.rs` | |
 | **A page of the web UI** | `ui/<page>.js`, its markup in `ui/index.html`, its texts in `ui/i18n/en.json`, a test in `tests/ui/` | `FILES` in `crates/opentag-api/src/ui.rs`; the script tags of `ui/index.html`, before `app.js`; `tests=` in `tests/ui/run_all.sh` |
 | **A command of the program** | its file in `crates/opentag-engine/src/` | the enum of commands in `main.rs` |
-| **A reason code** (`reason` of a log line, a refused write) | | the closed lists in `crates/opentag-core/src/reasons.rs`; for an error of a driver a rule in `classify` and a vector in `tests/conformance/reasons/`; for a refused write the enum `Code` in `crates/opentag-core/src/writes.rs` |
+| **An event of the log** (INFO or above) | the line, called `<source>.<what>`; a test that expects it | its entry in `schema/events.json` (cause and fix; the rules are in [schema/README.md](../../schema/README.md#events)), then the page of the docs is made again |
+| **A reason code** (`reason` of a log line, a refused write) | | the closed lists in `crates/opentag-core/src/reasons.rs`; its meaning in `reasons` of `schema/events.json` (not for `write.*`); for an error of a driver a rule in `classify` and a vector in `tests/conformance/reasons/`; for a refused write the enum `Code` in `crates/opentag-core/src/writes.rs` |
 
 **What no test reminds you of:** the row of a sink or of a database in `api/openapi.json`; `Part` in `api/openapi.json`; `SECTIONS`,
 `Protect::from_project` and `agent_files`; a key in `schema/` that no fixture sets; a step in `.github/workflows/` for a test that

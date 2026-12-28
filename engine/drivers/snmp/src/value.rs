@@ -152,7 +152,7 @@ pub fn to_tag_value(raw: &Raw, dtype: DType, ts: DateTime<Utc>) -> TagValue {
     match decode(raw, dtype) {
         Ok(v) => TagValue::good(v, ts),
         Err(e) => {
-            tracing::debug!(reason = %e, quality = e.quality.as_str(), "snmp decode");
+            tracing::debug!(reason = %e, quality = e.quality.as_str(), "snmp.decode");
             TagValue::bad(e.quality, Some(ts))
         }
     }

@@ -4353,6 +4353,11 @@
           "data": {
             "title": "Data"
           },
+          "dry_run": {
+            "description": "the change was asked for with `dry_run`: nothing was written, and `revision` is the one there is",
+            "title": "Dry Run",
+            "type": "boolean"
+          },
           "files": {
             "items": {
               "type": "string"
@@ -4369,7 +4374,7 @@
             "type": "boolean"
           },
           "references_updated": {
-            "description": "what the rename of a tag rewrote elsewhere in the project in the same write: each `{kind, id, field, from, to}` (an alarm's `tag`, a derived tag's input, a column or a literal `select` entry of a stream or log group); left out when nothing was rewritten",
+            "description": "what a rename (of a tag, a group, a device or a channel) rewrote elsewhere in the same write: each `{kind, id, field, from, to}` (an alarm's `tag`, a derived tag's input, a column or a `select` entry of a stream or log group, a setting of the node); left out when nothing was rewritten",
             "items": {
               "additionalProperties": true,
               "type": "object"
@@ -10737,6 +10742,17 @@
             }
           },
           {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -10884,7 +10900,8 @@
         ],
         "x-station": [
           "project.edit"
-        ]
+        ],
+        "description": "Needs `project.edit`; another `name` needs it for the whole node, not at the station only. With another name every path below the channel changes: alarms, derived tags, streams, log groups, the maps of the Modbus, IEC 104 and DNP3 servers, `sparkplug.devices` and the access of accounts to the station follow in the same change. 409 with the list when something cannot follow: a write grant, or a `select` whose pattern would no longer reach a tag."
       }
     },
     "/api/v1/channels/{channel}/devices": {
@@ -14019,6 +14036,17 @@
             }
           },
           {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -14161,7 +14189,7 @@
           }
         },
         "summary": "Patch Device",
-        "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. The id (channel and name) cannot change.",
+        "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. Another `name` or `channel` in the body moves the device: what names its tags follows, as with the name of a channel, and a move to another channel needs `project.edit` at both.",
         "x-permission": [
           "project.edit"
         ],
@@ -14190,6 +14218,17 @@
               "default": false,
               "description": "reload right after the write",
               "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
               "type": "boolean"
             }
           },
@@ -14336,7 +14375,7 @@
           }
         },
         "summary": "Put Device",
-        "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. The id (channel and name) cannot change: that is a 409 too.",
+        "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. Another `name` or `channel` in the body moves the device: what names its tags follows, as with the name of a channel, and a move to another channel needs `project.edit` at both.",
         "x-permission": [
           "project.edit"
         ],

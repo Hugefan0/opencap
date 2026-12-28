@@ -152,12 +152,12 @@ impl Writer for AbLogixDriver {
         let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         match res {
             Ok(reply) if reply.status == cip::STATUS_OK => {
-                debug!(device = %self.device.id, tag = %resolved.name, result = "ok", ms, "ab_logix write");
+                debug!(device = %self.device.id, tag = %resolved.name, result = "ok", ms, "ab_logix.write");
                 self.session = Some(session);
                 WriteOutcome::Written { wire: "CIP Write Tag ok".into() }
             }
             Ok(reply) => {
-                debug!(device = %self.device.id, tag = %resolved.name, result = "status", status = reply.status, ms, "ab_logix write");
+                debug!(device = %self.device.id, tag = %resolved.name, result = "status", status = reply.status, ms, "ab_logix.write");
                 self.session = Some(session);
                 WriteOutcome::Rejected {
                     wire: format!(
@@ -169,7 +169,7 @@ impl Writer for AbLogixDriver {
                 }
             }
             Err(e) => {
-                debug!(device = %self.device.id, tag = %resolved.name, result = "net", error = %e, ms, "ab_logix write");
+                debug!(device = %self.device.id, tag = %resolved.name, result = "net", error = %e, ms, "ab_logix.write");
                 session.conn.close(false).await;
                 WriteOutcome::Unknown {
                     reason: format!("{where_}: {e} after the write was sent; the write may or may not have happened"),

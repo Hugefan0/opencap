@@ -421,6 +421,21 @@ impl Accounts {
         })
     }
 
+    /// How many accounts have access at the station `old`, when it can go to `new`.
+    pub fn having_station(&self, old: &str, new: &str) -> Result<usize, Refused> {
+        let count = self.users().having_station(old, new)?;
+        if count > 0 {
+            // `api.manage_users: command_line` is about who gives access, and nobody gets any
+            self.try_to_write().or_else(|why| if matches!(why, Refused::Busy(_)) { Ok(()) } else { Err(why) })?;
+        }
+        Ok(count)
+    }
+
+    /// The channel `old` is called `new`: whoever has access there keeps it. [`Edited::is_changed`] is `false` when nobody has.
+    pub fn rename_station(&self, actor: &Actor, old: &str, new: &str, record: Record<'_>) -> Result<Edited, Refused> {
+        self.edit(&By::Project { actor }, NO_ACCOUNT, record, |users| users.rename_station(old, new))
+    }
+
     pub fn delete(&self, by: &By<'_>, name: &str, record: Record<'_>) -> Result<Edited, Refused> {
         by.may_manage(&self.users(), self.manage)?;
         self.edit(by, name, record, |users| {

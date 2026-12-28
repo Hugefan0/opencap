@@ -381,7 +381,7 @@ impl Driver for AbLogixDriver {
             Ok(c) => c,
             Err(e) => {
                 let err = lost(self, e.to_string());
-                debug!(device = %self.device.id, reason = %e, "ab_logix connect failed");
+                debug!(device = %self.device.id, reason = %e, "ab_logix.connect_failed");
                 return Err(err);
             }
         };
@@ -389,7 +389,7 @@ impl Driver for AbLogixDriver {
             Ok(session) => {
                 debug!(
                     device = %self.device.id, micro800 = session.micro800, batching = session.batching,
-                    ms = started.elapsed().as_millis() as u64, "ab_logix connect ok"
+                    ms = started.elapsed().as_millis() as u64, "ab_logix.connect_ok"
                 );
                 self.session = Some(session);
                 Ok(())
@@ -439,7 +439,7 @@ impl Driver for AbLogixDriver {
                 Ok(replies) => {
                     debug!(
                         device = %self.device.id, names = wire.len(), batching = session.batching,
-                        failed = replies.iter().filter(|r| !r.ok()).count(), ms = started.elapsed().as_millis() as u64, "ab_logix read"
+                        failed = replies.iter().filter(|r| !r.ok()).count(), ms = started.elapsed().as_millis() as u64, "ab_logix.read"
                     );
                     for n in block.names() {
                         if let Some(r) = found.get(n) {
@@ -534,7 +534,7 @@ impl AbLogixDriver {
                 Some(q) => {
                     failed.insert(name, q);
                     values.push(None);
-                    debug!(device = %self.device.id, name, quality = %q, status = ?res.status, ext_status = ?res.ext_status, error = ?res.error, "ab_logix tag error");
+                    debug!(device = %self.device.id, name, quality = %q, status = ?res.status, ext_status = ?res.ext_status, error = ?res.error, "ab_logix.tag_error");
                 }
             }
         }
@@ -548,7 +548,7 @@ impl AbLogixDriver {
             }
         }
         out.extend(tag_values(decoded, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "ab_logix decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_logix.decode_error");
         }));
         out
     }

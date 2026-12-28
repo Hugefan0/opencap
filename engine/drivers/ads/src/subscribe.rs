@@ -380,7 +380,7 @@ impl AdsDriver {
             sink.alive();
             let (every, settle) = (Duration::from_secs(self.params.notify_check_s), self.settle());
             if changed > 0 {
-                debug!(device = %self.device.id, changed, "ads: a check found values no notification had reported");
+                debug!(device = %self.device.id, changed, "ads.check_found_unreported");
             }
             if let Some(s) = self.sub.as_mut() {
                 s.next_check = Some(Instant::now() + every);
@@ -411,6 +411,6 @@ impl AdsDriver {
                 _ => break,
             }
         }
-        debug!(device = %self.device.id, deleted, "ads: notifications deleted");
+        debug!(device = %self.device.id, deleted, "ads.notifications_deleted");
     }
 }

@@ -339,7 +339,7 @@ fn values_of_object(
         });
         out.extend(tag_values(decoded, at, |tag, e| {
             let object = object.object.label();
-            debug!(device, %tag, %object, reason = %e, quality = e.quality.as_str(), "bacnet_ip read");
+            debug!(device, %tag, %object, reason = %e, quality = e.quality.as_str(), "bacnet_ip.read");
         }));
     }
 }
@@ -425,7 +425,7 @@ impl BacnetDriver {
             Err(TxError::Error { class, code }) => Ok(Outcome::Error { class, code }),
             Err(e) if e.too_big() => Ok(Outcome::TooBig(e.text(self.timeout()))),
             Err(TxError::Reject(r)) => {
-                debug!(device = %self.device.id, object = %object.label(), reason = %names::reject_name(r), "bacnet_ip read rejected");
+                debug!(device = %self.device.id, object = %object.label(), reason = %names::reject_name(r), "bacnet_ip.read_rejected");
                 Ok(Outcome::Error { class: names::error_class::SERVICES, code: names::error_code::OTHER })
             }
             Err(e) => Err(e),
@@ -516,7 +516,7 @@ impl BacnetDriver {
         match self.read_specs(&wanted).await {
             Ok(more) => results.extend(more),
             Err(e) => {
-                debug!(device = %self.device.id, error = %e.text(self.timeout()), "bacnet_ip reliability not read")
+                debug!(device = %self.device.id, error = %e.text(self.timeout()), "bacnet_ip.reliability_not_read")
             }
         }
     }
@@ -884,7 +884,7 @@ impl Driver for BacnetDriver {
         match self.open().await {
             Ok(session) => {
                 let i = session.info;
-                debug!(device = %self.device.id, instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip connect");
+                debug!(device = %self.device.id, instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip.connect");
                 let apdu = u16::try_from(i.max_apdu).unwrap_or(1476).clamp(50, 1476);
                 self.shared.peer_apdu.store(apdu, Ordering::Relaxed);
                 self.shared.single.store(false, Ordering::Relaxed);
@@ -893,7 +893,7 @@ impl Driver for BacnetDriver {
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason = %reason, "bacnet_ip connect failed");
+                debug!(device = %self.device.id, reason = %reason, "bacnet_ip.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -908,7 +908,7 @@ impl Driver for BacnetDriver {
         for object in subscribed {
             session.link.tell(&service::Request::SubscribeCov { process, object, lifetime: None }, max_apdu).await;
         }
-        debug!(device = %self.device.id, "bacnet_ip close");
+        debug!(device = %self.device.id, "bacnet_ip.close");
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {

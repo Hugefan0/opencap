@@ -102,7 +102,7 @@ pub fn values_from_reply(
     device_id: &str,
 ) -> HashMap<String, TagValue> {
     tag_values(decode_block(block, reply, params), now_utc(), |tag, e| {
-        debug!(device = %device_id, %tag, reason = %e, "modbus decode error");
+        debug!(device = %device_id, %tag, reason = %e, "modbus_tcp.decode_error");
     })
 }
 
@@ -182,7 +182,7 @@ impl ModbusTcpDriver {
         match res {
             Err(_) => {
                 let close = self.params.close_on_timeout;
-                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus_tcp.request");
                 if close {
                     self.ctx = None;
                 }
@@ -192,17 +192,17 @@ impl ModbusTcpDriver {
                 )))
             }
             Ok(Err(tokio_modbus::Error::Transport(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus_tcp.request");
                 self.ctx = None;
                 Err(DriverError::ConnectionLost(format!("{where_} {what}: connection closed ({e})")))
             }
             Ok(Err(tokio_modbus::Error::Protocol(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "error", error = %e, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "error", error = %e, ms, "modbus_tcp.request");
                 Err(DriverError::Comm(format!("{where_} {what}: {e}")))
             }
             Ok(Ok(Err(exc))) => {
                 let code: u8 = exc.into();
-                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus_tcp.request");
                 let msg = format!("{where_} {what}: {}", exception_text(code));
                 if CONFIG_EXCEPTIONS.contains(&code) {
                     Err(DriverError::BlockConfig(msg))
@@ -211,7 +211,7 @@ impl ModbusTcpDriver {
                 }
             }
             Ok(Ok(Ok(data))) => {
-                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus_tcp.request");
                 Ok(data)
             }
         }
@@ -253,17 +253,17 @@ impl Driver for ModbusTcpDriver {
                 let _ = stream.set_nodelay(true);
                 let unit = Slave(self.params.unit_id as u8);
                 self.ctx = Some(tokio_modbus::client::tcp::attach_slave(stream, unit));
-                debug!(device = %self.device.id, result = "ok", ms, "modbus connect");
+                debug!(device = %self.device.id, result = "ok", ms, "modbus_tcp.connect");
                 return Ok(());
             }
         };
-        debug!(device = %self.device.id, result = "failed", reason = %reason, ms, "modbus connect");
+        debug!(device = %self.device.id, result = "failed", reason = %reason, ms, "modbus_tcp.connect");
         Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
     }
 
     async fn close(&mut self) {
         if self.ctx.take().is_some() {
-            debug!(device = %self.device.id, "modbus close");
+            debug!(device = %self.device.id, "modbus_tcp.close");
         }
     }
 

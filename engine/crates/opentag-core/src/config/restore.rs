@@ -239,6 +239,7 @@ impl ConfigWriter {
             data: json!({"writes": found.writes, "more_changes": found.project.more + found.node.more}),
             comments_lost: Vec::new(),
             references_updated: Vec::new(),
+            dry_run: false,
         };
         let mut documents = Vec::new();
         if now.project != then.project {

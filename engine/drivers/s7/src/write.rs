@@ -220,7 +220,7 @@ impl Writer for S7Driver {
                 return WriteOutcome::NotSent { reason: format!("{where_}: refused by the write guard: {why}") };
             }
             Err(NetError::Reply(ReplyError::Header { code, text })) => {
-                debug!(device = %self.device.id, result = "header_error", code, ms, "s7 write");
+                debug!(device = %self.device.id, result = "header_error", code, ms, "s7.write");
                 return WriteOutcome::Rejected { wire: header_error_text(code).unwrap_or(text) };
             }
             Err(NetError::Timeout) => {
@@ -230,17 +230,17 @@ impl Writer for S7Driver {
             Err(NetError::Frame(f) | NetError::Reply(ReplyError::Malformed(f))) => format!("unusable reply ({f})"),
             Ok(reply) => match item_code(&reply) {
                 Ok(0xFF) => {
-                    debug!(device = %self.device.id, result = "ok", ms, "s7 write");
+                    debug!(device = %self.device.id, result = "ok", ms, "s7.write");
                     return WriteOutcome::Written { wire: "S7 write var ok".into() };
                 }
                 Ok(code) => {
-                    debug!(device = %self.device.id, result = "return_code", code, ms, "s7 write");
+                    debug!(device = %self.device.id, result = "return_code", code, ms, "s7.write");
                     return WriteOutcome::Rejected { wire: return_code_text(code) };
                 }
                 Err(f) => format!("unusable reply ({f})"),
             },
         };
-        debug!(device = %self.device.id, result = "unknown", why, ms, "s7 write");
+        debug!(device = %self.device.id, result = "unknown", why, ms, "s7.write");
         self.drop_conn();
         WriteOutcome::Unknown { reason: format!("{where_}: {why}; the connection was closed") }
     }

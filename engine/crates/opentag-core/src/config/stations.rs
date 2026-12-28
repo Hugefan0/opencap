@@ -132,6 +132,22 @@ impl Stations {
         self.at(station_of(path)).has(Permission::Read)
     }
 
+    /// Is this station named, with whatever rights?
+    pub fn has(&self, name: &str) -> bool {
+        name != EVERYWHERE && self.0.contains_key(name)
+    }
+
+    /// The same rights at `new` in the place of `old`; `None` when `old` is not named.
+    pub fn renamed(&self, old: &str, new: &str) -> Option<Self> {
+        if !self.has(old) {
+            return None;
+        }
+        let mut stations = self.0.clone();
+        let rights = stations.remove(old)?;
+        stations.entry(new.into()).or_default().extend(rights);
+        Some(Self(stations))
+    }
+
     /// The names, without [`EVERYWHERE`].
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str).filter(|name| *name != EVERYWHERE)

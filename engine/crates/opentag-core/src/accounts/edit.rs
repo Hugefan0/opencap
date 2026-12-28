@@ -11,6 +11,9 @@ use super::refused::Refused;
 use crate::config::audit::{Actor, Change};
 use crate::config::{ManageUsers, Permission, Permissions, Role};
 
+/// The action of [`Users::rename_station`] in the audit log.
+pub const STATION_RENAME: &str = "station.rename";
+
 /// Who changes the accounts.
 #[derive(Clone, Copy)]
 pub enum By<'a> {
@@ -29,6 +32,8 @@ pub enum By<'a> {
     FirstLogin { via: &'a str },
     /// `opentag-engine user`, run by this user of the operating system.
     CommandLine { user: &'a str, now: DateTime<Utc> },
+    /// Whoever gives a channel another name ([`Users::rename_station`]). They manage no accounts by it.
+    Project { actor: &'a Actor },
 }
 
 /// An account to make.
@@ -108,6 +113,7 @@ impl By<'_> {
         }
         match self {
             Self::CommandLine { .. } => Ok(()),
+            Self::Project { .. } => Err(Refused::Role),
             _ if manage == ManageUsers::CommandLine => Err(Refused::CommandLineOnly),
             _ => Ok(()),
         }
@@ -119,6 +125,7 @@ impl By<'_> {
             Self::Account { who, .. } => who.role.may(),
             Self::Desktop { .. } | Self::FirstLogin { .. } => Role::Admin.may(),
             Self::CommandLine { .. } => Permissions::ALL,
+            Self::Project { .. } => Permissions::NONE,
         }
     }
 
@@ -146,6 +153,7 @@ impl By<'_> {
             Self::Desktop { via } => admin("desktop", via),
             Self::FirstLogin { via } => admin("setup", via),
             Self::CommandLine { user, .. } => admin(user, "cli"),
+            Self::Project { actor } => (*actor).clone(),
         }
     }
 }
@@ -286,6 +294,31 @@ impl Users {
             return Ok(role); // it is the account's own, and in no list
         }
         self.role(role.as_str()).ok_or_else(|| Refused::UnknownRole(role.as_str().into()))
+    }
+
+    /// How many accounts have access at the station `old`, for a channel that is called `new` from now on. Access at `new` would be
+    /// joined with it, and that is for somebody who manages accounts to say.
+    pub fn having_station(&self, old: &str, new: &str) -> Result<usize, Refused> {
+        let at = |name: &str| self.accounts.iter().filter(|a| a.role.stations().is_some_and(|s| s.has(name))).count();
+        match at(new) {
+            0 => Ok(at(old)),
+            _ => Err(Refused::StationTaken(new.into())),
+        }
+    }
+
+    /// Whoever has access at the station `old` has the same at `new`, and is somebody else by it. `None`: nobody has.
+    pub fn rename_station(&mut self, old: &str, new: &str) -> Result<Option<Deed>, Refused> {
+        if self.having_station(old, new)? == 0 {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        for account in &mut self.accounts {
+            if let Some(stations) = account.role.stations().and_then(|stations| stations.renamed(old, new)) {
+                (account.role, account.person) = (Role::at(stations), 0);
+                names.push(account.name.clone());
+            }
+        }
+        Ok(Some(Deed::new(STATION_RENAME, new, json!({"from": old, "to": new, "accounts": names}))))
     }
 
     fn position_of_role(&self, name: &str) -> Result<usize, Refused> {

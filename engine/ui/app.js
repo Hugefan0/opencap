@@ -2734,6 +2734,7 @@
           if (node) {
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
+            if (kind === "channel" || kind === "device") out.push(this.mvItem(kind));
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
             if (kind === "tag" && mayAll("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
@@ -2754,7 +2755,7 @@
         },
         menus: function () {
           var self = this;
-          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(),
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(), this.mvItem(this.mvOf()),
             { key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag)), title: this.writeBlocked("edit_tag") }].concat(this.tagsEnabledItems()));
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
@@ -2841,6 +2842,8 @@
           else if (kind === "new_device") this.openWizard("device");
           else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "duplicate_device") this.openDuplicateDevice();
+          else if (kind === "move_channel") this.openMove("channel");
+          else if (kind === "move_device") this.openMove("device");
           else if (kind === "enable_tags") this.setTagsEnabled(true);
           else if (kind === "disable_tags") this.setTagsEnabled(false);
           else if (kind === "new_tag") this.openNewTag(false);
@@ -3366,7 +3369,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("fieldcheck"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
+      }, mixin("browse"), mixin("fieldcheck"), mixin("move"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
     });
 
     // ------------------------------------------------------------ the dialog of a connection (connections.js)

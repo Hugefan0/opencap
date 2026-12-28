@@ -138,7 +138,7 @@ impl Slot {
 
     fn push(&self, heard: Heard) {
         if self.queue.try_send(heard).is_err() {
-            debug!("bacnet_ip: a device's receive queue is full; datagram dropped");
+            debug!("bacnet_ip.receive_queue_full");
         }
     }
 
@@ -229,7 +229,7 @@ async fn receive(socket: Arc<UdpSocket>, slots: Slots) {
             Ok(_) => {}
             // Windows reports an unreachable peer here; the socket stays usable
             Err(e) => {
-                debug!(error = %e, "bacnet_ip: receive error");
+                debug!(error = %e, "bacnet_ip.receive_error");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -316,7 +316,7 @@ fn acknowledge_notification(socket: &UdpSocket, to: SocketAddrV4, source: Option
         return;
     }
     if let Err(e) = socket.try_send_to(&datagram, SocketAddr::V4(to)) {
-        debug!(error = %e, "bacnet_ip: could not acknowledge a notification");
+        debug!(error = %e, "bacnet_ip.acknowledge_failed");
     }
 }
 
@@ -516,7 +516,7 @@ impl Link {
         let invoke = self.next_invoke();
         let datagram = Self::datagram(&peer, true, &request.apdu(invoke, max_apdu, false));
         if let Err(e) = send_checked(&self.hub.socket, &datagram, peer.addr).await {
-            debug!(error = ?e, "bacnet_ip: could not send");
+            debug!(error = ?e, "bacnet_ip.send_failed");
         }
     }
 
