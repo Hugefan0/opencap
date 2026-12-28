@@ -16,6 +16,8 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
   ([how](configuration/index.md#scan-mode)). The import takes both over from KEPServerEX: most devices come in as `client`, and their tags keep their scan rates.
 - **An OPC UA client that vanishes** no longer leaves its monitored items counted and its dynamic tags read until a restart.
 - **In the log at `debug`,** the lines of the drivers have other names: `modbus_tcp.connect` for `modbus connect`. The names at `info` and above are as before.
+- **The log line `bacnet_ip.identity`** has the number of the BACnet device as `device_instance`. It was `instance`, which hid the name of the node on that line: change a filter that uses it.
+- **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
 
 ## 3.0.0
 

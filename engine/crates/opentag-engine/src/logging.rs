@@ -6,7 +6,7 @@
 //! - **Reason codes.** A `warning` or `error` carries `reason` from the closed lists of
 //!   `opentag_core::reasons`. A call site that names none gets the default for its event; one that
 //!   wrote free text under `reason` has it moved to `detail`.
-//! - **Flood control.** Repeats of the same event, device and reason at `warning` or `error` are
+//! - **Flood control.** Repeats of the same event (its message, and its name in the field `event` if it has one), device and reason at `warning` or `error` are
 //!   written the first time; the next line after a minute carries `suppressed=N` (the repeats in
 //!   between). State-change events are never suppressed.
 
@@ -106,7 +106,7 @@ pub fn log_panics() {
 
 type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
-/// (event, device, reason) -> (time of the last line written, repeats dropped since).
+/// (event and its name, device, reason) -> (time of the last line written, repeats dropped since).
 type Seen = HashMap<(String, String, String), (f64, u64)>;
 
 /// Decides which repeats are written. Pure apart from its clock.
@@ -211,7 +211,11 @@ pub fn render(
         };
         // an outbox event names its agent: two agents' identical events are two problems
         let device = ["device", "agent"].iter().find_map(|k| fields.get(*k).and_then(Value::as_str)).unwrap_or("");
-        suppressed = flood.admit(&event, device, &code)?;
+        // one message can stand for several events that the field `event` tells apart (D-771)
+        suppressed = match fields.get("event").and_then(Value::as_str) {
+            Some(name) => flood.admit(&format!("{name}: {event}"), device, &code)?,
+            None => flood.admit(&event, device, &code)?,
+        };
         fields.insert("reason".into(), code.into());
     }
     let mut out = Map::new();
@@ -410,6 +414,23 @@ pub(crate) mod tests {
             (Some("S/OTHER"), Some("refused")),
             "own budgets"
         );
+    }
+
+    #[test]
+    fn events_that_share_a_message_do_not_hide_each_other() {
+        let (now, flood) = fake_clock();
+        let sink = with_subscriber(flood, || {
+            for _ in 0..3 {
+                tracing::warn!(event = "bad_community", "snmp.notification_dropped");
+                tracing::warn!(event = "unknown_source", "snmp.notification_dropped");
+            }
+            *now.lock().unwrap() = 61.0;
+            tracing::warn!(event = "bad_community", "snmp.notification_dropped");
+        });
+        let l = lines(&sink);
+        let names: Vec<_> = l.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(names, ["bad_community", "unknown_source", "bad_community"]);
+        assert_eq!(l[2]["suppressed"], 2, "only its own repeats");
     }
 
     #[test]

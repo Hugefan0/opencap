@@ -884,7 +884,7 @@ impl Driver for BacnetDriver {
         match self.open().await {
             Ok(session) => {
                 let i = session.info;
-                debug!(device = %self.device.id, instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip.connect");
+                debug!(device = %self.device.id, device_instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip.connect");
                 let apdu = u16::try_from(i.max_apdu).unwrap_or(1476).clamp(50, 1476);
                 self.shared.peer_apdu.store(apdu, Ordering::Relaxed);
                 self.shared.single.store(false, Ordering::Relaxed);
@@ -1097,7 +1097,7 @@ impl Driver for BacnetDriver {
         out.insert("max_apdu".into(), json!(info.max_apdu));
         let names = ["both", "transmit", "receive", "none"];
         out.insert("segmentation".into(), json!(names.get(info.segmentation as usize).unwrap_or(&"unknown")));
-        info!(device = %self.device.id, instance = info.instance, "bacnet_ip.identity");
+        info!(device = %self.device.id, device_instance = info.instance, "bacnet_ip.identity");
         out
     }
 

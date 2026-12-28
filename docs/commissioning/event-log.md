@@ -2490,11 +2490,11 @@ Fields: `bbmd` (string), `error` (string).
 
 ### `bacnet_ip.identity`
 
-`info`, since 1.0.0. The identity of `device` was read (instance `instance`).
+`info`, since 1.0.0. The identity of `device` was read (instance `device_instance`).
 
 **Why:** Somebody asked for the identity of the device, on its page, with `opentag-engine identity` or in a field check.
 
-Fields: `device` (string), `instance` (integer).
+Fields: `device` (string), `device_instance` (integer).
 
 ### `bacnet_ip.no_read_property_multiple; reading one property at a time`
 

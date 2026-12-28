@@ -8178,3 +8178,9 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
 - **The names that are there stay,** also those that break the rule `<source>.<what>` (`legacy`): people filter by them. New ones follow it.
 - **Events without a test are on a list that only gets shorter.** To test all of them first would have kept the catalogue back.
 - **The DEBUG lines of the drivers have such names too now** (`modbus_tcp.connect` for `modbus connect`); nothing depended on the old ones. They are not in the catalogue.
+
+### D-771 Two lines of the log that hid something
+- `bacnet_ip.identity` gave the number of the BACnet device as `instance`, in the place of the name of the node that every line has. It is `device_instance` now, as in the
+  identity itself. The catalogue test refuses `instance` as a field of an event; `poller_started` has it with the name of the node.
+- Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
+  by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
