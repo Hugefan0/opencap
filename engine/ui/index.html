@@ -9,6 +9,7 @@
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
 <script src="browse.js" defer></script>
 <script src="fieldcheck.js" defer></script>
+<script src="move.js" defer></script>
 <script src="discover.js" defer></script>
 <script src="publish.js" defer></script>
 <script src="wizard.js" defer></script>
@@ -897,6 +898,34 @@
       <div class="ws-dlg-foot">
         <button type="button" @click="closeFieldCheck()" x-text="t('fc.close')"></button>
         <button type="button" class="primary" name="fc-run" :disabled="!fcCanStart()" @click="fcRun()" x-text="fcRunText()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="mv.open" x-cloak @keydown.escape.window="mv.open && closeMove()">
+    <div id="ws-mvdlg" class="ws-dlg ws-wdlg" role="dialog" aria-modal="true" :aria-label="mvTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="mvTitle()"></h2><button type="button" class="link close" @click="closeMove()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body" @submit.prevent="submitMove()">
+        <div class="stack">
+          <label><span x-text="t('move.name')"></span> <input type="text" name="move-name" autocomplete="off" spellcheck="false" x-model="mv.name" @input="mvTyped()"></label>
+          <template x-if="mvIsDevice()">
+            <label><span x-text="t('common.channel')"></span> <select name="move-channel" x-model="mv.channel" @change="mvTyped()">
+              <template x-for="c in mv.channels" :key="c"><option :value="c" x-text="c" :selected="c === mv.channel"></option></template></select></label>
+          </template>
+          <p class="muted small" x-text="t('move.note')"></p>
+          <div id="ws-mv-told" x-show="mv.told" role="status">
+            <p x-show="mvWarnings().length" x-text="t('move.warnings')"></p>
+            <ul id="ws-mv-warnings" class="small"><template x-for="(m, i) in mvWarnings()" :key="i"><li x-text="m"></li></template></ul>
+            <p x-text="mvFollowsTitle()"></p>
+            <ul id="ws-mv-follows" class="small"><template x-for="(m, i) in mvFollows()" :key="i"><li x-text="m"></li></template></ul>
+          </div>
+        </div>
+        <p class="error" role="alert" x-show="mv.error" x-text="mv.error"></p>
+        <ul id="ws-mv-errors" class="error small" x-show="mv.errors.length"><template x-for="(m, i) in mv.errors" :key="i"><li x-text="m"></li></template></ul>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeMove()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" name="move-ok" :disabled="mvDisabled()" @click="submitMove()" x-text="mvOk()"></button>
       </div>
     </div>
   </div>

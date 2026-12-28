@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use opentag_core::config::audit::{Actor, AuditLog, Change};
+use opentag_core::config::move_edit::Rename;
 use opentag_core::config::writes::{ConfigWriter, Outcome, WriteFailure};
 use opentag_core::config::{station_of, Permission, Role, Stations};
 
@@ -172,6 +173,21 @@ impl Edit {
         let mut answer = self.make(change).await?;
         *answer.status_mut() = StatusCode::CREATED;
         Ok(answer)
+    }
+
+    /// [`Edit::make`] for a change that may give something another name: `dry_run` says what it would do and changes nothing.
+    pub async fn rename<F>(self, dry_run: bool, change: F) -> Answer
+    where
+        F: FnOnce(&ConfigWriter, Rename<'_>, &AuditLog, &Actor, Option<&str>) -> Result<Outcome, WriteFailure>
+            + Send
+            + 'static,
+    {
+        let app = self.app.clone();
+        let make = move |writer: &ConfigWriter, audit: &AuditLog, actor: &Actor, if_match: Option<&str>| {
+            let access = app.auth.access(audit);
+            change(writer, Rename { dry_run, access: Some(&access) }, audit, actor, if_match)
+        };
+        self.make(make).await
     }
 
     /// Something else that needs the writer: the preview of a change, a step of an import. 503 without a directory of

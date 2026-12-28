@@ -274,30 +274,6 @@ fn renaming_a_tag_by_a_replacement_is_a_drop_of_the_old_name() {
     fs::remove_dir_all(&d).unwrap();
 }
 
-#[test]
-fn the_id_a_tag_path_is_built_from_cannot_be_changed_by_a_device_or_channel_write() {
-    let (d, w, audit) =
-        setup("ids", json!({"alarms": [{"id": "a1", "tag": "Plant B/PLC2/Y", "type": "digital", "state": true}]}));
-    let rev = config_revision(&d);
-    let before = state(&d);
-    for (body, partial) in
-        [(json!({"name": "PLC9"}), true), (json!({"channel": "Plant A"}), true), (json!({"id": "Plant B/PLC9"}), true)]
-    {
-        let e = w.update_device(&audit, &actor(), B, &body, partial, Some(&rev)).unwrap_err();
-        assert!(e.status == 409 || e.status == 422, "{body}: {} {}", e.status, e.message);
-    }
-    let mut put = device_body(&d, B);
-    put["name"] = json!("PLC9");
-    put.as_object_mut().unwrap().remove("id");
-    let e = w.update_device(&audit, &actor(), B, &put, false, Some(&rev)).unwrap_err();
-    assert_eq!(e.status, 409, "{}", e.message);
-    assert!(e.message.contains("not implemented"), "{}", e.message);
-    let e = w.update_channel(&audit, &actor(), "Plant B", &json!({"name": "Plant C"}), Some(&rev)).unwrap_err();
-    assert_eq!(e.status, 409, "{}", e.message);
-    assert_eq!(state(&d), before);
-    fs::remove_dir_all(&d).unwrap();
-}
-
 /// Grants on a modbus device, as `tag_references.rs` has them: `LEVEL`'s interlock reads `Pump.Run`.
 fn with_grants(d: &Path) {
     let mut f = project(d);

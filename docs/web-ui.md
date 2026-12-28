@@ -134,6 +134,9 @@ Right-click a group (as an admin):
 - **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
   it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
 
+**Rename channel…** and **Rename or move device…** (right-click one) first show what would change: what follows the new name, and what other
+programs will see. Then the same button does it ([details](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)).
+
 **Rename tag…** (right-click a tag) renames one tag. What names it (alarms, derived tags, log group columns, exact stream
 and log selections) follows in the same change and the dialog lists it; a selection pattern is not rewritten and a warning
 says when the new name enters or leaves one. A tag with a write grant, or one that an interlock reads, is not renamed: the

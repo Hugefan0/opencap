@@ -378,7 +378,7 @@ impl ConfigWriter {
             set_props(dev, &now, &props);
             let after = state(dev, &now);
             let data = json!({"group": info(dev, &now), "tags_renamed": renamed, "references_updated": updated});
-            Ok(Applied { before, after, data, warnings, references_updated: Vec::new() })
+            Ok(Applied { data, warnings, ..Applied::changed(before, after) })
         })
     }
 
@@ -433,7 +433,7 @@ impl ConfigWriter {
             let data = json!({"deleted": {"path": path, "tags": tags.len(), "groups": below,
                                           "write_grants": tag_grants(&tags)}});
             let before = json!({"path": path, "groups": objects, "tags": tags});
-            Ok(Applied { before, after: Json::Null, data, warnings, references_updated: Vec::new() })
+            Ok(Applied { data, warnings, ..Applied::removed(before) })
         })
     }
 }

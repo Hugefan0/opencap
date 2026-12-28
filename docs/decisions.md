@@ -8154,3 +8154,14 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
 - **The names that are there stay,** also those that break the rule `<source>.<what>` (`legacy`): people filter by them. New ones follow it.
 - **Events without a test are on a list that only gets shorter.** To test all of them first would have kept the catalogue back.
 - **The DEBUG lines of the drivers have such names too now** (`modbus_tcp.connect` for `modbus connect`); nothing depended on the old ones. They are not in the catalogue.
+### D-765 Another name for a channel or a device
+This replaces the refusal of D-515. A path is `Channel/Device/Tag`, so another name changes every path below it.
+
+- **All of it or nothing,** in one version of the configuration with the settings of the node: what names a path literally is rewritten, and a `select` up to the name. A pattern
+  that would lose a tag, or stop keeping one out, refuses. One that newly reaches a tag is told, as when a tag is made there.
+- **A write grant never follows** (RFC 0002 section 14.2). It stands for a decision about one tag of one PLC, and a rename must not be a way to carry it to another.
+- **The access to a station does follow.** Otherwise a rename would lock people out, and a new channel with the old name would let them in there. Nobody gets more by it: a name
+  that accounts have access to already, without a channel, is refused. It also holds with `api.manage_users: command_line`, because nobody is given anything.
+  The audit log has it as `station.rename`. Whoever renames a channel needs `project.edit` for the whole node.
+- **No alias of the old name.** Two names for one tag would be in every client and log for good. The preview (`dry_run`) says which clients have to be changed.
+- **History is not rewritten:** it says what the tag was called at the time.

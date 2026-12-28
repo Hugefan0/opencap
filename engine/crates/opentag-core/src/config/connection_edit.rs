@@ -286,6 +286,7 @@ impl ConfigWriter {
             data: Json::Null,
             comments_lost: Vec::new(),
             references_updated: Vec::new(),
+            dry_run: false,
         };
         done.data = after.map_or(Json::Null, |after| described(name, after, &env.all()));
         if new_text == old_text {
