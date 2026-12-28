@@ -363,12 +363,19 @@ async function whatElseHappens(browser, n) {
   check(!(await page.isVisible("#ds-error")), "the reason goes when that search has ended");
 
   // ---- the engine starts the search, and its answer does not come
-  await page.route("**/channels/*/discover", async (route) => { await route.fetch(); await route.abort("connectionreset"); }, { times: 1 });
+  // It stays until the page has shown the search: taken away in the middle, it can hold up the question that follows.
+  const unanswered = async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await route.fetch();
+    return route.abort("connectionreset");
+  };
+  await page.route("**/channels/*/discover", unanswered);
   await expecting(GONE, async () => {
     await search(page, n.many);
     await waitFor(async () => /Asked \d+ of 60/.test(await page.innerText("#ds-asked")), "the search that runs", 15000);
   });
   check(await page.isEnabled("[name=ds-cancel]") && !(await page.isVisible("#ds-error")), "a search whose start got no answer is found, and can be ended");
+  await page.unroute("**/channels/*/discover", unanswered);
   await page.click("[name=ds-cancel]");
   await waitFor(async () => /The search was ended/.test(await page.innerText(STATUS)), "the end of the search", 15000);
 

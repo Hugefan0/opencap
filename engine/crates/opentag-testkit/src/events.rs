@@ -409,7 +409,7 @@ macro_rules! number { ($($x:tt)*) => { f($($x)*) }; }
 
     #[test]
     fn the_strings_of_tests_are_those_no_release_has() {
-        let here = file!().rsplit('/').next().unwrap();
+        let here = file!().rsplit(['/', '\\']).next().unwrap();
         let strings = strings_of_tests();
         let has = |s: &str| strings.iter().any(|(file, text)| file.ends_with(here) && text == s);
         assert!(has("a.rs:6"));
