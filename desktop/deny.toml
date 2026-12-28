@@ -60,16 +60,10 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]
 # Known vulnerabilities and unmaintained notices fail the gate (unlike engine/deny.toml, D-061:
-# here every unmaintained crate is someone else's, so each one is listed and tracked below).
+# here every unmaintained crate is someone else's, so one that has to be ignored is listed with its reason
+# and an issue that tracks it; none is at the moment, D-786).
 # `unmaintained = "all"` is spelled out: cargo-deny's default scope differs between versions
 # (0.22 checks only direct dependencies), and this gate must not depend on that.
 # Yanked releases warn.
 unmaintained = "all"
 yanked = "warn"
-
-[[advisories.ignore]]
-id = "RUSTSEC-2024-0370"
-reason = """proc-macro-error 1.0.4 is unmaintained (not a vulnerability). It is a compile-time proc-macro helper of
-glib-macros 0.18, reached only through Tauri's Linux webview stack (gtk/glib 0.18 via muda, tao, wry,
-webkit2gtk); nothing from it ships in the binary and we cannot replace it ourselves.
-Remove when Tauri leaves gtk-rs 0.18: https://github.com/openscada-projects/OpenTag/issues/102"""

@@ -101,13 +101,14 @@ The app signs in with the user name and the password of the entry and opens the 
 - An engine with `http://` on another computer is marked: passwords cross the network in the clear, also one that is typed in the
   window. That is for the plant's own network; where that is not enough, put an HTTPS proxy in front of the engine.
 - The launcher has a strict Content-Security-Policy and writes text as text.
-- `tauri` is pinned to a reviewed minor version: that a page from elsewhere has no command depends on it.
+- `tauri` is locked to a reviewed version (`src-tauri/Cargo.toml` says what was looked at): that a page from elsewhere has no
+  command depends on it. `--self-test` asks for a command in the window of the web UI and fails if it gets an answer.
 - The app that is started later finds the first one through a port on 127.0.0.1 and a secret in a file that only this person
   can read. All it can ask for is to be shown.
 
 ## Develop
 
-Rust 1.85+. On Linux:
+Rust 1.92+ (Tauri asks for it; the engine needs less). On Linux:
 
 ```bash
 sudo apt-get install -y libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev build-essential pkg-config file

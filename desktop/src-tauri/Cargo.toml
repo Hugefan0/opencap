@@ -10,11 +10,14 @@ authors.workspace = true
 publish.workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }   # pinned to the reviewed minor; Cargo.lock has 2.7.5
+tauri-build = { version = "2.8", features = [] }   # pinned to the reviewed minor; Cargo.lock has 2.8.1
 
 [dependencies]
 opentag-desktop-core = { path = "../core", features = ["keychain"] }
-tauri = { version = "2.12", features = ["tray-icon"] }   # reviewed: remote origins get no IPC without an ACL entry (2.12.6)
+# Reviewed (2.13.1, D-786): a remote origin gets no IPC without an ACL entry. In Webview::on_message a request from a page that
+# is not the app's own (is_local_url) needs one for every command, ours too, and the URL is the webview's, set by wry. A new
+# version needs this review again; --self-test asks from the web UI's window and expects to be refused.
+tauri = { version = "2.13", features = ["tray-icon"] }
 serde.workspace = true
 serde_json.workspace = true
 

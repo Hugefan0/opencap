@@ -22,6 +22,7 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **Import of IEC 60870-5-104 from KEPServerEX:** k, w, the timers, the originator address and the interrogation periods come over, and the tag
   addresses become OpenTag's ([settings](driver_params.md), [addresses](drivers/iec104/index.md#importing-from-kepserverex)). Commands and set points are imported disabled.
 - **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
+- **Desktop app:** built with Tauri 2.13. To build it yourself you need Rust 1.92 or newer.
 
 ## 3.0.0
 

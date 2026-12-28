@@ -8213,3 +8213,17 @@ Issue #215. It replaces the last sentence of D-350: k, w, the timers and the per
 - **The time zone is not read,** because its key is in none of the sources. The report says so for every device.
 - **A BACnet device ID is `<network>.<instance>`,** `1.100` for example, says PTC's [BACnet/IP manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/bacnet-ip-manual.pdf)
   (2025). The import wanted the instance alone and left out every device with a network. A network other than the channel's own becomes `params.network`.
+
+### D-786 Desktop: Tauri 2.13.1, Rust 1.92, and no advisory is ignored
+
+**Decision.** The desktop app moves from Tauri 2.12.6 to 2.13.1. Its Linux stack is gtk-rs 0.19 with glib 0.22, which no longer brings in
+the unmaintained `proc-macro-error`, so the ignore of RUSTSEC-2024-0370 is gone from `desktop/deny.toml` (#102). The desktop workspace
+asks for Rust 1.92, as Tauri does; the engine stays at 1.85. The system packages are the same (webkit2gtk 4.1, GTK 3).
+
+**Review.** That a page of an engine gets no IPC was read again in the sources of 2.13.1 and compared with 2.12.6. The ACL (`ipc/authority.rs`)
+and the IPC protocols (`ipc/protocol.rs`) are unchanged, and so is the check in `Webview::on_message`: a request from a remote origin
+needs an ACL entry for every command, and our one capability names the launcher and no remote address. What counts as the app's own page
+(`is_local_url`) got narrower on Windows. `--self-test` now proves it in the real webview: the window of the web UI asks for `state` and
+has to be refused.
+
+**An engine at `*.localhost` is refused.** On Windows Tauri takes `ipc.localhost` or `tauri.localhost`, at any port, for the app's own page.

@@ -31,7 +31,7 @@ use url::Url;
 
 use check::{Check, Checker, Health};
 use engine::{Engine, Status};
-pub use nodes::NodeInput;
+pub use nodes::{is_inside_app, NodeInput};
 use nodes::{Node, Nodes};
 pub use platform::MINIMIZED;
 use secrets::Secrets;
