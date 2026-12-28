@@ -55,6 +55,37 @@ fixtures (`project_stream_*`, `project_derived_*`, `project_write_*`, `poller_op
 
 All data is synthetic, with addresses from RFC 5737 (`192.0.2.x`).
 
+## Events
+
+`events.json` is the catalogue of the event log: every event the engine logs at `info`, `warning` or `error`, with its cause and
+what to do (#134, D-770). The page `docs/commissioning/event-log.md` is made from it.
+`engine/crates/opentag-core/tests/event_catalogue.rs` reads the lines from the sources and fails for an event without an entry (it
+prints one to begin with), an entry that nothing logs, other levels or fields than the source has, and a `warning` or `error`
+without a `fix`.
+
+**To add an event:** write the line and a test that expects it, add the entry beside those of its source, then in `engine/`:
+
+```bash
+OPENTAG_BLESS=1 cargo test --locked -p opentag-core --test event_catalogue
+```
+
+| Key | What |
+|---|---|
+| `name` | as it is in the source, a `{...}` in it included; a field `event = "..."` goes before the message |
+| `levels`, `source`, `since` | `source` is one of `sources`; `since` is the version that brings the event |
+| `required`, `optional` | the fields, each with `string`, `integer`, `number` or `boolean`. Not listed: `reason` with a code, which every `warning` and `error` has. Other words given as `reason` there arrive as `detail` |
+| `message`, `cause`, `fix` | for whoever runs the plant: short, plain, with the name of the setting, page or command. `{field}` stands for a field. A `fix` may be empty for `info` only |
+| `legacy` | the name is older than the rule below. Such names stay, because people filter by them |
+| `site`, `kinds` | for a name that only the running program knows: the message in the source; what `{kind}` can be |
+
+**Names.** `<source>.<what>`, in lower case with `_` between words: `device.offline`. The name never changes afterwards and has no
+values in it: those are fields.
+
+**Levels.** `error`: a function is down and somebody has to act. `warning`: the service goes on, but something should be put right.
+`info`: a change of state, a start or a stop, something a person did; not once for each request or poll. `debug`: everything for
+finding a fault; it is not in the event log and not in the catalogue. What touches security (a refused sign-in, a changed account,
+the kill switch) is a line at `info` or `warning` **and** an entry in the audit log.
+
 ## Script API
 
 | File | What | Served at |

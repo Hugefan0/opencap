@@ -51,6 +51,8 @@ The engine logs JSON lines on stdout (`log_level: DEBUG` in `node.yaml` logs eve
 
 ## Common problems
 
+What a line of the event log means and what to do about it: [Event log messages](event-log.md).
+
 | Symptom | Likely cause and fix |
 |---|---|
 | `check` says a driver is not built in | `opentag-engine drivers` shows what this build has; use a release that includes it |

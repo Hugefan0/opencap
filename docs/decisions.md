@@ -8145,3 +8145,12 @@ RFC 0005 section 13. The owner asked for "an admin which can create users and gi
 - **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
 - **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
 - **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.
+
+### D-770 One catalogue of the events of the log
+Issue #134. `schema/events.json` says of every event at INFO or above why it is logged and what to do; the page *Event log messages* is made from it.
+
+- **The sources are read, not the running engine.** A test compares the catalogue with every `info!`, `warn!` and `error!`, so an event no test ever causes is in it, too.
+  Any other way to write a line fails the test.
+- **The names that are there stay,** also those that break the rule `<source>.<what>` (`legacy`): people filter by them. New ones follow it.
+- **Events without a test are on a list that only gets shorter.** To test all of them first would have kept the catalogue back.
+- **The DEBUG lines of the drivers have such names too now** (`modbus_tcp.connect` for `modbus connect`); nothing depended on the old ones. They are not in the catalogue.
