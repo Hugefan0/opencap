@@ -241,7 +241,7 @@ pub(crate) async fn establish(
         };
         silence = silence.max(revised_publishing.saturating_mul(revised_keepalive.max(1)));
         debug!(device = %where_, subscription = id, publishing_ms = revised_publishing.as_millis() as u64,
-               keepalive_count = revised_keepalive, items = chunk.len(), "opcua_client subscription created");
+               keepalive_count = revised_keepalive, items = chunk.len(), "opcua_client.subscription_created");
 
         // (the results of a request come back as one array: the same 1000 as above)
         for batch in chunk.chunks(params.max_items.clamp(1, MAX_NOTIFICATIONS_PER_PUBLISH as usize)) {

@@ -254,7 +254,7 @@ impl Writer for MelsecMcDriver {
                 WriteOutcome::NotSent { reason: format!("{where_}: refused by the write guard: {why}") }
             }
             Err(NetError::Timeout) => {
-                debug!(device = %dev, result = "timeout", ms, "melsec write");
+                debug!(device = %dev, result = "timeout", ms, "melsec.write");
                 unknown(
                     self,
                     format!(
@@ -263,21 +263,21 @@ impl Writer for MelsecMcDriver {
                 )
             }
             Err(NetError::Lost(l)) => {
-                debug!(device = %dev, result = "conn_lost", error = %l, ms, "melsec write");
+                debug!(device = %dev, result = "conn_lost", error = %l, ms, "melsec.write");
                 unknown(self, format!("{where_}: connection lost after sending ({l})"))
             }
             Err(NetError::Frame(f)) => {
-                debug!(device = %dev, result = "bad_reply", error = %f, ms, "melsec write");
+                debug!(device = %dev, result = "bad_reply", error = %f, ms, "melsec.write");
                 unknown(self, format!("{where_}: unusable reply ({f}); the socket was closed"))
             }
             Ok(reply) => match parse_reply(&reply) {
                 Err(f) => unknown(self, format!("{where_}: unusable reply ({f}); the socket was closed")),
                 Ok(Reply::EndCode(code)) => {
-                    debug!(device = %dev, result = "end_code", code, ms, "melsec write");
+                    debug!(device = %dev, result = "end_code", code, ms, "melsec.write");
                     WriteOutcome::Rejected { wire: end_code_text(code) }
                 }
                 Ok(Reply::Data(d)) if d.is_empty() => {
-                    debug!(device = %dev, result = "ok", ms, "melsec write");
+                    debug!(device = %dev, result = "ok", ms, "melsec.write");
                     WriteOutcome::Written { wire: "MC 1401 ok".into() }
                 }
                 Ok(Reply::Data(d)) => unknown(

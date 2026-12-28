@@ -403,13 +403,13 @@ impl Driver for DnpDriver {
             warn!(device = %self.device.id, reason = "protocol_error", error = %e, "dnp3.unsolicited_refused");
         }
         self.fresh = Some(Instant::now());
-        debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3 connect");
+        debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3.connect");
         Ok(())
     }
 
     async fn close(&mut self) {
         if self.session.take().is_some() {
-            debug!(device = %self.device.id, "dnp3 close");
+            debug!(device = %self.device.id, "dnp3.close");
         }
         self.fresh = None;
         self.push = None;

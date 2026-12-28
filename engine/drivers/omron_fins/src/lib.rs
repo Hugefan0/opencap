@@ -264,13 +264,13 @@ impl Driver for FinsDriver {
         };
         match opened {
             Ok(conn) => {
-                debug!(device = %self.device.id, da1 = conn.route.da1, sa1 = conn.route.sa1, tcp = conn.is_tcp(), "omron_fins connect");
+                debug!(device = %self.device.id, da1 = conn.route.da1, sa1 = conn.route.sa1, tcp = conn.is_tcp(), "omron_fins.connect");
                 self.conn = Some(conn);
                 self.cpu_error_logged = false;
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason = %reason, "omron_fins connect failed");
+                debug!(device = %self.device.id, reason = %reason, "omron_fins.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -278,7 +278,7 @@ impl Driver for FinsDriver {
 
     async fn close(&mut self) {
         if self.conn.take().is_some() {
-            debug!(device = %self.device.id, "omron_fins close");
+            debug!(device = %self.device.id, "omron_fins.close");
         }
     }
 
@@ -359,7 +359,7 @@ impl Driver for FinsDriver {
             }
             let bytes = data[i].take().expect("read");
             out.extend(tag_values(decode_range(r, &bytes, &self.params), ts, |tag, e| {
-                debug!(device = %self.device.id, %tag, reason = %e, "omron_fins decode error");
+                debug!(device = %self.device.id, %tag, reason = %e, "omron_fins.decode_error");
             }));
         }
         Ok(out)

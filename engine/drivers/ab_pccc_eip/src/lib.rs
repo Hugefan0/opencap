@@ -185,7 +185,7 @@ impl Driver for AbPcccEipDriver {
             Ok(x) => x,
             Err(rc) => {
                 let err = classify(rc, &what);
-                debug!(device = %self.device.id, block = %name, rc, "ab_pccc read failed");
+                debug!(device = %self.device.id, block = %name, rc, "ab_pccc.read_failed");
                 match &err {
                     // a refused file stays refused: keep the handle out so a reload retries clean
                     DriverError::ConnectionLost(_) => {
@@ -205,7 +205,7 @@ impl Driver for AbPcccEipDriver {
         let raw = pccc_values(block, &data);
         let seq = as_sequence(&raw);
         Ok(tag_values(decode_block(block, seq.as_deref()), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "ab_pccc decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_pccc.decode_error");
         }))
     }
 

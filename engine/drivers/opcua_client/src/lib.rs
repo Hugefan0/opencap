@@ -477,7 +477,7 @@ impl Driver for OpcUaClientDriver {
                 )))
             }
             Ok(Err(e)) => {
-                debug!(device = %self.device.id, error = %e, "opcua_client read failed");
+                debug!(device = %self.device.id, error = %e, "opcua_client.read_failed");
                 let gone = self.event_loop.as_ref().is_none_or(|h| h.is_finished());
                 return Err(if gone {
                     DriverError::ConnectionLost(format!("{where_}: {e}"))

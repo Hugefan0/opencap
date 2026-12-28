@@ -456,7 +456,7 @@ impl AdsDriver {
                     out.extend(span.slices.iter().map(|s| (s.tag.clone(), value(s))));
                 }
                 Asked::Code(code) if span.slices.len() > 1 => {
-                    debug!(code, "ads read refused; reading the parts one by one");
+                    debug!(code, "ads.read_refused");
                     for s in &span.slices {
                         let alone = plan::Slice { at: 0, ..s.clone() };
                         let value =
@@ -498,7 +498,7 @@ impl AdsDriver {
                 Ok(()) => {}
                 Err(DriverError::BlockConfig(m)) => {
                     // a device that has symbols and no data types: plain variables still read
-                    debug!(reason = %m, "ads: no data type table");
+                    debug!(reason = %m, "ads.no_data_types");
                     if let Some(t) = self.table.as_mut() {
                         t.set_types(Vec::new());
                     }
@@ -631,7 +631,7 @@ impl Driver for AdsDriver {
         // TCP connects to a router; ask the device for its info to learn that the route and the port are right
         match self.ask(Request::ReadDeviceInfo, "connect").await {
             Ok(Ok(_)) => {
-                debug!(device = %self.device.id, target = %target.net_id, port = target.port, "ads connect");
+                debug!(device = %self.device.id, target = %target.net_id, port = target.port, "ads.connect");
                 Ok(())
             }
             Ok(Err(code)) => {
@@ -659,7 +659,7 @@ impl Driver for AdsDriver {
         self.version = None;
         self.checked = None;
         if self.conn.take().is_some() {
-            debug!(device = %self.device.id, "ads close");
+            debug!(device = %self.device.id, "ads.close");
         }
     }
 
@@ -680,7 +680,7 @@ impl Driver for AdsDriver {
             Work::Symbols(syms) => self.read_symbols(syms, &mut out).await?,
         }
         Ok(tag_values(out, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "ads read");
+            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "ads.read");
         }))
     }
 

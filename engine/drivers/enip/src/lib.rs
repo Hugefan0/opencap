@@ -206,7 +206,7 @@ impl Driver for EnipDriver {
                     ConnError::Lost(e) | ConnError::Bad(e) => format!("{w} connect: {e}"),
                 })
             })?;
-        debug!(device = %self.device.id, "enip connect");
+        debug!(device = %self.device.id, "enip.connect");
         self.conn = Some(conn);
         Ok(())
     }
@@ -214,7 +214,7 @@ impl Driver for EnipDriver {
     async fn close(&mut self) {
         if let Some(conn) = self.conn.take() {
             conn.close().await;
-            debug!(device = %self.device.id, "enip close");
+            debug!(device = %self.device.id, "enip.close");
         }
     }
 
@@ -239,7 +239,7 @@ impl Driver for EnipDriver {
             (s.tag.clone(), value)
         });
         Ok(tag_values(decoded, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "enip read");
+            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "enip.read");
         }))
     }
 

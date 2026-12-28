@@ -218,9 +218,9 @@ impl S7Driver {
     /// Decode a block's bytes into tag values (`BadDecode` per tag that does not fit).
     fn finish_block(&self, block: &S7Block, data: &[u8], started: Instant) -> HashMap<String, TagValue> {
         let ts = now_utc();
-        debug!(device = %self.device.id, block = %block.describe(), requests = block.wire_requests(), ms = started.elapsed().as_millis() as u64, "s7 read");
+        debug!(device = %self.device.id, block = %block.describe(), requests = block.wire_requests(), ms = started.elapsed().as_millis() as u64, "s7.read");
         tag_values(decode_block(block, data, &self.params), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "s7 decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "s7.decode_error");
         })
     }
 
@@ -294,7 +294,7 @@ impl Driver for S7Driver {
         match Conn::open(&self.device.host, self.port, tsap, p.max_pdu as u16, self.timeout()).await {
             Ok(c) => {
                 let pdu = c.pdu;
-                debug!(device = %self.device.id, pdu, ms = started.elapsed().as_millis() as u64, "s7 connect ok");
+                debug!(device = %self.device.id, pdu, ms = started.elapsed().as_millis() as u64, "s7.connect_ok");
                 self.negotiated.store(pdu, Ordering::Relaxed);
                 self.conn = Some(c);
                 if pdu < self.params.max_pdu && self.pdu_logged != Some(pdu) {
@@ -308,7 +308,7 @@ impl Driver for S7Driver {
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason, "s7 connect failed");
+                debug!(device = %self.device.id, reason, "s7.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -401,7 +401,7 @@ impl Driver for S7Driver {
                 }
             }
         }
-        debug!(device = %self.device.id, blocks = blocks.len(), items = items.len(), requests = requests.len(), ms = started.elapsed().as_millis() as u64, "s7 read_many");
+        debug!(device = %self.device.id, blocks = blocks.len(), items = items.len(), requests = requests.len(), ms = started.elapsed().as_millis() as u64, "s7.read_many");
         let mut out = Vec::with_capacity(blocks.len());
         for bi in 0..blocks.len() {
             let Some(block) = s7[bi].take() else {

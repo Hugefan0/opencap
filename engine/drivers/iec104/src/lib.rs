@@ -333,7 +333,7 @@ impl Driver for Iec104Driver {
             if session.alive() {
                 session.stop().await;
             }
-            debug!(device = %self.device.id, "iec104 close");
+            debug!(device = %self.device.id, "iec104.close");
         }
     }
 

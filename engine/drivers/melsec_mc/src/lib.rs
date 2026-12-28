@@ -191,11 +191,11 @@ impl Driver for MelsecMcDriver {
         match Conn::open(&self.device.host, self.port, self.params.protocol == "udp", self.timeout()).await {
             Ok(c) => {
                 self.conn = Some(c);
-                debug!(device = %self.device.id, plc_type = %self.params.plc_type, ms = started.elapsed().as_millis() as u64, "melsec connect ok");
+                debug!(device = %self.device.id, plc_type = %self.params.plc_type, ms = started.elapsed().as_millis() as u64, "melsec.connect_ok");
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason, "melsec connect failed");
+                debug!(device = %self.device.id, reason, "melsec.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -231,9 +231,9 @@ impl Driver for MelsecMcDriver {
             }
         };
         let ts = now_utc();
-        debug!(device = %self.device.id, block = %what, ms = started.elapsed().as_millis() as u64, "melsec read");
+        debug!(device = %self.device.id, block = %what, ms = started.elapsed().as_millis() as u64, "melsec.read");
         Ok(tag_values(decode_block(block, &words, &self.params), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "melsec decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "melsec.decode_error");
         }))
     }
 

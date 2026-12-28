@@ -100,12 +100,12 @@ impl AbDf1Driver {
         let dev = self.device.id.clone();
         match res {
             Ok(reply) => {
-                debug!(device = %dev, request = %what, tns = request.tns, sts = reply.sts, ms, "df1 request");
+                debug!(device = %dev, request = %what, tns = request.tns, sts = reply.sts, ms, "ab_df1.request");
                 Ok((reply, now_utc()))
             }
             Err(LinkError::Closed(e)) => {
                 io.drop_line();
-                debug!(device = %dev, request = %what, result = "conn_lost", error = %e, "df1 request");
+                debug!(device = %dev, request = %what, result = "conn_lost", error = %e, "ab_df1.request");
                 Err(DriverError::ConnectionLost(format!("{where_} {what}: {e}")))
             }
             Err(LinkError::Failure(e)) => {
@@ -113,7 +113,7 @@ impl AbDf1Driver {
                 if close {
                     io.drop_line();
                 }
-                debug!(device = %dev, request = %what, result = "link_failure", error = %e, ms, "df1 request");
+                debug!(device = %dev, request = %what, result = "link_failure", error = %e, ms, "ab_df1.request");
                 Err(DriverError::Comm(format!(
                     "{where_} {what}: {e}{}",
                     if close { "; line closed (close_on_timeout)" } else { "" }
@@ -170,12 +170,12 @@ impl Driver for AbDf1Driver {
                     }
                 }
                 let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
-                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "df1 connect");
+                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "ab_df1.connect");
                 self.lease = Some(lease);
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, result = "failed", reason = %reason, "df1 connect");
+                debug!(device = %self.device.id, result = "failed", reason = %reason, "ab_df1.connect");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -183,7 +183,7 @@ impl Driver for AbDf1Driver {
 
     async fn close(&mut self) {
         if self.lease.take().is_some() {
-            debug!(device = %self.device.id, "df1 close");
+            debug!(device = %self.device.id, "ab_df1.close");
         }
     }
 
@@ -216,7 +216,7 @@ impl Driver for AbDf1Driver {
             }
             let got = reply.reply_data();
             if got.len() != part.nbytes() {
-                debug!(device = %self.device.id, block = %part.address, got = got.len(), expected = part.nbytes(), "df1 reply size");
+                debug!(device = %self.device.id, block = %part.address, got = got.len(), expected = part.nbytes(), "ab_df1.reply_size");
                 data.extend_from_slice(got);
                 // the parts after a short one would sit at the wrong offsets: what is missing is reported by the decoder
                 break;
@@ -227,7 +227,7 @@ impl Driver for AbDf1Driver {
         let raw = pccc_values(block, data);
         let seq = as_sequence(&raw);
         Ok(tag_values(decode_block(block, seq.as_deref()), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "df1 decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_df1.decode_error");
         }))
     }
 
