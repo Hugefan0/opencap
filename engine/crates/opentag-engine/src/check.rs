@@ -164,7 +164,7 @@ pub fn run_check(
                 continue;
             }
             let load = dp.est_load(rtt);
-            if device.enabled {
+            if device.enabled && device.scan_mode != ScanMode::Demand {
                 site_req += dp.wire_requests();
                 site_load += load;
             }

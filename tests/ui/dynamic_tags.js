@@ -5,6 +5,7 @@
 // with the box clear and no fields), a device that never had the setting keeps `dynamic_tags` out of project.json whatever else
 // is saved, ticking it with a Max and an Idle value saves them (the engine's own answer shows them), the setting survives a
 // reload of the page, the page refuses a Max or an Idle outside its range before any request, and unticking switches it off.
+// The same dialog has the scan mode (#111): a device on demand is saved, run and shown as that.
 // The OPC UA Server page counts the dynamic tags next to its other counters and says whether anonymous users may make them.
 // A second pass in the pseudo language checks that every string of the dialog and the page comes from the table.
 // Fails on any assertion, console error or Content-Security-Policy violation. No PLC, no broker.
@@ -95,6 +96,28 @@ async function main() {
         await closed();
         check(!("dynamic_tags" in onDisk()[1]), "a device saved with the setting off has no dynamic_tags in project.json");
         check(!("dynamic_tags" in onDisk()[0]), "nor has the other one");
+
+        // ---- the scan mode (#111): periodic is the default and not written, a device on demand is shown as that and not as offline
+        check(!("scan_mode" in onDisk()[1]), "a periodic device has no scan_mode in project.json");
+        await edit("Sim/S2");
+        const mode = page.locator("#ws-ddlg select[name=device-scan-mode]");
+        check((await mode.inputValue()) === "periodic", "the dialog opens with periodic");
+        await mode.selectOption("demand");
+        await shot(page, "scan-mode-demand");
+        await save();
+        await waitFor(async () => onDisk()[1].scan_mode === "demand", "the scan mode in project.json", 15000);
+        await closed();
+        check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload with a device on demand");
+        await waitFor(async () => (await api("GET", "/api/v1/devices/Sim%2FS2")).scan_mode === "demand", "the engine runs it on demand", 30000);
+        await page.reload();
+        await page.waitForSelector(".state-demand", { timeout: 15000 });
+        check(true, "the page shows the device as on demand");
+        await edit("Sim/S2");
+        check((await mode.inputValue()) === "demand", "the dialog shows the mode that was saved");
+        await mode.selectOption("periodic");
+        await save();
+        await waitFor(async () => !("scan_mode" in onDisk()[1]), "periodic takes the key out again", 15000);
+        await closed();
 
         // ---- the page's own refusals: before any request, and nothing is written
         await edit("Sim/S1");

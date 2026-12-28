@@ -35,6 +35,28 @@ fn status(node: &Node, device: &str) -> Value {
     node.get(&format!("/api/v1/devices/Plant%2F{device}"))
 }
 
+#[test]
+fn check_shows_the_scan_mode_and_the_load_the_clients_can_cause() {
+    let node = Node::prepare(
+        "scan-check",
+        project(vec![
+            device("Quiet", 502, "demand", 1000, 100),
+            device("PLC", 503, "client", 3000, 250),
+            device("Busy", 504, "periodic", 1000, 100),
+        ]),
+        false,
+    );
+    let (_, text) = node.cli(&["check"]);
+    let line = |name: &str| text.lines().find(|l| l.trim_start().starts_with(name)).unwrap_or_default();
+    assert!(line("Quiet").contains(" demand ") && line("Quiet").trim_end().ends_with(" 0%"), "{text}");
+    assert!(line("PLC").contains(" 3s "), "{text}");
+    assert_eq!(text.matches("follow the OPC UA clients").count(), 1, "{text}");
+    assert!(
+        text.contains("scan_mode client: 1 tag(s) follow the OPC UA clients, at most every 250 ms (load up to "),
+        "{text}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_on_demand_is_asked_nothing_until_somebody_reads_it() {
     let (quiet, busy) = (ModbusSlave::start().await.unwrap(), ModbusSlave::start().await.unwrap());
