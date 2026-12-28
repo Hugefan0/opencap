@@ -266,3 +266,23 @@ fn every_address_vector_matches() {
         }
     });
 }
+
+/// #215: what the import from KEPServerEX makes of an address is one this driver reads, with the type it gives it.
+#[test]
+fn the_addresses_the_kepserverex_import_writes_are_read_by_the_driver() {
+    use opentag_core::config::dtype_support::kep_code_dtype;
+    use opentag_core::config::kep_iec104::{convert, Kep104};
+    for kind in ["M_SP", "M_DP", "M_ST", "M_BO", "M_ME_NV", "M_ME_SV", "M_ME_FV", "M_IT"] {
+        for sub in ["Value", "CurrentValue", "Timestamp", "CurrentTimestamp", "QualityDesc", "CurrentQualityDesc"] {
+            let Kep104::Reads { address, default_type } = convert(&format!("{kind}.700.{sub}")) else {
+                assert!(kind == "M_IT" && (sub.starts_with("Current") || sub == "QualityDesc"), "{kind} {sub}");
+                continue;
+            };
+            let (dtype, note) = kep_code_dtype(default_type, "iec104").unwrap();
+            assert!(note.is_none(), "{kind} {sub}: {dtype:?}");
+            let read = opentag_driver_iec104::address::parse_address(&address, dtype, 3).unwrap();
+            assert_eq!((read.common_address, read.ioa), (3, 700), "{address}");
+            assert!(read.family.is_some(), "{address}");
+        }
+    }
+}

@@ -21,6 +21,7 @@
 //!   are read, too.
 //! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: empty (or `None`), `Linear` or `Square Root`
 //!   with `Raw Low/High`, `Scaled Low/High`, `Clamp Low/High`, `Negate Value`, `Eng Units`.
+//! - `Address`: as KEPServerEX writes it. That of an `iec104` device becomes opentag's form ([`super::kep_iec104`]).
 //! - `Tag Name`: a group path is dot-joined, which is also opentag's tag name.
 //! - Tolerated on read: a UTF-8 BOM, column order, column-name case and spaces, extra columns, missing optional
 //!   columns, blank lines. `Tag Name`, `Address` and `Data Type` are required.
@@ -36,6 +37,7 @@ use std::collections::HashMap;
 use super::drivers::KNOWN_DRIVERS;
 use super::dtype_support::{kep_code_dtype, kep_note_type_name, KepTypeNote};
 use super::kep_arrays::{address_with_dims, element_code, split_array_address, ARRAY_TYPES};
+use super::kep_iec104::{self, Kep104};
 use super::models::{DType, Scale, ScaleType, Tag, RESERVED_GROUP};
 use crate::text::csv_field;
 
@@ -184,7 +186,24 @@ fn row_to_tag(
     let type_text = get("Data Type").trim().to_string();
     let mut enabled = true;
     let dtype;
-    let ntype = norm(&type_text);
+    let mut ntype = norm(&type_text);
+    if driver == "iec104" {
+        let kep = kep_iec104::convert(&address);
+        if ntype.is_empty() || ntype == "default" {
+            if let Some((n, _)) = kep.default_type().and_then(|t| KEP_TYPES.iter().find(|(_, c)| *c == t)) {
+                ntype = (*n).to_string();
+            }
+        }
+        match kep {
+            Kep104::Reads { address: ours, .. } => address = ours,
+            other if other.disabled() => {
+                warn(format!("tag {}: {}", q(&name), other.says()));
+                enabled = false;
+            }
+            // opentag's own form, or one that the check below names
+            _ => {}
+        }
+    }
     if ntype.is_empty() || ntype == "default" {
         dtype = default_dtype
             .ok_or_else(|| format!("tag {}: Data Type 'Default' and no device default type to use", q(&name)))?;

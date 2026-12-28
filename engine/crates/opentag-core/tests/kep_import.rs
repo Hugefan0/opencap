@@ -606,3 +606,45 @@ fn the_scan_mode_of_a_device_is_imported() {
     let said: Vec<&String> = r.problems.iter().filter(|p| p.contains("scan_mode")).collect();
     assert!(said.len() == 1 && said[0].starts_with("C/Demand: "), "{said:?}");
 }
+
+/// #215: the addresses of PTC's manual (2025, pages 18 to 23) become opentag's.
+#[test]
+fn the_tags_of_an_iec104_device_get_opentags_addresses() {
+    let tag = |name: &str, address: &str, code: i64| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": code});
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50",
+        "devices": [{"common.ALLTYPES_NAME": "S", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+            "iec_60870_5_104_master.DEVICE_COMMON_ADDRESS": 3, "tags": [
+                tag("U", "M_ME_FV.700.CurrentValue", -1), tag("Breaker", "M_DP.200.VALUE", 2),
+                tag("Since", "M_DP.200.TIMESTAMP", -1), tag("Energy", "M_IT.800.Value", 6),
+                tag("Open", "C_SC.2100.DIRECTVALUE", -1), tag("Ask", "Command.GI", 1),
+                tag("Cause", "M_DP.200.COT", -1), tag("Own", "3.1001", 8)]}]}]}});
+    let r = import_text("iec104-tags", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let tags: Vec<_> = channels[0]["devices"][0]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let enabled = t["enabled"].as_bool().unwrap_or(true);
+            (t["name"].as_str().unwrap(), t["address"].as_str().unwrap(), t["dtype"].as_str().unwrap(), enabled)
+        })
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            ("U", "700.NC", "float32", true),
+            ("Breaker", "200.DP", "int8", true),
+            ("Since", "200.DP.TIME", "date", true),
+            ("Energy", "800.IT", "int32", true),
+            ("Open", "C_SC.2100.DIRECTVALUE", "bool", false),
+            ("Ask", "Command.GI", "bool", false),
+            ("Cause", "M_DP.200.COT", "uint16", false),
+            ("Own", "3.1001", "float32", true),
+        ]
+    );
+    for said in ["2 tag(s) imported disabled, because the address is a command", "cause of transmission", "'Own'"] {
+        assert!(r.problems.iter().any(|p| p.contains(said)), "{said}: {:?}", r.problems);
+    }
+}

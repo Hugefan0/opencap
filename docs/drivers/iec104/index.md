@@ -163,8 +163,20 @@ that is not in its interrogation answer cannot be found.
 A device of the KEPServerEX driver "IEC 60870-5-104 Client" is imported as `iec104` (port 2404 unless it names another).
 The host, the port, the common address, k, w, the timers, the originator address and the interrogation periods are taken over
 ([which key becomes what](../../driver_params.md)). The keys are **not verified against a real export**, and
-the report says so. It also names what is left out: clock synchronisation, the test command, and the time zone, which you set as `time_zone`. Tag addresses are kept as they are; one that is not in the `CA.IOA` form reads
-`bad_config`, and the report says so. Browse the device to generate tags instead.
+the report says so. It also names what is left out: clock synchronisation, the test command, and the time zone, which you set as `time_zone`. The tag addresses are converted with the table of PTC's manual (2025, pages 18 to 23); the tag CSV of such a device, too:
+
+| KEPServerEX | OpenTag |
+|---|---|
+| `M_SP`, `M_DP`, `M_ST`, `M_BO` (`M_DP.200.Value`) | `200.SP`, `200.DP`, `200.ST`, `200.BO` |
+| `M_ME_NV`, `M_ME_SV`, `M_ME_FV` | `700.NA`, `700.NB`, `700.NC` |
+| `M_IT.800.Value` | `800.IT` |
+| `.Timestamp` | `.TIME` |
+| `.QualityDesc` | `.FLAGS` (not for a counter) |
+| `.CurrentValue`, `.CurrentTimestamp`, `.CurrentQualityDesc` | the same as without `Current`: OpenTag keeps the newest value |
+
+Imported disabled, with the address and a line in the report: `C_*` and `Command.*` (OpenTag never sends a command), one bit
+of a bit string (`M_BO.4.Value.0`), `COT`, `Transient`, and `SQ` and `QualityDesc` of a counter. An address in another form is
+kept as it is.
 
 ## Limits
 

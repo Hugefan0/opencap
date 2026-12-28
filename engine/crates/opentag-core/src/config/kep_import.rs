@@ -39,6 +39,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::dtype_support::{kep_code_dtype, KepTypeNote};
 use super::kep_arrays::array_type_name;
 use super::kep_arrays::{element_code, split_array_address};
+use super::kep_iec104::{self, Kep104};
 use super::loader::{LEGACY_FILES, NODE_FILE, PROJECT_FILE};
 use super::models::TagGroup;
 use super::models::{
@@ -1374,8 +1375,7 @@ fn map_ads(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
 /// A KEPServerEX IEC 60870-5-104 Client device: the channel holds the endpoint (host, port), the device is one station
 /// (sector), named by its common address. The property keys are those of public clients of the KEPServerEX Configuration API
 /// (D-777); no real export was seen, so they are read by key suffix and the operator is told to check them. The tag
-/// addresses are kept as they are and read `bad_config` unless they are in opentag's form (`<CA>.<IOA>`): PTC's manual
-/// could not be read here, and its address table is not guessed.
+/// addresses are converted with the table of PTC's manual ([`super::kep_iec104`], in `map_tags`).
 fn map_iec104(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     let mut problems = Vec::new();
     let id = dev.get(K_ID).map_or_else(String::new, py_str).trim().to_string();
@@ -1400,9 +1400,6 @@ fn map_iec104(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     iec104_interrogation(ch, dev, dev_id, &mut params, &mut problems);
     problems.push(format!(
         "{dev_id}: IEC 60870-5-104 properties are not verified against a real export: check host {host}, port {port} and the common address"
-    ));
-    problems.push(format!(
-        "{dev_id}: IEC 104 tag addresses are kept as they are; opentag reads <CA>.<IOA> (for example 47.1001, 47.1001.M_ME_NC_1): an address in another form, KEPServerEX's own <type>.<IOA>.<sub-type> included, reads bad_config. Browse the device to generate the tags. Commands and set points are never sent"
     ));
     Ok(Mapped { driver: "iec104", host, port, params, source: Obj::new(), problems })
 }
@@ -1642,10 +1639,18 @@ fn map_dtype(
     Some(TagType { dtype, enabled: true, address, array })
 }
 
+/// The first five names, for a line of the report that is about many tags.
+fn first_names(names: &[String]) -> String {
+    names.iter().take(5).map(|n| py_repr_str(n)).collect::<Vec<_>>().join(", ")
+        + if names.len() > 5 { ", ..." } else { "" }
+}
+
 fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
     let mut tags = Vec::new();
     let mut array_names: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // the IEC 104 addresses that have no counterpart here, by the reason
+    let mut iec104_left: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, raw) in tags_of(dev) {
         let first = name.split('.').next().unwrap_or("");
         if let Some(group) = reserved_word(first, &RESERVED_TAG_GROUPS) {
@@ -1678,11 +1683,27 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             problems.push(format!("{dev_id}: tag {} has no address; tag skipped", py_repr_str(&name)));
             continue;
         }
+        let mut code = raw.get(K_TAG_TYPE).cloned();
+        let (mut address, mut kept_off) = (address, false);
+        if driver == "iec104" {
+            let kep = kep_iec104::convert(&address);
+            if let Some(default_type) = kep.default_type().filter(|_| int(code.as_ref(), Some(-1)) == Some(-1)) {
+                code = Some(json!(default_type));
+            }
+            match kep {
+                Kep104::Reads { address: ours, .. } => address = ours,
+                other => {
+                    kept_off = other.disabled();
+                    iec104_left.entry(other.says()).or_default().push(name.clone());
+                }
+            }
+        }
         let Some(TagType { dtype, enabled, address, array }) =
-            map_dtype(raw.get(K_TAG_TYPE), dev, driver, dev_id, &name, &address, problems)
+            map_dtype(code.as_ref(), dev, driver, dev_id, &name, &address, problems)
         else {
             continue;
         };
+        let enabled = enabled && !kept_off;
         if array.is_some() {
             array_names.push(name.clone());
         }
@@ -1702,6 +1723,9 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             array,
         });
     }
+    for (why, names) in &iec104_left {
+        problems.push(format!("{dev_id}: {} tag(s) {why}: {}", names.len(), first_names(names)));
+    }
     if !array_names.is_empty() {
         problems.push(format!(
             "{dev_id}: {} array tag{} imported with the element type and the shape of the address ({}): the array data \
@@ -1709,8 +1733,7 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
              each element type",
             array_names.len(),
             if array_names.len() == 1 { "" } else { "s" },
-            array_names.iter().take(5).map(|n| py_repr_str(n)).collect::<Vec<_>>().join(", ")
-                + if array_names.len() > 5 { ", ..." } else { "" }
+            first_names(&array_names)
         ));
     }
     tags

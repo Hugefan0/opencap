@@ -369,3 +369,16 @@ fn a_file_as_kepserverex_writes_it_is_read_without_a_doubt_but_the_writes() {
     let out = render_kep_csv(&r.tags[..1]);
     assert_eq!(out.lines().nth(1), Some("G.A,400001,Word,1,RO,100,,,,,,,,,,,"));
 }
+
+#[test]
+fn the_addresses_of_an_iec104_device_become_opentags() {
+    let text = "Tag Name,Address,Data Type\r\nU,M_ME_FV.700.Value,Default\r\nOpen,C_SC.2100.DirectValue,Boolean\r\nOwn,3.1001,Float\r\n";
+    let r = opentag_core::config::kep_csv::parse_kep_csv(text, "iec104", None, &|_, _| None);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let tags: Vec<_> = r.tags.iter().map(|t| (t.address.as_str(), t.dtype.as_str(), t.enabled)).collect();
+    assert_eq!(
+        tags,
+        [("700.NC", "float32", true), ("C_SC.2100.DirectValue", "bool", false), ("3.1001", "float32", true)]
+    );
+    assert!(r.warnings.iter().any(|w| w.contains("Open") && w.contains("never sends")), "{:?}", r.warnings);
+}

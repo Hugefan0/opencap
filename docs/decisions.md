@@ -8201,9 +8201,13 @@ Issue #215. It replaces the last sentence of D-350: k, w, the timers and the per
   [atc-kepware](https://github.com/atc-net/atc-kepware/tree/main/src/Atc.Kepware.Configuration/KepwareContracts/Connectivity/Iec608705104Client) has the properties with their ranges, and
   the [driver list](https://github.com/rlabbevelotic/kepware-configapi-sdk-dotnet/blob/main/Kepware.Api.Test/_data/doc_drivers.json) in the test data of a .NET SDK has the namespace. No real export was seen, so
   the keys are still read by their ending and the report still asks to check host, port and common address.
-- **The tag addresses are not converted.** PTC's manual could not be opened from here, only extracts of it through a search engine. They agree on the form type, object address,
-  sub-type and options, but not on every type name, and the table of the types and the pages are missing. A wrong guess would read the wrong point with good quality. Kept as they are, the
-  addresses read `bad_config`, which everybody sees.
+- **The tag addresses are converted** (`kep_iec104.rs`) with the tables of PTC's
+  [IEC 60870-5-104 Client manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/iec-60870-5-104-client-manual.pdf) (2025, pages 18 to 23), both in the project import and in
+  the tag CSV. A tag with the type "Default" gets the type of the table. The common address is the device's, so the result has none.
+- **The "Current" sub-types read the same as the others.** They bypass KEPServerEX's buffer of events; OpenTag keeps the newest value and has no such buffer.
+- **What has no counterpart is imported disabled, with its address and the reason:** commands, set points and `Command.*`, a bit of a bit string, the cause of transmission, the transient
+  bit, and the sequence number and quality octet of a counter. The manual does not say whether that octet holds the sequence number in KEPServerEX, so it is not guessed.
+- **An address that is not in the manual's form stays as it is,** because it may be OpenTag's own. The report names such tags.
 - **A setting that sends more than a question stays in the report:** the clock synchronisation and the test command. OpenTag has nothing that could send them (D-341).
 - **What the driver would refuse is not written:** a W above K or a T2 not below T1 leaves both at the standard values, with a line in the report.
 - **The time zone is not read,** because its key is in none of the sources. The report says so for every device.

@@ -19,8 +19,8 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **The log line `bacnet_ip.identity`** has the number of the BACnet device as `device_instance`. It was `instance`, which hid the name of the node on that line: change a filter that uses it.
 - **Tag lists as CSV:** `R/W` and `RO`, the words of a real KEPServerEX file, are understood, and an export has them, too. Until now `R/W` was called unknown.
 - **Import of BACnet/IP from KEPServerEX:** a device ID with a network (`1.100`) is taken. Until now such a device was left out.
-- **Import of IEC 60870-5-104 from KEPServerEX:** k, w, the timers, the originator address and the interrogation periods come over. The tag addresses still do not
-  ([what becomes of each setting](driver_params.md)).
+- **Import of IEC 60870-5-104 from KEPServerEX:** k, w, the timers, the originator address and the interrogation periods come over, and the tag
+  addresses become OpenTag's ([settings](driver_params.md), [addresses](drivers/iec104/index.md#importing-from-kepserverex)). Commands and set points are imported disabled.
 - **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
 
 ## 3.0.0

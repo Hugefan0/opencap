@@ -230,7 +230,7 @@ interrogations are sent (general, counter with FRZ 0, read): never a command, se
 
 Quality: IV, OV, an invalid counter or a non-finite float is `bad_decode`; NT is `stale`; SB and BL stay `good`. dtypes:
 `bool`, the integer and float types, `string` (for `.TIME`). KEPServerEX import: driver "IEC 60870-5-104 Client",
-tag addresses are kept as they are. The property keys come from public clients of KEPServerEX's Configuration API, not from a real export (D-777).
+tag addresses are converted ([table](drivers/iec104/index.md#importing-from-kepserverex)). The property keys come from public clients of KEPServerEX's Configuration API, not from a real export (D-777).
 Each starts with `iec_60870_5_104_master.`:
 
 | KEPServerEX property | becomes |

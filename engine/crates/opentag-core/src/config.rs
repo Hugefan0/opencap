@@ -29,6 +29,7 @@ pub mod import_stage;
 pub mod init;
 pub mod kep_arrays;
 pub mod kep_csv;
+pub mod kep_iec104;
 pub mod kep_import;
 pub mod kep_logger;
 pub mod list_edit;
