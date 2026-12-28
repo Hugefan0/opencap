@@ -8299,3 +8299,13 @@ needs an ACL entry for every command, and our one capability names the launcher 
 has to be refused.
 
 **An engine at `*.localhost` is refused.** On Windows Tauri takes `ipc.localhost` or `tauri.localhost`, at any port, for the app's own page.
+
+### D-787 Redundancy: a lease counts from the call, and a standby keeps the epoch it has seen
+Two faults of the pair, found when `r10` failed once with "an epoch went back from 2 to 1".
+
+- **A lease counts from the moment a node asked for it,** not from when it read the answer. A node that was frozen between the two (SIGSTOP, a paused machine) read a grant
+  that had run out, took it for a new one, and could poll beside its successor until the next answer of the witness. A claim whose answer is older than the time after which a node
+  fences itself is dropped now and asked again.
+- **A standby saves the epoch of the active node** as an active one does. After a restart it began at the last epoch in which it was active itself; in a pair without a witness
+  it could then take an epoch that the other node has had, and a consumer that goes by the epoch (RFC 0003 §9) could not tell the two apart.
+- Both have a unit test that fails without the change. `r10` ran with seven seeds afterwards.

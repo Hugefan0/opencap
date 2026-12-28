@@ -94,7 +94,8 @@ struct LeaseState {
     /// How long a lease lasts after a claim or a renewal at the witness.
     ttl: Duration,
     give_back_after: Option<Duration>,
-    /// When this node's lease was last claimed or renewed (the active node fences itself on this).
+    /// When this node asked for the claim or the renewal that was granted last (the active node fences itself on this). Not
+    /// when it read the answer: a node that was frozen in between reads it long after the lease ran out.
     ok_at: Option<Instant>,
     last_call: Option<Instant>,
     witness_ok: bool,
@@ -434,7 +435,12 @@ impl Machine {
                 if call == Call::Release || given_up {
                     return None;
                 }
-                self.lease_mut().ok_at = Some(now);
+                // one call at a time: this answers the last one
+                let asked = self.lease().last_call.unwrap_or(now);
+                if self.role != Role::Active && now.duration_since(asked) >= self.fence_after() {
+                    return None;
+                }
+                self.lease_mut().ok_at = Some(asked);
                 self.lease_mut().holder = None;
                 let reason = match self.role {
                     Role::Active => return None,
@@ -887,6 +893,30 @@ mod tests {
             Some(Change { role: Role::Active, epoch: 1, reason: "takeover" }),
             "it never gave the lease up, and has it again"
         );
+    }
+
+    /// A node that is frozen between the witness's answer and its own next step wakes up with an answer that is old: the lease it
+    /// names may be the peer's by now.
+    #[test]
+    fn a_lease_counts_from_the_call_and_not_from_when_the_answer_is_read() {
+        let c = Clock(Instant::now());
+        // a claim: asked at 0, granted, and read at 30
+        let mut a = lease(&c, "a", PairPriority::Primary);
+        assert_eq!(a.next_call(c.at(0.0)), Some(Call::Claim));
+        assert_eq!(a.on_reply(c.at(30.0), Call::Claim, &granted(1)), None, "the lease has run out");
+        assert_eq!((a.role(), a.poll_until(c.at(30.0))), (Role::Starting, PollUntil::Closed));
+        assert_eq!(a.next_call(c.at(30.0)), Some(Call::Claim), "it asks again");
+        assert!(a.on_reply(c.at(30.1), Call::Claim, &granted(1)).is_some());
+        assert_eq!(a.poll_until(c.at(30.1)), PollUntil::Until(c.at(34.0)), "four seconds from the call");
+        // a renewal
+        assert_eq!(a.next_call(c.at(31.0)), Some(Call::Renew));
+        a.on_reply(c.at(60.0), Call::Renew, &granted(1));
+        assert_eq!(a.poll_until(c.at(60.0)), PollUntil::Until(c.at(35.0)), "long over");
+        assert_eq!(a.tick(c.at(60.0)).map(|change| change.role), Some(Role::Isolated));
+        // and one that an isolated node reads
+        a.next_call(c.at(61.0));
+        assert_eq!(a.on_reply(c.at(90.0), Call::Claim, &granted(1)), None);
+        assert_eq!(a.role(), Role::Isolated);
     }
 
     #[test]

@@ -54,6 +54,7 @@ impl Task {
     pub async fn run(self) {
         let now = Instant::now();
         let (tell, told) = mpsc::channel(8);
+        let saved_epoch = self.machine.epoch();
         let mut running = Running {
             pair: self,
             boot: rand::random(),
@@ -61,6 +62,7 @@ impl Task {
             last_seen: None,
             next_beat: now,
             role_since: now,
+            saved_epoch,
             asking: false,
             release: None,
             revisions: RevisionCache::default(),
@@ -114,6 +116,8 @@ struct Running {
     last_seen: Option<(u64, u64)>,
     next_beat: Instant,
     role_since: Instant,
+    /// The epoch in the file.
+    saved_epoch: u64,
     /// A call to the witness is under way. There is one at a time: the lease is released after the answer to the last renewal,
     /// and no call takes the answer of another.
     asking: bool,
@@ -134,6 +138,7 @@ impl Running {
         let event = self.next().await;
         let change = self.handle(event).or_else(|| self.pair.machine.tick(Instant::now()));
         self.copy_from_the_active_node();
+        self.save_the_epoch();
         if let Some(change) = change {
             self.role_changed(&change);
         }
@@ -360,14 +365,22 @@ impl Running {
         status.project_rev = self.project.ours.clone();
     }
 
+    /// The epoch of a standby too: after a restart it goes on from what it has seen, so a node that then starts alone does not
+    /// take an epoch the other one has had. Saved before anybody is told of it.
+    fn save_the_epoch(&mut self) {
+        let epoch = self.pair.machine.epoch();
+        if epoch == self.saved_epoch {
+            return;
+        }
+        self.saved_epoch = epoch;
+        if let Err(e) = self.pair.epochs.save(epoch) {
+            warn!(path = %self.pair.epochs.path().display(), error = %e, "pair.epoch_not_saved");
+        }
+    }
+
     fn role_changed(&mut self, change: &Change) {
         let now = Instant::now();
         self.role_since = now;
-        if change.role == Role::Active {
-            if let Err(e) = self.pair.epochs.save(change.epoch) {
-                warn!(path = %self.pair.epochs.path().display(), error = %e, "pair.epoch_not_saved");
-            }
-        }
         self.release = matches!(change.reason, "switchover" | "giveback").then(|| Release {
             epoch: change.epoch,
             latest: now + RELEASE_ANYWAY,
@@ -478,6 +491,66 @@ mod tests {
             *lock(&self.waiting) -= 1;
             reply
         }
+    }
+
+    /// A standby's epoch is the active's. It is kept over a restart too: a node that starts alone would otherwise take an epoch that
+    /// the other node has had.
+    #[tokio::test]
+    async fn the_epoch_a_standby_has_seen_survives_its_restart() {
+        let folder = std::env::temp_dir().join(format!("opentag-pair-epoch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let timing = Timing { heartbeat: Duration::from_millis(100), takeover: Duration::from_secs(60) };
+        let (node, peer) =
+            (UdpSocket::bind("127.0.0.1:0").await.unwrap(), UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (node_addr, peer_addr) = (node.local_addr().unwrap(), peer.local_addr().unwrap());
+        let epochs = || EpochFile::new(&folder, "redundancy", "p");
+        epochs().save(1).unwrap();
+        let (role_tx, mut role) = watch::channel(RoleInfo { role: Role::Starting, epoch: 0 });
+        let (_commands, command_rx) = mpsc::channel(4);
+        let task = Task {
+            me: Member { pair: "p".into(), node: "a".into(), secret: b"secret".to_vec() },
+            version: "test".into(),
+            priority: PairPriority::Primary,
+            timing,
+            socket: node,
+            peer: peer_addr.to_string(),
+            peer_addr,
+            witness: None,
+            machine: Machine::new("a", PairPriority::Primary, timing, 1, Instant::now()),
+            epochs: epochs(),
+            sync: None,
+            fence: Fence::default(),
+            status: Arc::default(),
+            role: role_tx,
+            commands: command_rx,
+            deactivated: Arc::new(Notify::new()),
+        };
+        let task = tokio::spawn(task.run());
+        let beat = |seq: u64, epoch: u64| Heartbeat {
+            v: wire::VERSION,
+            pair: "p".into(),
+            node: "b".into(),
+            boot: 1,
+            seq,
+            role: Role::Active,
+            epoch,
+            priority: PairPriority::Secondary,
+            ready: true,
+            version: "test".into(),
+            witness_ok: false,
+            want_switch: false,
+            project_rev: None,
+            alarm_rev: None,
+        };
+        peer.send_to(&seal(&beat(1, 2), b"secret"), node_addr).await.unwrap();
+        role.wait_for(|r| r.role == Role::Standby).await.unwrap();
+        eventually("the epoch of the active to be saved", 10, || epochs().read() == 2).await;
+        // it moves on while this node stands by, with no change of role
+        peer.send_to(&seal(&beat(2, 7), b"secret"), node_addr).await.unwrap();
+        eventually("the next one to be saved", 10, || epochs().read() == 7).await;
+        assert_eq!(role.borrow().role, Role::Standby);
+        task.abort();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[tokio::test]
