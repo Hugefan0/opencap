@@ -5,6 +5,13 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
+## Unreleased
+
+**What is new**
+
+- **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
+  says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
+
 ## 3.0.0
 
 The release after 2.0.1. It is a new major version because the configuration files are not what the engine works on any more.

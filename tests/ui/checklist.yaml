@@ -535,6 +535,27 @@ checks:
         - not_see: "#ws-gdlg"
         - see: {in: "#ws-tags", text: Renamed}
         - not_see: {in: "#ws-tags", text: Bulk1}
+    - check: A device is renamed after a look at what changes, and renamed back
+      as: ada
+      steps:
+        - open: "#/tree/dev/Water Plant/Pump2"
+        - right_click: {on: {in: "#tree-list li", text: Pump2}, then: Rename or move device}
+        - fill: {"input[name=move-name]": Booster}
+        - click: Show what changes
+        - see: {in: "#ws-mv-told", text: Nothing else in the project has the old name.}
+        - click: Rename to Water Plant/Booster
+        - not_see: "#ws-mvdlg"
+        - see: {in: "#tree-list", text: Booster}
+        - not_see: {in: "#tree-list", text: Pump2}
+        - engine_says: {get: /api/v1/devices/Water Plant/Booster/tags, has: '"name":"Renamed"'}
+        - right_click: {on: {in: "#tree-list li", text: Booster}, then: Rename or move device}
+        - fill: {"input[name=move-name]": Pump2}
+        - click: Show what changes
+        - see: {in: "#ws-mv-told", text: Nothing else in the project has the old name.}
+        - click: Rename to Water Plant/Pump2
+        - not_see: "#ws-mvdlg"
+        - see: {in: "#tree-list", text: Pump2}
+        - not_see: {in: "#tree-list", text: Booster}
     - check: Two people change the project, and the second is told instead of overwriting
       as: ada
       steps:

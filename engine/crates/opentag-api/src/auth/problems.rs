@@ -53,7 +53,8 @@ impl From<Refused> for Problem {
             | Refused::RoleTaken(_)
             | Refused::BuiltIn(_)
             | Refused::RoleInUse(_)
-            | Refused::OwnRole => StatusCode::CONFLICT,
+            | Refused::OwnRole
+            | Refused::StationTaken(_) => StatusCode::CONFLICT,
             Refused::WrongCurrent => StatusCode::UNPROCESSABLE_ENTITY,
             Refused::Unreadable(_) | Refused::ReadOnly(_) | Refused::Busy(_) | Refused::NotRecorded(_) => {
                 StatusCode::SERVICE_UNAVAILABLE

@@ -55,10 +55,23 @@ async fn create(edit: Edit, JsonBody(body): JsonBody) -> Answer {
     edit.create(move |writer, audit, actor, if_match| writer.create_channel(audit, actor, &body, if_match)).await
 }
 
-async fn change(Path(name): Path<String>, caller: Caller, edit: Edit, JsonBody(body): JsonBody) -> Answer {
+async fn change(
+    Path(name): Path<String>,
+    caller: Caller,
+    params: Params,
+    edit: Edit,
+    JsonBody(body): JsonBody,
+) -> Answer {
     must_see(&caller, &name)?;
     caller.must_have_at(Permission::EditProject, &name)?;
-    edit.make(move |writer, audit, actor, if_match| writer.update_channel(audit, actor, &name, &body, if_match)).await
+    if body.get("name").is_some_and(|new| new != name.as_str()) {
+        // as a new channel does: the name of a station is what access is given by
+        caller.must_have(Permission::EditProject)?;
+    }
+    edit.rename(params.flag("dry_run"), move |writer, how, audit, actor, if_match| {
+        writer.update_channel_as(how, audit, actor, &name, &body, if_match)
+    })
+    .await
 }
 
 async fn remove(Path(name): Path<String>, edit: Edit) -> Answer {

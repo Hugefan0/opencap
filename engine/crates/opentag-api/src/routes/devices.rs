@@ -222,7 +222,7 @@ async fn change(
 ) -> Answer {
     part.is_for(&caller, &id)?;
     match part {
-        Part::Device => change_device(edit, &method, id, &body).await,
+        Part::Device => change_device(edit, &method, id, &params, &caller, &body).await,
         Part::Tag(name) => tags::change_one(edit, &method, id, name, &body).await,
         Part::Tags if method != Method::PUT => tags::change_many(edit, &method, id, &body).await,
         Part::Group(path) if method != Method::PUT => groups::change(edit, &method, id, path, &params, &body).await,
@@ -252,15 +252,28 @@ fn block_of(method: &Method, body: &[u8]) -> Result<Option<Value>, Problem> {
     JsonBody::parse(body).map(Some)
 }
 
-async fn change_device(edit: Edit, method: &Method, id: String, body: &[u8]) -> Answer {
+async fn change_device(
+    edit: Edit,
+    method: &Method,
+    id: String,
+    params: &Params,
+    caller: &Caller,
+    body: &[u8],
+) -> Answer {
     if *method == Method::DELETE {
         return edit
             .make(move |writer, audit, actor, if_match| writer.delete_device(audit, actor, &id, if_match))
             .await;
     }
     let (body, some_fields) = (JsonBody::parse(body)?, *method == Method::PATCH);
-    edit.make(move |writer, audit, actor, if_match| {
-        writer.update_device(audit, actor, &id, &body, some_fields, if_match)
+    if let Some(channel) = body.get("channel").and_then(Value::as_str) {
+        if !caller.sees(channel) {
+            return Err(Problem::invalid(&["body", "channel"], format!("unknown channel {}", quoted(channel))));
+        }
+        caller.must_have_at(Permission::EditProject, channel)?;
+    }
+    edit.rename(params.flag("dry_run"), move |writer, how, audit, actor, if_match| {
+        writer.update_device_as(how, audit, actor, &id, &body, some_fields, if_match)
     })
     .await
 }

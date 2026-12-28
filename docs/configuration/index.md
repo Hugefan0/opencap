@@ -252,9 +252,31 @@ reason. There is no cascade and no `force`: change or delete the alarm, derived 
 A `select` pattern (`Plant A/PLC1/*`, `group:`, `device:`) that merely reaches the tags does not refuse. The write grants of
 the deleted tags, and a device's own `writes`, go with them and the answer counts them. A device or channel that nothing names
 is deleted as before. Tags of the deleted device that read each other (an interlock) go together and are not a
-reason, as when several tags are deleted in one request. A device or channel cannot be renamed or moved (`PATCH`/`PUT` with
-another `name` or `channel`, or a channel `PATCH` with another `name`, answers 409), so no tag path changes under one of these
-routes; to rename a device, delete it and create it again, which needs nothing to name its tags.
+reason, as when several tags are deleted in one request.
+
+#### Renaming a channel or a device, and moving a device to another channel
+
+**Rename channel…** and **Rename or move device…** are in the menu of the project tree. The dialog first shows what would change, and only then offers to do it.
+Over the API it is `PATCH /api/v1/channels/{channel}` with another `name`, and `PATCH` or `PUT /api/v1/devices/{id}` with another `name` or `channel`;
+`?dry_run=true` answers what would happen and changes nothing.
+
+Every path below the name changes, so everything that names one follows in the same change, or nothing changes at all.
+
+| Follows by itself | Does not follow |
+|---|---|
+| alarms, derived tags, streams and log groups; an entry of a `select` up to the name, with the pattern after it | a **write grant**: a device that can be written to is refused. Make its tags read-only, rename it, and make them writable again |
+| the virtual devices of derived tags in the channel | a `select` whose pattern would no longer reach a tag, or no longer keep one out: refused with the list. Change the `select` first |
+| the maps of the Modbus, IEC 104 and DNP3 servers, and `sparkplug.devices`, in the settings of the node | the text of a template, a jq program or a script: a warning says which one has the old name in it |
+| the [access of users to the station](users.md#access-by-station) | other programs: OPC UA clients (the NodeIds change), subscribers of MQTT topics made of the names, a Sparkplug host |
+
+Know this before you rename something that has run for a while:
+
+- What is **logged already** stays under the old name. New rows and points have the new one.
+- The **total of a totalizer** whose rate is a tag below the name starts again at 0. The preview names them: note the totals, and set them after the reload.
+- An alarm that is active ends under the old path, and starts again under the new one.
+- The next **import of a KEPServerEX export** still has the old name, so its review shows the device as a new one and as one that is gone.
+- The new name is in force after the reload, like every change.
+- **Going back** to a version from before the rename, on the page History, brings the old name back but not the access of users, which is not part of a version. Give it to them again.
 
 ### What a device write refuses
 
@@ -309,8 +331,8 @@ A project can list **output streams** (RFC 0006): each one selects tags, says wh
 
 `DELETE` of a device, a channel or a tag removes it from the project in one save: the version before is in the
 [history](#where-it-is-kept), the answer's `changes` lists what was removed and the audit line names it. A change the loader
-would refuse, or one whose audit line cannot be written, changes nothing. Renaming a device or a channel is
-not offered (delete and create it again).
+would refuse, or one whose audit line cannot be written, changes nothing. To give one another
+name, [rename it](#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel).
 
 ## Secrets and environment variables
 

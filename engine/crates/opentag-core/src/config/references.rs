@@ -1,5 +1,6 @@
 //! What of a project names a tag, and what a rename or a delete of that tag, or of a group of tags, does to it
-//! (D-482 for groups, D-512 for a single tag).
+//! (D-482 for groups, D-512 for a single tag). What a device or a channel with another name does is in
+//! [`move_edit`](super::move_edit), with the same [`rewrite`].
 //!
 //! The things that name a tag by its path `Channel/Device/Tag.Name` are an alarm's `tag`, the inputs of a derived tag,
 //! the columns of a wide log group, the fields of a stream's snapshot row (`shape.fields[].tag`), the `select` lists of
@@ -65,11 +66,6 @@ impl Subject<'_> {
         }
     }
 
-    /// A pattern that would stop selecting a tag refuses a group rename and is a notice for a tag's.
-    fn refuses_a_changed_selection(&self) -> bool {
-        matches!(self, Self::Group(_))
-    }
-
     /// The text a stream's shape is looked at for.
     fn mention(&self, name: &str) -> bool {
         match self {
@@ -89,7 +85,7 @@ fn spec_id(spec: &Json) -> String {
     spec.get("id").and_then(Json::as_str).unwrap_or("?").to_string()
 }
 
-fn has_wildcard(s: &str) -> bool {
+pub(super) fn has_wildcard(s: &str) -> bool {
     s.contains(['*', '?'])
 }
 
@@ -186,7 +182,7 @@ fn strings(v: &Json) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
 }
 
-fn reference(key: &str, id: &str, field: &str, msg: String, kind: &str) -> Json {
+pub(super) fn reference(key: &str, id: &str, field: &str, msg: String, kind: &str) -> Json {
     json!({"loc": [key, id, field], "msg": msg, "type": kind})
 }
 
@@ -247,45 +243,42 @@ pub(super) struct Followed {
     pub(super) warnings: Vec<String>,
 }
 
-/// Make the rest of the project follow the rename of the subject (a group, or one tag) of the device `id` to `new`.
-/// On success `doc` has the new names everywhere; otherwise the answer is the 409 with everything that stands in the
-/// way, and `doc` must be thrown away. The tags themselves are renamed by the caller.
-pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &str) -> Result<Followed, WriteFailure> {
-    if matches!(subject, Subject::Tags(_)) {
-        return Err(WriteFailure::new(500, "a list of tags is not renamed"));
+/// A tag that gets another path: what it is called now and then.
+pub(super) struct Moving<'a> {
+    id: &'a str,
+    tag: String,
+    new_id: String,
+    new_tag: String,
+}
+
+impl<'a> Moving<'a> {
+    pub(super) fn of(id: &'a str, tag: &str, new_id: &str, new_tag: String) -> Self {
+        Self { id, tag: tag.into(), new_id: new_id.into(), new_tag }
     }
-    let tags: Vec<String> = match locate(doc, id) {
-        Ok((ci, di)) => names(&doc["channels"][ci]["devices"][di], "tags", "name")
-            .into_iter()
-            .filter(|t| subject.holds(t))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    let mut blocked: Vec<Json> = Vec::new();
-    let mut updated: Vec<Json> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    let renamed = |name: &str| subject.renamed(name, new);
-    // write grants: out of the API's reach (RFC 0002 section 14.2)
-    if let Ok((ci, di)) = locate(doc, id) {
-        for t in doc["channels"][ci]["devices"][di]["tags"].as_array().into_iter().flatten() {
-            let name = t["name"].as_str().unwrap_or_default();
-            if subject.holds(name) && t.get("write").is_some_and(|w| !w.is_null()) {
-                blocked.push(reference(
-                    "tags",
-                    name,
-                    "write",
-                    format!("tag {name:?} has a write grant, which does not move to another name: make the tag read-only, rename it, and make it writable again"),
-                    "write_grant",
-                ));
-            }
-        }
-    }
-    blocked.extend(interlock_readers(doc, id, subject, "rename"));
-    // exact paths `Channel/Device/Tag`
-    let moved = |path: &str| -> Option<String> {
-        let rest = path.strip_prefix(id)?.strip_prefix('/')?;
-        subject.holds(rest).then(|| format!("{id}/{}", renamed(rest)))
-    };
+}
+
+/// New names, for [`rewrite`].
+pub(super) struct Renames<'a> {
+    /// The new path of a tag `Channel/Device/Tag`; `None`: it keeps the one it has.
+    pub(super) path: &'a dyn Fn(&str) -> Option<String>,
+    /// The new text of a `select` entry that names what is renamed.
+    pub(super) entry: &'a dyn Fn(&str) -> Option<String>,
+    /// Every tag that gets another path.
+    pub(super) tags: Vec<Moving<'a>>,
+    /// What the tags are the whole of (`the group`): a `select` that would no longer reach them refuses the rename then.
+    /// `None`: it is one tag, and the answer has a notice.
+    pub(super) whole: Option<&'a str>,
+}
+
+pub(super) struct Rewritten {
+    pub(super) followed: Followed,
+    /// What stands in the way: the document must be thrown away when there is something.
+    pub(super) blocked: Vec<Json>,
+}
+
+/// Put the new names wherever the alarms, derived tags, streams and log groups have the old ones.
+pub(super) fn rewrite(doc: &mut Json, renames: &Renames<'_>) -> Rewritten {
+    let (mut blocked, mut updated, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     let mut note = |kind: &str, spec: &str, field: String, from: &str, to: &str| {
         updated.push(json!({"kind": kind, "id": spec, "field": field, "from": from, "to": to}));
     };
@@ -294,14 +287,16 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
         for spec in list {
             let sid = spec_id(spec);
             if key == "alarms" {
-                if let Some((from, to)) = spec["tag"].as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
+                if let Some((from, to)) =
+                    spec["tag"].as_str().and_then(|t| (renames.path)(t).map(|n| (t.to_string(), n)))
+                {
                     note(label, &sid, "tag".into(), &from, &to);
                     spec["tag"] = json!(to);
                 }
             }
             if let Some(inputs) = spec.get_mut("inputs").and_then(Json::as_object_mut) {
                 for (name, v) in inputs.iter_mut() {
-                    if let Some((from, to)) = v.as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
+                    if let Some((from, to)) = v.as_str().and_then(|t| (renames.path)(t).map(|n| (t.to_string(), n))) {
                         note(label, &sid, format!("inputs.{name}"), &from, &to);
                         *v = json!(to);
                     }
@@ -309,7 +304,9 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
             }
             if key == "log_groups" {
                 visit_condition_terms(spec, |field, term| {
-                    if let Some((from, to)) = term["tag"].as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
+                    if let Some((from, to)) =
+                        term["tag"].as_str().and_then(|t| (renames.path)(t).map(|n| (t.to_string(), n)))
+                    {
                         note(label, &sid, field.to_string(), &from, &to);
                         term["tag"] = json!(to);
                     }
@@ -319,7 +316,8 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
             for (i, f) in
                 spec.pointer_mut("/shape/fields").and_then(Json::as_array_mut).into_iter().flatten().enumerate()
             {
-                if let Some((from, to)) = f["tag"].as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
+                if let Some((from, to)) = f["tag"].as_str().and_then(|t| (renames.path)(t).map(|n| (t.to_string(), n)))
+                {
                     note(label, &sid, format!("shape.fields[{i}].tag"), &from, &to);
                     f["tag"] = json!(to);
                 }
@@ -329,7 +327,7 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
                 let mut out = Map::new();
                 for k in keys {
                     let v = columns.remove(&k).unwrap_or(Json::Null);
-                    match moved(&k) {
+                    match (renames.path)(&k) {
                         Some(to) => {
                             note(label, &sid, format!("columns.{k}"), &k, &to);
                             out.insert(to, v);
@@ -344,31 +342,30 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
             if spec.get("select").is_some_and(Json::is_object) {
                 let (inc, exc) = (strings(&spec["select"]["include"]), strings(&spec["select"]["exclude"]));
                 let rewrite = |list: &[String]| -> Vec<String> {
-                    list.iter().map(|e| entry_renamed(e, id, subject, new).unwrap_or_else(|| e.clone())).collect()
+                    list.iter().map(|e| (renames.entry)(e).unwrap_or_else(|| e.clone())).collect()
                 };
                 let (inc2, exc2) = (rewrite(&inc), rewrite(&exc));
                 // What the selection may not do by itself: drop a tag it sends now, or start sending one an `exclude`
                 // kept out. A wildcard that does not follow the new name is not guessed at: a group rename is refused,
                 // a single tag's rename says so. A tag that an `include` pattern newly reaches is what a pattern is
                 // for, as when a tag is created there: the answer says so.
-                let (mut lost, mut unexcluded, mut gained): (Vec<&String>, Vec<&String>, Vec<&String>) =
+                let (mut lost, mut unexcluded, mut gained): (Vec<&Moving>, Vec<&Moving>, Vec<&Moving>) =
                     Default::default();
-                for t in &tags {
-                    let now = renamed(t);
-                    match (selects(&inc, &exc, id, t), selects(&inc2, &exc2, id, &now)) {
+                for t in &renames.tags {
+                    match (selects(&inc, &exc, t.id, &t.tag), selects(&inc2, &exc2, &t.new_id, &t.new_tag)) {
                         (true, false) => lost.push(t),
-                        (false, true) if exc.iter().any(|e| entry_selects(e, id, t)) => unexcluded.push(t),
+                        (false, true) if exc.iter().any(|e| entry_selects(e, t.id, &t.tag)) => unexcluded.push(t),
                         (false, true) => gained.push(t),
                         _ => {}
                     }
                 }
                 if !lost.is_empty() || !unexcluded.is_empty() {
-                    if subject.refuses_a_changed_selection() {
-                        let part = |n: &[&String], what: &str| {
+                    if let Some(whole) = renames.whole {
+                        let part = |n: &[&Moving], what: &str| {
                             if n.is_empty() {
                                 String::new()
                             } else {
-                                format!(" would {what} {} tag(s) of the group (for example {:?})", n.len(), n[0])
+                                format!(" would {what} {} tag(s) of {whole} (for example {:?})", n.len(), n[0].tag)
                             }
                         };
                         blocked.push(reference(
@@ -387,22 +384,22 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
                     }
                     if !lost.is_empty() {
                         warnings.push(format!(
-                            "{label} {sid} no longer selects the tag: its select reaches {:?} through a pattern that does not match the new name {new:?}",
-                            lost[0]
+                            "{label} {sid} no longer selects the tag: its select reaches {:?} through a pattern that does not match the new name {:?}",
+                            lost[0].tag, lost[0].new_tag
                         ));
                     }
                     if !unexcluded.is_empty() {
                         warnings.push(format!(
-                            "{label} {sid} now selects the tag {new:?}: an exclude pattern that kept {:?} out does not match the new name",
-                            unexcluded[0]
+                            "{label} {sid} now selects the tag {:?}: an exclude pattern that kept {:?} out does not match the new name",
+                            unexcluded[0].new_tag, unexcluded[0].tag
                         ));
                     }
                 }
                 if !gained.is_empty() {
-                    let what = if matches!(subject, Subject::Group(_)) {
-                        format!("{} tag(s) of the group (for example {:?})", gained.len(), renamed(gained[0]))
-                    } else {
-                        format!("the tag {new:?}")
+                    let first = &gained[0].new_tag;
+                    let what = match renames.whole {
+                        Some(whole) => format!("{} tag(s) of {whole} (for example {first:?})", gained.len()),
+                        None => format!("the tag {first:?}"),
                     };
                     warnings.push(format!(
                         "{label} {sid} now also selects {what}: a pattern of its select reaches the new name"
@@ -420,6 +417,56 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
             }
         }
     }
+    Rewritten { followed: Followed { updated, warnings }, blocked }
+}
+
+/// Make the rest of the project follow the rename of the subject (a group, or one tag) of the device `id` to `new`.
+/// On success `doc` has the new names everywhere; otherwise the answer is the 409 with everything that stands in the
+/// way, and `doc` must be thrown away. The tags themselves are renamed by the caller.
+pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &str) -> Result<Followed, WriteFailure> {
+    if matches!(subject, Subject::Tags(_)) {
+        return Err(WriteFailure::new(500, "a list of tags is not renamed"));
+    }
+    let tags: Vec<String> = match locate(doc, id) {
+        Ok((ci, di)) => names(&doc["channels"][ci]["devices"][di], "tags", "name")
+            .into_iter()
+            .filter(|t| subject.holds(t))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut blocked: Vec<Json> = Vec::new();
+    let renamed = |name: &str| subject.renamed(name, new);
+    // write grants: out of the API's reach (RFC 0002 section 14.2)
+    if let Ok((ci, di)) = locate(doc, id) {
+        for t in doc["channels"][ci]["devices"][di]["tags"].as_array().into_iter().flatten() {
+            let name = t["name"].as_str().unwrap_or_default();
+            if subject.holds(name) && t.get("write").is_some_and(|w| !w.is_null()) {
+                blocked.push(reference(
+                    "tags",
+                    name,
+                    "write",
+                    format!("tag {name:?} has a write grant, which does not move to another name: make the tag read-only, rename it, and make it writable again"),
+                    "write_grant",
+                ));
+            }
+        }
+    }
+    blocked.extend(interlock_readers(doc, id, subject, "rename"));
+    let renames = Renames {
+        path: &|path| {
+            let rest = path.strip_prefix(id)?.strip_prefix('/')?;
+            subject.holds(rest).then(|| format!("{id}/{}", renamed(rest)))
+        },
+        entry: &|entry| entry_renamed(entry, id, subject, new),
+        tags: tags.iter().map(|t| Moving::of(id, t, id, renamed(t))).collect(),
+        whole: match subject {
+            Subject::Group(_) => Some("the group"),
+            _ => None,
+        },
+    };
+    let found = rewrite(doc, &renames);
+    blocked.extend(found.blocked);
+    let Followed { updated, mut warnings } = found.followed;
     shape_mentions(doc, subject, &mut warnings);
     if !blocked.is_empty() {
         return Err(WriteFailure {

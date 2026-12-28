@@ -176,6 +176,7 @@ the selected row, not a right-click menu (keyboard and touch).
 - ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
   menu uses them (New Tag, New Tag Group, Rename or move, Properties with the group's Enabled switch and scan rate, Delete; D-486,
   D-511, D-512). A tag's menu has Rename tag…, and a tag delete lists what refuses it (D-513); a device or channel delete lists what refuses it the same way (D-515).
+  A channel and a device have Rename channel… and Rename or move device…, with a preview of what follows (D-765).
 - ✗ `tags` and `tags_enabled` on channels, `description` and `drivers` on channels (#103).
 
 **Roles.** viewer (browse); admin (add, rename, delete).

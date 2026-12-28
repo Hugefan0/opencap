@@ -8145,3 +8145,15 @@ RFC 0005 section 13. The owner asked for "an admin which can create users and gi
 - **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
 - **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
 - **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.
+
+### D-765 Another name for a channel or a device
+This replaces the refusal of D-515. A path is `Channel/Device/Tag`, so another name changes every path below it.
+
+- **All of it or nothing,** in one version of the configuration with the settings of the node: what names a path literally is rewritten, and a `select` up to the name. A pattern
+  that would lose a tag, or stop keeping one out, refuses. One that newly reaches a tag is told, as when a tag is made there.
+- **A write grant never follows** (RFC 0002 section 14.2). It stands for a decision about one tag of one PLC, and a rename must not be a way to carry it to another.
+- **The access to a station does follow.** Otherwise a rename would lock people out, and a new channel with the old name would let them in there. Nobody gets more by it: a name
+  that accounts have access to already, without a channel, is refused. It also holds with `api.manage_users: command_line`, because nobody is given anything.
+  The audit log has it as `station.rename`. Whoever renames a channel needs `project.edit` for the whole node.
+- **No alias of the old name.** Two names for one tag would be in every client and log for good. The preview (`dry_run`) says which clients have to be changed.
+- **History is not rewritten:** it says what the tag was called at the time.
