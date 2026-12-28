@@ -334,7 +334,7 @@ All `config` class.
 | `_DeviceId` | string | `<host>:<port>`; for `transport: serial`, `<host>` (the device path) | same name, other format (§12) |
 | `_Description` | string | `description` (DEV-02); `""` until devices have one | same name |
 | `_Simulated` | bool | `driver == "simulator"` (DEV-04) | same name |
-| `_ScanMode` | string | `"tag_scan_rate"`: tags at their own `scan_ms`, else the device's | same name, other values |
+| `_ScanMode` | string | `scan_mode` (D-769): `"tag_scan_rate"` for `periodic` (tags at their own `scan_ms`, else the device's), `"demand"`, `"client"` | same name, other values |
 | `_ScanRateMs` | uint32 | `scan_ms` | same name |
 | `_RequestTimeout` | uint32 | `timeout_ms` | same name |
 | `_RequestAttempts` | uint32 | `retries + 1` (KEPServerEX counts attempts) | same name |
@@ -442,7 +442,7 @@ config conformance fixture (`tests/conformance/config/valid/`) change in the sam
 | Parameter-control and action tags are writable (`_Enabled`, `_DeviceId`, `_RequestTimeout`, `_DemandPoll`, `_Reset`, …) | all read-only, or not offered | ADR-0008; changes go through the audited API (SYS-09) |
 | `_Date`, `_Time`, `_DateTime*` formatted per the Windows locale | fixed ISO-8601 forms of §5.2; `_DateTimeLocal` carries its UTC offset | deterministic across hosts and engines |
 | `_DeviceId` is the driver's Device ID string (for example IP plus unit id) | `<host>:<port>` or the serial device path | one rule for every driver; the unit or station id is in the device config |
-| `_ScanMode` values are KEPServerEX's scan modes | `"tag_scan_rate"`, OpenTag's only mode | other modes are not implemented |
+| `_ScanMode` values are KEPServerEX's scan modes | `"tag_scan_rate"`, `"demand"` or `"client"` | names say more than numbers; the other modes are `min_scan_ms` and `scan_ms` |
 | statistics per channel, only with diagnostics on | per channel and per device, always on | the counters exist anyway for `/metrics` |
 | write statistics, `_NextReadPriority`, `_Reset` | not offered | no writes, no priorities, monotonic counters |
 | `_ActiveTagCount` = tags on scan for clients | tags scanned (all enabled, plan-accepted, not demoted) | OpenTag scans independently of clients |

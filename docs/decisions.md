@@ -8145,3 +8145,14 @@ RFC 0005 section 13. The owner asked for "an admin which can create users and gi
 - **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
 - **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
 - **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.
+
+### D-769 Scan modes: on demand, and as the clients ask
+#111. `Device.scan_mode` is `periodic` (default, left out of the file), `demand` or `client`.
+
+- **`demand` has no poll loop.** So nothing waits for its first cycle, nothing demotes it, and its state is `ok` or `offline` from the last read, with `scan_mode` next to it instead of a fourth state, which every consumer would have to learn.
+- **Its values become stale like any other,** at three times the rate, and a write rests on the same fresh values as before (D-754). A read-once just before is enough.
+- **`client` moves blocks, it plans nothing.** The device is planned once at its own rates; a block goes to the schedule slot of the fastest rate one of its tags needs. The blocks are sorted at most once a second, off the async threads, and slowed down only after five seconds. More than 16 rates are rounded down to steps of two.
+- **A tag with a rate of its own keeps it,** also one that a tag group gives.
+- **The clients may ask for less than `scan_ms`,** as in KEPServerEX and as #111 says. That slows down an alarm on the same tag, so the engine warns at load where that can be, and a tag rate is the way out.
+- **The OPC UA server only leaves numbers** in a registry of the core (`client_rates.rs`), by item; it cannot reach a worker or a driver.
+- **The import keeps the tag rates** of a device that respects its clients (KEPServerEX's default mode, so nearly every device). Dropping them would change what an imported node reads whenever nobody watches. A tag follows its clients once its rate is cleared.

@@ -41,6 +41,7 @@ Every device has these fields regardless of driver (see [Configuration](../confi
 | `host`, `port` | where the PLC (or gateway) is |
 | `params` | the driver's own keys, described on each driver page |
 | `scan_ms`, `min_scan_ms` | how often to read; a tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)` |
+| `scan_mode` | who decides when to read: `periodic` (default), `demand` or `client` ([scan mode](../configuration/index.md#scan-mode)) |
 | `timeout_ms`, `retries` | how long to wait for a reply and how many times to retry before the read is `bad_comm` |
 | `demote_after`, `demote_for_ms` | after this many failed cycles the device is read only every `demote_for_ms` until it answers |
 

@@ -117,6 +117,9 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Tag scan rate | `scan_ms` per tag; tags with the same rate are read together |
 | Scan mode "Request data no faster than" | device `min_scan_ms` |
 | Scan mode "Request all data at scan rate" | device `scan_ms`, tag rates not set |
+| Scan mode "Respect client-specified scan rate" (KEPServerEX's default) | device `scan_mode: client`; the tags **keep their scan rates**, and a tag with a rate is read at it. To let a tag follow its OPC UA clients, clear its scan rate ([scan mode](../configuration/index.md#scan-mode)) |
+| Scan mode "Do not scan, demand poll only" | device `scan_mode: demand`: nothing is read until somebody asks (said in the report) |
+| Scan mode "Respect tag-specified scan rate" | `scan_ms` per tag, `scan_mode: periodic` |
 | Request timeout | `timeout_ms` |
 | Retry attempts | `retries` = attempts − 1 (KEPServerEX counts the first request) |
 | Auto-demotion | `demote_after` (failed cycles), `demote_for_ms` |

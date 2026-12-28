@@ -325,8 +325,7 @@ sync) is out of scope.
 4. **Timing:** `scan_ms`, `min_scan_ms`, `timeout_ms`, `retries` (shown as "attempts = retries +
    1"), `connect_timeout_ms`, inter-request delay, `demote_after`, `demote_for_ms`. Each shows its
    default and a **reset to default** link.
-5. **Scan mode** (#111): all tags at their own rates, demand only (tags stay `stale` between
-   reads), client-driven (later).
+5. **Scan mode** (#111, in the Timing tab): all tags at their own rates, demand only, or as the OPC UA clients ask.
 6. **Publishing:** `sub_device_id`, `topic`, `env`, `mode` (the device's `publish` block).
 7. **Tags:** the tag table (screen 4).
 

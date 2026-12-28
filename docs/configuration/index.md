@@ -147,6 +147,36 @@ The channels, devices and tags, and what each device publishes under. Edit it in
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
 good read for 3 × that rate becomes `stale`.
 
+### Scan mode
+
+`scan_mode` of a device says who decides when it is read. It is left out of the file while it is `periodic`.
+
+| `scan_mode` | What is read |
+|---|---|
+| `periodic` (default) | every tag at its rate, all the time |
+| `demand` | **nothing by itself**. A value comes from `POST /api/v1/devices/{id}/read-once` (**Read once** in the web UI), which reads every tag of the device |
+| `client` | a tag **without a rate of its own** (no `scan_ms` on the tag or on a group above it) as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at the device's `scan_ms` while no client watches it. A tag with a rate keeps it |
+
+**`demand`.** The device is not connected until the first read. Its status has `scan_mode: demand`; until it is asked for the first
+time its state is `offline` with no `last_error` (the web UI shows "on demand"). It never holds up `/health/ready`, is never demoted, and
+`opentag-engine check` counts no load for it. A value is `stale` after 3 × its rate, as on any device, so set `scan_ms` to how long a
+reading should count as fresh. Everything that waits for new values sees only what a read-once brings: alarms, the
+data logger, streams, MQTT and derived tags. A write to such a device is refused unless its tags were read just before (the same
+rule as for every device). Dynamic tags are read all the time, so `dynamic_tags.enabled` is refused together with `demand`.
+
+**`client`.** The rate of an item is its sampling interval (that of the subscription when the client leaves it to it; an item that is
+disabled does not count). Some things to know:
+
+- Tags that are read in one request share its rate, which is the fastest one of them needs.
+- A new, faster rate is taken within about a second, a slower one after five seconds, so a client that comes and goes does not make the rate jump.
+- **A client can also slow a tag down.** When the only client asks for a value every 10 s, the tag is read every 10 s although
+  `scan_ms` says 1000, and an alarm, a log group, a stream or MQTT gets it no more often either. A write whose interlock or last value
+  is older than twice the configured rate is refused. Give such a tag a `scan_ms` of its own; `check` and the engine's start warn about alarms and
+  writable tags on such a device.
+- Without the [OPC UA server](../northbound/opcua-server/index.md), and on a push driver for the tags that the device reports by itself,
+  `client` is the same as `periodic`.
+- `check` prints how much load the clients can cause at most.
+
 **Publish settings** (`publish`, per device): `sub_device_id` (the name on the wire), `topic` (default
 `<mqtt.topic_prefix>/<channel>/<device>/data`), `env` (default `prod`), `mode` (`interval` or `on_change`),
 `interval_ms` (10000), `heartbeat_ms` (300000; `on_change` only), `deadband` (absolute, `on_change` only), `format`.

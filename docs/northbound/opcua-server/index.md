@@ -85,6 +85,13 @@ becomes writable through the write path of RFC 0002 (a tag's `write` grant), not
 does not serve OPC UA yet; until it does, no setting can make a tag writable from an OPC UA client (D-401). A refused login
 is counted and logged as `opcua_server.login_refused` with the user name's source, never a password.
 
+## Sampling and the scan of the device
+
+A client gets values from the tag store, so its sampling interval does not reach the PLC. The exception is a device with
+[`scan_mode: client`](../../configuration/index.md#scan-mode): its tags without a rate of their own are read at the fastest
+sampling interval any client asks for, never faster than the device's `min_scan_ms`, and at `scan_ms` again when the item, its
+subscription, its session or its connection is gone.
+
 ## Dynamic tags
 
 A device with `dynamic_tags.enabled` (an Edit device checkbox, **Dynamic tags (OPC UA)**; [off by default](../../configuration/index.md))
