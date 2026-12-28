@@ -12,6 +12,11 @@ Agent" and "Payload templates" (the standard template). The manual is the public
 file records what OpenTag writes. No KEPServerEX installation, export or private data was used.
 Where the manual's wording left room, the choices are listed under "Differences".
 
+Compared with the manual for #169, through a search engine's extracts of it because PTC's site could not be opened from here:
+the [standard template](https://support.ptc.com/help/kepware/features/en/kepware/features/IOTGATEWAY/Template_Standard.html) page says that `v` is the value of the tag,
+`q` is true for a good update and false for a bad one, and `t` is when the data was sampled, in milliseconds since 1970. It does not say what `v` and `t`
+hold in a bad update. A capture from a real broker is still missing.
+
 ## Selecting the format
 
 Per device, in `devices.yaml`:
@@ -69,8 +74,14 @@ tag (a full snapshot), never only the tags that changed.
 - **`timestamp` and `t` precision.** KEPServerEX takes `t` from the device or driver time of the
   update; OpenTag uses `source_ts` (the poll time for protocols without a device timestamp,
   ADR-0006). `timestamp` is the publish time, not the time of the newest update.
-- **`v` of a bad tag.** The manual does not fix it; KEPServerEX consumers commonly see the last
-  value or a default. OpenTag sends the last known value, or `null` when there is none.
+- **`v` of a bad tag.** The manual does not fix it. OpenTag sends the last known value, or `null` when there is none. An answer in
+  [PTC's community](https://community.ptc.com/t5/Kepware/Kepware-Server-EX-Timestamps/td-p/936675) says that the KEPServerEX server itself keeps giving its clients the last
+  known value; it is not about the IoT Gateway.
+- **`t` of a bad tag.** By the same answer the server gives a tag a new timestamp when its quality goes bad: the time of the read that failed. OpenTag keeps the time of
+  the last good read, so a consumer sees how old the value is. Whether the IoT Gateway passes the server's new timestamp on is **not verified**.
+- **How often a bad tag is sent.** KEPServerEX sends one update with the bad quality and then nothing until the quality is good again
+  ([manual of 2026](https://ptc-p-001.sitecorecontenthub.cloud/api/public/content/59f8a382116e44c3a5d66555bc3f27c9?v=0dfaffcd)). In OpenTag's messages every enabled tag is
+  always there, a bad one too.
 - **Name case and characters.** KEPServerEX names are case-insensitive and restricted (no
   periods in channel and device names); OpenTag writes names as configured and does not check
   that `id` is unique across devices with dotted names.
