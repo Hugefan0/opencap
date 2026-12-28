@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
-use crate::config::{Channel, Device};
+use crate::config::{Channel, Device, ScanMode};
 use crate::store::{DeviceWriter, TagLayout, TagStore};
 use crate::value::{iso_utc, Quality, TagValue, Value};
 
@@ -276,6 +276,8 @@ pub struct DeviceState {
     pub params: Map<String, Json>,
     #[serde(default = "d_scan")]
     pub scan_ms: i64,
+    #[serde(default)]
+    pub scan_mode: ScanMode,
     #[serde(default = "d_timeout")]
     pub timeout_ms: i64,
     #[serde(default = "d_retries")]
@@ -308,6 +310,7 @@ impl DeviceState {
             port: device.port,
             params: device.params.clone(),
             scan_ms: device.scan_ms,
+            scan_mode: device.scan_mode,
             timeout_ms: device.timeout_ms,
             retries: device.retries,
             demote_after: device.demote_after,
@@ -742,7 +745,12 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out
     put(out, &p, "_DeviceId", s(id));
     put(out, &p, "_Description", s(dev.description.clone().unwrap_or_default()));
     put(out, &p, "_Simulated", SysValue::Bool(driver_info(&dev.driver).is_some_and(|d| d.link == Link::Simulated)));
-    put(out, &p, "_ScanMode", s("tag_scan_rate"));
+    let scan_mode = match dev.scan_mode {
+        ScanMode::Periodic => "tag_scan_rate",
+        ScanMode::Demand => "demand",
+        ScanMode::Client => "client",
+    };
+    put(out, &p, "_ScanMode", s(scan_mode));
     put(out, &p, "_ScanRateMs", u32_of(dev.scan_ms));
     put(out, &p, "_RequestTimeout", u32_of(dev.timeout_ms));
     put(out, &p, "_RequestAttempts", u32_of(dev.retries.max(0) + 1));
@@ -1051,6 +1059,18 @@ pub fn is_tick(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scan_mode_tag_says_who_decides_when_to_read() {
+        for (mode, says) in [("periodic", "tag_scan_rate"), ("demand", "demand"), ("client", "client")] {
+            let device = serde_json::json!({"name": "D", "driver": "simulator", "scan_mode": mode});
+            let channel = serde_json::json!({"name": "C", "devices": [device]});
+            let channel: ChannelState = serde_json::from_value(channel).unwrap();
+            let mut tags = Tags::new();
+            device_tags(&channel, &channel.devices[0], Utc::now(), &mut tags).unwrap();
+            assert_eq!(tags["C.D._System._ScanMode"], SysValue::Str(says.into()));
+        }
+    }
 
     #[test]
     fn items_match_on_the_whole_path_whatever_the_prefix() {

@@ -46,6 +46,7 @@ use super::models::{
     RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
 };
 use super::reader::without_nulls;
+use super::scan_mode::ScanMode;
 use super::store::{self, Document, Note};
 use crate::files::replace;
 use crate::pyfmt::{py_repr_json, py_repr_str, py_str, py_truthy};
@@ -1689,20 +1690,20 @@ fn build_device(
     }
     problems.extend(mapped.problems);
 
-    let scan_mode = int(dev.get(K_SCAN_MODE), Some(0)).unwrap_or(0);
+    let kep_mode = int(dev.get(K_SCAN_MODE), Some(0)).unwrap_or(0);
     let rate = int(dev.get(K_SCAN_RATE), None).filter(|r| *r != 0);
     let (mut scan_ms, mut min_scan_ms, mut per_tag_scan) = (defaults.scan_ms, defaults.min_scan_ms, true);
-    if scan_mode == 1 && rate.is_some() {
+    if kep_mode == 1 && rate.is_some() {
         // "request data no faster than scan rate"
         min_scan_ms = defaults.min_scan_ms.max(rate.unwrap_or(0));
-    } else if scan_mode == 2 && rate.is_some() {
+    } else if kep_mode == 2 && rate.is_some() {
         // "request all data at scan rate"
         let r = rate.unwrap_or(0);
         scan_ms = r;
         per_tag_scan = false;
         problems.push(format!("{dev_id}: KEPServer scans every tag at {r} ms; device scan_ms={r}, tag rates dropped"));
-    } else if scan_mode == 3 {
-        problems.push(format!("{dev_id}: KEPServer scan mode 3 (demand poll only); imported with tag scan rates"));
+    } else if kep_mode == 3 {
+        problems.push(format!("{dev_id}: KEPServer reads this device only on demand (scan mode 3): imported with scan_mode demand, so nothing is read until somebody asks for it"));
     }
 
     let attempts = int(dev.get(K_ATTEMPTS), None);
@@ -1712,7 +1713,7 @@ fn build_device(
         ("kep_model", dev.get(K_MODEL).cloned().unwrap_or(Json::Null)),
         ("device_id_string", dev.get(K_ID).cloned().unwrap_or(Json::Null)),
         ("kep_retry_attempts", opt_int(attempts)),
-        ("kep_scan_mode", json!(scan_mode)),
+        ("kep_scan_mode", json!(kep_mode)),
     ]);
     source.extend(mapped.source);
     let tags = map_tags(dev, mapped.driver, &dev_id, per_tag_scan, problems);
@@ -1727,6 +1728,11 @@ fn build_device(
         params: mapped.params,
         scan_ms,
         min_scan_ms,
+        scan_mode: match kep_mode {
+            0 => ScanMode::Client,
+            3 => ScanMode::Demand,
+            _ => ScanMode::Periodic,
+        },
         timeout_ms: int(dev.get(K_TIMEOUT), Some(defaults.timeout_ms)).unwrap_or(defaults.timeout_ms),
         retries: attempts.map_or(defaults.retries, |a| (a - 1).max(0)),
         demote_after: if demote_on {

@@ -478,3 +478,29 @@ fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
     assert!(r.problems.iter().any(|p| p.contains("RTU/S47") && p.contains("not verified")), "{:?}", r.problems);
     assert!(r.problems.iter().any(|p| p.contains("RTU/S0") && p.contains("no common address")), "{:?}", r.problems);
 }
+
+#[test]
+fn the_scan_mode_of_a_device_is_imported() {
+    let device = |name: &str, mode: i64| {
+        json!({"common.ALLTYPES_NAME": name, "servermain.DEVICE_ID_STRING": "<192.0.2.10>.1", "servermain.DEVICE_MODEL": 0,
+               "servermain.DEVICE_SCAN_MODE": mode, "servermain.DEVICE_SCAN_MODE_RATE_MS": 2000,
+               "tags": [{"common.ALLTYPES_NAME": "T", "servermain.TAG_ADDRESS": "400001", "servermain.TAG_DATA_TYPE": 5,
+                         "servermain.TAG_SCAN_RATE_MILLISECONDS": 500}]})
+    };
+    let devices = vec![device("Clients", 0), device("AtMost", 1), device("AtRate", 2), device("Demand", 3)];
+    let project = json!({"project": {"channels": [
+        {"common.ALLTYPES_NAME": "C", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Modbus TCP/IP Ethernet", "devices": devices}]}});
+    let r = import_text("scan-mode", &project);
+    let got = serde_json::to_value(&r.devices_file).unwrap();
+    let of = |i: usize| {
+        let d = &got["channels"][0]["devices"][i];
+        (d["scan_mode"].clone(), d["tags"][0]["scan_ms"].clone())
+    };
+    // the tag's own rate stays, so a node that is imported reads what it read before
+    assert_eq!(of(0), (json!("client"), json!(500)));
+    assert_eq!(of(1), (Value::Null, json!(500)), "periodic is the default and not written");
+    assert_eq!(of(2), (Value::Null, Value::Null));
+    assert_eq!(of(3), (json!("demand"), json!(500)));
+    let said: Vec<&String> = r.problems.iter().filter(|p| p.contains("scan_mode")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("C/Demand: "), "{said:?}");
+}

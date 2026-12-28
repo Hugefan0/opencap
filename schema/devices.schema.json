@@ -114,6 +114,17 @@
           "title": "Retries",
           "type": "integer"
         },
+        "scan_mode": {
+          "default": "periodic",
+          "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+          "enum": [
+            "periodic",
+            "demand",
+            "client"
+          ],
+          "title": "Scan Mode",
+          "type": "string"
+        },
         "scan_ms": {
           "default": 1000,
           "title": "Scan Ms",

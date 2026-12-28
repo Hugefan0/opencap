@@ -1,12 +1,12 @@
 //! Registry: devices and their block plans. Plans are built at startup and on reload;
 //! building a plan never touches the network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::config::{Channel, Device};
+use crate::config::{Channel, Device, ScanMode};
 use crate::driver::{DriverFactory, Plan};
 
 #[derive(Debug, Clone)]
@@ -76,8 +76,32 @@ impl DevicePlan {
     }
 
     /// Fraction of wall time the channel spends on the wire for this device.
+    /// Nothing for a device read on demand; for one that follows its clients, what it costs while nobody watches it.
     pub fn est_load(&self, rtt_ms: f64) -> f64 {
+        if self.device.scan_mode == ScanMode::Demand {
+            return 0.0;
+        }
         self.groups.iter().map(|g| g.plan.wire_requests() as f64 * rtt_ms / g.rate_ms as f64).sum()
+    }
+
+    /// [`est_load`](Self::est_load) when a client asks for every tag that follows the clients as fast as `min_scan_ms` allows;
+    /// `None` for a device without such a tag.
+    pub fn client_load(&self, rtt_ms: f64) -> Option<f64> {
+        if self.device.client_tags() == 0 {
+            return None;
+        }
+        let follows: HashSet<&str> =
+            self.device.tags.iter().filter(|t| self.device.follows_clients(t)).map(|t| t.name.as_str()).collect();
+        let blocks = self.groups.iter().flat_map(|g| g.plan.blocks.iter().map(move |b| (g.rate_ms, b)));
+        Some(
+            blocks
+                .map(|(rate_ms, b)| {
+                    let follows = !b.subscribed() && b.tags().iter().any(|t| follows.contains(t.as_str()));
+                    let rate_ms = if follows { crate::worker::client_floor_ms(&self.device) } else { rate_ms };
+                    b.wire_requests() as f64 * rtt_ms / rate_ms as f64
+                })
+                .sum(),
+        )
     }
 }
 
@@ -169,6 +193,13 @@ pub fn device_plan_json(dp: &DevicePlan, rtt_ms: f64) -> serde_json::Value {
     out.insert("array_tags".into(), json!(crate::config::arrays::device_arrays(&dev.driver, &dev.tags).0));
     out.insert("est_cycle_ms".into(), json!(round(dp.est_cycle_ms(rtt_ms), 1)));
     out.insert("load".into(), json!(round(dp.est_load(rtt_ms), 4)));
+    if !dev.scan_mode.is_periodic() {
+        out.insert("scan_mode".into(), json!(dev.scan_mode.as_str()));
+    }
+    if let Some(load) = dp.client_load(rtt_ms) {
+        out.insert("client_tags".into(), json!(dev.client_tags()));
+        out.insert("client_load".into(), json!(round(load, 4)));
+    }
     out.insert(
         "block_plan".into(),
         Value::Array(

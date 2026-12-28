@@ -511,6 +511,9 @@ pub struct Device {
     pub scan_ms: i64,
     #[serde(default = "d_1000")]
     pub min_scan_ms: i64,
+    /// Who decides when the device is read (#111, D-769). Left out of the file while it is `periodic`.
+    #[serde(default, skip_serializing_if = "super::scan_mode::ScanMode::is_periodic")]
+    pub scan_mode: super::scan_mode::ScanMode,
     #[serde(default = "d_3000")]
     pub timeout_ms: i64,
     #[serde(default = "d_2")]
@@ -610,6 +613,7 @@ impl Device {
             params: Map::new(),
             scan_ms: 1000,
             min_scan_ms: 1000,
+            scan_mode: Default::default(),
             timeout_ms: 3000,
             retries: 2,
             demote_after: 3,
@@ -635,6 +639,7 @@ impl Device {
         if let Some(d) = &self.dynamic_tags {
             d.validate(&self.id)?;
         }
+        self.check_scan_mode()?;
         crate::device_time::check_param(self.params.get("device_timezone"))
             .map_err(|e| format!("{}: params.device_timezone {e}", self.id))?;
         let mut seen = std::collections::HashSet::new();

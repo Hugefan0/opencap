@@ -56,6 +56,10 @@
 //! - Each connection has its own sink: closing the connection first writes what the sink already delivered
 //!   and then closes it, so nothing from an abandoned session reaches the store later.
 
+mod client;
+
+pub use client::floor_ms as client_floor_ms;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -72,7 +76,8 @@ use tokio::sync::{Mutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
-use crate::config::{Channel, Device, Scale, Tag};
+use crate::client_rates::ClientRates;
+use crate::config::{Channel, Device, Scale, ScanMode, Tag};
 use crate::driver::{
     BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory, SubscribeGroup, SubscribeRequest,
     Subscribed,
@@ -149,6 +154,9 @@ pub struct WorkerOptions {
     /// tags its OPC UA clients asked for, in a schedule slot and a store slot of their own. `None`: no device does, and every
     /// device runs exactly the code it ran before the feature existed.
     pub dynamic: Option<Arc<DynamicTags>>,
+    /// The rates the OPC UA clients ask for (#111, D-769), for the devices with the scan mode `client`. `None`: such a device is
+    /// polled like a periodic one.
+    pub client_rates: Option<Arc<ClientRates>>,
 }
 
 impl Default for WorkerOptions {
@@ -164,6 +172,7 @@ impl Default for WorkerOptions {
             clock: None,
             push_queue: None,
             dynamic: None,
+            client_rates: None,
         }
     }
 }
@@ -430,6 +439,8 @@ struct Runner {
     wake: Notify,
     /// The device's dynamic tags (TAG-13): `None` unless the device has them on and the node has a registry.
     dynamic: Option<DynRun>,
+    /// `Some` for a device whose tags follow the clients (`worker/client.rs`).
+    client: Option<client::ClientRun>,
     /// Has a poll loop (set by `start()`); cleared if the device stops being polled.
     polled: AtomicBool,
     /// One poll cycle finished, whatever its outcome (readiness, D-075).
@@ -441,7 +452,8 @@ struct Runner {
 /// The device's store writer and its stale limits by tag index.
 struct Registered {
     writer: DeviceWriter,
-    max_age: Vec<(TagIndex, f64)>,
+    /// The entry of the tag with index `i` is at `i`. Only the scan mode `client` changes one.
+    max_age: StdMutex<Vec<(TagIndex, f64)>>,
     /// When each tag (by index) was last read good, kept only for a driver whose `source_ts` is the device's own
     /// time ([`Driver::stale_by_read_time`]); empty otherwise.
     read_at: StdMutex<Vec<Option<DateTime<Utc>>>>,
@@ -464,7 +476,7 @@ impl Registered {
 
     fn expire(&self, now: DateTime<Utc>) {
         let read_at = lock(&self.read_at);
-        self.writer.expire_indexed(now, &self.max_age, (!read_at.is_empty()).then_some(read_at.as_slice()));
+        self.writer.expire_indexed(now, &lock(&self.max_age), (!read_at.is_empty()).then_some(read_at.as_slice()));
     }
 }
 
@@ -536,7 +548,11 @@ impl Runner {
             dropped_seen: StdMutex::new((0, f64::NEG_INFINITY)),
         });
         let state = RunnerState {
-            health: DeviceHealth::new(device.demote_after, device.demote_for_ms),
+            // a device read on demand has no polling to stop and no probe that would end a demotion
+            health: DeviceHealth::new(
+                if device.scan_mode == ScanMode::Demand { 0 } else { device.demote_after },
+                device.demote_for_ms,
+            ),
             backoff: Backoff::new(w.opts.backoff_base_s, w.opts.backoff_max_s),
             driver: None,
             connected: false,
@@ -562,6 +578,7 @@ impl Runner {
                 seen: AtomicU64::new(0),
             })
         });
+        let client = w.opts.client_rates.as_ref().and_then(|reg| client::ClientRun::new(reg, &device, &rates_ms));
         let counts = device_counts(&device.id);
         let runner = Self {
             id: device.id.clone(),
@@ -595,6 +612,7 @@ impl Runner {
             stats: StdMutex::new(CycleStats::default()),
             wake: Notify::new(),
             dynamic,
+            client,
             state: Mutex::new(state),
         };
         // initial snapshot (not_polled_reason for devices that never run)
@@ -641,12 +659,12 @@ impl Runner {
     /// The blocks a cycle of rate group `i` reads: the polled ones and those polled in place of a
     /// subscription.
     fn cycle_blocks(st: &RunnerState, i: usize) -> Vec<BlockRef> {
-        st.groups[i].iter().chain(st.fallback[i].iter()).cloned().collect()
+        st.groups.get(i).into_iter().chain(st.fallback.get(i)).flatten().cloned().collect()
     }
 
     /// The group has nothing left to do: no polled block, no fallback block and nothing subscribed.
     fn group_idle(&self, st: &RunnerState, i: usize) -> bool {
-        st.groups[i].is_empty() && st.fallback[i].is_empty() && !self.has_sub(i)
+        st.groups.get(i).into_iter().chain(st.fallback.get(i)).all(Vec::is_empty) && !self.has_sub(i)
     }
 
     fn push_status(&self, st: &RunnerState) -> Option<PushStatus> {
@@ -689,14 +707,12 @@ impl Runner {
             consecutive_failures: st.health.consecutive_failures,
             error_since: st.health.error_since.map(crate::value::iso_utc),
             last_connect_failed: st.last_connect_failed,
-            scanned_tags: st
-                .groups
-                .iter()
-                .chain(st.fallback.iter())
-                .flatten()
-                .map(|b| b.tags().len() as u64)
-                .sum::<u64>()
-                + st.sub.as_ref().map_or(0, |s| s.live_total as u64),
+            scanned_tags: if self.device.scan_mode == ScanMode::Demand {
+                0
+            } else {
+                st.groups.iter().chain(st.fallback.iter()).flatten().map(|b| b.tags().len() as u64).sum::<u64>()
+                    + st.sub.as_ref().map_or(0, |s| s.live_total as u64)
+            },
             push: self.push_status(st),
         };
         *lock(&self.status) = snap;
@@ -739,7 +755,7 @@ impl Runner {
                     let first: Vec<&String> = invalid.keys().take(20).collect();
                     info!(channel = %w.channel, device = %self.id, count = invalid.len(), tags = ?first, "device.invalid_tags");
                 }
-                Registered { writer, max_age, read_at: StdMutex::default() }
+                Registered { writer, max_age: StdMutex::new(max_age), read_at: StdMutex::default() }
         })
     }
 
@@ -1450,9 +1466,16 @@ impl Runner {
                 None => std::future::pending().await,
             }
         };
+        let client = async {
+            match &self.client {
+                Some(c) => c.notify.notified().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = self.wake.notified() => {}
             _ = dynamic => {}
+            _ = client => {}
             _ = tokio::time::sleep(Duration::from_secs_f64(delay.max(0.0))) => {}
         }
     }
@@ -1501,7 +1524,8 @@ impl Runner {
             }
             None => Vec::new(),
         };
-        *lock(&dynamic.registered) = Some(Arc::new(Registered { writer, max_age, read_at: StdMutex::new(carried) }));
+        *lock(&dynamic.registered) =
+            Some(Arc::new(Registered { writer, max_age: StdMutex::new(max_age), read_at: StdMutex::new(carried) }));
         dynamic.seen.store(version, Ordering::SeqCst);
         debug!(channel = %w.channel, device = %self.id, tags = specs.len(), blocks = st.dyn_blocks.len(), "device.dynamic_planned");
         Ok(true)
@@ -1557,7 +1581,8 @@ impl Runner {
         warn!(channel = %w.channel, device = %self.id, reason = "no readable blocks left", "device.idle");
     }
 
-    async fn poll_step(&self, w: &Shared, sched: &mut DeviceSchedule) -> Result<(), Unsupported> {
+    async fn poll_step(self: &Arc<Self>, w: &Arc<Shared>, sched: &mut DeviceSchedule) -> Result<(), Unsupported> {
+        let client_wait = self.client_step(w, sched).await;
         let now = mono();
         if let Some(d) = &self.dynamic {
             // the set of dynamic tags moved: plan it, and read it now
@@ -1597,6 +1622,9 @@ impl Runner {
         if let Some(s) = service_in {
             wait = wait.min(s.max(0.0));
         }
+        if let Some(s) = client_wait {
+            wait = wait.min(s); // more than 0: it never makes a scan due
+        }
         if wait > 0.0 {
             if self.push.as_ref().is_some_and(|p| p.queue.lost().is_some()) {
                 // The driver says its subscription is gone: look after it now instead of at the next cycle.
@@ -1628,12 +1656,16 @@ impl Runner {
         }
         let probe = st.health.state == State::Demoted;
         let dynamic_slot = self.dynamic.as_ref().is_some_and(|d| d.slot == slot.index);
-        let blocks = if dynamic_slot { st.dyn_blocks.clone() } else { Self::cycle_blocks(&st, slot.index) };
+        let mut blocks = if dynamic_slot { st.dyn_blocks.clone() } else { Self::cycle_blocks(&st, slot.index) };
         let started = mono();
+        if let Some(client) = &self.client {
+            blocks = client.ready(blocks, started);
+        }
         if dynamic_slot {
             return self.dynamic_cycle(st, w, sched, &slot, blocks, probe, started).await;
         }
         self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false, Sink::Device).await?;
+        self.client_read(w, slot.index, slot.rate_s, &blocks, started);
         let ended = mono();
         let cycle_ms = round1((ended - started) * 1000.0);
         st.cycle_ms = Some(cycle_ms);
@@ -1654,13 +1686,13 @@ impl Runner {
         Ok(())
     }
 
-    /// The rate group whose subscription a schedule slot looks after: the slot's own, and for the slot of the dynamic tags
-    /// (which has none) the first group that has one.
+    /// The rate group whose subscription a schedule slot looks after: the slot's own, and for a slot after the rate groups (of
+    /// the dynamic tags, or of a rate the clients ask for) the first group that has one.
     fn group_of(&self, slot: usize) -> usize {
-        match &self.dynamic {
-            Some(d) if d.slot == slot => (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(slot),
-            _ => slot,
+        if slot < self.sub_blocks.len() {
+            return slot;
         }
+        (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(slot)
     }
 
     /// The cycle of the dynamic tags' slot: read their blocks and write the dynamic store slot. It is a cycle of the device
@@ -1960,6 +1992,7 @@ impl ChannelWorker {
         }
         let w = &self.shared;
         let mut polled = Vec::new();
+        let mut on_demand = Vec::new();
         for r in self.runners.values() {
             // The state is only locked by a read_once() running before start(); its blocks are
             // still the planned ones then, which is all not_polled_reason() needs.
@@ -1969,6 +2002,8 @@ impl ChannelWorker {
             };
             match reason {
                 Some(reason) => info!(channel = %w.channel, device = %r.id, reason = %reason, "device.not_polled"),
+                // no poll loop, so nothing waits for its first cycle; only its values are looked after, which get stale
+                None if r.device.scan_mode == ScanMode::Demand => on_demand.push(r.clone()),
                 None => polled.push(r.clone()),
             }
         }
@@ -1981,10 +2016,15 @@ impl ChannelWorker {
                 tasks.push(tokio::spawn(r.clone().pump(w.clone())));
             }
         }
-        if !polled.is_empty() {
-            tasks.push(tokio::spawn(housekeeping(w.clone(), polled.clone())));
+        for r in &on_demand {
+            METRICS.device_state.with_label_values(&[&r.id]).set(State::Offline.code());
         }
-        info!(channel = %w.channel, devices = polled.len(), "channel.started");
+        let (devices, demand) = (polled.len(), on_demand.len());
+        polled.extend(on_demand);
+        if !polled.is_empty() {
+            tasks.push(tokio::spawn(housekeeping(w.clone(), polled)));
+        }
+        info!(channel = %w.channel, devices, on_demand = demand, "channel.started");
     }
 
     /// Stop polling and what callers have asked for ([`one_shot`](Self::one_shot)), close every driver.
@@ -2115,6 +2155,11 @@ impl ChannelWorker {
             && r.broken().is_none()
             && !r.first_cycle_done.load(Ordering::SeqCst)
             && lock(&r.status).state != State::Demoted
+    }
+
+    /// Who decides when the device is read (#111).
+    pub fn scan_mode(&self, device_id: &str) -> ScanMode {
+        self.runners.get(device_id).map_or_else(ScanMode::default, |r| r.device.scan_mode)
     }
 
     /// Requests on the channel's wire right now (0 or 1) and the most at once since start.

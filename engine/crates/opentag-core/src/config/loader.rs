@@ -551,6 +551,7 @@ pub fn finalize_project(
         }
         warnings.push(shown);
     }
+    warnings.extend(super::scan_mode::warnings(&channels, &project.alarms));
     let validated = ProjectV2 { channels, ..project.clone() };
     validated.validate().map_err(invalid)?;
     Ok(LoadedConfig {

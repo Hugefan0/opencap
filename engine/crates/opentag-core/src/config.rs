@@ -47,6 +47,7 @@ pub mod redundancy;
 mod references;
 pub mod restore;
 pub mod roles;
+pub mod scan_mode;
 pub mod settings_edit;
 pub mod setup;
 pub mod stations;
@@ -62,6 +63,7 @@ pub use drivers::{driver_info, driver_name_error, DriverInfo, KNOWN_DRIVERS};
 pub use loader::{is_v2, load_config, load_revision, read_config, ConfigError, LoadedConfig};
 pub use models::*;
 pub use roles::{Permission, Permissions, Role};
+pub use scan_mode::ScanMode;
 pub use stations::{station_of, Right, Stations};
 
 use unicode_normalization::UnicodeNormalization;

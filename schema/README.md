@@ -33,7 +33,8 @@ The engine applies these when it loads a configuration. The fixtures named here 
   `project_group_is_also_a_tag.json`, `project_group_below_a_tag.json`.
 - **Effective scan rate**: `effective_rate_ms(tag) = max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`; tags with
   `enabled: false` are not polled. The valid fixtures `devices_scaled_tags.json` and `devices_publish_modes.json` have
-  such tags.
+  such tags. This is the rate of `scan_mode: periodic`; what `demand` and `client` make of it is in the
+  [configuration guide](../docs/configuration/index.md#scan-mode), and `demand` together with `dynamic_tags.enabled` is refused.
 - **`mqtt.topic_prefix`** is not blank, has no `+`, `#` or NUL, does not start with `$`, and has no empty level:
   `poller_topic_prefix_empty.json`, `poller_topic_prefix_wildcard.json`.
 - **Secrets are environment variables only**: a configuration carries the *name* of the variable

@@ -1,0 +1,86 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "scan_mode": "periodic",
+            "scan_ms": 2000,
+            "min_scan_ms": 250,
+            "tags": [
+              {
+                "name": "SPEED",
+                "address": "400001",
+                "dtype": "uint16"
+              },
+              {
+                "name": "ALARM",
+                "address": "400002",
+                "dtype": "uint16",
+                "scan_ms": 500
+              }
+            ]
+          },
+          {
+            "id": "Plant A/PLC2",
+            "channel": "Plant A",
+            "name": "PLC2",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.11",
+            "port": 502,
+            "scan_mode": "demand",
+            "scan_ms": 2000,
+            "min_scan_ms": 250,
+            "tags": [
+              {
+                "name": "SPEED",
+                "address": "400001",
+                "dtype": "uint16"
+              },
+              {
+                "name": "ALARM",
+                "address": "400002",
+                "dtype": "uint16",
+                "scan_ms": 500
+              }
+            ]
+          },
+          {
+            "id": "Plant A/PLC3",
+            "channel": "Plant A",
+            "name": "PLC3",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.12",
+            "port": 502,
+            "scan_mode": "client",
+            "scan_ms": 2000,
+            "min_scan_ms": 250,
+            "tags": [
+              {
+                "name": "SPEED",
+                "address": "400001",
+                "dtype": "uint16"
+              },
+              {
+                "name": "ALARM",
+                "address": "400002",
+                "dtype": "uint16",
+                "scan_ms": 500
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
