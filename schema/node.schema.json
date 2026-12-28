@@ -2282,6 +2282,28 @@
         "index"
       ],
       "type": "object"
+    },
+    "RuntimeCfg": {
+      "additionalProperties": false,
+      "properties": {
+        "worker_threads": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Threads",
+          "description": "threads that poll and serve; without it, one for each CPU the process may use. Applies after a restart"
+        }
+      },
+      "title": "RuntimeCfg",
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/OpenTag/schema/node.schema.json",
@@ -2361,6 +2383,9 @@
     },
     "dnp3_server": {
       "$ref": "#/$defs/Dnp3ServerCfg"
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeCfg"
     }
   },
   "title": "NodeConfig",

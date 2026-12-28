@@ -59,6 +59,7 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 | `mqtt_inflight` | gauge | `agent`: MQTT messages sent and not yet acknowledged, the drain's window (at most [`mqtt.max_inflight`](../northbound/index.md#how-fast-it-drains)); `mqtt` for the node's link, `streams-<connection>` for a stream's MQTT connection |
 | `mqtt_ack_seconds` | histogram | `agent`: seconds from sending an MQTT message to the broker's acknowledgement (the round trip, plus any wait for the broker) |
 | `mqtt_resent_total` | counter | `agent`: outbox rows that were in flight when an MQTT session ended; the next session sends them again, so the broker can get at most that many a second time |
+| `engine_worker_threads` | gauge | threads of the engine's runtime ([the setting](../deployment.md#threads)) |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
 | `stream_count` | gauge | `stream`, `counter` = `frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`, `refused`, `paused_dropped`: what an [output stream](../configuration/streams.md) did since the last reload |
@@ -96,7 +97,7 @@ removes a key).
 | `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
 | `GET /api/v1/history?tag=&from=&to=` | what the data logger wrote to a SQLite destination for one tag: its rows, or with `interval` buckets with `min`, `max`, `avg`, `first`, `last`, `count` and `quality`; `before=true` adds the last row before the range (any account; [data logger](../configuration/data-logger.md#reading-the-values-back-get-apiv1history)) |
 | `GET /api/v1/history/tags` | the tags that can be read back so, with `q`, `limit` and `offset` as on the other lists, `tag` for one tag and `all=true` for the tags nothing writes as well; each with its dtype, unit, description and log groups, and what each group does (`writes`, `every_ms`, `retain_days`) (any account) |
-| `GET`, `PUT`, `PATCH /api/v1/node/settings` | the settings of the node: all with their values and the text; replace the text (`{"text": "…"}`); change some by path (`{"mqtt.port": 8883, "log_level": null}`). `403` with type `locked` for one that changes on the computer of the engine only |
+| `GET`, `PUT`, `PATCH /api/v1/node/settings` | the settings of the node: all with their values and the text; replace the text (`{"text": "…"}`); change some by path (`{"mqtt.port": 8883, "log_level": null}`). `403` with type `locked` for one that changes on the computer of the engine only; the answer of a change lists in `restart_needed` the blocks that a reload does not put in force. A secret is named by the variable that holds it, never written out (422) |
 | `GET /api/v1/config/versions[?limit=&before=]`, `…/{id}`, `…/{id}/files/{name}` | who changed the configuration; what a version changed and what going back to it would change; its `project.json` or `node.yaml` |
 | `POST /api/v1/config/versions/{id}/restore` | go back to it, with `If-Match` (`current_revision` of the version). `409` when it allows other PLC writes than now and the body does not say `{"writes": "as_now"}` or `"as_then"` |
 | `GET`, `POST /api/v1/roles` · `PUT`, `DELETE /api/v1/roles/{name}` | the [roles](../configuration/users.md#roles) of the node (`users.manage`) |
@@ -154,3 +155,31 @@ A search adds nothing to the project. To add a device, send its `name`, `driver`
 not the active one of its pair, or that the engine is stopping. `503` means that the start could not be written to the audit log,
 or that the node keeps none (`api.audit_log` is empty). In all these cases nothing is sent. The audit log has `discovery.start`,
 and `discovery.cancel` when somebody ended a search.
+
+## Long actions: jobs
+
+A request that waits for a device can be asked not to wait. With the header `Prefer: respond-async` the answer is `202` at
+once, with a job and its address in `Location`. Today this is offered by the browse of a device:
+`POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse`. Without the header both answer as before.
+
+```bash
+curl -u anna -i -X POST -H 'Prefer: respond-async' http://127.0.0.1:8080/api/v1/devices/Plant%20A/PLC1/browse
+curl -u anna http://127.0.0.1:8080/api/v1/jobs/<id>
+```
+
+`GET /api/v1/jobs/{id}` answers `{id, href, action, device, started_by, ttl_s, state, error, result}`. `state` is `running`,
+`done` (then `result` is what the request would have answered) or `failed` (then `error` says why). A finished job is kept for
+`ttl_s` seconds (30 without it, at most 300; a number in the body or the query of the request), then it is `404`. Jobs are in
+memory: a restart forgets them. At most 4 browse jobs run at once, one more is `429` with `Retry-After`; of the finished ones
+the last 16 are held. A job is shown to whoever has `devices.probe` at the station of its device, and one about a device that is
+not saved only to whoever started it; everybody else gets `404`.
+
+The search for devices has its own start and `GET` ([above](#looking-for-devices)): there is one for the whole engine, it
+belongs to a channel, shows what it has found while it runs and can be ended.
+
+## Plug-ins
+
+`/api/v1/plugins/{kind}/{name}` is reserved for the settings of plug-ins. There is no kind yet, and nothing answers there.
+The north side of this node (MQTT, Sparkplug B, the OPC UA, Modbus, IEC 104 and DNP3 servers) is configured in the
+[settings of the node](#configuration-api-apiv1), output streams and their connections with their own routes.
+`/api/v1/north/{agent}/...` is what an agent does, not how it is set up.

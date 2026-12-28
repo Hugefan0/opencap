@@ -3,12 +3,14 @@
 //! for it, and the answer is kept for five minutes. All of them read.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -16,8 +18,9 @@ use opentag_core::config::Permission;
 use opentag_core::driver::{BrowseRequest, BROWSE_LIMIT, BROWSE_MAX_DEPTH};
 use opentag_core::sync::lock;
 
-use crate::answer::{self, Answer, Problem};
+use crate::answer::{self, quoted, Answer, Problem};
 use crate::extract::{Caller, JsonBody};
+use crate::jobs::{self, Action, Asked, NotStarted};
 use crate::params::Params;
 use crate::state::App;
 use crate::view::{
@@ -121,19 +124,50 @@ pub(super) async fn identity(app: App, caller: &Caller, id: String, refresh: boo
 
 /// `/api/v1/devices/{id}/browse`: the nodes of a device below `parent`. `parent`, `depth` and `limit` are in the body
 /// of a `POST` or in the query.
-pub(super) async fn browse(app: App, caller: &Caller, id: &str, params: &Params, body: &[u8]) -> Answer {
+pub(super) async fn browse(
+    app: App,
+    caller: &Caller,
+    id: &str,
+    params: &Params,
+    body: &[u8],
+    headers: Option<&HeaderMap>,
+) -> Answer {
     let body = optional(body)?;
-    let request = browse_request(|key| body.get(key).cloned().or_else(|| params.get(key).map(Value::from)))?;
-    nodes(app, caller, BrowseTarget::Device(id.into()), request).await
+    let get = |key: &str| body.get(key).cloned().or_else(|| params.get(key).map(Value::from));
+    let request = browse_request(get)?;
+    let ttl_s = job_asked_for(headers, get)?;
+    nodes(app, caller, BrowseTarget::Device(id.into()), request, ttl_s).await
 }
 
 /// `POST /api/v1/devices/browse`: the nodes of the `device` of the body, which the wizard has not saved yet.
-pub(super) async fn browse_unsaved(State(app): State<App>, caller: Caller, body: Bytes) -> Answer {
+pub(super) async fn browse_unsaved(State(app): State<App>, caller: Caller, headers: HeaderMap, body: Bytes) -> Answer {
     let body = JsonBody::parse_or_say(&body)?;
     let device = body.get("device").filter(|device| device.is_object());
     let device = device.cloned().ok_or_else(|| wrong("the body needs a \"device\" object"))?;
     let request = browse_request(|key| body.get(key).cloned())?;
-    nodes(app, &caller, BrowseTarget::Unsaved(device), request).await
+    let ttl_s = job_asked_for(Some(&headers), |key| body.get(key).cloned())?;
+    nodes(app, &caller, BrowseTarget::Unsaved(device), request, ttl_s).await
+}
+
+/// `Prefer: respond-async` (RFC 7240) asks for a job: how long it is to be kept once it has ended (`ttl_s`).
+fn job_asked_for(headers: Option<&HeaderMap>, get: impl Fn(&str) -> Option<Value>) -> Result<Option<u64>, Problem> {
+    let says = |value: &HeaderValue| {
+        let text = value.to_str().unwrap_or_default();
+        text.split([',', ';']).any(|word| word.trim().eq_ignore_ascii_case("respond-async"))
+    };
+    if !headers.is_some_and(|headers| headers.get_all("prefer").iter().any(says)) {
+        return Ok(None);
+    }
+    let ttl_s = match get("ttl_s") {
+        None | Some(Value::Null) => Some(jobs::TTL_DEFAULT_S),
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.parse().ok(),
+        Some(_) => None,
+    };
+    match ttl_s {
+        Some(n) if (1..=jobs::TTL_MAX_S).contains(&n) => Ok(Some(n)),
+        _ => Err(wrong(format!("ttl_s must be a whole number from 1 to {}", jobs::TTL_MAX_S))),
+    }
 }
 
 /// A request from the values `get` finds.
@@ -160,7 +194,13 @@ fn browse_request(get: impl Fn(&str) -> Option<Value>) -> Result<BrowseRequest, 
     })
 }
 
-async fn nodes(app: App, caller: &Caller, target: BrowseTarget, request: BrowseRequest) -> Answer {
+async fn nodes(
+    app: App,
+    caller: &Caller,
+    target: BrowseTarget,
+    request: BrowseRequest,
+    job_ttl_s: Option<u64>,
+) -> Answer {
     let id = match &target {
         BrowseTarget::Device(id) => {
             caller.must_have_at(Permission::ProbeDevices, id)?;
@@ -171,23 +211,66 @@ async fn nodes(app: App, caller: &Caller, target: BrowseTarget, request: BrowseR
             String::new()
         }
     };
-    let (parent, depth) = (request.parent.clone(), request.depth);
-    tracing::info!(who = %caller.name, device = %id, ?parent, depth, "device.browse_requested");
-    let found = app.view.browse_device(target, request).await.map_err(|failure| match failure {
-        BrowseFailure::UnknownDevice => unknown(&id),
+    tracing::info!(who = %caller.name, device = %id, parent = ?request.parent, depth = request.depth, "device.browse_requested");
+    let Some(ttl_s) = job_ttl_s else {
+        let found = browsed(app, id.clone(), target, request).await;
+        return answer::json(found.map_err(|failure| refused(&id, failure))?);
+    };
+    let device = Some(id.clone()).filter(|id| !id.is_empty());
+    let asked = Asked { action: Action::Browse, name: caller.name.clone(), person: caller.person, device, ttl_s };
+    let engine = app.clone();
+    let work = async move {
+        let found = browsed(engine, id.clone(), target, request).await;
+        found.map_err(|failure| match failure {
+            BrowseFailure::UnknownDevice => format!("unknown device {}", quoted(&id)),
+            BrowseFailure::Unsupported(why) | BrowseFailure::Invalid(why) | BrowseFailure::Failed(why) => why,
+        })
+    };
+    accepted(&app, asked, work)
+}
+
+/// 202 with the job and where it is; 429 while as many run as may.
+fn accepted(app: &App, asked: Asked, work: impl Future<Output = Result<Value, String>> + Send + 'static) -> Answer {
+    let job = app.jobs.start(asked, work).map_err(|why| match why {
+        NotStarted::Busy => {
+            let text = format!("{} of these run already: ask again in a moment", jobs::RUNNING_PER_ACTION);
+            let wait = HeaderValue::from(jobs::RETRY_AFTER_S);
+            Problem::new(StatusCode::TOO_MANY_REQUESTS, text).with_header(header::RETRY_AFTER, wait)
+        }
+        NotStarted::NoId(e) => {
+            let text = format!("the system has no random numbers for a job: {e}");
+            Problem::new(StatusCode::INTERNAL_SERVER_ERROR, text)
+        }
+    })?;
+    let job = job.document();
+    let mut answer = (StatusCode::ACCEPTED, axum::Json(&job)).into_response();
+    answer::put_header(&mut answer, header::LOCATION, job["href"].as_str().unwrap_or_default());
+    answer.headers_mut().insert("preference-applied", HeaderValue::from_static("respond-async"));
+    Ok(answer)
+}
+
+fn refused(id: &str, failure: BrowseFailure) -> Problem {
+    match failure {
+        BrowseFailure::UnknownDevice => unknown(id),
         BrowseFailure::Unsupported(why) => Problem::new(StatusCode::CONFLICT, why),
         BrowseFailure::Invalid(why) => wrong(why),
         BrowseFailure::Failed(why) => Problem::new(StatusCode::BAD_GATEWAY, why),
-    })?;
-    off_runtime(move || {
+    }
+}
+
+/// The answer of a browse, as a request gets it and as a job keeps it.
+async fn browsed(app: App, id: String, target: BrowseTarget, request: BrowseRequest) -> Result<Value, BrowseFailure> {
+    let (parent, depth) = (request.parent.clone(), request.depth);
+    let found = app.view.browse_device(target, request).await?;
+    Ok(off_runtime(move || {
         let mut nodes: Vec<Value> = found.nodes.iter().filter_map(|node| serde_json::to_value(node).ok()).collect();
         if !id.is_empty() {
             mark_present(&app, &id, &mut nodes);
         }
-        answer::json(json!({"device": id, "parent": parent, "depth": depth, "nodes": nodes,
-                            "truncated": found.truncated, "notes": found.notes}))
+        json!({"device": id, "parent": parent, "depth": depth, "nodes": nodes,
+               "truncated": found.truncated, "notes": found.notes})
     })
-    .await
+    .await)
 }
 
 /// Mark the nodes that a tag of the device reads already: `present`, and the name of the `tag`.

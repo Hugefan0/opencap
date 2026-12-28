@@ -13,6 +13,7 @@ mod auth;
 mod extract;
 mod fields;
 mod guard;
+mod jobs;
 mod live;
 mod params;
 mod paths;

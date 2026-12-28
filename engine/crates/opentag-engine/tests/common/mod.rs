@@ -63,6 +63,8 @@ pub struct Node {
     name: String,
     /// environment variables the engine is started with
     env: Vec<(String, String)>,
+    /// what starts the engine, before its path: `taskset -c 0,1`
+    launcher: Vec<String>,
     /// who is signed in, and their session
     sessions: Mutex<HashMap<String, String>>,
 }
@@ -113,7 +115,15 @@ impl Node {
         )
         .unwrap();
         make_people(&dir.join("cfg"));
-        Node { dir, port, child: None, name: name.to_string(), env: Vec::new(), sessions: Mutex::default() }
+        Node {
+            dir,
+            port,
+            child: None,
+            name: name.to_string(),
+            env: Vec::new(),
+            launcher: Vec::new(),
+            sessions: Mutex::default(),
+        }
     }
 
     /// A node with these channels as its project and a `node.yaml` that says nothing about writes. Not started.
@@ -180,6 +190,11 @@ impl Node {
         self.env.push((name.to_string(), value.to_string()));
     }
 
+    /// Start the engine through this program, which has to end up as the engine (`exec`); set before [`Node::start`].
+    pub fn start_through(&mut self, launcher: &[&str]) {
+        self.launcher = launcher.iter().map(|s| s.to_string()).collect();
+    }
+
     /// [`Node::prepare`] and start it.
     pub fn with_project(name: &str, project: Value, writes_enabled: bool) -> Node {
         let mut n = Node::prepare(name, project, writes_enabled);
@@ -194,7 +209,15 @@ impl Node {
         self.sessions.lock().unwrap().clear();
         let said = self.dir.join("stderr.txt");
         for attempt in 0..6 {
-            let mut child = Command::new(ENGINE)
+            let mut command = match self.launcher.split_first() {
+                Some((program, args)) => {
+                    let mut command = Command::new(program);
+                    command.args(args).arg(ENGINE);
+                    command
+                }
+                None => Command::new(ENGINE),
+            };
+            let mut child = command
                 .args(["run", "--config"])
                 .arg(self.dir.join("cfg"))
                 .arg("--log-file")

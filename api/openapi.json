@@ -9903,6 +9903,98 @@
             ]
           }
         }
+      },
+      "NodeSettingsWritten": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WriteResult"
+          },
+          {
+            "type": "object",
+            "required": [
+              "restart_needed"
+            ],
+            "properties": {
+              "restart_needed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "the blocks of the settings that are not in force until the engine is started again (`mqtt`, `api`, `runtime`, ...), as `GET /project/pending` says them; empty when a reload is enough"
+              }
+            }
+          }
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "description": "A long action (D-784). It is in memory: a restart of the engine forgets it.",
+        "required": [
+          "id",
+          "href",
+          "action",
+          "device",
+          "started_by",
+          "ttl_s",
+          "state",
+          "error",
+          "result"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string",
+            "description": "`/api/v1/jobs/{id}`"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "browse"
+            ]
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the device it is about; null: one that is not saved"
+          },
+          "started_by": {
+            "type": "string"
+          },
+          "ttl_s": {
+            "type": "integer",
+            "description": "seconds it is kept once it has ended"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why it failed"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowseResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what the request would have answered with, once it is `done`"
+          }
+        }
       }
     },
     "responses": {
@@ -13207,7 +13299,7 @@
     },
     "/api/v1/devices/browse": {
       "post": {
-        "description": "Needs `devices.probe`. Lists the address space of a device config that is not saved (the new-device wizard), over one connection that is closed again. Read and list services only (ADR-0008). Body: `{\"device\": {...}, \"parent\"?, \"depth\"?, \"limit\"?}`.",
+        "description": "Needs `devices.probe`. Lists the address space of a device config that is not saved (the new-device wizard), over one connection that is closed again. Read and list services only (ADR-0008). Body: `{\"device\": {...}, \"parent\"?, \"depth\"?, \"limit\"?}`. With `Prefer: respond-async` it does not wait for the device: the answer is 202 with a job (`GET /api/v1/jobs/{id}`).",
         "operationId": "browse_unsaved_device_api_v1_devices_browse_post",
         "requestBody": {
           "content": {
@@ -13230,6 +13322,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 20000
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                    "description": "with `Prefer: respond-async`"
                   }
                 },
                 "required": [
@@ -13294,7 +13393,22 @@
             "description": "a parameter is out of range, or (unsaved device) the device config does not load"
           },
           "429": {
-            "$ref": "#/components/responses/TryLater"
+            "description": "as many browse jobs run as may (4)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "502": {
             "content": {
@@ -13305,6 +13419,29 @@
               }
             },
             "description": "the device could not be reached or did not answer"
+          },
+          "202": {
+            "description": "`Prefer: respond-async`: the browse runs as a job",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/jobs/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Preference-Applied": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
           }
         },
         "summary": "Browse a device that is not saved",
@@ -13313,6 +13450,17 @@
         ],
         "x-station": [
           "devices.probe"
+        ],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Prefer",
+            "required": false,
+            "description": "`respond-async`: do not wait, answer 202 with a job (D-784)",
+            "schema": {
+              "type": "string"
+            }
+          }
         ]
       }
     },
@@ -13448,7 +13596,7 @@
         ]
       },
       "post": {
-        "description": "Same as GET, with the numbers in a JSON body (`parent`, `depth`, `limit`) or the query.",
+        "description": "Same as GET, with the numbers in a JSON body (`parent`, `depth`, `limit`) or the query. With `Prefer: respond-async` it does not wait for the device: the answer is 202 with a job (`GET /api/v1/jobs/{id}`).",
         "operationId": "browse_device_api_v1_devices__device_id__browse_post",
         "parameters": [
           {
@@ -13492,6 +13640,27 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "in": "header",
+            "name": "Prefer",
+            "required": false,
+            "description": "`respond-async`: do not wait, answer 202 with a job (D-784)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ttl_s",
+            "required": false,
+            "description": "with `Prefer: respond-async`: how long the job is kept once it has ended",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300,
+              "default": 30
+            }
           }
         ],
         "requestBody": {
@@ -13511,6 +13680,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 20000
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                    "description": "with `Prefer: respond-async`"
                   }
                 },
                 "title": "BrowseRequest",
@@ -13582,7 +13758,22 @@
             "description": "a parameter is out of range, or (unsaved device) the device config does not load"
           },
           "429": {
-            "$ref": "#/components/responses/TryLater"
+            "description": "as many browse jobs run as may (4)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "502": {
             "content": {
@@ -13593,6 +13784,29 @@
               }
             },
             "description": "the device could not be reached or did not answer"
+          },
+          "202": {
+            "description": "`Prefer: respond-async`: the browse runs as a job",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/jobs/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Preference-Applied": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
           }
         },
         "summary": "Browse a device (POST)",
@@ -27725,7 +27939,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
+                  "$ref": "#/components/schemas/NodeSettingsWritten"
                 }
               }
             },
@@ -27856,7 +28070,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
+                  "$ref": "#/components/schemas/NodeSettingsWritten"
                 }
               }
             },
@@ -28507,6 +28721,71 @@
         ],
         "tags": [
           "writes"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "operationId": "job_api_v1_jobs__job_id__get",
+        "summary": "Job",
+        "description": "How a job went. A finished one is kept for its `ttl_s`, then 404. It is shown to whoever has the permission of its action (`devices.probe` for a browse) at the station of its device; a job about a device that is not saved only to whoever started it. Everybody else gets 404.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such job (any more), or not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
         ]
       }
     }

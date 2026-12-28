@@ -1223,6 +1223,33 @@ fn d_outage_hours() -> f64 {
     24.0
 }
 
+/// How the engine runs in its process (D-782).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeCfg {
+    /// Threads that poll and serve. Without it, as many as the CPUs the process may use. Read at the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_threads: Option<usize>,
+}
+
+/// More threads than this do nothing but cost memory.
+pub const MAX_WORKER_THREADS: usize = 1024;
+
+impl RuntimeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self.worker_threads {
+            Some(n) if !(1..=MAX_WORKER_THREADS).contains(&n) => {
+                Err(format!("runtime.worker_threads: {n} is not between 1 and {MAX_WORKER_THREADS}"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The security policies and modes the OPC UA server can offer, as `opcua_server.security_policies` names them.
 pub const OPCUA_SERVER_POLICIES: [&str; 7] = [
     "None",
@@ -1675,6 +1702,9 @@ pub struct PollerConfig {
     /// RFC 0003: this node's place in an active and standby pair. Off by default.
     #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
     pub redundancy: super::redundancy::RedundancyCfg,
+    /// D-782: the threads of the runtime. A restart applies it.
+    #[serde(default, skip_serializing_if = "RuntimeCfg::is_default")]
+    pub runtime: RuntimeCfg,
 }
 
 impl Default for PollerConfig {

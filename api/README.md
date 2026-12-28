@@ -99,6 +99,8 @@ The running server does not serve this document.
   may, or everybody. "Admin" in this file means the built-in role that has all of them.
 - **Access by station** (since 3.3.0, D-764): a user has `stations` in the place of `role`, and `/whoami` answers with `stations` and `permissions_at`. `x-station` says what an
   operation takes at one station; without it such an account gets 403. Another station answers 404 and is left out of the lists.
+- **Jobs** (D-784): a `POST` with `Prefer: respond-async` answers 202 with `Location: /api/v1/jobs/{id}`; today the browse of a device.
+  `/api/v1/plugins/{kind}/{name}` is reserved: no kind yet, no route.
 - **Device settings** (D-243): channel and device writes answer 422, one `detail` entry per field, for a port, rate,
   timeout, retry or demotion value no device can run with, for `params` the driver refuses, and for a new device named like
   a REST path; tag writes refuse a negative `scan_ms`. Only what the write sets or changes is judged.

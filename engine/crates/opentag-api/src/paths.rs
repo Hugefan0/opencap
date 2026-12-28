@@ -174,6 +174,8 @@ pub(crate) fn needs_at_a_station(method: &Method, path: &str) -> Option<Permissi
             | ["history", "tags"]
             | ["project", "status" | "pending" | "schema"]
             | ["writes", "status"]
+            // the handler answers only to who has the job's permission at its device (D-784)
+            | ["jobs", _]
             | ["devices", ..] => of(Read),
             ["writes"] | ["writes", _] => Some(WRITERS),
             _ => None,

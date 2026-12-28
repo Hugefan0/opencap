@@ -8214,6 +8214,27 @@ Issue #215. It replaces the last sentence of D-350: k, w, the timers and the per
 - **A BACnet device ID is `<network>.<instance>`,** `1.100` for example, says PTC's [BACnet/IP manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/bacnet-ip-manual.pdf)
   (2025). The import wanted the instance alone and left out every device with a network. A network other than the channel's own becomes `params.network`.
 
+### D-782 Priority, CPUs and worker threads
+#144. The engine calls no OS priority or affinity API: the service manager does that, and [deployment.md](deployment.md#priority-and-cpu-pinning) says how.
+
+- **Nothing was built to count CPUs.** The runtime takes its default from `std::thread::available_parallelism`, which on Linux follows the affinity and the cgroup
+  quota (v1 and v2). A test holds it under `taskset`. On Windows it does not look at the affinity mask; to read it would take another crate for a case the service cannot
+  even be started in (Windows sets affinity on a running process), so the docs say to set the number.
+- **`runtime.worker_threads`** (1 to 1024) is read once, before the runtime is made, and applies after a restart (`restart_needed`). It wins over `TOKIO_WORKER_THREADS`.
+- **`engine_worker_threads`** is what the runtime says it has, not what was asked for.
+
+### D-784 What the configuration API has of #132, and jobs
+#132 asked for node settings, north agents and jobs under names of its own. Much of it was built as D-761 to D-763, and nothing is built a second time.
+
+- **Node settings are `/api/v1/node/settings`,** not `/api/v1/node`: `node.settings` and not every viewer may read them, a `PATCH` names settings by their path (`null` for the
+  default), and which of them are locked is D-762. `api.bind` and `api.port` are not locked: the settings page is how a node is put on the network. They apply at a restart.
+  New is `restart_needed` in the answer of a change.
+- **The north agents have no routes of their own.** There is one of each kind, a block of the settings: `mqtt`, `sparkplug`, `opcua_server`, `modbus_server`, `iec104_server`,
+  `dnp3_server`, with the revision, the check, the audit entry and the refusal of a secret that is written out. Routes by `{kind}/{name}` would be a second way to say it.
+- **A job is asked for with `Prefer: respond-async`** (RFC 7240), so that the browse answers as before without it. The permission is the action's, at the station of the
+  device (D-764), looked at again at each read; 404 for everybody else. A job changes no configuration today; one that does goes through the writer, which audits it.
+- **The search for devices keeps its own start and `GET`** (D-755): one for the whole engine, with progress and a way to end it.
+
 ### D-786 Desktop: Tauri 2.13.1, Rust 1.92, and no advisory is ignored
 
 **Decision.** The desktop app moves from Tauri 2.12.6 to 2.13.1. Its Linux stack is gtk-rs 0.19 with glib 0.22, which no longer brings in

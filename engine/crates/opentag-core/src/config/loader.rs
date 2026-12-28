@@ -307,6 +307,7 @@ fn node_model(path: &Path, settings: Map<String, Json>) -> Result<PollerConfig, 
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.derived.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.runtime.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::outbox_layout::validate_distinct(&poller).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::streams::validate_connections(&poller.connections)
         .map_err(|e| invalid(format!("{}: {e}", path.display())))?;

@@ -180,6 +180,53 @@ design: [ADR-0021](adr/0021-windows-service-and-msi.md). CI installs, upgrades a
 (`.github/workflows/windows-installer.yml`) and runs the service smoke test
 (`engine/crates/opentag-engine/tests/windows_service.rs`). It has not been tried on plant hardware yet.
 
+## Priority and CPU pinning
+
+OpenTag does not change its own priority or the CPUs it may run on, and has no setting for it: that is the job of
+whatever starts it. Leave both alone unless you have measured a problem. **A raised priority can starve the other
+software of the host**: the database, the SCADA, remote access, at worst the tools you would need to stop the engine.
+Lowering the priority or fencing the engine into some CPUs is the safer direction.
+
+**systemd** (a drop-in, `sudo systemctl edit opentagd`, then `sudo systemctl restart opentagd`):
+
+```ini
+[Service]
+# -20 (first) to 19 (last); 0 is normal. Below 0 is a raised priority.
+Nice=5
+# only these CPUs
+CPUAffinity=2 3
+# at most two CPUs' worth of time, on whichever CPUs
+CPUQuota=200%
+```
+
+**Docker:**
+
+```bash
+docker run --cpuset-cpus 2,3 ...   # only these CPUs
+docker run --cpus 2 ...            # at most two CPUs' worth of time
+```
+
+**Windows, [the native service](install-windows.md)** (`opentag-engine`): Windows keeps neither a priority nor an
+affinity in the settings of a service. Set them on the running process, in an elevated PowerShell, and again after every
+start of the service (a scheduled task can do that):
+
+```powershell
+$p = Get-Process opentag-engine
+$p.PriorityClass = "BelowNormal"
+$p.ProcessorAffinity = 0x0C        # a bit for each CPU: 2 and 3
+```
+
+### Threads
+
+The engine polls and serves with one thread for each CPU the process may use. It finds that number when it starts: on
+Linux from the affinity (`CPUAffinity=`, `--cpuset-cpus`, `taskset`) and the CPU quota of the cgroup (`CPUQuota=`,
+`--cpus`; rounded down, at least one). On Windows it is the number of CPUs of the computer, an affinity is not looked
+at: set the number yourself when you pin it.
+
+To choose it, set `runtime.worker_threads` in the node's settings (the page Settings, or
+`opentag-engine config set runtime.worker_threads 2`) and restart. Without the setting, the environment variable
+`TOKIO_WORKER_THREADS` is used if it is there. The gauge `engine_worker_threads` of `/metrics` says what is in use.
+
 ## Waiting for readiness
 
 `GET /health/live` answers 200 while the process serves requests. `GET /health/ready` answers 200 once

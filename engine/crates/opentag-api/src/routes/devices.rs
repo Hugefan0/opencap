@@ -11,7 +11,7 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -186,7 +186,7 @@ async fn read(State(app): State<App>, At { id, part }: At, params: Params, calle
         Part::Plan => running::plan(&app, &id),
         Part::DynamicTags => running::dynamic_tags(&app, &id),
         Part::Identity => probe::identity(app, &caller, id, params.flag("refresh")).await,
-        Part::Browse => probe::browse(app, &caller, &id, &params, &[]).await,
+        Part::Browse => probe::browse(app, &caller, &id, &params, &[], None).await,
         Part::Generate | Part::ReadOnce | Part::FieldCheck | Part::Writes | Part::WriteGrant(_) => Err(part.refuses()),
     }
 }
@@ -197,6 +197,7 @@ async fn act(
     params: Params,
     caller: Caller,
     edit: Edit,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Answer {
     part.is_for(&caller, &id)?;
@@ -205,7 +206,7 @@ async fn act(
         Part::Generate => tags::generate(edit, id, &params, &body).await,
         Part::Groups => groups::create(edit, id, &body).await,
         Part::ReadOnce => running::read_once(&app, &id).await,
-        Part::Browse => probe::browse(app, &caller, &id, &params, &body).await,
+        Part::Browse => probe::browse(app, &caller, &id, &params, &body, Some(&headers)).await,
         Part::FieldCheck => probe::field_check(&app, &caller, &id, &body).await,
         _ => Err(part.refuses()),
     }

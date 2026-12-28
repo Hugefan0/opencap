@@ -15,8 +15,10 @@ use anyhow::Result;
 use opentag_api::{ApiOptions, EngineView};
 use opentag_core::accounts::Accounts;
 use opentag_core::config::audit::{AuditLog, DEFAULT_RETENTION_DAYS, MAX_BYTES};
+use opentag_core::config::loader::load_node;
 use opentag_core::config::models::ApiCfg;
 use opentag_core::config::{read_config, store, PollerConfig};
+use opentag_core::metrics::METRICS;
 use opentag_shared::child::{self, Failed, Line, Reason};
 use opentag_shared::lock::FileLock;
 use tokio::net::TcpListener;
@@ -48,6 +50,18 @@ pub struct Args {
     /// What was in [`child::SECRET_ENV`]: `main` takes it out of the environment, where a setting of the project could name it.
     #[arg(skip)]
     pub secret: Option<String>,
+}
+
+/// The runtime `run` works on: as many threads as the node's setting says (D-782). Without it tokio takes
+/// `TOKIO_WORKER_THREADS`, else the CPUs the process may use (affinity and, on Linux, the cgroup quota). The settings
+/// are read here once, before there is a runtime; what is wrong with them `run` says.
+pub fn runtime(config: &Path) -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.enable_all();
+    if let Some(n) = load_node(config).ok().and_then(|node| node.runtime.worker_threads) {
+        builder.worker_threads(n);
+    }
+    builder.build()
 }
 
 /// `run` as a command.
@@ -115,6 +129,8 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
         }
     }
 
+    let threads = tokio::runtime::Handle::current().metrics().num_workers();
+    METRICS.engine_worker_threads.set(threads.try_into().unwrap_or(i64::MAX));
     let _outbox = hold_outbox(Path::new(&loaded.poller.saf.path), args.child)?;
     let node = loaded.poller.clone();
     let secret = secret_of_the_parent(args)?;

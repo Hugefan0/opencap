@@ -21,6 +21,7 @@ mod drivers;
 mod health;
 mod history;
 mod import;
+mod jobs;
 mod leaving;
 mod live;
 mod logger;

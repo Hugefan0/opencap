@@ -23,6 +23,7 @@ mod drivers;
 mod health;
 mod history;
 mod import;
+mod jobs;
 mod legacy;
 mod lists;
 pub(crate) mod live;
@@ -64,6 +65,7 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(alarms::routes())
         .merge(logger::routes())
         .merge(history::routes())
+        .merge(jobs::routes())
         .merge(outboxes::routes())
         .merge(north::routes())
         .merge(opcua::routes());

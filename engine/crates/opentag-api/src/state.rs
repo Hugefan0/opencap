@@ -16,6 +16,7 @@ use opentag_core::writes::service::{WriteService, ACCOUNT_CHANGED};
 use crate::answer::Problem;
 use crate::auth::Auth;
 use crate::guard;
+use crate::jobs::Jobs;
 use crate::live::{LiveCfg, LiveHub};
 use crate::refusals::RefusalLog;
 use crate::routes;
@@ -39,6 +40,8 @@ pub(crate) struct AppState {
     pub live: Arc<LiveHub>,
     pub cors_origins: Vec<String>,
     pub identities: Identities,
+    /// The long actions that were asked for with `Prefer: respond-async` (D-784).
+    pub jobs: Jobs,
     /// The write pipeline (RFC 0002); `None` when the engine gave none.
     #[cfg(feature = "writes")]
     pub writes: Option<Arc<WriteService>>,
@@ -119,6 +122,7 @@ pub fn router(view: Arc<dyn EngineView>, auth: Arc<Auth>, options: ApiOptions) -
         live: LiveHub::new(view.clone(), options.live),
         cors_origins: options.cors_origins,
         identities: Identities::default(),
+        jobs: Jobs::default(),
         #[cfg(feature = "writes")]
         writes: options.writes,
         view,

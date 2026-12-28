@@ -1139,6 +1139,7 @@
  "settings.block_opcua_server": "OPC UA server",
  "settings.block_payload": "MQTT messages",
  "settings.block_redundancy": "Redundancy",
+ "settings.block_runtime": "Threads",
  "settings.block_saf": "Store and forward",
  "settings.block_sparkplug": "Sparkplug B",
  "settings.block_streams": "Streams",

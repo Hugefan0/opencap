@@ -811,7 +811,11 @@ fn main() {
     if let Cmd::Run(run::Args { config, .. }) | Cmd::Check { config, .. } = &cli.cmd {
         opentag_core::config::ui_env::load_ui_env(config);
     }
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    let rt = match &cli.cmd {
+        Cmd::Run(args) => run::runtime(&args.config),
+        _ => tokio::runtime::Builder::new_multi_thread().enable_all().build(),
+    };
+    let rt = rt.expect("tokio runtime");
     let code = rt.block_on(async {
         match cli.cmd {
             Cmd::Check { config, site, verbose } => {

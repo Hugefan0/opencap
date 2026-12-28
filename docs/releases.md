@@ -9,6 +9,10 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 **What is new**
 
+- **Browse without waiting:** with `Prefer: respond-async` the browse of a device is a job to ask after ([how](api/index.md#long-actions-jobs)).
+  A change of the node's settings over the API says which of them need a restart (`restart_needed`).
+- **Threads and CPUs:** the setting `runtime.worker_threads` and the gauge `engine_worker_threads`; how to set priority and CPU pinning is in
+  [Deployment](deployment.md#priority-and-cpu-pinning). Going back to an older version with the setting in place needs it removed first.
 - **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
   says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
 - **What a line of the event log means:** a new page lists all of them with the cause and what to do ([Event log messages](commissioning/event-log.md)).

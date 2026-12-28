@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "expected_error": "runtime.worker_threads",
+  "semantic": true,
+  "data": {
+    "runtime": {
+      "worker_threads": 0
+    }
+  }
+}

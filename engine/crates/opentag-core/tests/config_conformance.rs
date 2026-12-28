@@ -49,6 +49,7 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.alarms.validate()?;
             p.derived.validate()?;
             p.logger.validate()?;
+            p.runtime.validate()?;
             opentag_core::config::streams::validate_connections(&p.connections)
         }
         other => panic!("fixture document {other:?} has no Rust model: add it here"),
