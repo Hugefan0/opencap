@@ -291,9 +291,40 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "inter_device_delay_ms": {
+          "default": 0,
+          "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+          "maximum": 60000,
+          "minimum": 0,
+          "title": "Inter Device Delay Ms",
+          "type": "integer"
+        },
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "serialization_group": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+          "title": "Serialization Group"
+        },
+        "transactions_per_turn": {
+          "default": 1,
+          "description": "requests of one turn in the group",
+          "maximum": 99,
+          "minimum": 1,
+          "title": "Transactions Per Turn",
+          "type": "integer"
         }
       },
       "required": [
@@ -686,6 +717,21 @@
           "title": "Channel",
           "type": "string"
         },
+        "connect_timeout_ms": {
+          "anyOf": [
+            {
+              "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+              "maximum": 30000,
+              "minimum": 1000,
+              "title": "Connect Timeout Ms",
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "demote_after": {
           "default": 3,
           "title": "Demote After",
@@ -760,9 +806,26 @@
           "title": "Host",
           "type": "string"
         },
+        "hosts": {
+          "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+          "items": {
+            "$ref": "#/$defs/HostPort"
+          },
+          "maxItems": 8,
+          "title": "Hosts",
+          "type": "array"
+        },
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "inter_request_delay_ms": {
+          "default": 0,
+          "description": "the pause after each request to this device before its next one; the channel waits with it",
+          "maximum": 300000,
+          "minimum": 0,
+          "title": "Inter Request Delay Ms",
+          "type": "integer"
         },
         "min_scan_ms": {
           "default": 1000,
@@ -2660,6 +2723,27 @@
         "label"
       ],
       "title": "ValueLabel",
+      "type": "object"
+    },
+    "HostPort": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "title": "HostPort",
       "type": "object"
     }
   },

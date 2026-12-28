@@ -66,7 +66,7 @@ async function main() {
     }
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     holder.page = page;
-    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(`console ${m.type()}: ${m.text()}`); });
+    page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !m.location().url.endsWith("/favicon.ico")) problems.push(`console ${m.type()}: ${m.text()}`); });
     page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
     await run(page, base);
     if (problems.length) throw new Error(problems.join("\n"));

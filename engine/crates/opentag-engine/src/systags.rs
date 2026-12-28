@@ -308,6 +308,7 @@ mod tests {
                 cycle_ms: None,
                 connected: true,
                 last_connect_failed: false,
+                active_path: None,
             });
             dev.counters = Counters::default();
         }

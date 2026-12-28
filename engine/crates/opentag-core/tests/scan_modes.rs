@@ -98,7 +98,7 @@ impl Rig {
         let rates = ClientRates::new();
         let plans: IndexMap<String, Arc<DevicePlan>> =
             [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-        let channel = Channel { name: "S".into(), enabled: true, description: None, devices: vec![device] };
+        let channel = Channel::new("S", vec![device]);
         let opts = WorkerOptions { client_rates: Some(rates.clone()), start_jitter: 0.0, ..Default::default() };
         let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts);
         Self { wire, store, rates, worker }

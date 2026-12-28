@@ -7,6 +7,7 @@ use serde_json::Value as Json;
 
 use super::drivers::driver_info;
 use super::models::API_DEVICE_NAMES;
+use super::{paths, timing};
 
 const PORT_MAX: i64 = 65_535;
 
@@ -48,6 +49,8 @@ pub fn setting_faults(new: &Json, old: Option<&Json>) -> Vec<(&'static str, Stri
             }
         }
     }
+    out.extend(timing::faults(&timing::DEVICE_RANGES, new, old));
+    out.extend(paths::edit_fault(new, old).map(|why| ("hosts", why)));
     out
 }
 

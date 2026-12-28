@@ -298,14 +298,53 @@
       "ChannelListItem": {
         "additionalProperties": true,
         "properties": {
+          "devices": {
+            "title": "Devices",
+            "type": "integer"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one; left out while it is 0",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
           "description": {
             "type": "string",
             "title": "Description",
             "description": "Left out while the channel has none."
-          },
-          "devices": {
-            "title": "Devices",
-            "type": "integer"
           },
           "drivers": {
             "type": "array",
@@ -314,14 +353,6 @@
             },
             "title": "Drivers",
             "description": "The drivers of its devices, sorted, each once (D-778)."
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
           },
           "tags": {
             "type": "integer",
@@ -348,11 +379,6 @@
       "ChannelResource": {
         "additionalProperties": true,
         "properties": {
-          "description": {
-            "type": "string",
-            "title": "Description",
-            "description": "Left out while the channel has none."
-          },
           "devices": {
             "items": {
               "additionalProperties": true,
@@ -361,17 +387,17 @@
             "title": "Devices",
             "type": "array"
           },
-          "drivers": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "title": "Drivers",
-            "description": "The drivers of its devices, sorted, each once (D-778)."
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one; left out while it is 0",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
           },
           "name": {
             "title": "Name",
@@ -380,6 +406,42 @@
           "revision": {
             "title": "Revision",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Left out while the channel has none."
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Drivers",
+            "description": "The drivers of its devices, sorted, each once (D-778)."
           },
           "tags": {
             "type": "integer",
@@ -418,6 +480,9 @@
             "title": "Name",
             "type": "string"
           },
+          "serialization": {
+            "$ref": "#/components/schemas/ChannelSerialization"
+          },
           "tags": {
             "type": "integer",
             "title": "Tags",
@@ -435,18 +500,6 @@
       "ConfigChannel": {
         "additionalProperties": false,
         "properties": {
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
-          },
           "devices": {
             "items": {
               "$ref": "#/components/schemas/ConfigDevice"
@@ -459,9 +512,52 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -475,18 +571,6 @@
         "additionalProperties": false,
         "description": "A new channel, optionally with devices (their `id` and `channel` are derived).",
         "properties": {
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
-          },
           "devices": {
             "items": {
               "$ref": "#/components/schemas/ConfigDeviceCreate"
@@ -498,20 +582,41 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
-      },
-      "ConfigChannelPatch": {
-        "additionalProperties": false,
-        "description": "Rename, describe or enable/disable a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
-        "properties": {
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
           "description": {
             "anyOf": [
               {
@@ -522,14 +627,39 @@
               }
             ],
             "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`. null removes it."
-          },
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ConfigChannelPatch": {
+        "additionalProperties": false,
+        "description": "Rename, describe, switch or set a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
+        "properties": {
           "enabled": {
             "anyOf": [
               {
                 "default": true,
                 "title": "Enabled",
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inter_device_delay_ms": {
+            "anyOf": [
+              {
+                "default": 0,
+                "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+                "maximum": 60000,
+                "minimum": 0,
+                "title": "Inter Device Delay Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -546,26 +676,34 @@
                 "type": "null"
               }
             ]
-          }
-        },
-        "type": "object"
-      },
-      "ConfigDevice": {
-        "additionalProperties": false,
-        "properties": {
-          "channel": {
-            "title": "Channel",
-            "type": "string"
           },
-          "demote_after": {
-            "default": 3,
-            "title": "Demote After",
-            "type": "integer"
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
           },
-          "demote_for_ms": {
-            "default": 30000,
-            "title": "Demote For Ms",
-            "type": "integer"
+          "transactions_per_turn": {
+            "anyOf": [
+              {
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "requests of one turn in the group",
+            "title": "Transactions Per Turn"
           },
           "description": {
             "anyOf": [
@@ -577,7 +715,42 @@
               }
             ],
             "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`. null removes it."
+          }
+        },
+        "type": "object"
+      },
+      "ConfigDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "demote_after": {
+            "default": 3,
+            "title": "Demote After",
+            "type": "integer"
+          },
+          "demote_for_ms": {
+            "default": 30000,
+            "title": "Demote For Ms",
+            "type": "integer"
           },
           "driver": {
             "enum": [
@@ -619,9 +792,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -694,6 +884,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -716,6 +918,21 @@
             "title": "Channel",
             "type": "string"
           },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "demote_after": {
             "default": 3,
             "title": "Demote After",
@@ -725,18 +942,6 @@
             "default": 30000,
             "title": "Demote For Ms",
             "type": "integer"
-          },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           },
           "driver": {
             "enum": [
@@ -778,9 +983,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -853,6 +1075,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -872,6 +1106,20 @@
               {
                 "title": "Channel",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -901,18 +1149,6 @@
                 "type": "null"
               }
             ]
-          },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           },
           "driver": {
             "anyOf": [
@@ -975,11 +1211,42 @@
               }
             ]
           },
+          "hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HostPort"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "title": "Hosts"
+          },
           "id": {
             "anyOf": [
               {
                 "title": "Id",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inter_request_delay_ms": {
+            "anyOf": [
+              {
+                "default": 0,
+                "description": "the pause after each request to this device before its next one; the channel waits with it",
+                "maximum": 300000,
+                "minimum": 0,
+                "title": "Inter Request Delay Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -1140,27 +1407,6 @@
                 "type": "null"
               }
             ]
-          }
-        },
-        "type": "object"
-      },
-      "ConfigDevicePut": {
-        "additionalProperties": false,
-        "description": "The whole device. `name` and `channel` default to the current ones; changing them moves or renames the device; `id` is derived.",
-        "properties": {
-          "channel": {
-            "title": "Channel",
-            "type": "string"
-          },
-          "demote_after": {
-            "default": 3,
-            "title": "Demote After",
-            "type": "integer"
-          },
-          "demote_for_ms": {
-            "default": 30000,
-            "title": "Demote For Ms",
-            "type": "integer"
           },
           "description": {
             "anyOf": [
@@ -1173,6 +1419,42 @@
             ],
             "title": "Description",
             "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
+          }
+        },
+        "type": "object"
+      },
+      "ConfigDevicePut": {
+        "additionalProperties": false,
+        "description": "The whole device. `name` and `channel` default to the current ones; changing them moves or renames the device; `id` is derived.",
+        "properties": {
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "demote_after": {
+            "default": 3,
+            "title": "Demote After",
+            "type": "integer"
+          },
+          "demote_for_ms": {
+            "default": 30000,
+            "title": "Demote For Ms",
+            "type": "integer"
           },
           "driver": {
             "enum": [
@@ -1214,9 +1496,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -1289,6 +1588,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -1819,6 +2130,11 @@
       "DeviceDetail": {
         "additionalProperties": true,
         "properties": {
+          "active_path": {
+            "description": "`host:port` in use now; only for a device with `hosts`",
+            "title": "Active Path",
+            "type": "string"
+          },
           "bad_config": {
             "items": {
               "type": "string"
@@ -1832,6 +2148,31 @@
           "channel": {
             "title": "Channel",
             "type": "string"
+          },
+          "connect_timeout": {
+            "additionalProperties": false,
+            "description": "The most one connect attempt takes: `effective_ms`, and what it comes from: `connect_timeout_ms` of the device (`explicit`), what the driver needs (`driver`), or `timeout_ms` with a margin (`request_timeout`)",
+            "properties": {
+              "effective_ms": {
+                "title": "Effective Ms",
+                "type": "integer"
+              },
+              "source": {
+                "enum": [
+                  "explicit",
+                  "driver",
+                  "request_timeout"
+                ],
+                "title": "Source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective_ms",
+              "source"
+            ],
+            "title": "Connect Timeout",
+            "type": "object"
           },
           "driver": {
             "title": "Driver",
@@ -1855,6 +2196,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "path_switches": {
+            "description": "Changes to the next address since the channel started; only for a device with `hosts`",
+            "title": "Path Switches",
+            "type": "integer"
           },
           "plan_error": {
             "anyOf": [
@@ -10230,335 +10576,64 @@
           }
         }
       },
-      "CheckHintOwnChannel": {
-        "type": "object",
-        "title": "CheckHintOwnChannel",
-        "description": "A channel with an estimated load over 100 %.",
-        "required": [
-          "kind",
-          "channel",
-          "load",
-          "move",
-          "load_after",
-          "too_slow",
-          "text"
-        ],
+      "HostPort": {
+        "additionalProperties": false,
         "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "own_channel"
-            ]
-          },
-          "channel": {
+          "host": {
+            "title": "Host",
             "type": "string"
           },
-          "load": {
-            "type": "number",
-            "description": "1 is 100 %"
-          },
-          "move": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "devices",
-                "load"
-              ],
-              "properties": {
-                "devices": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "description": "one device, or all devices of a serial line"
-                },
-                "load": {
-                  "type": "number"
-                }
-              }
-            },
-            "description": "what to move, each entry to a channel of its own; empty when moving does not help"
-          },
-          "load_after": {
-            "type": "number",
-            "description": "the load of the channel after the moves"
-          },
-          "too_slow": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "devices",
-                "load"
-              ],
-              "properties": {
-                "devices": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "description": "one device, or all devices of a serial line"
-                },
-                "load": {
-                  "type": "number"
-                }
-              }
-            },
-            "description": "over 100 % on their own: only a slower scan or fewer tags help"
-          },
-          "text": {
-            "type": "string",
-            "description": "the hint in English, as `opentag-engine check` prints it"
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Port",
+            "type": "integer"
           }
-        }
-      },
-      "CheckHintSharedEndpoint": {
-        "type": "object",
-        "title": "CheckHintSharedEndpoint",
-        "description": "An endpoint that several channels poll, or that has more devices than it takes connections.",
+        },
         "required": [
-          "kind",
-          "endpoint",
-          "channels",
-          "devices",
-          "connections",
-          "limit",
-          "limit_of",
-          "over_limit",
-          "one_line",
-          "text"
+          "host",
+          "port"
         ],
+        "title": "HostPort",
+        "type": "object"
+      },
+      "ChannelSerialization": {
+        "additionalProperties": true,
+        "description": "The turns of a channel with a `serialization_group`",
         "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "shared_endpoint"
-            ]
+          "group": {
+            "title": "Group",
+            "type": "string"
           },
-          "endpoint": {
-            "type": "string",
-            "description": "`host:port`, or `tcp host:port` and `serial port` for a serial line"
-          },
-          "channels": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "the channels that poll it"
-          },
-          "devices": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "the ids of their devices"
-          },
-          "connections": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "how many connections the engine opens to it at most; null for UDP"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "how many it takes, where the maker names a number"
-          },
-          "limit_of": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "what has the limit"
-          },
-          "over_limit": {
+          "owner": {
+            "description": "It is this channel's turn now",
+            "title": "Owner",
             "type": "boolean"
           },
-          "one_line": {
-            "type": "boolean",
-            "description": "one serial line: the channels share the connection and wait for each other"
+          "owned_seconds": {
+            "description": "Seconds its turns took (`serialization_owned_seconds_total`)",
+            "title": "Owned Seconds",
+            "type": "number"
           },
-          "text": {
-            "type": "string",
-            "description": "the hint in English, as `opentag-engine check` prints it"
-          }
-        }
-      },
-      "AddressForm": {
-        "type": "object",
-        "title": "AddressForm",
-        "description": "One way to write an address of a driver.",
-        "required": [
-          "area",
-          "form",
-          "example",
-          "dtype"
-        ],
-        "properties": {
-          "area": {
-            "type": "string",
-            "description": "what it addresses"
-          },
-          "form": {
-            "type": "string",
-            "description": "how it is written"
-          },
-          "example": {
-            "type": "string",
-            "description": "an address that the driver takes"
-          },
-          "dtype": {
-            "type": "string",
-            "description": "the dtype to begin with"
-          }
-        }
-      },
-      "AddressHelp": {
-        "type": "object",
-        "title": "AddressHelp",
-        "required": [
-          "driver",
-          "forms",
-          "examples",
-          "dtypes"
-        ],
-        "properties": {
-          "driver": {
-            "type": "string"
-          },
-          "forms": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AddressForm"
-            },
-            "description": "How an address is written, area by area (since 3.4.0)."
-          },
-          "examples": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "dtypes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "the dtypes the driver reads"
-          }
-        }
-      },
-      "BrowseEntry": {
-        "type": "object",
-        "title": "BrowseEntry",
-        "required": [
-          "kind",
-          "name",
-          "path"
-        ],
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "channel",
-              "device",
-              "group",
-              "tag"
-            ]
-          },
-          "name": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string",
-            "description": "what to ask for next, and for a tag its path as alarms, streams and log groups name it; that of a system tag has dots: `Channel.Device._System._Error`"
-          },
-          "enabled": {
-            "type": "boolean",
-            "description": "not for a group; of a tag: whether it and everything above it is switched on"
-          },
-          "tags": {
-            "type": "integer",
-            "description": "how many tags are below it; not for a tag"
-          },
-          "devices": {
-            "type": "integer",
-            "description": "of a channel"
-          },
-          "driver": {
-            "type": "string",
-            "description": "of a device; `derived` for the derived tags"
-          },
-          "dtype": {
-            "type": "string",
-            "description": "of a tag"
-          },
-          "address": {
-            "type": "string",
-            "description": "of a tag of a device"
-          },
-          "description": {
-            "type": "string",
-            "description": "of a tag that has one"
-          },
-          "system": {
-            "type": "boolean",
-            "description": "a system tag, or a folder of them"
-          }
-        }
-      },
-      "BrowsePage": {
-        "type": "object",
-        "title": "BrowsePage",
-        "required": [
-          "path",
-          "items",
-          "total",
-          "limit",
-          "offset",
-          "revision"
-        ],
-        "properties": {
-          "path": {
-            "type": "string"
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BrowseEntry"
-            },
-            "description": "groups before tags, otherwise in the order of the project"
-          },
-          "total": {
-            "type": "integer",
-            "description": "the entries of all pages"
-          },
-          "limit": {
+          "transactions_per_turn": {
+            "title": "Transactions Per Turn",
             "type": "integer"
           },
-          "offset": {
+          "turns": {
+            "description": "Turns it had since the engine started (`serialization_turns_total`)",
+            "title": "Turns",
             "type": "integer"
-          },
-          "revision": {
-            "type": "string"
           }
-        }
+        },
+        "required": [
+          "group",
+          "owner",
+          "owned_seconds",
+          "transactions_per_turn",
+          "turns"
+        ],
+        "title": "ChannelSerialization",
+        "type": "object"
       },
       "NodeSettingsWritten": {
         "allOf": [
@@ -10844,6 +10919,375 @@
             "description": "Only of a read"
           },
           "warning": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckHintOwnChannel": {
+        "type": "object",
+        "title": "CheckHintOwnChannel",
+        "description": "A channel with an estimated load over 100 %.",
+        "required": [
+          "kind",
+          "channel",
+          "load",
+          "move",
+          "load_after",
+          "too_slow",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "own_channel"
+            ]
+          },
+          "channel": {
+            "type": "string"
+          },
+          "load": {
+            "type": "number",
+            "description": "1 is 100 %"
+          },
+          "move": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "what to move, each entry to a channel of its own; empty when moving does not help"
+          },
+          "load_after": {
+            "type": "number",
+            "description": "the load of the channel after the moves"
+          },
+          "too_slow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "over 100 % on their own: only a slower scan or fewer tags help"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "CheckHintSharedMedium": {
+        "type": "object",
+        "title": "CheckHintSharedMedium",
+        "description": "A serialization group with an estimated load over 100 %. Moving a device to another channel does not help it.",
+        "required": [
+          "kind",
+          "group",
+          "channels",
+          "load",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shared_medium"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "description": "the `serialization_group`"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "its enabled channels"
+          },
+          "load": {
+            "type": "number",
+            "description": "of all of them together; 1 is 100 %"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "CheckHintSharedEndpoint": {
+        "type": "object",
+        "title": "CheckHintSharedEndpoint",
+        "description": "An endpoint that several channels poll, or that has more devices than it takes connections.",
+        "required": [
+          "kind",
+          "endpoint",
+          "channels",
+          "devices",
+          "connections",
+          "limit",
+          "limit_of",
+          "over_limit",
+          "one_line",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shared_endpoint"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`host:port`, or `tcp host:port` and `serial port` for a serial line"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the channels that poll it"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the ids of their devices"
+          },
+          "connections": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many connections the engine opens to it at most; null for UDP"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many it takes, where the maker names a number"
+          },
+          "limit_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what has the limit"
+          },
+          "over_limit": {
+            "type": "boolean"
+          },
+          "one_line": {
+            "type": "boolean",
+            "description": "one serial line: the channels share the connection and wait for each other"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "AddressForm": {
+        "type": "object",
+        "title": "AddressForm",
+        "description": "One way to write an address of a driver.",
+        "required": [
+          "area",
+          "form",
+          "example",
+          "dtype"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "what it addresses"
+          },
+          "form": {
+            "type": "string",
+            "description": "how it is written"
+          },
+          "example": {
+            "type": "string",
+            "description": "an address that the driver takes"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "the dtype to begin with"
+          }
+        }
+      },
+      "AddressHelp": {
+        "type": "object",
+        "title": "AddressHelp",
+        "required": [
+          "driver",
+          "forms",
+          "examples",
+          "dtypes"
+        ],
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "forms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressForm"
+            },
+            "description": "How an address is written, area by area (since 3.4.0)."
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dtypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the dtypes the driver reads"
+          }
+        }
+      },
+      "BrowseEntry": {
+        "type": "object",
+        "title": "BrowseEntry",
+        "required": [
+          "kind",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "channel",
+              "device",
+              "group",
+              "tag"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "what to ask for next, and for a tag its path as alarms, streams and log groups name it; that of a system tag has dots: `Channel.Device._System._Error`"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "not for a group; of a tag: whether it and everything above it is switched on"
+          },
+          "tags": {
+            "type": "integer",
+            "description": "how many tags are below it; not for a tag"
+          },
+          "devices": {
+            "type": "integer",
+            "description": "of a channel"
+          },
+          "driver": {
+            "type": "string",
+            "description": "of a device; `derived` for the derived tags"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "of a tag"
+          },
+          "address": {
+            "type": "string",
+            "description": "of a tag of a device"
+          },
+          "description": {
+            "type": "string",
+            "description": "of a tag that has one"
+          },
+          "system": {
+            "type": "boolean",
+            "description": "a system tag, or a folder of them"
+          }
+        }
+      },
+      "BrowsePage": {
+        "type": "object",
+        "title": "BrowsePage",
+        "required": [
+          "path",
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "revision"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowseEntry"
+            },
+            "description": "groups before tags, otherwise in the order of the project"
+          },
+          "total": {
+            "type": "integer",
+            "description": "the entries of all pages"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "revision": {
             "type": "string"
           }
         }
@@ -20548,6 +20992,9 @@
                         "oneOf": [
                           {
                             "$ref": "#/components/schemas/CheckHintOwnChannel"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckHintSharedMedium"
                           },
                           {
                             "$ref": "#/components/schemas/CheckHintSharedEndpoint"

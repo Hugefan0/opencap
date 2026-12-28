@@ -295,7 +295,7 @@ mod tests {
         Device::new(&format!("{channel}/{name}"), channel, name, "modbus_tcp", "192.0.2.1", 502, tags)
     }
     fn ch(name: &str, devices: Vec<Device>) -> Channel {
-        Channel { name: name.into(), enabled: true, description: None, devices }
+        Channel::new(name, devices)
     }
     fn t(name: &str, dt: DType) -> Tag {
         Tag::new(name, "40001", dt)

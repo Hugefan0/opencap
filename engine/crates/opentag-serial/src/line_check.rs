@@ -154,10 +154,9 @@ mod tests {
         let mut off = dev("C/B", "modbus_rtu", "192.0.2.50", 4001, json!({"baudrate": 19200}));
         off.enabled = false;
         let on = dev("C/A", "modbus_rtu", "192.0.2.50", 4001, json!({"baudrate": 9600}));
-        let channels = vec![Channel { name: "C".into(), enabled: true, description: None, devices: vec![on, off] }];
+        let channels = vec![Channel::new("C", vec![on, off])];
         assert_eq!(running_serial_devices(&channels).len(), 1);
-        let off_channel =
-            vec![Channel { name: "C".into(), enabled: false, description: None, devices: channels[0].devices.clone() }];
+        let off_channel = vec![Channel { enabled: false, ..channels[0].clone() }];
         assert!(running_serial_devices(&off_channel).is_empty());
     }
 }

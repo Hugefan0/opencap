@@ -464,6 +464,17 @@
       "fix": "Check the power and the network of the device, then `host`, `port` and `timeout_ms` on the page Project. `opentag-engine read \"<channel>/<device>\" --config DIR` tries it by hand."
     },
     {
+      "name": "device.path_switched",
+      "levels": ["warning"],
+      "source": "device",
+      "since": "3.1.0",
+      "required": {"channel": "string", "device": "string", "from": "string", "to": "string", "error": "string"},
+      "optional": {},
+      "message": "{device} is reached over {to} from now on, not over {from}: {error}",
+      "cause": "The device could not be connected over the first address, or it was demoted there. It has other addresses in `hosts`, which are taken in turn.",
+      "fix": "Check the network path to the address in `from`: a cable, a switch, or the network module of the PLC. OpenTag stays on the new address until that one fails too."
+    },
+    {
       "name": "device.offline",
       "levels": ["warning"],
       "source": "device",

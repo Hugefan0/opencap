@@ -231,19 +231,18 @@ impl ConfigReader {
         out
     }
 
-    /// What a channel says of itself (D-778): its description when it has one, the drivers of its devices, and how many
+    /// What a channel says of itself (D-778): the settings it has in the project, the drivers of its devices, and how many
     /// tags are configured under it and how many of those are switched on, by themselves and by their groups. Whether
     /// the channel or the device is enabled does not count. A walk over flags, nothing is copied.
     fn channel_summary(channel: &Channel) -> Map<String, Json> {
         let drivers: BTreeSet<&str> = channel.devices.iter().map(|d| d.driver.as_str()).collect();
         let tags: usize = channel.devices.iter().map(|d| d.tags.len()).sum();
         let enabled: usize = channel.devices.iter().map(groups::enabled_tags).sum();
-        let mut out = Map::new();
-        out.insert("name".into(), json!(channel.name));
+        let mut out = match json!(channel.settings()) {
+            Json::Object(settings) => settings,
+            _ => Map::new(),
+        };
         out.insert("enabled".into(), json!(channel.enabled));
-        if let Some(d) = &channel.description {
-            out.insert("description".into(), json!(d));
-        }
         out.insert("drivers".into(), json!(drivers));
         out.insert("tags".into(), json!(tags));
         out.insert("tags_enabled".into(), json!(enabled));

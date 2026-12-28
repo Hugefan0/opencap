@@ -790,18 +790,17 @@ pub fn virtual_channels(list: &[DerivedSpec]) -> Vec<Channel> {
     }
     channels
         .into_iter()
-        .map(|(c, devs)| Channel {
-            name: c.clone(),
-            enabled: true,
-            description: None,
-            devices: devs
-                .into_iter()
-                .map(|(d, tags)| {
-                    let mut dev = Device::new(&format!("{c}/{d}"), &c, &d, DRIVER, "", 0, tags);
-                    dev.scan_ms = 1000;
-                    dev
-                })
-                .collect(),
+        .map(|(c, devs)| {
+            Channel::new(
+                c.clone(),
+                devs.into_iter()
+                    .map(|(d, tags)| {
+                        let mut dev = Device::new(&format!("{c}/{d}"), &c, &d, DRIVER, "", 0, tags);
+                        dev.scan_ms = 1000;
+                        dev
+                    })
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -823,11 +822,9 @@ mod tests {
 
     fn plant() -> Vec<Channel> {
         let tags = |names: &[&str]| names.iter().map(|n| Tag::new(n, "400001", DType::Float32)).collect::<Vec<_>>();
-        vec![Channel {
-            name: "Plant A".into(),
-            enabled: true,
-            description: None,
-            devices: vec![Device::new(
+        vec![Channel::new(
+            "Plant A",
+            vec![Device::new(
                 "Plant A/PLC1",
                 "Plant A",
                 "PLC1",
@@ -836,7 +833,7 @@ mod tests {
                 502,
                 tags(&["FLOW_1", "FLOW_2"]),
             )],
-        }]
+        )]
     }
 
     #[test]

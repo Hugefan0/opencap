@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
-use crate::config::{Channel, Device, ScanMode};
+use crate::config::{Channel, Device, HostPort, ScanMode};
 use crate::store::{DeviceWriter, TagLayout, TagStore};
 use crate::value::{iso_utc, Quality, TagValue, Value};
 
@@ -241,11 +241,31 @@ pub struct ChannelState {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub inter_device_delay_ms: i64,
+    #[serde(default)]
     pub in_flight: u32,
     #[serde(default)]
     pub max_in_flight: u32,
     #[serde(default)]
+    pub serialization_group: Option<String>,
+    #[serde(default = "one")]
+    pub transactions_per_turn: i64,
+    /// Its turns in the group while it runs.
+    #[serde(default)]
+    pub turns: Option<TurnState>,
+    #[serde(default)]
     pub devices: Vec<DeviceState>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TurnState {
+    pub owner: bool,
+    pub turns: u64,
+    pub owned_seconds: f64,
+}
+
+fn one() -> i64 {
+    1
 }
 
 impl ChannelState {
@@ -255,8 +275,12 @@ impl ChannelState {
             name: channel.name.clone(),
             enabled: channel.enabled,
             description: channel.description.clone(),
+            inter_device_delay_ms: channel.inter_device_delay_ms,
             in_flight: 0,
             max_in_flight: 0,
+            serialization_group: channel.serialization_group.clone(),
+            transactions_per_turn: channel.transactions_per_turn,
+            turns: None,
             devices: channel.devices.iter().map(DeviceState::of).collect(),
         }
     }
@@ -273,6 +297,8 @@ pub struct DeviceState {
     #[serde(default)]
     pub port: i64,
     #[serde(default)]
+    pub hosts: Vec<HostPort>,
+    #[serde(default)]
     pub params: Map<String, Json>,
     #[serde(default = "d_scan")]
     pub scan_ms: i64,
@@ -280,6 +306,10 @@ pub struct DeviceState {
     pub scan_mode: ScanMode,
     #[serde(default = "d_timeout")]
     pub timeout_ms: i64,
+    #[serde(default)]
+    pub connect_timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub inter_request_delay_ms: i64,
     #[serde(default = "d_retries")]
     pub retries: i64,
     #[serde(default = "d_demote_after")]
@@ -308,10 +338,13 @@ impl DeviceState {
             driver: device.driver.clone(),
             host: device.host.clone(),
             port: device.port,
+            hosts: device.hosts.clone(),
             params: device.params.clone(),
             scan_ms: device.scan_ms,
             scan_mode: device.scan_mode,
             timeout_ms: device.timeout_ms,
+            connect_timeout_ms: device.connect_timeout_ms,
+            inter_request_delay_ms: device.inter_request_delay_ms,
             retries: device.retries,
             demote_after: device.demote_after,
             demote_for_ms: device.demote_for_ms,
@@ -344,6 +377,9 @@ pub struct DeviceStatusState {
     pub connected: bool,
     #[serde(default)]
     pub last_connect_failed: bool,
+    /// The address in use of a device with alternates (DEV-18).
+    #[serde(default)]
+    pub active_path: Option<String>,
 }
 
 /// Process-lifetime counters of one device (the totals beside `/metrics`, spec section 8.3).
@@ -666,6 +702,12 @@ pub fn channel_tags(ch: &ChannelState, out: &mut Tags) {
         put(out, &p, "_EncapsulationPort", u32_of(shared(devs.iter().map(|d| d.port).collect(), 0)));
         put(out, &p, "_EncapsulationProtocol", s("TCP/IP"));
     }
+    if ch.inter_device_delay_ms > 0 {
+        put(out, &p, "_InterDeviceDelayMS", u32_of(ch.inter_device_delay_ms));
+    }
+    if let Some(group) = &ch.serialization_group {
+        serialization_tags(ch, group, out);
+    }
     let sp = format!("{}._Statistics.", ch.name);
     let total = |f: fn(&Counters) -> u64| devs.iter().map(|d| f(&d.counters)).sum::<u64>();
     put(out, &sp, "_SuccessfulReads", wrap32(total(|c| c.ok)));
@@ -682,6 +724,21 @@ pub fn channel_tags(ch: &ChannelState, out: &mut Tags) {
     put(out, &sp, "_BadConfig", SysValue::U64(total(|c| c.bad_config)));
     put(out, &sp, "_OtherErrors", SysValue::U64(total(|c| c.error)));
     put(out, &sp, "_Overruns", SysValue::U64(total(|c| c.overruns)));
+}
+
+/// The section 7.3 tags of a channel that shares its medium with others (SYS-13, D-768).
+fn serialization_tags(ch: &ChannelState, group: &str, out: &mut Tags) {
+    let p = format!("{}._CommunicationSerialization.", ch.name);
+    let now = ch.turns.clone().unwrap_or_default();
+    let average = if now.turns == 0 { 0.0 } else { now.owned_seconds / now.turns as f64 };
+    put(out, &p, "_VirtualNetwork", s(group));
+    put(out, &p, "_Registered", SysValue::Bool(ch.turns.is_some()));
+    put(out, &p, "_RegisteredTo", s(if ch.turns.is_some() { group } else { "" }));
+    put(out, &p, "_NetworkOwner", SysValue::Bool(now.owner));
+    put(out, &p, "_TransactionsPerCycle", u32_of(ch.transactions_per_turn));
+    put(out, &p, "_StatisticNetworkOwnershipCount", wrap32(now.turns));
+    put(out, &p, "_StatisticNetworkOwnershipTimeSec", SysValue::F64(now.owned_seconds));
+    put(out, &p, "_StatisticAvgNetworkOwnershipTimeSec", SysValue::F64(average));
 }
 
 /// The section 8.1 status tags of one device, from its status fields (section 9). `status` is
@@ -761,6 +818,16 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out
         put(out, &p, "_EncapsulationIp", s(&dev.host));
         put(out, &p, "_EncapsulationPort", u32_of(dev.port));
         put(out, &p, "_EncapsulationProtocol", s("TCP/IP"));
+    }
+    if let Some(ms) = dev.connect_timeout_ms {
+        put(out, &p, "_ConnectTimeout", SysValue::F64(ms as f64 / 1000.0));
+    }
+    if dev.inter_request_delay_ms > 0 {
+        put(out, &p, "_InterRequestDelay", u32_of(dev.inter_request_delay_ms));
+    }
+    if !dev.hosts.is_empty() {
+        let active = dev.status.as_ref().and_then(|s| s.active_path.clone());
+        put(out, &p, "_ActivePath", s(active.unwrap_or_default()));
     }
     let sp = format!("{base}_Statistics.");
     let c = &dev.counters;
@@ -845,6 +912,9 @@ pub const DEVICE_SYSTEM_ORDER: &[&str] = &[
     "_EncapsulationIp",
     "_EncapsulationPort",
     "_EncapsulationProtocol",
+    "_ConnectTimeout",
+    "_InterRequestDelay",
+    "_ActivePath",
 ];
 
 pub const DEVICE_STATISTICS_ORDER: &[&str] = &[
@@ -1041,6 +1111,7 @@ pub const TICK_TAGS: &[&str] = &[
     "_DevicesOk",
     "_MaxPendingReads",
     "_MqttConnected",
+    "_NetworkOwner",
     "_OpcClientNames",
     "_OutboxAgeS",
     "_OutboxAvailable",
@@ -1056,6 +1127,11 @@ pub const TICK_TAGS: &[&str] = &[
     "_OutboxPaused",
     "_PendingReads",
     "_Published",
+    "_Registered",
+    "_RegisteredTo",
+    "_StatisticAvgNetworkOwnershipTimeSec",
+    "_StatisticNetworkOwnershipCount",
+    "_StatisticNetworkOwnershipTimeSec",
     "_Time",
     "_Time_Hour",
     "_Time_Hour24",
@@ -1089,8 +1165,7 @@ mod tests {
     fn the_description_tags_say_what_the_project_says_of_a_channel_and_a_device() {
         let mut device = Device::new("C/D", "C", "D", "simulator", "sim", 0, Vec::new());
         device.description = Some("pump house".into());
-        let channel =
-            Channel { name: "C".into(), enabled: true, description: Some("intake".into()), devices: vec![device] };
+        let channel = Channel { description: Some("intake".into()), ..Channel::new("C", vec![device]) };
         let state = ChannelState::of(&channel);
         let mut tags = Tags::new();
         channel_tags(&state, &mut tags);

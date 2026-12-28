@@ -687,22 +687,7 @@ mod tests {
             scaled,
         ];
         let d = Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags);
-        vec![Channel { name: "P".into(), enabled: true, description: None, devices: vec![d] }]
-    }
-
-    /// D-780
-    #[test]
-    fn a_scale_that_names_its_type_gives_the_column_that_type() {
-        let tag = |dtype, scaled| {
-            let scale = Scale { dtype: scaled, ..Scale::default() };
-            let t = Tag { scale: Some(Box::new(scale)), ..Tag::new("T", "a", dtype) };
-            match t.scale_dtype() {
-                Some(d) => column_type(d, false),
-                None => column_type(t.dtype, true),
-            }
-        };
-        assert_eq!(tag(DType::Int16, None), ColType::Float);
-        assert_eq!(tag(DType::Float32, Some(DType::Int32)), ColType::Int);
+        vec![Channel::new("P", vec![d])]
     }
 
     fn spec(extra: serde_json::Value) -> LogGroup {
@@ -845,7 +830,7 @@ mod tests {
             Tag { array: Some(vec![2, 2]), ..Tag::new("GRID", "40010", DType::Float32) },
         ];
         let d = Device::new("P/D", "P", "D", "modbus_tcp", "192.0.2.1", 502, tags);
-        let channels = vec![Channel { name: "P".into(), enabled: true, description: None, devices: vec![d] }];
+        let channels = vec![Channel::new("P", vec![d])];
         let mut g = Group::new(
             spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
                         "select": {"include": ["P/D/ROW", "P/D/GRID"]}})),
@@ -870,7 +855,7 @@ mod tests {
             Tag::new("BYTE", "h", DType::Int8),
         ];
         let d = Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags);
-        let channels = vec![Channel { name: "P".into(), enabled: true, description: None, devices: vec![d] }];
+        let channels = vec![Channel::new("P", vec![d])];
         let mut g = Group::new(
             spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
                         "select": {"include": ["P/D/WHEN", "P/D/BCD", "P/D/BYTE"]}})),

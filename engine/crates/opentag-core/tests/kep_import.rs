@@ -124,6 +124,51 @@ fn tag(name: &str, addr: &str, ty: i64) -> Value {
     json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": addr, "servermain.TAG_DATA_TYPE": ty})
 }
 
+/// CH-05, DEV-16, DEV-17 (D-766).
+#[test]
+fn the_timing_of_a_device_comes_along_except_the_connect_timeout_nobody_chose() {
+    let import = |seconds: i64, delay: i64| {
+        let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "<192.0.2.5>.7",
+                         "servermain.DEVICE_CONNECTION_TIMEOUT_SECONDS": seconds,
+                         "servermain.DEVICE_INTER_REQUEST_DELAY_MILLISECONDS": delay,
+                         "tags": [tag("T", "400001", 4)]});
+        let r = import_text("timing", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+        let d = &r.devices_file.channels[0].devices[0];
+        (d.connect_timeout_ms, d.inter_request_delay_ms, r.problems.join("\n"))
+    };
+    let (connect, delay, problems) = import(3, 0);
+    assert_eq!((connect, delay), (None, 0));
+    assert!(!problems.contains("connect_timeout_ms"), "{problems}");
+    let (connect, delay, problems) = import(10, 250);
+    assert_eq!((connect, delay), (Some(10_000), 250));
+    assert!(problems.contains("CH/D: connect_timeout_ms=10000 from KEPServer"), "{problems}");
+    let (connect, delay, problems) = import(45, 400_000);
+    assert_eq!((connect, delay), (Some(30_000), 300_000), "a value out of range is brought into it");
+    assert!(problems.contains("400000 ms for inter_request_delay_ms; imported as 300000"), "{problems}");
+}
+
+/// CH-14 (D-768).
+#[test]
+fn channels_of_one_virtual_network_come_into_one_group() {
+    let import = |network: i64, transactions: i64, mode: i64| {
+        let channel = json!({"servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_VIRTUAL_NETWORK": network,
+                             "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_TRANSACTIONS_PER_CYCLE": transactions,
+                             "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_NETWORK_MODE": mode});
+        let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "<192.0.2.5>.7",
+                         "tags": [tag("T", "400001", 4)]});
+        let r = import_text("networks", &project("Modbus TCP/IP Ethernet", channel, dev));
+        let ch = &r.devices_file.channels[0];
+        (ch.serialization_group.clone(), ch.transactions_per_turn, r.problems.join("\n"))
+    };
+    let (group, turn, problems) = import(0, 1, 0);
+    assert_eq!((group, turn), (None, 1));
+    assert!(!problems.contains("network"), "{problems}");
+    let (group, turn, problems) = import(3, 5, 0);
+    assert_eq!((group.as_deref(), turn), (Some("Network 3"), 5));
+    assert!(problems.contains("channel 'CH': in virtual network 3") && !problems.contains("mode"), "{problems}");
+    assert!(import(3, 5, 1).2.contains("virtual network mode 1 is not known"));
+}
+
 #[test]
 fn what_each_mapped_driver_gets() {
     // Modbus: unit id from `.n`, retries = attempts - 1, scan modes

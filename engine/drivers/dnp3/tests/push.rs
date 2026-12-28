@@ -111,7 +111,7 @@ async fn start(
     let device = device(sim.port(), tags, params, scan, timeout_ms);
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(DnpDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-    let channel = Channel { name: "S".into(), enabled: true, description: None, devices: vec![device] };
+    let channel = Channel::new("S", vec![device]);
     let store = Arc::new(TagStore::new());
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
     worker.start();

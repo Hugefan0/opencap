@@ -344,12 +344,7 @@ async fn csv_never_deletes_the_file_being_written_and_follows_the_guard() {
 
 fn channels() -> Vec<Channel> {
     let tags = vec![Tag::new("N", "a", DType::Int32)];
-    vec![Channel {
-        name: "P".into(),
-        enabled: true,
-        description: None,
-        devices: vec![Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags)],
-    }]
+    vec![Channel::new("P", vec![Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags)])]
 }
 
 #[tokio::test(flavor = "multi_thread")]

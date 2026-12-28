@@ -67,6 +67,7 @@ Every key is optional and has a default. The keys below are the whole list.
 |---|---|---|
 | `instance` | `opentag-1` | name of this server; used in the LWT topic and as the MQTT client id |
 | `log_level` | `INFO` | `DEBUG` logs every request |
+| `serialization_mode` | `load_balanced` | who has the next turn among [channels that share a medium](shared-medium.md): `load_balanced` or `priority` |
 | `stats_interval_s` | `300` | one `device.stats` INFO line per device (cycle times); `0` = off |
 | `mqtt.host` / `port` | `localhost` / `1883` | broker (8883 with TLS) |
 | `mqtt.tls` / `ca_file` | `false` / `null` | TLS on, and an optional CA bundle; sets `isSecure` in the payload |
@@ -147,7 +148,9 @@ The channels, devices and tags, and what each device publishes under. Edit it in
 ```
 
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
-good read for 3 × that rate becomes `stale`.
+good read for 3 × that rate becomes `stale`. Pauses between requests and a limit for a connect: [Timing on the wire](timing.md).
+A device that is reached over more than one address: [Other addresses of a device](paths.md).
+Several channels over one radio or slow line: [Channels that share a medium](shared-medium.md).
 
 `scale` turns the raw value into engineering units. The result is a `float64` unless **`scale.dtype`** names another number type (the
 KEPServerEX "Scaled data type"): then it is that type everywhere, in payloads, OPC UA, Sparkplug and the data logger. A whole-number

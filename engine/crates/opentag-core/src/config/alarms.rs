@@ -677,7 +677,7 @@ mod tests {
                 Tag { array: Some(vec![4]), ..Tag::new("ARR", "g", DType::Float32) },
             ],
         );
-        let channels = vec![Channel { name: "P".into(), enabled: true, description: None, devices: vec![device] }];
+        let channels = vec![Channel::new("P", vec![device])];
         let spec = |tag: &str, kind, state| AlarmSpec { state, ..AlarmSpec::new("x", tag, kind) };
         assert_eq!(tag_problem(&spec("P/D/N", AlarmKind::Limit, None), &channels), None);
         assert_eq!(tag_problem(&spec("P/D/B", AlarmKind::Digital, None), &channels), None);

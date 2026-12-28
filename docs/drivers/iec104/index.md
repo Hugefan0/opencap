@@ -175,8 +175,10 @@ Many stations have two network cards, or let the control centre in over two netw
   connections with their state and count the switch-overs.
 
 **A redundancy group or a second address?** Use `standby_connections` for the connections of **one** station, which knows all of them and has the
-same data on each. For two separate stations or gateways, or a station that lets only one connection in, do not: an address that
-is tried only after the first has failed is what fits there.
+same data on each. For two separate stations or gateways, or a station that lets only one connection in, do not: give the
+device [other addresses](../../configuration/paths.md) (`hosts`), which are tried only after the first has failed
+([D-767](../../decisions.md)). A device cannot have both: the configuration is refused, because the standbys belong
+to the station at `host`.
 
 ## TLS
 

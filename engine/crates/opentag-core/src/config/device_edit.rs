@@ -16,7 +16,9 @@ use super::device_limits;
 use super::move_edit::{check_name, move_device, rename_channel, Rename};
 use super::project_doc::{channels_mut, list_mut, locate, merge_patch, names};
 use super::references::{drop_check, tag_grants, tags_and_grants};
+use super::serialization;
 use super::store::{self, StoreError};
+use super::timing;
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
 
 fn object<'a>(body: &'a Json, what: &str) -> Result<&'a Map<String, Json>, WriteFailure> {
@@ -47,6 +49,17 @@ fn not_empty(body: &Map<String, Json>, key: &str) -> Result<(), WriteFailure> {
     match body.get(key).and_then(Json::as_str) {
         Some(v) if v.trim().is_empty() => Err(WriteFailure::invalid(format!("{key} must not be empty"), &[key])),
         _ => Ok(()),
+    }
+}
+
+/// The channel settings a write sets or changes must be in range (D-766).
+fn channel_settings(new: &Json, old: Option<&Json>) -> Result<(), WriteFailure> {
+    if let Some((field, why)) = timing::faults(&timing::CHANNEL_RANGES, new, old).first() {
+        return Err(WriteFailure::invalid(why, &[field]));
+    }
+    match serialization::edit_fault(new, old) {
+        Some(why) => Err(WriteFailure::invalid(why, &[serialization::GROUP])),
+        None => Ok(()),
     }
 }
 
@@ -278,6 +291,7 @@ impl ConfigWriter {
         }
         channel.insert("devices".into(), Json::Array(stored));
         let channel = Json::Object(channel);
+        channel_settings(&channel, None)?;
         self.change_devices(
             &Asked { audit, actor, action: "channel.create", target: &name, if_match },
             About::Anything,
@@ -294,7 +308,8 @@ impl ConfigWriter {
         )
     }
 
-    /// `PATCH /channels/{name}`: switch a channel on or off, describe it, or give it another name (see [`move_edit`](super::move_edit)).
+    /// `PATCH /channels/{name}`: switch a channel on or off, describe it, change its settings (`null` takes one away), or give
+    /// it another name (see [`move_edit`](super::move_edit)).
     pub fn update_channel(
         &self,
         audit: &AuditLog,
@@ -317,7 +332,10 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let patch = object(patch, "channel")?;
-        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled" | "description")) {
+        let setting = |k: &str| {
+            matches!(k, "description" | serialization::GROUP) || timing::CHANNEL_RANGES.iter().any(|(key, _)| *key == k)
+        };
+        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled") && !setting(k)) {
             return Err(WriteFailure::invalid(
                 format!("{k}: not a channel setting (use the device endpoints for devices)"),
                 &[k.as_str()],
@@ -366,9 +384,9 @@ impl ConfigWriter {
                 if let Some(e) = enabled {
                     channel["enabled"] = json!(e);
                 }
-                if let Some(d) = patch.get("description") {
-                    merge_patch(channel, &json!({ "description": d })); // null removes it (D-778)
-                }
+                let settings = patch.iter().filter(|(k, _)| setting(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                merge_patch(channel, &Json::Object(settings));
+                channel_settings(channel, Some(&before))?;
                 let Some(new) = &new_name else { return Ok(Applied::changed(before, own(channel))) };
                 let moved = rename_channel(doc, &self.node_text()?, name, new)?;
                 let mut applied = moved.into_applied(before, own(&doc["channels"][ci]));

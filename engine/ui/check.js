@@ -26,6 +26,8 @@
         parts.push(tr("check.hint_load", { channel: h.channel, pct: pct(h.load) }));
         if (h.move.length) parts.push(tr("check.hint_move", { devices: units(h.move), pct: pct(h.load_after) }));
         if (h.too_slow.length) parts.push(tr("check.hint_too_slow", { devices: units(h.too_slow) }));
+      } else if (h.kind === "shared_medium") {
+        parts.push(tr("check.hint_medium", { group: h.group, channels: names(h.channels), pct: pct(h.load) }));
       } else {
         parts.push(tr("check.hint_shared", { endpoint: h.endpoint, channels: names(h.channels), n: h.devices.length }));
         if (h.one_line) parts.push(tr("check.hint_one_line"));
@@ -38,7 +40,7 @@
     return {
       hints: function () {
         return ((this.report && this.report.hints) || []).slice(0, HINTS_SHOWN).map(function (h, i) {
-          return { id: i, kind: h.kind, text: hintText(h), bad: h.kind === "own_channel" || h.over_limit };
+          return { id: i, kind: h.kind, text: hintText(h), bad: h.kind !== "shared_endpoint" || h.over_limit };
         });
       },
       moreHints: function () {

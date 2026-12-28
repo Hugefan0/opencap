@@ -369,7 +369,7 @@ pub async fn run(
         steps.skip_rest("the device is not in the configuration");
         return Ok(finish(steps, &r, engine, Json::Null, json!({})));
     };
-    r.add_host(&device.host);
+    device.paths().iter().for_each(|p| r.add_host(&p.host));
     if opts.redact_names {
         r.add_name(&device.id, "channel-1/device-1");
         r.add_name(&device.channel, "channel-1");

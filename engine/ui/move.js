@@ -1,5 +1,6 @@
 /* opentag web UI: another name for a channel or a device, or another channel for a device (D-765).
- * A mixin of the project tree page (`treeView` in app.js). It asks the engine first what the change would do (`dry_run`), shows
+ * A mixin of `moveDialog` (app.js), which stands inside the project tree page while the page's `mvKind` is set. The page does not load
+ * this file: the menu item does, when it is first used. It asks the engine first what the change would do (`dry_run`), shows
  * that, and only then offers to make it. The change is made against the revision that was looked at, so what is shown is what is done.
  */
 (function () {
@@ -16,18 +17,9 @@
 
     return {
       mv: blank(),
-
-      mvOf: function () { return this.sel.kind === "channel" ? "channel" : "device"; },
-      mvCan: function (kind) { return kind === "channel" ? this.canEditAll() && this.sel.kind === "channel" : this.canEdit() && !!this.selDeviceId(); },
-      mvBlocked: function (kind) {
-        if (this.mvCan(kind)) return "";
-        return kind === "device" && this.canEdit() ? tr("ws.pick_device") : this.editBlockedText();
-      },
-      mvItem: function (kind) {
-        return { key: "move_" + kind, label: tr("move.menu_" + kind), disabled: !this.mvCan(kind), title: this.mvBlocked(kind) };
-      },
-      openMove: function (kind) {
-        if (!this.mvCan(kind)) return;
+      init: function () {
+        var kind = this.mvKind;
+        if (!this.mvCan(kind)) { this.closeMove(); return; }
         var m = blank(), id = kind === "channel" ? this.sel.id : this.selDeviceId(), cut = id.indexOf("/");
         m.open = true; m.kind = kind; m.id = id;
         m.name = kind === "channel" ? id : id.slice(cut + 1);
@@ -36,7 +28,7 @@
         this.mv = m;
         ui.focusDialog("ws-mvdlg");
       },
-      closeMove: function () { this.mv = blank(); },
+      closeMove: function () { this.mv = blank(); this.mvKind = ""; },
       mvIsDevice: function () { return this.mv.kind === "device"; },
       mvTitle: function () { return this.mv.kind ? tr("move.title_" + this.mv.kind, { name: this.mv.id }) : ""; },
       mvNewId: function () { var m = this.mv, name = m.name.trim(); return m.kind === "channel" ? name : m.channel + "/" + name; },

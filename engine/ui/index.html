@@ -9,7 +9,7 @@
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
 <script src="browse.js" defer></script>
 <script src="fieldcheck.js" defer></script>
-<script src="move.js" defer></script>
+<script src="timing.js" defer></script>
 <script src="discover.js" defer></script>
 <script src="publish.js" defer></script>
 <script src="wizard.js" defer></script>
@@ -549,6 +549,7 @@
           <label class="field"><span x-text="t('common.driver')"></span> <select name="device-driver" x-model="devDlg.f.driver" @change="dvDriverChanged()"><template x-for="d in driverCat" :key="d.name"><option :value="d.name" :selected="d.name === devDlg.f.driver" x-text="d.name"></option></template></select><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
           <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="device-host" autocomplete="off" x-model="devDlg.f.host"><span class="error small" x-show="dvErr('host')" x-text="dvErr('host')"></span></label>
           <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="device-port" x-model="devDlg.f.port"><span class="error small" x-show="dvErr('port')" x-text="dvErr('port')"></span></label>
+          <label class="field"><span x-text="t('line.hosts')"></span> <textarea name="device-hosts" rows="2" spellcheck="false" :placeholder="t('line.hosts_example')" :title="t('line.hosts_note')" x-model="devDlg.f.hosts"></textarea><span class="error small" x-show="dvErr('hosts')" x-text="dvErr('hosts')"></span></label>
           <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="device-enabled" x-model="devDlg.f.enabled"></label>
         </fieldset>
         <fieldset>
@@ -559,6 +560,8 @@
           <label class="field"><span x-text="t('tree.retries')"></span> <input type="text" inputmode="numeric" name="device-retries" :placeholder="dvDefault('retries')" x-model="devDlg.f.retries"><span class="error small" x-show="dvErr('retries')" x-text="dvErr('retries')"></span></label>
           <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="device-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after"><span class="error small" x-show="dvErr('demote_after')" x-text="dvErr('demote_after')"></span></label>
           <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="device-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms"><span class="error small" x-show="dvErr('demote_for_ms')" x-text="dvErr('demote_for_ms')"></span></label>
+          <label class="field"><span x-text="t('line.connect_timeout')"></span> <input type="text" inputmode="numeric" name="device-connect-timeout" :placeholder="t('line.from_timeout')" x-model="devDlg.f.connect_timeout_ms"><span class="error small" x-show="dvErr('connect_timeout_ms')" x-text="dvErr('connect_timeout_ms')"></span></label>
+          <label class="field"><span x-text="t('line.request_delay')"></span> <input type="text" inputmode="numeric" name="device-request-delay" placeholder="0" x-model="devDlg.f.inter_request_delay_ms"><span class="error small" x-show="dvErr('inter_request_delay_ms')" x-text="dvErr('inter_request_delay_ms')"></span></label>
         </fieldset>
         <fieldset class="wide dyn-tags" id="dv-dynamic">
           <legend x-text="t('ws.dyn_title')"></legend>
@@ -953,7 +956,8 @@
     </div>
   </div>
 
-  <div class="ws-modal" x-show="mv.open" x-cloak @keydown.escape.window="mv.open && closeMove()">
+  <template x-if="mvKind">
+  <div class="ws-modal" x-data="moveDialog" x-show="mv.open" x-cloak @keydown.escape.window="mv.open && closeMove()">
     <div id="ws-mvdlg" class="ws-dlg ws-wdlg" role="dialog" aria-modal="true" :aria-label="mvTitle()" tabindex="-1">
       <div class="ws-dlg-head"><h2 x-text="mvTitle()"></h2><button type="button" class="link close" @click="closeMove()" :aria-label="t('shell.close')">×</button></div>
       <form class="ws-dlg-body" @submit.prevent="submitMove()">
@@ -980,6 +984,31 @@
       </div>
     </div>
   </div>
+  </template>
+
+  <template x-if="cpName">
+  <div class="ws-modal" x-data="channelDialog" x-show="cp.open" x-cloak @keydown.escape.window="cp.open && closeChannel()">
+    <div id="ws-cpdlg" class="ws-dlg ws-wdlg" role="dialog" aria-modal="true" :aria-label="cpTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="cpTitle()"></h2><button type="button" class="link close" @click="closeChannel()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body" @submit.prevent="submitChannel()">
+        <div class="stack">
+          <label class="check"><input type="checkbox" name="channel-enabled" x-model="cp.f.enabled"> <span x-text="t('common.enabled')"></span></label>
+          <label><span x-text="t('tree.description')"></span> <input type="text" name="channel-description" autocomplete="off" x-model="cp.f.description"><span class="error small" x-show="cpErr('description')" x-text="cpErr('description')"></span></label>
+          <label><span x-text="t('line.device_delay')"></span> <input type="text" inputmode="numeric" name="channel-device-delay" placeholder="0" x-model="cp.f.inter_device_delay_ms"><span class="error small" x-show="cpErr('inter_device_delay_ms')" x-text="cpErr('inter_device_delay_ms')"></span></label>
+          <p class="muted small" x-text="t('line.device_delay_note')"></p>
+          <label><span x-text="t('line.group')"></span> <input type="text" name="channel-group" autocomplete="off" spellcheck="false" maxlength="64" x-model="cp.f.serialization_group"><span class="error small" x-show="cpErr('serialization_group')" x-text="cpErr('serialization_group')"></span></label>
+          <label><span x-text="t('line.per_turn')"></span> <input type="text" inputmode="numeric" name="channel-per-turn" placeholder="1" x-model="cp.f.transactions_per_turn"><span class="error small" x-show="cpErr('transactions_per_turn')" x-text="cpErr('transactions_per_turn')"></span></label>
+          <p class="muted small" x-text="t('line.group_note')"></p>
+        </div>
+        <p class="error" role="alert" x-show="cp.error" x-text="cp.error"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeChannel()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" name="channel-ok" :disabled="cp.busy" @click="submitChannel()" x-text="t('ws.save')"></button>
+      </div>
+    </div>
+  </div>
+  </template>
 
   <div class="ws-modal" x-show="br.open" x-cloak @keydown.escape.window="br.open && closeBrowse()">
     <div id="ws-brdlg" class="ws-dlg ws-bdlg" role="dialog" aria-modal="true" :aria-label="brTitle()" tabindex="-1">

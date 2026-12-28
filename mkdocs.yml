@@ -90,6 +90,9 @@ nav:
   - Data logger: configuration/data-logger.md
   - Output streams: configuration/streams.md
   - Redundancy (active and standby): configuration/redundancy.md
+  - Timing on the wire: configuration/timing.md
+  - Other addresses of a device: configuration/paths.md
+  - Channels that share a medium: configuration/shared-medium.md
   - Drivers:
       - Overview: drivers/index.md
       - Modbus TCP: drivers/modbus-tcp/index.md

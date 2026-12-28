@@ -47,8 +47,7 @@ impl Client {
         let factory: DriverFactory =
             Arc::new(move |d| Ok(Box::new(OpcUaClientDriver::with_env(d, env.clone())?) as Box<dyn Driver>));
         let plans = IndexMap::from([(dev.id.clone(), Arc::new(plan_device(&dev, &factory)))]);
-        let channel =
-            Channel { name: dev.channel.clone(), enabled: true, description: None, devices: vec![dev.clone()] };
+        let channel = Channel::new(dev.channel.clone(), vec![dev.clone()]);
         let store = Arc::new(TagStore::new());
         let opts = WorkerOptions {
             start_jitter: 0.0,

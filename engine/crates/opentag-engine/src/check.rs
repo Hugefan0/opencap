@@ -8,6 +8,7 @@ use std::path::Path;
 
 use opentag_core::config::{load_config, ConfigError, ScanMode};
 use opentag_core::driver::DriverFactory;
+use opentag_core::estimate::{estimate_channel, estimate_groups};
 use opentag_core::pyfmt::{py_fixed, py_percent0};
 use opentag_core::registry::{device_plan_json, DevicePlan, Registry};
 use opentag_core::secrets;
@@ -150,8 +151,7 @@ pub fn run_check(
 
     let mut overloaded: Vec<String> = Vec::new();
     for channel in &channels {
-        let mut site_req = 0usize;
-        let mut site_load = 0.0f64;
+        let site = estimate_channel(channel, &registry, rtt);
         if !channel.enabled {
             out(format!("{}  (channel disabled)", channel.name));
             continue;
@@ -165,10 +165,6 @@ pub fn run_check(
                 continue;
             }
             let load = dp.est_load(rtt);
-            if device.enabled && device.scan_mode != ScanMode::Demand {
-                site_req += dp.wire_requests();
-                site_load += load;
-            }
             out(format!(
                 "{:<44} {:<13} {:>5} {:>4} {:<9} {:>4} {:>4} {:>6}ms {:>6}",
                 trunc(&label, 44),
@@ -181,6 +177,16 @@ pub fn run_check(
                 py_fixed(dp.est_cycle_ms(rtt), 0),
                 py_percent0(load)
             ));
+            if !device.hosts.is_empty() {
+                let paths: Vec<String> = device.paths().iter().map(|p| p.to_string()).collect();
+                out(format!("      paths, one at a time: {}", paths.join(", ")));
+            }
+            if device.inter_request_delay_ms > 0 {
+                out(format!(
+                    "      waits {} ms before each request (inter_request_delay_ms)",
+                    device.inter_request_delay_ms
+                ));
+            }
             if let Some(most) = dp.client_load(rtt) {
                 out(format!(
                     "      scan_mode client: {} tag(s) follow the OPC UA clients, at most every {} ms (load up to {})",
@@ -246,13 +252,29 @@ pub fn run_check(
                 "",
                 "",
                 "",
-                site_req,
-                py_fixed(site_req as f64 * rtt, 0),
-                py_percent0(site_load)
+                site.wire_requests,
+                py_fixed(site.cycle_ms, 0),
+                py_percent0(site.load)
             ));
         }
-        if site_load > 1.0 {
+        if channel.inter_device_delay_ms > 0 {
+            out(format!("  waits {} ms between two devices (inter_device_delay_ms)", channel.inter_device_delay_ms));
+        }
+        if site.load > 1.0 {
             overloaded.push(channel.name.clone());
+        }
+    }
+    for (group, (names, sum)) in estimate_groups(&channels, &registry, rtt) {
+        // D-768: they share one medium, so their cycles add up
+        out(format!(
+            "serialization group {group}: {}; {} requests, {} ms, {} (one request at a time over all of them)",
+            names.join(", "),
+            sum.wire_requests,
+            py_fixed(sum.cycle_ms, 0),
+            py_percent0(sum.load)
+        ));
+        if sum.load > 1.0 {
+            overloaded.push(format!("group {group}"));
         }
     }
 
@@ -364,7 +386,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
     let mut overloaded: Vec<String> = Vec::new();
     let mut out_channels = Vec::new();
     for ch in &channels {
-        let (mut req, mut load) = (0usize, 0.0f64);
+        let est = estimate_channel(ch, &registry, rtt);
         let mut devices = Vec::new();
         for dev in &ch.devices {
             let dp = &registry.plans[&dev.id];
@@ -378,6 +400,9 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
                 o.insert("tags_in_disabled_groups".into(), json!(off_tags));
                 o.insert("groups_with_scan_rate".into(), json!(rated));
             }
+            if !dev.hosts.is_empty() {
+                j["paths"] = json!(dev.paths().iter().map(|p| p.to_string()).collect::<Vec<_>>());
+            }
             if !verbose {
                 if let Some(o) = j.as_object_mut() {
                     o.remove("block_plan");
@@ -385,17 +410,24 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
                 }
             }
             devices.push(j);
-            if dp.ok() && dev.enabled {
-                req += dp.wire_requests();
-                load += dp.est_load(rtt);
-            }
         }
-        let over = ch.enabled && load > 1.0;
+        let over = ch.enabled && est.load > 1.0;
         if over {
             overloaded.push(ch.name.clone());
         }
-        out_channels.push(json!({"name": ch.name, "enabled": ch.enabled, "devices": devices, "wire_requests": req,
-            "est_cycle_ms": round(req as f64 * rtt, 1), "load": round(load, 4), "overloaded": over}));
+        out_channels.push(
+            json!({"name": ch.name, "enabled": ch.enabled, "devices": devices, "wire_requests": est.wire_requests,
+            "est_cycle_ms": round(est.cycle_ms, 1), "load": round(est.load, 4), "overloaded": over}),
+        );
+    }
+    let mut groups = Vec::new();
+    for (name, (channels, sum)) in estimate_groups(&channels, &registry, rtt) {
+        let over = sum.load > 1.0;
+        if over {
+            overloaded.push(format!("group {name}"));
+        }
+        groups.push(json!({"name": name, "channels": channels, "wire_requests": sum.wire_requests,
+            "est_cycle_ms": round(sum.cycle_ms, 1), "load": round(sum.load, 4), "overloaded": over}));
     }
     let outboxes = outbox_check(&loaded, &channels);
     errors.extend(outboxes.errors.iter().map(|e| format!("outbox: {e}")));
@@ -415,7 +447,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
     }
     let by_driver: serde_json::Map<String, Value> =
         by_driver.into_iter().map(|(d, (n, p))| (d.to_string(), json!({"devices": n, "planned": p}))).collect();
-    json!({
+    let mut report = json!({
         "ok": errors.is_empty(), "errors": errors, "rtt_ms": rtt, "site": site, "channels": out_channels,
         "totals": {"channels": channels.len(), "devices": plans.len(), "excluded_at_import": loaded.excluded.len(),
             "blocks": plans.iter().map(|d| d.blocks()).sum::<usize>(),
@@ -424,7 +456,11 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
             "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
         "overloaded": overloaded, "warnings": warnings, "outboxes": outboxes.sizing,
         "hints": hints,
-    })
+    });
+    if !groups.is_empty() {
+        report["serialization_groups"] = json!(groups);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -499,6 +535,89 @@ mod report_tests {
             Some(vec![json!(1000), json!(5000)]),
             "{d}"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-766: the time a channel waits is in its cycle and its load.
+    #[test]
+    fn the_delays_between_requests_are_in_the_estimate() {
+        let dir = project("delays", "instance: t\ncheck: {est_rtt_ms: 60}\n");
+        let device = |name: &str, more: &str| {
+            format!(
+                r#"{{"id":"A/{name}","channel":"A","name":"{name}","driver":"modbus_tcp","host":"192.0.2.1","port":502{more},
+                    "tags":[{{"name":"T","address":"400001","dtype":"int16"}}]}}"#
+            )
+        };
+        let write = |gap: i64, more: &str| {
+            let (one, two) = (device("S", more), device("T", ""));
+            let text = format!(
+                r#"{{"version":2,"channels":[{{"name":"A","inter_device_delay_ms":{gap},"devices":[{one},{two}]}}]}}"#
+            );
+            std::fs::write(dir.join("project.json"), text).unwrap();
+        };
+        let factory = opentag_drivers::default_factory();
+        write(0, "");
+        let r = check_report(&dir, None, false, &factory);
+        let plain = r["channels"][0]["est_cycle_ms"].as_f64().unwrap();
+        write(400, r#","inter_request_delay_ms":300"#);
+        let r = check_report(&dir, None, false, &factory);
+        let ch = &r["channels"][0];
+        assert_eq!(ch["est_cycle_ms"].as_f64(), Some(plain + 300.0 + 2.0 * 400.0), "{ch}");
+        assert_eq!(ch["devices"][0]["est_cycle_ms"].as_f64(), Some(plain / 2.0 + 300.0));
+        assert_eq!(ch["overloaded"], true, "more than a second of work each second: {ch}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("waits 300 ms before each request"), "{text}");
+        assert!(text.contains("waits 400 ms between two devices"), "{text}");
+        assert!(text.contains("OVERLOAD"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-768.
+    #[test]
+    fn the_cycle_of_a_group_is_the_sum_of_its_channels() {
+        let dir = project("groups", "instance: t\ncheck: {est_rtt_ms: 600}\n");
+        let channel = |name: &str, more: &str| {
+            format!(
+                r#"{{"name":"{name}"{more},"devices":[{{"id":"{name}/S","channel":"{name}","name":"S","driver":"modbus_tcp","host":"192.0.2.1",
+                    "port":502,"tags":[{{"name":"T","address":"400001","dtype":"int16"}}]}}]}}"#
+            )
+        };
+        let group = r#","serialization_group":"Radio 1""#;
+        let off = r#","enabled":false,"serialization_group":"Radio 1""#;
+        let all = [channel("A", group), channel("B", ""), channel("C", group), channel("D", off)].join(",");
+        std::fs::write(dir.join("project.json"), format!(r#"{{"version":2,"channels":[{all}]}}"#)).unwrap();
+        let factory = opentag_drivers::default_factory();
+        let r = check_report(&dir, None, false, &factory);
+        let one = r["channels"][0]["est_cycle_ms"].as_f64().unwrap();
+        let group = &r["serialization_groups"][0];
+        assert_eq!((&group["name"], &group["channels"]), (&json!("Radio 1"), &json!(["A", "C"])), "{r}");
+        assert_eq!(group["est_cycle_ms"].as_f64(), Some(2.0 * one));
+        assert_eq!(r["overloaded"], json!(["group Radio 1"]), "each alone has 600 ms of work a second");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("serialization group Radio 1: A, C; 2 requests, 1200 ms"), "{text}");
+        assert!(text.contains("cycles will overrun): group Radio 1"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_addresses_of_a_device_with_alternates_are_listed() {
+        let dir = project("paths", "instance: t\n");
+        std::fs::write(
+            dir.join("project.json"),
+            r#"{"version":2,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"modbus_tcp","host":"192.0.2.1","port":502,
+                "hosts":[{"host":"192.0.2.2","port":503}],"tags":[{"name":"T","address":"400001","dtype":"int16"}]}]}]}"#,
+        )
+        .unwrap();
+        let factory = opentag_drivers::default_factory();
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0, "{errs:?}");
+        assert!(out.iter().any(|l| l.trim() == "paths, one at a time: 192.0.2.1:502, 192.0.2.2:503"), "{out:?}");
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["channels"][0]["devices"][0]["paths"], json!(["192.0.2.1:502", "192.0.2.2:503"]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

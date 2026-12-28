@@ -88,7 +88,7 @@ impl Rig {
         let writer = store.register(&device());
         let cfg = AlarmsNodeCfg::default();
         let service = Service::open(&dir.join("alarms.sqlite"), &cfg).unwrap();
-        let channels = [Channel { name: "Plant A".into(), enabled: true, description: None, devices: vec![device()] }];
+        let channels = [Channel::new("Plant A", vec![device()])];
         service.configure(defs, &channels, &cfg, Now::real());
         Rig { dir, store, writer, service, broker: Arc::new(Broker::default()) }
     }

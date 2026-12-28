@@ -101,6 +101,8 @@ impl WriteHost for Poller {
         let worker = self.worker_for(device)?;
         worker.read_once(device).await.ok()?;
         // a reload in this moment has kept the value from before the write
-        self.store.get_current(device, tag)
+        let value = self.store.get_current(device, tag);
+        // over another path it may be another PLC, which says nothing about this write
+        value.filter(|_| worker.on_the_path_of_the_write(device))
     }
 }

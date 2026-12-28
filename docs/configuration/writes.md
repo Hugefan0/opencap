@@ -238,7 +238,7 @@ A channel carries one request at a time, so a write waits for the reads in front
 does not answer it is the timeout of that request, and behind a browse of the tags it can be five minutes. With Modbus RTU it also waits
 until the serial line is free and `inter_frame_ms` have passed. When its turn has come, directly before the value is sent, the engine asks
 once more for everything in the list above that it can answer without the PLC: all of it but the rate limits, the request's key and time,
-the identity and the confirmation. It also asks whether this node still holds the lease of its [pair](redundancy.md), whether a reload has
+the identity and the confirmation (of a device with [other addresses](paths.md) also that the identity was read on this very connection). It also asks whether this node still holds the lease of its [pair](redundancy.md), whether a reload has
 changed the device or a grant, and whether the engine is being stopped. The kill switch is among the last things it asks.
 
 If anything is not as it has to be, **nothing is sent.** The answer begins with `nothing was sent:` and has the reason of the check, for

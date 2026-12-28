@@ -134,6 +134,9 @@ Right-click a group (as an admin):
 - **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
   it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
 
+**Channel properties…** (right-click a channel) has the settings of the channel: whether it is enabled, its description, the pause between two devices
+([Timing on the wire](configuration/timing.md)), and the group it [shares its medium](configuration/shared-medium.md) with. **Edit device** has the [other addresses](configuration/paths.md) of a device, one `host:port` for each line.
+
 **Rename channel…** and **Rename or move device…** (right-click one) first show what would change: what follows the new name, and what other
 programs will see. Then the same button does it ([details](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)).
 

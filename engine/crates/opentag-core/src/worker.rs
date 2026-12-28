@@ -5,6 +5,8 @@
 //!   task), but every wire operation (connect, read, close) holds the channel's FIFO wire
 //!   lock (`tokio::sync::Mutex` is fair), so exactly one request is on the wire at a time
 //!   across the whole channel and devices interleave request by request.
+//! - `Channel.inter_device_delay_ms` and `Device.inter_request_delay_ms` keep the wire idle before a request, while the
+//!   request holds it (`crate::wire`, D-766). Channels with a `serialization_group` also take turns there (`crate::turn`, D-768).
 //! - Every driver call is bounded by a safety net of `timeout_ms * 1.25 + 0.1 s`
 //!   (`x block.wire_requests()` for reads). Channels share nothing.
 //! - The per-device cycle lock (`Runner::state`) serializes polling with `read_once()`.
@@ -63,7 +65,7 @@ pub use client::floor_ms as client_floor_ms;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
@@ -77,6 +79,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::client_rates::ClientRates;
+use crate::config::timing::{connect_limit, ConnectLimit};
 use crate::config::{Channel, Device, Scale, ScanMode, Tag};
 use crate::driver::{
     BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory, SubscribeGroup, SubscribeRequest,
@@ -85,18 +88,24 @@ use crate::driver::{
 use crate::dynamic::DynamicTags;
 use crate::health::{Backoff, DeviceHealth, HealthEvent, HealthStatus, State};
 use crate::metrics::{device_counts, observe_cycle, DeviceCounts, METRICS};
+pub use crate::path::PathStatus;
+use crate::path::Paths;
 use crate::push::{queue_capacity, PushQueue, PushUpdate};
 use crate::registry::DevicePlan;
 use crate::scheduler::{DeviceSchedule, START_JITTER};
 use crate::store::{DeviceWriter, Snapshot, TagIndex, TagLayout, TagStore};
 use crate::sync::lock;
+use crate::turn::{TurnGroups, TurnStatus};
 use crate::value::{mono, now_utc, Quality, TagValue, Value};
+use crate::wire::{OnWire, Wire};
 
 pub const SAFETY_FACTOR: f64 = 1.25;
 pub const SAFETY_MARGIN_S: f64 = 0.1;
 /// A tag with no good read for 3 x its effective rate -> stale.
 pub const STALE_FACTOR: f64 = 3.0;
 pub const LOOP_ERROR_PAUSE_S: f64 = 1.0;
+/// How often a node without its lease looks whether it has it again.
+const FENCED_PAUSE: Duration = Duration::from_millis(50);
 pub const STATS_INTERVAL_S: f64 = 300.0;
 
 /// Outer bound for one driver call; the driver's own `timeout_ms` should fire first.
@@ -154,6 +163,8 @@ pub struct WorkerOptions {
     /// tags its OPC UA clients asked for, in a schedule slot and a store slot of their own. `None`: no device does, and every
     /// device runs exactly the code it ran before the feature existed.
     pub dynamic: Option<Arc<DynamicTags>>,
+    /// The groups of channels that share a medium (D-768), one for all workers of the node.
+    pub turns: Arc<TurnGroups>,
     /// The rates the OPC UA clients ask for (#111, D-769), for the devices with the scan mode `client`. `None`: such a device is
     /// polled like a periodic one.
     pub client_rates: Option<Arc<ClientRates>>,
@@ -172,6 +183,7 @@ impl Default for WorkerOptions {
             clock: None,
             push_queue: None,
             dynamic: None,
+            turns: Arc::default(),
             client_rates: None,
         }
     }
@@ -217,6 +229,8 @@ pub struct DeviceStatus {
     pub scanned_tags: u64,
     /// `None` for a device that is only polled.
     pub push: Option<PushStatus>,
+    /// `None` for a device with one address.
+    pub path: Option<PathStatus>,
 }
 
 impl DeviceStatus {
@@ -269,30 +283,19 @@ impl CycleStats {
     }
 }
 
+/// `Device.inter_request_delay_ms` in seconds.
+fn pause_s(device: &Device) -> f64 {
+    device.inter_request_delay_ms.max(0) as f64 / 1000.0
+}
+
 struct Shared {
     channel: String,
     channel_enabled: bool,
     store: Arc<TagStore>,
     factory: DriverFactory,
-    wire: Mutex<()>,
-    /// Requests holding the wire now (0 or 1 under D-015) and the most at once since start
-    /// (system tags `_PendingReads`, `_MaxPendingReads`).
-    in_flight: AtomicU32,
-    max_in_flight: AtomicU32,
+    wire: Wire,
     opts: WorkerOptions,
     rng: StdMutex<StdRng>,
-}
-
-/// Held while a request is on the wire: the channel's FIFO lock plus the in-flight count.
-struct WireGuard<'a> {
-    _lock: tokio::sync::MutexGuard<'a, ()>,
-    shared: &'a Shared,
-}
-
-impl Drop for WireGuard<'_> {
-    fn drop(&mut self) {
-        self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl Shared {
@@ -301,11 +304,17 @@ impl Shared {
         self.opts.fence.as_ref().is_some_and(fence_closed)
     }
 
-    async fn wire(&self) -> WireGuard<'_> {
-        let lock = self.wire.lock().await;
-        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
-        WireGuard { _lock: lock, shared: self }
+    /// The wire for one request that asks a device for something. Waiting for it can take minutes (D-766), so a node whose
+    /// fence has closed since the cycle began (`fenced`: it was closed already) keeps the request back until it is open again.
+    async fn request<'a>(&'a self, device: &'a Device, fenced: bool) -> OnWire<'a> {
+        loop {
+            let on_wire = self.wire.request(&device.id, pause_s(device)).await;
+            if fenced || !self.fenced() {
+                return on_wire;
+            }
+            on_wire.unused();
+            tokio::time::sleep(FENCED_PAUSE).await;
+        }
     }
 
     fn clock(&self) -> DateTime<Utc> {
@@ -355,6 +364,7 @@ struct RunnerState {
     health: DeviceHealth,
     backoff: Backoff,
     driver: Option<Box<dyn Driver>>,
+    paths: Paths,
     connected: bool,
     last_connect_failed: bool,
     link_up: bool,
@@ -372,6 +382,8 @@ struct RunnerState {
     sub_rejected: HashSet<String>,
     /// What the device refused the last time, so the same refusal is logged once and not at every reconnect.
     last_refused: Option<BTreeMap<String, String>>,
+    /// The pair's fence was closed when what runs now began (`Shared::request`).
+    fenced: bool,
     /// The blocks of the dynamic tags (always empty without `Runner::dynamic`).
     dyn_blocks: Vec<BlockRef>,
 }
@@ -447,6 +459,9 @@ struct Runner {
     first_cycle_done: AtomicBool,
     /// This device's counters behind `/metrics` and the system tags (D-095).
     counts: Arc<DeviceCounts>,
+    /// `Paths::switches` when the last write was sent.
+    #[cfg(feature = "writes")]
+    written_over: AtomicU64,
 }
 
 /// The device's store writer and its stale limits by tag index.
@@ -555,6 +570,7 @@ impl Runner {
             ),
             backoff: Backoff::new(w.opts.backoff_base_s, w.opts.backoff_max_s),
             driver: None,
+            paths: Paths::new(&device),
             connected: false,
             last_connect_failed: false,
             link_up: false,
@@ -566,6 +582,7 @@ impl Runner {
             sub: None,
             sub_rejected: HashSet::new(),
             last_refused: None,
+            fenced: false,
             dyn_blocks: Vec::new(),
         };
         let dynamic = w.opts.dynamic.as_ref().filter(|_| device.dynamic_enabled()).and_then(|reg| {
@@ -606,8 +623,11 @@ impl Runner {
                 last_connect_failed: false,
                 scanned_tags: 0,
                 push: None,
+                path: None,
             }),
             counts,
+            #[cfg(feature = "writes")]
+            written_over: AtomicU64::new(0),
             unsupported: StdMutex::new(None),
             stats: StdMutex::new(CycleStats::default()),
             wake: Notify::new(),
@@ -714,6 +734,7 @@ impl Runner {
                     + st.sub.as_ref().map_or(0, |s| s.live_total as u64)
             },
             push: self.push_status(st),
+            path: st.paths.status(),
         };
         *lock(&self.status) = snap;
     }
@@ -883,7 +904,7 @@ impl Runner {
         let t0 = mono();
         let res = {
             let drv = st.driver.as_mut().expect("a connected device has a driver");
-            let _wire = w.wire().await;
+            let _wire = w.request(&self.device, st.fenced).await;
             tokio::time::timeout(budget, drv.subscribe(&request, sink)).await
         };
         let outcome = match res {
@@ -1034,7 +1055,8 @@ impl Runner {
 
     fn ensure_driver<'a>(&self, st: &'a mut RunnerState, w: &Shared) -> Result<&'a mut Box<dyn Driver>, Unsupported> {
         if st.driver.is_none() {
-            let drv = (w.factory)(&self.device).map_err(|e| Unsupported(format!("cannot create driver: {e}")))?;
+            let drv = (w.factory)(&st.paths.device(&self.device))
+                .map_err(|e| Unsupported(format!("cannot create driver: {e}")))?;
             st.driver = Some(drv);
         }
         Ok(st.driver.as_mut().expect("driver just set"))
@@ -1050,13 +1072,14 @@ impl Runner {
                 st.backoff.remaining(now)
             )));
         }
-        let safety = self.safety_s;
+        let fenced = st.fenced;
         self.end_subscription(st, w); // a driver's connect() drops its previous session
+        st.paths.connecting();
         let drv = self.ensure_driver(st, w)?;
-        let budget = drv.connect_timeout().unwrap_or(Duration::from_secs_f64(safety));
+        let (budget, limit) = connect_limit(&self.device, drv.connect_timeout());
         let t0 = mono();
         let res = {
-            let _wire = w.wire().await;
+            let _wire = w.request(&self.device, fenced).await;
             tokio::time::timeout(budget, drv.connect()).await
         };
         let mut reason = match res {
@@ -1065,8 +1088,15 @@ impl Runner {
                 return Err(Unsupported(DriverError::NotImplemented(m).describe()));
             }
             Ok(Err(e)) => Some(e.describe()),
+            Err(_) if limit == ConnectLimit::Explicit => {
+                Some(format!("no answer within the connect timeout ({} ms)", budget.as_millis()))
+            }
             Err(_) => Some("no answer within the safety timeout".to_string()),
         };
+        if reason.is_none() && st.paths.connected() {
+            // before anything is read over this path: a write must not rest on what another PLC said (D-767)
+            self.registered(w).writer.forget_reads();
+        }
         if reason.is_none() {
             // a connection that cannot carry the device's subscription is a failed connect
             reason = self.subscribe(st, w).await?;
@@ -1084,6 +1114,10 @@ impl Runner {
                 st.link_up = false;
                 warn!(channel = %w.channel, device = %self.id, error = %reason, "device.disconnected");
             }
+            self.next_path(st, w, &err);
+            if st.paths.fresh {
+                st.backoff.retry_at = None;
+            }
             self.refresh_status(st, w);
             return Ok(Some(err));
         }
@@ -1093,12 +1127,22 @@ impl Runner {
         st.backoff.reset();
         if !st.link_up {
             st.link_up = true;
-            info!(channel = %w.channel, device = %self.id, host = %self.device.host, port = self.device.port, ms, "device.connected");
+            let at = st.paths.active();
+            info!(channel = %w.channel, device = %self.id, host = %at.host, port = at.port, ms, "device.connected");
         } else {
             debug!(channel = %w.channel, device = %self.id, ms, "device.reconnected");
         }
         self.refresh_status(st, w);
         Ok(None)
+    }
+
+    /// The device was not reached over the path in use: the next connect goes over the next one (DEV-18, D-767). The driver of a
+    /// path is built for its address, so there is never more than one connection.
+    fn next_path(&self, st: &mut RunnerState, w: &Shared, reason: &str) {
+        let Some((from, to)) = st.paths.next() else { return };
+        st.driver = None;
+        METRICS.device_path_switches.with_label_values(&[&self.id]).inc();
+        warn!(channel = %w.channel, device = %self.id, from = %from, to = %to, error = %reason, "device.path_switched");
     }
 
     async fn drop_conn(&self, st: &mut RunnerState, w: &Shared, reason: &str) {
@@ -1112,7 +1156,7 @@ impl Runner {
     async fn close_driver(&self, st: &mut RunnerState, w: &Shared) {
         self.end_subscription(st, w);
         let Some(drv) = st.driver.as_mut() else { return };
-        let _wire = w.wire().await;
+        let _wire = w.wire.close(Duration::from_secs_f64(self.safety_s)).await;
         if tokio::time::timeout(Duration::from_secs_f64(self.safety_s), drv.close()).await.is_err() {
             debug!(channel = %w.channel, device = %self.id, "device.close_failed");
         }
@@ -1158,7 +1202,7 @@ impl Runner {
             let t0 = mono();
             let res = {
                 let drv = st.driver.as_mut().expect("connected implies a driver");
-                let _wire = w.wire().await;
+                let _wire = w.request(&self.device, st.fenced).await;
                 tokio::time::timeout(budget, drv.read(block.as_ref())).await
             };
             match res {
@@ -1223,7 +1267,7 @@ impl Runner {
         let t0 = mono();
         let refs: Vec<&dyn crate::driver::Block> = blocks.iter().map(|b| b.as_ref()).collect();
         let res = {
-            let _wire = w.wire.lock().await;
+            let _wire = w.request(&self.device, st.fenced).await;
             tokio::time::timeout(budget, drv.read_many(&refs)).await
         };
         let Ok(results) = res else { return out }; // the single-block path hits its own timeouts
@@ -1311,6 +1355,7 @@ impl Runner {
         mut force_connect: bool,
         sink: Sink,
     ) -> Result<Outcome, Unsupported> {
+        st.fenced = w.fenced();
         let mut values: IndexMap<String, TagValue> = IndexMap::new();
         let mut any_ok = false;
         let mut comm_failed = false;
@@ -1331,7 +1376,13 @@ impl Runner {
         }
         let read: &[BlockRef] = if down.is_some() { &[] } else { blocks };
         let mut batched = self.read_batch(st, w, read).await;
+        // a channel keeps its turn in its group while the cycle has more to ask (D-768)
+        let last = batched.iter().rposition(Option::is_none);
+        let mut more = w.wire.more();
         for (i, block) in read.iter().enumerate() {
+            if last.is_none_or(|last| i >= last) {
+                more = None;
+            }
             let res = match batched[i].take() {
                 Some(values) => BlockResult { kind: Kind::Ok, values, error: None },
                 None => self.read_block(st, w, block, force_connect).await?,
@@ -1368,6 +1419,7 @@ impl Runner {
                 }
             }
         }
+        drop(more);
         if let Some(g) = group.filter(|g| self.has_sub(*g)) {
             match &st.sub {
                 // a live subscription is this group's good "read"
@@ -1409,6 +1461,9 @@ impl Runner {
             }
         }
         let now = mono();
+        if any_ok {
+            st.paths.read();
+        }
         let (outcome, event) = if any_ok {
             (Outcome::Good, st.health.record_good(now, w.clock()))
         } else if comm_failed {
@@ -1422,6 +1477,11 @@ impl Runner {
             st.last_error = None;
         }
         self.on_event(st, w, event).await;
+        if outcome == Outcome::Failed && self.device.scan_mode == ScanMode::Demand && st.paths.worked {
+            // it is never demoted (D-769), so a read that fails is what ends a path that connects (D-767)
+            self.drop_conn(st, w, "a read on demand failed").await;
+            self.next_path(st, w, &errors.pop().unwrap_or_default());
+        }
         self.refresh_status(st, w);
         Ok(outcome)
     }
@@ -1442,6 +1502,13 @@ impl Runner {
         }
         if matches!(event, HealthEvent::Demoted | HealthEvent::Redemoted) {
             self.drop_conn(st, w, "demoted").await;
+            // after a failed connect the path has been changed already
+            if st.paths.worked {
+                self.next_path(st, w, &format!("demoted: {err}"));
+            }
+            if st.paths.fresh {
+                st.health.demoted_until = Some(mono());
+            }
         }
         self.wake.notify_one();
     }
@@ -1743,6 +1810,7 @@ impl Runner {
             return Ok(());
         }
         let mut st = self.state.lock().await;
+        st.fenced = w.fenced();
         if st.health.state == State::Demoted || !st.connected || st.sub.is_none() {
             return Ok(()); // the connection went while this task waited for the lock: nothing to service
         }
@@ -1753,8 +1821,8 @@ impl Runner {
             push.queue.take_service(); // a request made while the call runs asks for another one
         }
         let res = {
+            let _wire = w.request(&self.device, st.fenced).await;
             let drv = st.driver.as_mut().expect("a connected device has a driver");
-            let _wire = w.wire().await;
             tokio::time::timeout(budget, drv.service()).await
         };
         let failed = match res {
@@ -1793,14 +1861,22 @@ impl Runner {
     async fn read_once(&self, w: &Shared) -> Result<Snapshot, ReadOnceError> {
         self.ensure_registered(w);
         {
+            let _urgent = w.wire.urgent();
             let mut st = self.state.lock().await;
             // Subscribed blocks are read only while no subscription delivers them (a device without a poll
             // loop, or one that is not connected): otherwise their values are already in the store.
             let subscribed = if st.sub.is_some() { &st.fallback } else { &self.sub_blocks };
             let blocks: Vec<BlockRef> = st.groups.iter().chain(subscribed.iter()).flatten().cloned().collect();
-            if let Err(Unsupported(reason)) = self.cycle(&mut st, w, &blocks, None, false, true, Sink::Device).await {
-                self.mark_unsupported(&mut st, w, reason.clone());
-                return Err(ReadOnceError::Unusable(format!("{}: {reason}", self.id)));
+            loop {
+                match self.cycle(&mut st, w, &blocks, None, false, true, Sink::Device).await {
+                    // nobody else tries the other paths of a device on demand: once each, for this read (D-767)
+                    Ok(Outcome::Failed) if self.device.scan_mode == ScanMode::Demand && st.paths.fresh => {}
+                    Ok(_) => break,
+                    Err(Unsupported(reason)) => {
+                        self.mark_unsupported(&mut st, w, reason.clone());
+                        return Err(ReadOnceError::Unusable(format!("{}: {reason}", self.id)));
+                    }
+                }
             }
         }
         self.wake.notify_one();
@@ -1812,16 +1888,21 @@ impl Runner {
     /// connected (nothing is opened for this), `Err` if the driver does not answer in time.
     async fn identity(&self, w: &Shared) -> Result<Option<serde_json::Map<String, serde_json::Value>>, ReadOnceError> {
         let mut st = self.state.lock().await;
+        let fenced = w.fenced();
         if !st.connected {
             return Ok(None);
         }
         let answer = {
             let Some(drv) = st.driver.as_mut() else { return Ok(None) };
-            let _wire = w.wire().await;
+            let _wire = w.request(&self.device, fenced).await;
             tokio::time::timeout(Duration::from_secs_f64(self.safety_s), drv.identity()).await
         };
         match answer {
-            Ok(map) => Ok(Some(map)),
+            Ok(map) => {
+                #[cfg(feature = "writes")]
+                st.paths.answered(&self.device, &map);
+                Ok(Some(map))
+            }
             Err(_) => {
                 // the answer may still come, and must not be read as the one of the next request
                 self.drop_conn(&mut st, w, "identity timed out").await;
@@ -1839,6 +1920,8 @@ impl Runner {
             return Err(BrowseError::Failed(format!("{}: {reason}", self.id)));
         }
         let mut st = self.state.lock().await;
+        let fenced = w.fenced();
+        st.fenced = fenced;
         if !st.connected {
             match self.connect(&mut st, w, true).await {
                 Err(Unsupported(reason)) => return Err(BrowseError::Unsupported(reason)),
@@ -1851,7 +1934,7 @@ impl Runner {
             let Some(drv) = st.driver.as_mut() else {
                 return Err(BrowseError::Failed(format!("{}: the device has no driver", self.id)));
             };
-            let _wire = w.wire().await;
+            let _wire = w.request(&self.device, fenced).await;
             tokio::time::timeout(budget, drv.browse(req)).await
         };
         match outcome {
@@ -1889,14 +1972,20 @@ impl Runner {
         use crate::writes::WriteOutcome;
         let not_sent = |reason: &str| Ok(WriteOutcome::NotSent { reason: reason.into() });
         let limit = Duration::from_secs_f64(self.safety_s);
+        let _urgent = w.wire.urgent();
         let mut st = self.state.lock().await;
         if !st.connected {
             return not_sent("the device is not connected");
         }
+        // the state is locked until the frame is out, so neither the connection nor its path changes before it
+        if let Some(why) = st.paths.write_fault(&self.device) {
+            return Err(crate::writes::Refusal::new(crate::writes::Code::Identity, why));
+        }
+        self.written_over.store(st.paths.switches(), Ordering::SeqCst);
         let outcome = {
             let Some(drv) = st.driver.as_mut() else { return not_sent("the device has no driver") };
             let Some(writer) = drv.as_writer() else { return not_sent("the driver cannot write") };
-            let _wire = w.wire().await;
+            let _wire = w.wire.request_until_stop(&self.device.id, pause_s(&self.device)).await;
             let send = match tokio::time::timeout(limit, writer.prepare(frame)).await {
                 Ok(Ok(send)) => send,
                 Ok(Err(reason)) => return not_sent(&reason),
@@ -1947,14 +2036,14 @@ impl ChannelWorker {
             Some(seed) => StdRng::seed_from_u64(seed),
             None => StdRng::from_os_rng(),
         };
+        let group = channel.serialization_group.as_deref();
+        let turns = group.map(|g| opts.turns.join(g, &channel.name, channel.transactions_per_turn));
         let shared = Arc::new(Shared {
             channel: channel.name.clone(),
             channel_enabled: channel.enabled,
             store,
             factory,
-            wire: Mutex::new(()),
-            in_flight: AtomicU32::new(0),
-            max_in_flight: AtomicU32::new(0),
+            wire: Wire::new(channel.inter_device_delay_ms, turns),
             opts,
             rng: StdMutex::new(rng),
         });
@@ -2032,6 +2121,7 @@ impl ChannelWorker {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.shared.wire.stop();
         let tasks: Vec<JoinHandle<()>> = std::mem::take(&mut *lock(&self.tasks));
         for t in &tasks {
             t.abort();
@@ -2147,6 +2237,15 @@ impl ChannelWorker {
         runner.write_frame(&self.shared, frame, Look { switches: &switches, ..look }).await
     }
 
+    /// The device has been on one path since its last write: only then a value that was read after it says what the write did
+    /// (D-767).
+    #[cfg(feature = "writes")]
+    pub fn on_the_path_of_the_write(&self, device_id: &str) -> bool {
+        let Some(r) = self.runners.get(device_id) else { return false };
+        let switches = lock(&r.status).path.as_ref().map_or(0, |p| p.switches);
+        switches == r.written_over.load(Ordering::SeqCst)
+    }
+
     /// True while the device is polled but has not finished a poll cycle and is not demoted:
     /// what `/health/ready` waits for (D-075). A device that is not polled never waits.
     pub fn awaiting_first_cycle(&self, device_id: &str) -> bool {
@@ -2164,7 +2263,12 @@ impl ChannelWorker {
 
     /// Requests on the channel's wire right now (0 or 1) and the most at once since start.
     pub fn in_flight(&self) -> (u32, u32) {
-        (self.shared.in_flight.load(Ordering::SeqCst), self.shared.max_in_flight.load(Ordering::SeqCst))
+        self.shared.wire.in_flight()
+    }
+
+    /// The turns of a channel in its `serialization_group`; `None` without one.
+    pub fn turns(&self) -> Option<TurnStatus> {
+        self.shared.wire.turns()
     }
 
     pub fn has_device(&self, device_id: &str) -> bool {
@@ -2237,12 +2341,7 @@ mod tests {
 
     fn channel() -> Channel {
         let tags = vec![Tag::new("A", "a.0", DType::Int32), Tag::new("B", "a.1", DType::Int32)];
-        Channel {
-            name: "S".into(),
-            enabled: true,
-            description: None,
-            devices: vec![Device::new("S/D", "S", "D", "fake", "192.0.2.1", 1, tags)],
-        }
+        Channel::new("S", vec![Device::new("S/D", "S", "D", "fake", "192.0.2.1", 1, tags)])
     }
 
     #[test]

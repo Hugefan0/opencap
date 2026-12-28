@@ -520,12 +520,7 @@ pub fn finalize_project(
             }
             devices.push(new);
         }
-        channels.push(Channel {
-            name: ch.name.clone(),
-            enabled: ch.enabled,
-            description: ch.description.clone(),
-            devices,
-        });
+        channels.push(Channel { devices, ..ch.settings() });
     }
     let all: Vec<&Device> = channels.iter().flat_map(|c| c.devices.iter()).collect();
     let unmapped: Vec<String> =

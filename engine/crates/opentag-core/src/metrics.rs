@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::sync::{rlock, wlock};
 use prometheus::{
-    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
-    Registry, TextEncoder,
+    CounterVec, Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
+    IntGaugeVec, Opts, Registry, TextEncoder,
 };
 
 pub struct Metrics {
@@ -24,6 +24,11 @@ pub struct Metrics {
     pub push_updates: IntCounterVec,
     /// Pushed values dropped because the device's push queue was full (older values of a tag go first).
     pub push_overflow: IntCounterVec,
+    /// Changes to another address of a device with `hosts` (DEV-18). A device without them has no series.
+    pub device_path_switches: IntCounterVec,
+    /// Turns of a channel in its `serialization_group`, and the seconds it had the medium (D-768). Only grouped channels.
+    pub serialization_turns: IntCounterVec,
+    pub serialization_owned: CounterVec,
     /// Tags delivered by a live subscription right now (0 while the link is down or the device is polled).
     pub push_subscribed_tags: IntGaugeVec,
     /// Things a driver counts that are not a poll: `driver_events_total{driver, event}` (the SNMP trap listener: packets
@@ -155,6 +160,21 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
             "Pushed tag values dropped because the device's push queue was full (older values of a tag first)",
         ),
         &["device"],
+    )
+    .expect("metric");
+    let device_path_switches = IntCounterVec::new(
+        Opts::new("device_path_switches_total", "Changes to the next address of a device with alternates (hosts)"),
+        &["device"],
+    )
+    .expect("metric");
+    let serialization_turns = IntCounterVec::new(
+        Opts::new("serialization_turns_total", "Turns of a channel in its serialization_group"),
+        &["channel"],
+    )
+    .expect("metric");
+    let serialization_owned = CounterVec::new(
+        Opts::new("serialization_owned_seconds_total", "Seconds a channel had the medium of its serialization_group"),
+        &["channel"],
     )
     .expect("metric");
     let push_subscribed_tags = IntGaugeVec::new(
@@ -298,6 +318,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     registry.register(Box::new(device_state.clone())).expect("register");
     registry.register(Box::new(push_updates.clone())).expect("register");
     registry.register(Box::new(push_overflow.clone())).expect("register");
+    registry.register(Box::new(device_path_switches.clone())).expect("register");
+    registry.register(Box::new(serialization_turns.clone())).expect("register");
+    registry.register(Box::new(serialization_owned.clone())).expect("register");
     registry.register(Box::new(push_subscribed_tags.clone())).expect("register");
     registry.register(Box::new(driver_events.clone())).expect("register");
     registry.register(Box::new(mqtt_published.clone())).expect("register");
@@ -315,6 +338,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         device_state,
         push_updates,
         push_overflow,
+        device_path_switches,
+        serialization_turns,
+        serialization_owned,
         push_subscribed_tags,
         driver_events,
         mqtt_published,

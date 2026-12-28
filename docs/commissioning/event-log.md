@@ -380,6 +380,16 @@ Fields: `channel` (string).
 
 Fields: `channel` (string), `device` (string), `error` (string).
 
+### `device.path_switched`
+
+`warning`, since 3.1.0. `device` is reached over `to` from now on, not over `from`: `error`
+
+**Why:** The device could not be connected over the first address, or it was demoted there. It has other addresses in `hosts`, which are taken in turn.
+
+**What to do:** Check the network path to the address in `from`: a cable, a switch, or the network module of the PLC. OpenTag stays on the new address until that one fails too.
+
+Fields: `channel` (string), `device` (string), `from` (string), `to` (string), `error` (string).
+
 ### `device.offline`
 
 `warning`, since 1.0.0. `device` is offline: `error`

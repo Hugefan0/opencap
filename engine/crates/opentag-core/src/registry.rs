@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 
@@ -21,6 +22,10 @@ impl RateGroupPlan {
     pub fn subscribed_tags(&self) -> usize {
         self.plan.blocks.iter().filter(|b| b.subscribed()).map(|b| b.tags().len()).sum()
     }
+
+    fn polled_blocks(&self) -> usize {
+        self.plan.blocks.iter().filter(|b| !b.subscribed()).count()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +37,8 @@ pub struct DevicePlan {
     pub error: Option<String>,
     /// The driver delivers values between scans without a subscribed block (`Driver::pushes`).
     pub pushes: bool,
+    /// The time the driver wants for a connect (`Driver::connect_timeout`), as it was planned.
+    pub connect_timeout: Option<Duration>,
 }
 
 impl DevicePlan {
@@ -71,17 +78,29 @@ impl DevicePlan {
         out
     }
 
-    pub fn est_cycle_ms(&self, rtt_ms: f64) -> f64 {
-        self.wire_requests() as f64 * rtt_ms
+    /// Requests of the poll loop in one pass: it asks for a block at a time, and a block may be several round trips.
+    pub fn polled_blocks(&self) -> usize {
+        self.groups.iter().map(|g| g.polled_blocks()).sum()
     }
 
-    /// Fraction of wall time the channel spends on the wire for this device.
+    /// [`polled_blocks`](Self::polled_blocks), per millisecond.
+    pub fn blocks_per_ms(&self) -> f64 {
+        self.groups.iter().map(|g| g.polled_blocks() as f64 / g.rate_ms as f64).sum()
+    }
+
+    /// The round trips of one pass, and the pause before each request (`inter_request_delay_ms`).
+    pub fn est_cycle_ms(&self, rtt_ms: f64) -> f64 {
+        self.wire_requests() as f64 * rtt_ms + self.polled_blocks() as f64 * self.device.inter_request_delay_ms as f64
+    }
+
+    /// Fraction of wall time the channel spends on this device: on the wire and in its pauses.
     /// Nothing for a device read on demand; for one that follows its clients, what it costs while nobody watches it.
     pub fn est_load(&self, rtt_ms: f64) -> f64 {
         if self.device.scan_mode == ScanMode::Demand {
             return 0.0;
         }
-        self.groups.iter().map(|g| g.plan.wire_requests() as f64 * rtt_ms / g.rate_ms as f64).sum()
+        self.groups.iter().map(|g| g.plan.wire_requests() as f64 * rtt_ms / g.rate_ms as f64).sum::<f64>()
+            + self.blocks_per_ms() * self.device.inter_request_delay_ms as f64
     }
 
     /// [`est_load`](Self::est_load) when a client asks for every tag that follows the clients as fast as `min_scan_ms` allows;
@@ -98,7 +117,8 @@ impl DevicePlan {
                 .map(|(rate_ms, b)| {
                     let follows = !b.subscribed() && b.tags().iter().any(|t| follows.contains(t.as_str()));
                     let rate_ms = if follows { crate::worker::client_floor_ms(&self.device) } else { rate_ms };
-                    b.wire_requests() as f64 * rtt_ms / rate_ms as f64
+                    let pause = if b.subscribed() { 0 } else { self.device.inter_request_delay_ms };
+                    (b.wire_requests() as f64 * rtt_ms + pause as f64) / rate_ms as f64
                 })
                 .sum(),
         )
@@ -111,7 +131,8 @@ pub fn plan_device(device: &Device, factory: &DriverFactory) -> DevicePlan {
 
 /// [`plan_device`] for a device that is already shared: the plan keeps this allocation instead of a copy.
 pub fn plan_device_shared(device: Arc<Device>, factory: &DriverFactory) -> DevicePlan {
-    let mut result = DevicePlan { device: device.clone(), groups: Vec::new(), error: None, pushes: false };
+    let mut result =
+        DevicePlan { device: device.clone(), groups: Vec::new(), error: None, pushes: false, connect_timeout: None };
     let driver = match factory(&device) {
         Ok(d) => d,
         Err(e) => {
@@ -120,6 +141,7 @@ pub fn plan_device_shared(device: Arc<Device>, factory: &DriverFactory) -> Devic
         }
     };
     result.pushes = driver.pushes();
+    result.connect_timeout = driver.connect_timeout();
     for (rate_ms, tags) in device.rate_groups() {
         let plan = driver.plan(&tags);
         result.groups.push(RateGroupPlan { rate_ms, tag_count: tags.len(), plan });

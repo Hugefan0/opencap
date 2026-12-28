@@ -101,6 +101,7 @@ fn sequence(input: &Json) -> Result<Json, String> {
             cycle_ms: Some(cycle_ms),
             connected,
             last_connect_failed,
+            active_path: None,
         };
         let tags = device_status_tags(&Counters::default(), Some(&status), at, false)?;
         let mut out = serde_json::Map::new();

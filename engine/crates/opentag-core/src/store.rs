@@ -685,6 +685,14 @@ impl DeviceWriter {
         }
     }
 
+    /// What was read until now is of another PLC than what is read from now on (D-767): [`TagStore::get_current`] gives a
+    /// value again when its tag has been read.
+    pub fn forget_reads(&self) {
+        if let Some(mut t) = self.begin() {
+            t.st.read.fill(false);
+        }
+    }
+
     /// Apply one batch of results by tag name. Names that are not registered are ignored.
     /// Returns false if this writer is stale (nothing was written).
     pub fn update<'v, I, K>(&self, values: I) -> bool

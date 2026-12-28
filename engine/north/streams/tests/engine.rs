@@ -29,12 +29,7 @@ fn channel() -> Channel {
         Tag::new("FLOW_2", "2", DType::Float32),
         Tag::new("RUN", "3", DType::Bool),
     ];
-    Channel {
-        name: "Plant A".into(),
-        enabled: true,
-        description: None,
-        devices: vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)],
-    }
+    Channel::new("Plant A", vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)])
 }
 
 fn spec(v: Json) -> StreamSpec {

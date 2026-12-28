@@ -122,6 +122,11 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Scan mode "Do not scan, demand poll only" | device `scan_mode: demand`: nothing is read until somebody asks (said in the report) |
 | Scan mode "Respect tag-specified scan rate" | `scan_ms` per tag, `scan_mode: periodic` |
 | Request timeout | `timeout_ms` |
+| Connect timeout (s) | `connect_timeout_ms`, unless it is 3 s, which every device of an export has ([timing](../configuration/timing.md)); reported |
+| Inter-request delay (ms) | `inter_request_delay_ms` |
+| Virtual network, transactions per cycle | [`serialization_group`](../configuration/shared-medium.md) `Network <number>` and `transactions_per_turn`; reported. The mode of the networks is not imported: set `serialization_mode` in the node settings |
+| Media-level redundancy (alternate addresses) | not imported: no export we have seen has it. Add them as the device's [`hosts`](../configuration/paths.md) by hand |
+| Inter-device delay | not imported: no export we have seen names the property. Set the channel's `inter_device_delay_ms` by hand |
 | Retry attempts | `retries` = attempts − 1 (KEPServerEX counts the first request) |
 | Auto-demotion | `demote_after` (failed cycles), `demote_for_ms` |
 | Tag scaling (linear, square root, clamps, negate) | `scale` |

@@ -1,0 +1,157 @@
+{
+  "description": "Channels that take turns on one medium: each has time enough, together they have not, and no move is advised",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "serialization_group": "Radio",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.10",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T6",
+              "address": "401201",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B",
+      "serialization_group": "Radio",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.11",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "E",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.12",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C",
+      "serialization_group": "Calm",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.13",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "shared_medium",
+      "group": "Radio",
+      "channels": [
+        "A",
+        "B"
+      ],
+      "load": 1.2,
+      "text": "serialization group Radio (A, B) has an estimated load of 120%; its channels take turns on one medium, so moving devices does not help (scan slower or read less)"
+    }
+  ]
+}

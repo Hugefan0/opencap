@@ -266,8 +266,7 @@ pub fn at(s: u32) -> Now {
 pub fn open_alarms(dir: &Dir, n_tags: usize) -> Arc<Service> {
     let cfg = AlarmsNodeCfg::default();
     let service = Service::open(&dir.0.join("alarms.sqlite"), &cfg).unwrap();
-    let channels =
-        vec![Channel { name: "SITE".into(), enabled: true, description: None, devices: vec![device(n_tags)] }];
+    let channels = vec![Channel::new("SITE", vec![device(n_tags)])];
     service.configure(&definitions(n_tags), &channels, &cfg, at(0));
     service
 }

@@ -35,7 +35,7 @@ impl Drop for Dir {
 fn channels() -> Vec<Channel> {
     let tags = vec![Tag::new("LEVEL", "400001", DType::Float32), Tag::new("TRIP", "000001", DType::Bool)];
     let device = Device::new(D, "Plant", "PLC1", "simulator", "192.0.2.10", 1, tags);
-    vec![Channel { name: "Plant".into(), enabled: true, description: None, devices: vec![device] }]
+    vec![Channel::new("Plant", vec![device])]
 }
 
 fn level() -> AlarmSpec {

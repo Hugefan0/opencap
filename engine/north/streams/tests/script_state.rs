@@ -29,12 +29,7 @@ fn clock() -> Clock {
 
 fn channel() -> Channel {
     let tags = vec![Tag::new("FLOW", "1", DType::Float32)];
-    Channel {
-        name: "Plant A".into(),
-        enabled: true,
-        description: None,
-        devices: vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)],
-    }
+    Channel::new("Plant A", vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)])
 }
 
 fn dir(name: &str) -> PathBuf {

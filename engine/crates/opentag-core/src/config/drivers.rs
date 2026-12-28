@@ -11,6 +11,8 @@
 //! Which drivers may **write** is not a column, on purpose: [`WRITE_DRIVERS`](super::grants::WRITE_DRIVERS) is a gate of
 //! its own that is opened for one driver at a time (RFC 0002, D-590).
 
+use serde_json::{Map, Value as Json};
+
 use super::models::DType;
 use crate::pyfmt::py_repr_str;
 
@@ -40,13 +42,12 @@ pub struct SerialLink {
     pub needs_port_on_network: bool,
 }
 
-/// The connections its devices take, and how many the other side has for us (D-776). `check` warns with it; nothing is refused.
+/// The connections its devices take, and how many the other side has for us (D-776). Over UDP ([`DriverInfo::over_udp`]) there
+/// are none to run out of. `check` warns with it; nothing is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connections {
     /// One for each device (one for each line, on a serial line). No limit is known that holds for every product.
     OnePerDevice,
-    /// UDP: there are none to run out of.
-    Datagrams,
     /// One for each device, and the maker names a limit.
     AtMost {
         most: u16,
@@ -80,12 +81,22 @@ pub enum KepArrays {
     Element(&'static str),
 }
 
+/// Whether a driver talks over UDP, where there is no connection to wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Udp {
+    Never,
+    Always,
+    /// This parameter says `udp` or `tcp`; the second text is what it is when it is not set.
+    Param(&'static str, &'static str),
+}
+
 /// One driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DriverInfo {
     /// The configuration's `driver:` name.
     pub name: &'static str,
     pub link: Link,
+    pub udp: Udp,
     pub connections: Connections,
     /// The port a new device starts with; `None` when the protocol has no usual one.
     pub default_port: Option<u16>,
@@ -112,6 +123,18 @@ impl DriverInfo {
             Link::Network => true,
             Link::Serial(line) => line.needs_port_on_network && !matches!(transport, Some("serial" | "unmapped")),
             Link::NamedEndpoint | Link::Simulated => false,
+        }
+    }
+
+    /// A device with these parameters is reached over UDP.
+    pub fn over_udp(&self, params: &Map<String, Json>) -> bool {
+        match self.udp {
+            Udp::Never => false,
+            Udp::Always => true,
+            Udp::Param(key, unset) => {
+                let value = params.get(key).and_then(Json::as_str).unwrap_or(unset);
+                value.trim().eq_ignore_ascii_case("udp")
+            }
         }
     }
 
@@ -147,6 +170,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "modbus_tcp",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(502),
         arrays: Arrays::Suffix,
@@ -160,6 +184,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ab_logix",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::AtMost {
             // Rockwell, Micro800 "communication protocol support": 16 EtherNet/IP server connections
             most: 16,
@@ -178,6 +203,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ab_pccc",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(44_818),
         arrays: Arrays::Field,
@@ -191,6 +217,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "s7",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(102),
         arrays: Arrays::Suffix,
@@ -204,6 +231,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "melsec_mc",
         link: Link::Network,
+        udp: Udp::Param("protocol", "tcp"),
         connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Suffix,
@@ -217,6 +245,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "opcua_client",
         link: Link::NamedEndpoint,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(4840),
         arrays: Arrays::Field,
@@ -235,6 +264,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[],
             needs_port_on_network: false,
         }),
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Suffix,
@@ -253,6 +283,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[("error_check", "crc")],
             needs_port_on_network: false,
         }),
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Field,
@@ -266,7 +297,8 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "simulator",
         link: Link::Simulated,
-        connections: Connections::Datagrams,
+        udp: Udp::Never,
+        connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Field,
         kep_arrays: None,
@@ -279,6 +311,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "omron_fins",
         link: Link::Network,
+        udp: Udp::Param("transport", "udp"),
         connections: Connections::OnePerDevice,
         default_port: Some(9600),
         arrays: Arrays::Suffix,
@@ -297,6 +330,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[],
             needs_port_on_network: true,
         }),
+        udp: Udp::Param("transport", "tcp"),
         connections: Connections::OnePerDevice,
         default_port: Some(20_000),
         arrays: Arrays::SingleValues(
@@ -313,7 +347,8 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "bacnet_ip",
         link: Link::Network,
-        connections: Connections::Datagrams,
+        udp: Udp::Always,
+        connections: Connections::OnePerDevice,
         default_port: Some(47_808),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Element(
@@ -329,7 +364,8 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "snmp",
         link: Link::Network,
-        connections: Connections::Datagrams,
+        udp: Udp::Always,
+        connections: Connections::OnePerDevice,
         default_port: Some(161),
         arrays: Arrays::SingleValues(
             "an SNMP value is one OID, and a table is columns of different types; make one tag per OID (a table \
@@ -345,6 +381,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ads",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::AtMost {
             // Beckhoff/ADS issue 201: the router closes the first connection when the same address opens a second
             most: 1,
@@ -363,6 +400,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "iec104",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(2404),
         arrays: Arrays::SingleValues(
@@ -379,6 +417,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "enip",
         link: Link::Network,
+        udp: Udp::Never,
         connections: Connections::OnePerDevice,
         default_port: Some(44_818),
         arrays: Arrays::SingleValues(

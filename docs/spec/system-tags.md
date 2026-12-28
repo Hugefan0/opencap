@@ -26,6 +26,7 @@ endpoint URL changes. Deliberate differences are listed in §12.
 | SYS-05 server counts | `_TotalTagCount`, `_ActiveTagCount`, `_ClientCount`, `_OpcClientNames`, device-state counts | §5.3 |
 | SYS-07 channel system tags | `<Channel>._System.*` read-only mirrors | §7.1 |
 | SYS-08 device system tags | `<Channel>.<Device>._System.*` status and mirrors | §8, §9 |
+| SYS-13 serialization tags | `<Channel>._CommunicationSerialization.*` | §7.3 |
 | SYS-11 statistics tags | `<Channel>._Statistics.*`, `<Channel>.<Device>._Statistics.*` | §7.2, §8.3 |
 | SAF-15 store-and-forward status | `_System._North.<agent>.*` | §6 |
 | DEV-02 device description, DEV-03 enable, DEV-04 simulated, DEV-10 auto-demotion, DEV-15 timing | `_Description`, `_Enabled`, `_Simulated`, `_AutoDemot*`, `_RequestTimeout`, `_RequestAttempts` | §8 |
@@ -36,8 +37,7 @@ endpoint URL changes. Deliberate differences are listed in §12.
 
 Not covered here: SYS-06 licensing tags (out of scope), SYS-09 writable control tags (out of
 scope, ADR-0008; equivalents are audited API actions), SYS-10 property tags (OPC UA attributes,
-separate feature), SYS-12 modem tags and SYS-13 serialization tags (deferred with plan 08 and
-CH-14; their folder names `_Modem` and `_CommunicationSerialization` are reserved, §3.2).
+separate feature), SYS-12 modem tags (deferred with plan 08; the folder name `_Modem` is reserved, §3.2).
 
 ## 2. Model
 
@@ -266,6 +266,7 @@ All `config` class, read-only mirrors of the effective config.
 | `_StopBits` | float64 | serial line | shared `stopbits` (1, 1.5 or 2) | same name |
 | `_EncapsulationPort` | uint32 | serial over TCP | shared TCP port | same name |
 | `_EncapsulationProtocol` | string | serial over TCP | `"TCP/IP"` | same name |
+| `_InterDeviceDelayMS` | uint32 | when not 0 | `inter_device_delay_ms` (CH-05) | same name |
 
 *Serial line*: every device of the channel is on a serial driver (`modbus_rtu`, `ab_df1`) with
 `transport: serial`. *Serial over TCP*: every device is on a serial driver with `transport: tcp`.
@@ -274,7 +275,7 @@ All `config` class, read-only mirrors of the effective config.
 
 Not offered: `_SharedConnection`, `_AvailableNetworkAdapters`, `_NetworkAdapter` (host details or
 features OpenTag does not have), `_FloatHandlingType` (OpenTag has no float handling setting:
-a non-finite float makes the tag bad), `_InterDeviceDelayMS` and the RTS settings (offered once
+a non-finite float makes the tag bad), the RTS settings (offered once
 the settings exist), the write duty cycle (no writes, CH-15).
 
 ### 7.2 `<Channel>._Statistics.*`
@@ -302,6 +303,23 @@ and `_Reset` (writable; counters are monotonic like Prometheus counters). A cons
 claim a capability OpenTag does not have; a client that binds one gets `BadNodeIdUnknown`.
 KEPServerEX shows statistics only when channel diagnostics are on; OpenTag always does.
 
+### 7.3 `<Channel>._CommunicationSerialization.*`
+
+SYS-13. Present when the channel has a `serialization_group` ([Channels that share a medium](../configuration/shared-medium.md)). The names are those of KEPServerEX.
+
+| Tag | dtype | Update | Value |
+|---|---|---|---|
+| `_VirtualNetwork` | string | config | `serialization_group` (a number in KEPServerEX) |
+| `_Registered` | bool | tick | the channel runs and has its place in the group |
+| `_RegisteredTo` | string | tick | the group while it has, else `""` |
+| `_NetworkOwner` | bool | tick | it is this channel's turn at the tick |
+| `_TransactionsPerCycle` | uint32 | config | `transactions_per_turn` |
+| `_StatisticNetworkOwnershipCount` | uint32, wraps | tick | turns since the engine started: `serialization_turns_total{channel}` |
+| `_StatisticNetworkOwnershipTimeSec` | float64 | tick | seconds they took: `serialization_owned_seconds_total{channel}` |
+| `_StatisticAvgNetworkOwnershipTimeSec` | float64 | tick | the average of a turn; `0.0` before the first |
+
+Not offered: a tag that resets the statistics, and one that changes a setting (SYS-09).
+
 ## 8. Device level
 
 ### 8.1 `<Channel>.<Device>._System.*` status
@@ -322,6 +340,7 @@ All `event` class. Section 9 defines the values as functions of device health.
 | `_ErrorCount` | uint64 | failed cycles since the device's worker started (`errors` of `GET …/status`) | — |
 | `_CycleMs` | float64 | duration of the last cycle in ms (`cycle_ms` of `GET …/status`) | — |
 | `_Overruns` | uint64 | cycles that took longer than their scan rate (`poll_overrun_total{device}`) | — |
+| `_ActivePath` | string | `<host>:<port>` in use now (DEV-18), `""` before the device runs; present when the device has `hosts` | — |
 
 ### 8.2 `<Channel>.<Device>._System.*` mirrors
 
@@ -344,9 +363,10 @@ All `config` class.
 | `_EncapsulationIp` | string | `host`; present for serial drivers on `transport: tcp` | same name |
 | `_EncapsulationPort` | uint32 | `port`; same condition | same name |
 | `_EncapsulationProtocol` | string | `"TCP/IP"`; same condition | same name |
+| `_ConnectTimeout` | float64 | `connect_timeout_ms` in seconds (DEV-16); present when it is set | same name |
+| `_InterRequestDelay` | uint32 | `inter_request_delay_ms` (DEV-17); present when it is not 0 | same name |
 
-Offered later, with their settings: `_ConnectTimeout` (DEV-16 `connect_timeout_ms`, in seconds as
-KEPServerEX reports it) and `_InterRequestDelay` (DEV-17). Not offered: `_AutoDemotionDiscardWrites` (no writes), `_DemandPoll`, `_LastDemandPoll` and every
+Not offered: `_AutoDemotionDiscardWrites` (no writes), `_DemandPoll`, `_LastDemandPoll` and every
 other writable action tag (SYS-09; demand reads are `POST /api/v1/devices/{id}/read-once`).
 
 ### 8.3 `<Channel>.<Device>._Statistics.*`
@@ -428,8 +448,10 @@ config conformance fixture (`tests/conformance/config/valid/`) change in the sam
 | Tags | Equal to |
 |---|---|
 | device `_State`, `_LastGood`, `_ErrorCount`, `_CycleMs`, `_LastError`, `_Connected` | `GET /api/v1/devices/{id}/status` fields; `_State` (except `disabled`) also `device_state` (0/1/2) |
+| device `_ActivePath` | `active_path` of `GET /api/v1/devices/{id}` |
 | device `_Overruns`; channel `_Overruns` | `poll_overrun_total{device}`; its sum over the channel |
 | device and channel `_Statistics` | `poll_requests_total`, `poll_failed_reads_total`, `poll_rx_bytes_total`, `poll_tx_bytes_total` (wrapping counters modulo 2³²) |
+| channel `_CommunicationSerialization` | `serialization` of `GET /channels`; `serialization_turns_total`, `serialization_owned_seconds_total` |
 | `_DevicesOk/Offline/Demoted` | `/health` `devices` |
 | `_MqttConnected`, `_OutboxMessages` | `/health` `mqtt_connected`, `saf_queue` |
 | `_North.<agent>.*` | the metric named in §6 |

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use opentag_core::config::drivers::{driver_info, Connections, DriverInfo, Link};
 use opentag_core::config::{Channel, Device};
+use opentag_core::estimate::{estimate_devices, estimate_groups};
 use opentag_core::pyfmt::{py_percent0, py_str, py_truthy};
 use opentag_core::registry::Registry;
 use serde_json::{json, Value};
@@ -32,6 +33,8 @@ pub(super) enum Hint {
         /// Over 100 % on their own: only a slower scan or fewer tags help.
         too_slow: Vec<Unit>,
     },
+    /// A serialization group with an estimated load over 100 %.
+    SharedMedium { group: String, channels: Vec<String>, load: f64 },
     /// More than one channel polls it, or more devices than it takes connections.
     SharedEndpoint {
         endpoint: String,
@@ -51,46 +54,68 @@ pub(super) fn hints(all: &[Channel], site: Option<&str>, registry: &Registry, rt
     let checked = |name: &str| site.is_none_or(|s| s == name);
     let mut out: Vec<Hint> =
         all.iter().filter(|c| c.enabled && checked(&c.name)).filter_map(|c| own_channel(c, registry, rtt_ms)).collect();
+    out.extend(shared_mediums(all, registry, rtt_ms).into_iter().filter(|h| match h {
+        Hint::SharedMedium { channels, .. } => channels.iter().any(|c| checked(c)),
+        _ => true,
+    }));
     out.extend(shared_endpoints(all).into_iter().filter(|h| match h {
         Hint::SharedEndpoint { channels, .. } => channels.iter().any(|c| checked(c)),
-        Hint::OwnChannel { .. } => true,
+        _ => true,
     }));
     out
 }
 
+/// The channels of a serialization group send one request at a time over all of them (D-768): what one of them gives away, another
+/// has to do. So there is no advice to move a device, and the group is judged as a whole.
+fn shared_mediums(all: &[Channel], registry: &Registry, rtt_ms: f64) -> Vec<Hint> {
+    estimate_groups(all, registry, rtt_ms)
+        .into_iter()
+        .filter(|(_, (_, sum))| sum.load > 1.0)
+        .map(|(group, (channels, sum))| Hint::SharedMedium { group, channels, load: sum.load })
+        .collect()
+}
+
 fn own_channel(channel: &Channel, registry: &Registry, rtt_ms: f64) -> Option<Hint> {
-    let mut units: Vec<Unit> = Vec::new();
+    if channel.serialization_group.is_some() {
+        return None;
+    }
+    // with the pauses of the channel, which a channel of its own keeps
+    let load_of = |units: &[Vec<&Device>]| estimate_devices(channel, &units.concat(), registry, rtt_ms).load;
+    let mut units: Vec<Vec<&Device>> = Vec::new();
     let mut lines: HashMap<String, usize> = HashMap::new();
     for d in channel.devices.iter().filter(|d| d.enabled) {
-        let load = registry.plans.get(&d.id).filter(|p| p.ok()).map_or(0.0, |p| p.est_load(rtt_ms));
-        let line = driver_info(&d.driver).and_then(|i| endpoint(d, i)).filter(|p| p.link == Way::Line).map(|p| p.at);
+        let place = driver_info(&d.driver).and_then(|i| endpoint(d, &d.host, d.port, i));
+        let line = place.filter(|p| p.link == Way::Line).map(|p| p.at);
         if let Some(at) = line.as_ref().and_then(|l| lines.get(l)) {
-            units[*at].devices.push(d.id.clone());
-            units[*at].load += load;
+            units[*at].push(d);
             continue;
         }
         if let Some(l) = line {
             lines.insert(l, units.len());
         }
-        units.push(Unit { devices: vec![d.id.clone()], load });
+        units.push(vec![d]);
     }
-    let load: f64 = units.iter().map(|u| u.load).sum();
+    let load = load_of(&units);
     if load <= 1.0 {
         return None;
     }
-    let too_slow: Vec<Unit> = units.iter().filter(|u| u.load > 1.0).cloned().collect();
+    let unit = |devices: &Vec<&Device>| Unit {
+        devices: devices.iter().map(|d| d.id.clone()).collect(),
+        load: load_of(std::slice::from_ref(devices)),
+    };
+    let too_slow: Vec<Unit> = units.iter().map(unit).filter(|u| u.load > 1.0).collect();
     // the largest first: that takes the fewest moves. The last one stays, a channel of its own is what it has then
-    units.sort_by(|a, b| b.load.total_cmp(&a.load));
+    units.sort_by(|a, b| unit(b).load.total_cmp(&unit(a).load));
     let last = units.len() - 1;
     let mut moves = Vec::new();
     let mut load_after = load;
-    for (i, unit) in units.iter().enumerate().take(last) {
+    for (i, devices) in units.iter().enumerate().take(last) {
         if load_after <= 1.0 {
             break;
         }
-        moves.push(unit.clone());
+        moves.push(unit(devices));
         // summed again and not subtracted: rounding must not leave it a hair over 100 %
-        load_after = units[i + 1..].iter().map(|u| u.load).sum();
+        load_after = load_of(&units[i + 1..]);
     }
     Some(Hint::OwnChannel { channel: channel.name.clone(), load, moves, load_after, too_slow })
 }
@@ -112,15 +137,12 @@ struct Place {
     link: Way,
 }
 
-/// `None`: nowhere, or not said yet.
-fn endpoint(d: &Device, info: &DriverInfo) -> Option<Place> {
+/// Where `d` goes over the path `host:port`, its own or one of its `hosts`. `None`: nowhere, or not said yet.
+fn endpoint(d: &Device, host: &str, port: i64, info: &DriverInfo) -> Option<Place> {
     let text = |name: &str| d.params.get(name).filter(|v| py_truthy(v)).map(|v| py_str(v).trim().to_string());
-    let host = d.host.trim();
-    let at = |scheme: &str| (!host.is_empty()).then(|| format!("{scheme}{}:{}", host.to_lowercase(), d.port));
-    let of_the_driver = match info.connections {
-        Connections::Datagrams => Way::Datagrams,
-        Connections::OnePerDevice | Connections::AtMost { .. } => Way::Connections,
-    };
+    let host = host.trim();
+    let at = |scheme: &str| (!host.is_empty()).then(|| format!("{scheme}{}:{}", host.to_lowercase(), port));
+    let of_the_driver = if info.over_udp(&d.params) { Way::Datagrams } else { Way::Connections };
     let (at, link) = match &info.link {
         Link::Simulated => return None,
         Link::Network => (at(""), of_the_driver),
@@ -160,13 +182,17 @@ fn shared_endpoints(all: &[Channel]) -> Vec<Hint> {
     let mut by_endpoint: BTreeMap<String, Users> = BTreeMap::new();
     for c in all.iter().filter(|c| c.enabled) {
         for d in c.devices.iter().filter(|d| d.enabled) {
-            let Some(place) = driver_info(&d.driver).and_then(|i| endpoint(d, i)) else { continue };
-            let users = by_endpoint.entry(place.at).or_default();
-            if users.channels.last() != Some(&c.name.as_str()) {
-                users.channels.push(&c.name);
+            let Some(info) = driver_info(&d.driver) else { continue };
+            // the alternates, too (D-767): it is at one of them at a time, and may be at any
+            for path in d.paths() {
+                let Some(place) = endpoint(d, &path.host, path.port, info) else { continue };
+                let users = by_endpoint.entry(place.at).or_default();
+                if users.channels.last() != Some(&c.name.as_str()) {
+                    users.channels.push(&c.name);
+                }
+                users.devices.push(d);
+                users.ways.push(place.link);
             }
-            users.devices.push(d);
-            users.ways.push(place.link);
         }
     }
     by_endpoint
@@ -192,7 +218,7 @@ fn shared_endpoints(all: &[Channel]) -> Vec<Hint> {
 
 fn limit(d: &Device, info: &DriverInfo) -> Option<(usize, &'static str)> {
     match info.connections {
-        Connections::OnePerDevice | Connections::Datagrams => None,
+        Connections::OnePerDevice => None,
         Connections::AtMost { most, when, what } => {
             when.is_none_or(|p| d.params.get(p).is_some_and(py_truthy)).then_some((usize::from(most), what))
         }
@@ -234,6 +260,12 @@ impl Hint {
                 }
                 parts.join("; ")
             }
+            Hint::SharedMedium { group, channels, load } => format!(
+                "serialization group {group} ({}) has an estimated load of {}; its channels take turns on one medium, so moving devices \
+                 does not help (scan slower or read less)",
+                names(channels),
+                py_percent0(*load)
+            ),
             Hint::SharedEndpoint { endpoint, channels, devices, connections, limit, one_line } => {
                 let who = if channels.len() > 1 {
                     format!("{} channels ({}) poll", channels.len(), names(channels))
@@ -263,6 +295,9 @@ impl Hint {
             Hint::OwnChannel { channel, load, moves, load_after, too_slow } => json!({
                 "kind": "own_channel", "channel": channel, "load": share(*load), "move": units(moves),
                 "load_after": share(*load_after), "too_slow": units(too_slow), "text": self.text(),
+            }),
+            Hint::SharedMedium { group, channels, load } => json!({
+                "kind": "shared_medium", "group": group, "channels": channels, "load": share(*load), "text": self.text(),
             }),
             Hint::SharedEndpoint { endpoint, channels, devices, connections, limit, one_line } => json!({
                 "kind": "shared_endpoint", "endpoint": endpoint, "channels": channels, "devices": devices,

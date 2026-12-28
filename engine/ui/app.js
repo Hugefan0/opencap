@@ -840,7 +840,7 @@
   function mixin(name, more) {
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
-                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, pickTags: pickTags, addPatterns: addPatterns, cover: cover, uncover: uncover,
+                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, splitErrors: splitErrors, pickTags: pickTags, addPatterns: addPatterns, cover: cover, uncover: uncover,
                                        may: may, mayAll: mayAll, maySomewhere: maySomewhere, isLimited: isLimited, accessText: accessText }, more)) : {};
   }
 
@@ -1030,6 +1030,8 @@
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
+    Alpine.data("moveDialog", function () { return Object.assign({}, helpers, mixin("move")); });
+    Alpine.data("channelDialog", function () { return Object.assign({}, helpers, mixin("line")); });
     Alpine.data("traceView", function () { return Object.assign({}, helpers, mixin("trace", {})); });
     Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { shellFlash: shellFlash, routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
     Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
@@ -2213,8 +2215,34 @@
             if (e.status === 412 || e.status === 428) self.refreshAll();
           });
         },
+        // ---- another name or place (D-765): the script of the dialog is fetched when it is first opened, and the dialog stands while `mvKind` is set
+        mvKind: "",
+        mvOf: function () { return this.sel.kind === "channel" ? "channel" : "device"; },
+        mvCan: function (kind) { return kind === "channel" ? this.canEditAll() && this.sel.kind === "channel" : this.canEdit() && !!this.selDeviceId(); },
+        mvBlocked: function (kind) {
+          if (this.mvCan(kind)) return "";
+          return kind === "device" && this.canEdit() ? tr("ws.pick_device") : this.editBlockedText();
+        },
+        mvItem: function (kind) {
+          return { key: "move_" + kind, label: tr("move.menu_" + kind), disabled: !this.mvCan(kind), title: this.mvBlocked(kind) };
+        },
+        openMove: function (kind) {
+          var self = this;
+          if (!this.mvCan(kind)) return;
+          loadScript("move.js").then(function () { self.mvKind = kind; }).catch(function (e) { self.say(self.failText(e)); });
+        },
+        // ---- Channel properties: the script of the dialog is fetched when it is first opened, and the dialog stands while `cpName` is set
+        cpName: "",
+        cpItem: function () {
+          return { key: "edit_channel", label: tr("chan.menu"), disabled: !this.canEdit() || this.sel.kind !== "channel", title: this.editBlockedText() };
+        },
+        openChannel: function () {
+          var self = this, name = this.sel.id;
+          if (!this.canEdit() || this.sel.kind !== "channel") return;
+          loadScript("line.js").then(function () { self.cpName = name; }).catch(function (e) { self.say(self.failText(e)); });
+        },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
-        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "scan_mode", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"]; },
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "scan_mode", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"].concat(this.lnKeys()); },
         blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", scan_mode: "periodic", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
@@ -2231,6 +2259,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
           this.pbFill(f, d.publish);
+          this.lnFill(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver };
           this.loadDrivers(); this.ensureDriverInfo(d.driver);
@@ -2337,6 +2366,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
           this.pbFill(f, d.publish);
+          this.lnFill(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "new", dup: id, channel: d.channel, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver,
                           copyTags: JSON.parse(JSON.stringify(d.tags || [])) };
@@ -2392,6 +2422,7 @@
           // how the device is published (publish.js): only what the fields set
           var pub = this.pbValues(f, errs);
           if (Object.keys(pub).length) out.publish = pub;
+          Object.assign(out, this.lnValues(f, errs));      // timing.js
           return out;
         },
         // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
@@ -2407,6 +2438,7 @@
           if (any) patch.params = pp;
           var pubp = this.pbPatch(vals.publish || {}, o.publish);
           if (Object.keys(pubp).length) patch.publish = pubp;
+          Object.assign(patch, this.lnPatch(vals, o));
           // dynamic tags: only the keys that changed (a merge patch merges the block)
           if (vals.dynamic_tags) {
             var od = o.dynamic_tags || {}, dp = {};
@@ -2771,6 +2803,7 @@
           if (node) {
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
+            if (kind === "channel") out.push(this.cpItem());
             if (kind === "channel" || kind === "device") out.push(this.mvItem(kind));
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
             if (kind === "tag" && mayAll("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
@@ -2792,7 +2825,7 @@
         },
         menus: function () {
           var self = this;
-          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(), this.mvItem(this.mvOf()),
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(), this.mvItem(this.mvOf()), this.cpItem(),
             { key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag)), title: this.writeBlocked("edit_tag") }].concat(this.tagsEnabledItems()));
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
@@ -2879,6 +2912,7 @@
           else if (kind === "new_device") this.openWizard("device");
           else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "duplicate_device") this.openDuplicateDevice();
+          else if (kind === "edit_channel") this.openChannel();
           else if (kind === "move_channel") this.openMove("channel");
           else if (kind === "move_device") this.openMove("device");
           else if (kind === "enable_tags") this.setTagsEnabled(true);
@@ -2972,13 +3006,13 @@
           var s = this.sel, t = this.dlg.tab, self = this, rows = [];
           function add(label, value) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: "" }); }
           var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
-          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); }
+          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); if (cc.inter_device_delay_ms) add(tr("line.device_delay"), this.ms(cc.inter_device_delay_ms)); if (cc.serialization_group) { add(tr("line.group"), cc.serialization_group); add(tr("line.per_turn"), cc.transactions_per_turn || 1); } }
           else if (t === "scan_mode" && cd) {
             add(tr("tree.scan_mode"), tr("scanmode." + (cd.scan_mode || "periodic")));
             add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
             var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
             add(tr("ws.tag_scan_overrides"), own);
-          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); }
+          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); if (cd.connect_timeout_ms) add(tr("line.connect_timeout"), this.ms(cd.connect_timeout_ms)); if (cd.inter_request_delay_ms) add(tr("line.request_delay"), this.ms(cd.inter_request_delay_ms)); }
           else if (t === "demotion" && cd) { add(tr("ws.demote_after"), cd.demote_after); add(tr("ws.demote_for"), cd.demote_for_ms ? this.ms(cd.demote_for_ms) : null); }
           else if (t === "tag_gen" && cd) { add(tr("common.tags"), cd.tags && cd.tags.length !== undefined ? cd.tags.length : cd.tags); }
           else if (t === "redundancy" && cd) { add(tr("common.subdeviceid"), cd.sub_device_id || tr("common.none")); add(tr("tree.topic"), cd.topic); }
@@ -3327,6 +3361,7 @@
               if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scanmode." + cd.scan_mode));
               add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
               add(tr("tree.timeout"), this.ms(cd.timeout_ms)); add(tr("tree.retries"), cd.retries);
+              if (cd.hosts && cd.hosts.length) add(tr("line.active_path"), (d && d.active_path) || null);
               add(tr("tree.demotion"), tr("tree.demotion_text", { n: cd.demote_after, time: this.ms(cd.demote_for_ms) }));
               if (cd.publish) add(tr("tree.publish"), tr("tree.publish_text", { mode: cd.publish.mode, ms: this.ms(cd.publish.interval_ms), format: cd.publish.format }));
               if (cd.params && Object.keys(cd.params).length) add(tr("tree.params"), this.short(cd.params, 300));
@@ -3419,7 +3454,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("move"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
+      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("timing"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
     });
 
     // ------------------------------------------------------------ the dialog of a connection (connections.js)

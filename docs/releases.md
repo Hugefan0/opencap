@@ -22,6 +22,10 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
   [Deployment](deployment.md#priority-and-cpu-pinning). Going back to an older version with the setting in place needs it removed first.
 - **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
   says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
+- **Pauses between requests:** a channel can stay idle before it asks another device, and a device can have a pause between its requests, for radios and gateways that
+  need one. A connect attempt can have a limit of its own ([Timing on the wire](configuration/timing.md)).
+- **More than one address for a device** (`hosts`): when it cannot be reached over one, OpenTag goes on over the next ([Other addresses of a device](configuration/paths.md)).
+- **Channels that share a radio or a slow line** (`serialization_group`) send one request at a time and take turns ([Channels that share a medium](configuration/shared-medium.md)).
 - **DNP3 over serial lines and UDP** ([how](drivers/dnp3/index.md#serial-line-and-udp)). Several outstations can share a line, and link-layer confirmation can be switched on.
   The import from KEPServerEX no longer leaves such devices out. The DNP3 outstation can answer over UDP, too.
 - **IEC 60870-5-104 with redundancy groups and TLS,** for the [driver](drivers/iec104/index.md#redundancy-group) and the [server](northbound/iec104-server.md#redundancy-groups).

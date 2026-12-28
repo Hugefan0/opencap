@@ -2484,6 +2484,16 @@
     "dnp3_server": {
       "$ref": "#/$defs/Dnp3ServerCfg"
     },
+    "serialization_mode": {
+      "default": "load_balanced",
+      "description": "who has the next turn among the channels of a serialization_group: one after the other, or first the one with a read-once or a write under way",
+      "enum": [
+        "load_balanced",
+        "priority"
+      ],
+      "title": "Serialization Mode",
+      "type": "string"
+    },
     "runtime": {
       "$ref": "#/$defs/RuntimeCfg"
     }

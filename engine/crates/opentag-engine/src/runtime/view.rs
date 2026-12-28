@@ -14,6 +14,7 @@ use opentag_api::{
 };
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::loader::from_json;
+use opentag_core::config::timing::connect_limit;
 use opentag_core::config::{config_revision, Device};
 use opentag_core::driver::{BrowseRequest, BrowseResult};
 use opentag_core::dynamic::slot_name;
@@ -162,11 +163,13 @@ impl EngineView for Poller {
         let worker = self.worker_for(device_id)?;
         let plan = self.device_plan_of(device_id)?;
         let device = &plan.device;
+        let (connect, from) = connect_limit(device, plan.connect_timeout);
         let mut out = json!({
             "id": device.id, "channel": device.channel, "driver": device.driver, "host": device.host, "port": device.port,
             "enabled": device.enabled, "tags": device.tags.len(), "blocks": plan.blocks(),
             "bad_config": plan.invalid().keys().cloned().collect::<Vec<_>>(), "plan_error": plan.error,
             "topic": device.publish.topic, "sub_device_id": device.publish.sub_device_id,
+            "connect_timeout": {"effective_ms": connect.as_millis() as u64, "source": from.as_str()},
         });
         if let (Value::Object(out), Value::Object(status)) = (&mut out, device_status_json(&worker, device_id)) {
             out.extend(status);

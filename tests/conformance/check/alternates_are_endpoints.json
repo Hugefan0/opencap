@@ -1,0 +1,75 @@
+{
+  "description": "An address in hosts is an endpoint, too: the device may be there",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.10",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ],
+          "hosts": [
+            {
+              "host": "192.0.2.20",
+              "port": 502
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.20",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.20:502",
+      "channels": [
+        "A",
+        "B"
+      ],
+      "devices": [
+        "A/D",
+        "B/D"
+      ],
+      "connections": 2,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (A, B) poll 192.0.2.20:502: 2 device(s), up to 2 connection(s)"
+    }
+  ]
+}

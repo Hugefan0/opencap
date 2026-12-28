@@ -8,7 +8,7 @@ use opentag_core::config::config_revision;
 use opentag_core::metrics::device_counts;
 use opentag_core::sync::rlock;
 use opentag_core::system_tags::{
-    ChannelState, DeviceState, DeviceStatusState, NodeState, NorthState, Outbox, State, StreamState,
+    ChannelState, DeviceState, DeviceStatusState, NodeState, NorthState, Outbox, State, StreamState, TurnState,
 };
 use opentag_core::value::iso_utc;
 use opentag_core::worker::DeviceStatus;
@@ -57,7 +57,13 @@ impl Source for Poller {
 
     fn refresh_channel(&self, ch: &mut ChannelState) {
         let running = rlock(&self.channels);
-        (ch.in_flight, ch.max_in_flight) = running.workers.get(&ch.name).map_or((0, 0), |w| w.in_flight());
+        let worker = running.workers.get(&ch.name);
+        (ch.in_flight, ch.max_in_flight) = worker.map_or((0, 0), |w| w.in_flight());
+        ch.turns = worker.and_then(|w| w.turns()).map(|t| TurnState {
+            owner: t.owner,
+            turns: t.turns,
+            owned_seconds: t.owned_seconds,
+        });
     }
 
     fn refresh_streams(&self, out: &mut Vec<StreamState>) {
@@ -91,6 +97,7 @@ fn status_state(s: DeviceStatus) -> DeviceStatusState {
         cycle_ms: s.cycle_ms,
         connected: s.connected,
         last_connect_failed: s.last_connect_failed,
+        active_path: s.path.map(|p| p.active),
     }
 }
 

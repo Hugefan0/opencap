@@ -107,6 +107,89 @@ async fn channels_devices_and_tags_are_made_changed_and_deleted_and_the_audit_lo
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), done.len());
 }
 
+/// CH-05, DEV-16, DEV-17 (D-766): the timing settings, their ranges, and `null` to take one away.
+#[tokio::test]
+async fn the_timing_of_a_channel_and_a_device_is_set_and_taken_away() {
+    let (_d, a) = new_project();
+    let refused =
+        a.edit("POST", "/api/v1/channels", json!({"name": "B", "inter_device_delay_ms": -1})).await.expect(422);
+    assert_eq!(refused["detail"][0]["loc"], json!(["inter_device_delay_ms"]), "{refused}");
+    a.edit("POST", "/api/v1/channels", json!({"name": "B"})).await.expect(201);
+    let channel = "/api/v1/channels/B";
+    let up = a.edit("PATCH", channel, json!({"inter_device_delay_ms": 250})).await.expect(200);
+    assert_eq!((&up["data"]["inter_device_delay_ms"], &up["data"]["name"]), (&json!(250), &json!("B")));
+    assert_eq!(a.read(channel).await["inter_device_delay_ms"], 250);
+    let refused = a.edit("PATCH", channel, json!({"inter_device_delay_ms": 60_001})).await.expect(422);
+    assert_eq!(refused["detail"][0]["msg"], "inter_device_delay_ms must be between 0 and 60000 (got 60001)");
+    a.edit("PATCH", channel, json!({"inter_device_delay_ms": "slow"})).await.expect(422);
+    a.edit("PATCH", channel, json!({"devices": []})).await.expect(422);
+    let up = a.edit("PATCH", channel, json!({"name": "C", "inter_device_delay_ms": 300})).await.expect(200);
+    assert_eq!((&up["data"]["inter_device_delay_ms"], &up["data"]["name"]), (&json!(300), &json!("C")), "both at once");
+    a.edit("PATCH", "/api/v1/channels/C", json!({"name": "B"})).await.expect(200);
+    let up = a.edit("PATCH", channel, json!({"inter_device_delay_ms": null})).await.expect(200);
+    assert!(up["data"].get("inter_device_delay_ms").is_none(), "{up}");
+
+    let new = json!({"name": "D", "driver": "simulator", "host": "192.0.2.5", "port": 502});
+    a.edit("POST", "/api/v1/channels/B/devices", new).await.expect(201);
+    let device = "/api/v1/devices/B/D";
+    let set = json!({"connect_timeout_ms": 1500, "inter_request_delay_ms": 40});
+    let up = a.edit("PATCH", device, set).await.expect(200);
+    assert_eq!((&up["data"]["connect_timeout_ms"], &up["data"]["inter_request_delay_ms"]), (&json!(1500), &json!(40)));
+    let bad = json!({"connect_timeout_ms": 10, "inter_request_delay_ms": 300_001});
+    let refused = a.edit("PATCH", device, bad).await.expect(422);
+    let fields: Vec<&str> = refused["detail"].as_array().unwrap().iter().filter_map(|e| e["loc"][0].as_str()).collect();
+    assert_eq!(fields, ["connect_timeout_ms", "inter_request_delay_ms"]);
+    let up = a.edit("PATCH", device, json!({"connect_timeout_ms": null})).await.expect(200);
+    assert!(up["data"].get("connect_timeout_ms").is_none(), "{up}");
+}
+
+/// DEV-18 (D-767).
+#[tokio::test]
+async fn the_other_addresses_of_a_device_are_set_checked_and_taken_away() {
+    let (_d, a) = new_project();
+    a.edit("POST", "/api/v1/channels", json!({"name": "B"})).await.expect(201);
+    let new = json!({"name": "D", "driver": "modbus_tcp", "host": "192.0.2.5", "port": 502});
+    a.edit("POST", "/api/v1/channels/B/devices", new).await.expect(201);
+    let device = "/api/v1/devices/B/D";
+    let hosts = json!([{"host": "192.0.2.6", "port": 502}]);
+    let up = a.edit("PATCH", device, json!({"hosts": hosts})).await.expect(200);
+    assert_eq!(up["data"]["hosts"], hosts);
+    let refused = a.edit("PATCH", device, json!({"host": "192.0.2.6"})).await.expect(422);
+    assert_eq!(refused["detail"][0]["loc"], json!(["hosts"]), "{refused}");
+    a.edit("PATCH", device, json!({"hosts": [{"host": "192.0.2.6"}]})).await.expect(422);
+    // they belong to the device and go with it
+    a.edit("PATCH", device, json!({"name": "E"})).await.expect(200);
+    assert_eq!(a.read("/api/v1/devices/B/E").await["device"]["hosts"], hosts);
+    let up = a.edit("PATCH", "/api/v1/devices/B/E", json!({"hosts": null})).await.expect(200);
+    assert!(up["data"].get("hosts").is_none(), "{up}");
+}
+
+/// CH-14 (D-768).
+#[tokio::test]
+async fn the_group_of_a_channel_is_set_goes_along_with_a_rename_and_is_taken_away() {
+    let (_d, a) = new_project();
+    let bad = json!({"name": "B", "serialization_group": " "});
+    let refused = a.edit("POST", "/api/v1/channels", bad).await.expect(422);
+    assert_eq!(refused["detail"][0]["loc"], json!(["serialization_group"]), "{refused}");
+    a.edit("POST", "/api/v1/channels", json!({"name": "B"})).await.expect(201);
+    let set = json!({"serialization_group": "Radio 1", "transactions_per_turn": 5});
+    a.edit("PATCH", "/api/v1/channels/B", set).await.expect(200);
+    for (field, value) in [("transactions_per_turn", json!(100)), ("serialization_group", json!(""))] {
+        let refused = a.edit("PATCH", "/api/v1/channels/B", json!({field: value})).await.expect(422);
+        assert_eq!(refused["detail"][0]["loc"], json!([field]), "{refused}");
+    }
+    a.edit("PATCH", "/api/v1/channels/B", json!({"serialization_group": 1})).await.expect(422);
+    a.edit("PATCH", "/api/v1/channels/B", json!({"name": "C"})).await.expect(200);
+    let now = a.read("/api/v1/channels/C").await;
+    assert_eq!((&now["serialization_group"], &now["transactions_per_turn"]), (&json!("Radio 1"), &json!(5)));
+    let both = json!({"name": "B", "serialization_group": "Radio 2"});
+    let up = a.edit("PATCH", "/api/v1/channels/C", both).await.expect(200);
+    assert_eq!((&up["data"]["name"], &up["data"]["serialization_group"]), (&json!("B"), &json!("Radio 2")));
+    let none = json!({"serialization_group": null, "transactions_per_turn": null});
+    let up = a.edit("PATCH", "/api/v1/channels/B", none).await.expect(200);
+    assert_eq!(up["data"], json!({"name": "B", "enabled": true}));
+}
+
 #[tokio::test]
 async fn a_channel_and_a_device_are_described_and_a_channel_tells_its_drivers_and_tag_counts() {
     let (_d, a) = new_project();

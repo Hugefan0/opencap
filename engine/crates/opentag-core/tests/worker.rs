@@ -372,7 +372,7 @@ fn setup_with(devices: Vec<Device>, channel_enabled: bool, opts: WorkerOptions) 
         .map(|(name, devs)| {
             let plans: IndexMap<String, Arc<DevicePlan>> =
                 devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-            let ch = Channel { name, enabled: channel_enabled, description: None, devices: devs };
+            let ch = Channel { enabled: channel_enabled, ..Channel::new(name, devs) };
             ChannelWorker::new(&ch, &plans, store.clone(), factory.clone(), opts.clone())
         })
         .collect();
@@ -872,7 +872,7 @@ async fn worker_publishes_cycles_and_a_restarted_worker_takes_over() {
     let factory = s.rig.factory();
     let plans: IndexMap<String, Arc<DevicePlan>> =
         devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-    let ch = Channel { name: "S".into(), enabled: true, description: None, devices: devs };
+    let ch = Channel::new("S", devs);
     let new = ChannelWorker::new(&ch, &plans, s.store.clone(), factory, opts());
     let version = s.store.version("S/D");
     old.read_once("S/D").await.unwrap(); // still talks to the device, but its writer is stale
@@ -1022,7 +1022,7 @@ fn setup_dynamic(devices: Vec<Device>, mut o: WorkerOptions) -> (Setup, Arc<Dyna
         .map(|(name, devs)| {
             let plans: IndexMap<String, Arc<DevicePlan>> =
                 devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &factory)))).collect();
-            let ch = Channel { name, enabled: true, description: None, devices: devs };
+            let ch = Channel::new(name, devs);
             ChannelWorker::new(&ch, &plans, store.clone(), factory.clone(), o.clone())
         })
         .collect();
@@ -1239,7 +1239,7 @@ async fn a_restarted_channel_worker_takes_the_wanted_set_from_the_registry() {
         [("S/D".to_string(), Arc::new(plan_device(&d, &factory)))].into_iter().collect();
     let mut o = opts();
     o.dynamic = Some(reg.clone());
-    let ch = Channel { name: "S".into(), enabled: true, description: None, devices: vec![d] };
+    let ch = Channel::new("S", vec![d]);
     let w2 = ChannelWorker::new(&ch, &plans, s.store.clone(), factory, o);
     let n = s.rig.script("S/D").good_reads.get("d").copied().unwrap_or(0);
     w2.start();

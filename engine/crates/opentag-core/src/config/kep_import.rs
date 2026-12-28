@@ -50,6 +50,7 @@ use super::models::{
 use super::reader::without_nulls;
 use super::scan_mode::ScanMode;
 use super::store::{self, Document, Note};
+use super::timing::DEVICE_RANGES;
 use crate::files::replace;
 use crate::pyfmt::{py_repr_json, py_repr_str, py_str, py_truthy};
 use crate::text::csv_field;
@@ -67,6 +68,11 @@ const K_COLLECT: &str = "servermain.DEVICE_DATA_COLLECTION";
 const K_SCAN_MODE: &str = "servermain.DEVICE_SCAN_MODE";
 const K_SCAN_RATE: &str = "servermain.DEVICE_SCAN_MODE_RATE_MS";
 const K_TIMEOUT: &str = "servermain.DEVICE_REQUEST_TIMEOUT_MILLISECONDS";
+const K_CONNECT_TIMEOUT: &str = "servermain.DEVICE_CONNECTION_TIMEOUT_SECONDS";
+const K_VIRTUAL_NETWORK: &str = "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_VIRTUAL_NETWORK";
+const K_TRANSACTIONS: &str = "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_TRANSACTIONS_PER_CYCLE";
+const K_NETWORK_MODE: &str = "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_NETWORK_MODE";
+const K_REQUEST_DELAY: &str = "servermain.DEVICE_INTER_REQUEST_DELAY_MILLISECONDS";
 const K_ATTEMPTS: &str = "servermain.DEVICE_RETRY_ATTEMPTS";
 const K_DEMOTE_ON: &str = "servermain.DEVICE_AUTO_DEMOTION_ENABLE_ON_COMMUNICATIONS_FAILURES";
 const K_DEMOTE_AFTER: &str = "servermain.DEVICE_AUTO_DEMOTION_DEMOTE_AFTER_SUCCESSIVE_TIMEOUTS";
@@ -74,6 +80,8 @@ const K_DEMOTE_MS: &str = "servermain.DEVICE_AUTO_DEMOTION_PERIOD_MS";
 const K_TAG_ADDR: &str = "servermain.TAG_ADDRESS";
 const K_TAG_TYPE: &str = "servermain.TAG_DATA_TYPE";
 const K_TAG_SCAN: &str = "servermain.TAG_SCAN_RATE_MILLISECONDS";
+/// What every device of an export has unless somebody changed it.
+const KEP_CONNECT_TIMEOUT_S: i64 = 3;
 const K_SCALE: &str = "servermain.TAG_SCALING_";
 
 const KEP_MICRO800: &str = "Allen-Bradley Micro800 Ethernet";
@@ -1899,6 +1907,51 @@ fn load_project(path: &Path) -> Result<Obj, String> {
     }
 }
 
+/// A KEPServerEX value brought into the range of the setting it becomes.
+fn within_range(
+    (key, range): &(&str, std::ops::RangeInclusive<i64>),
+    value: i64,
+    dev_id: &str,
+    problems: &mut Vec<String>,
+) -> i64 {
+    let fits = value.clamp(*range.start(), *range.end());
+    if fits != value {
+        problems
+            .push(format!("{dev_id}: KEPServer has {value} ms for {key}; imported as {fits}, the nearest it can be"));
+    }
+    fits
+}
+
+/// The group of a channel in a virtual network, and its requests per turn (D-768). Number 0 is no network. The mode of the
+/// networks belongs to the node here, not to the project, and no export we have shows another one than 0.
+fn serialization(ch: &Obj, name: &str, problems: &mut Vec<String>) -> (Option<String>, i64) {
+    let Some(n) = int(ch.get(K_VIRTUAL_NETWORK), None).filter(|n| *n != 0) else { return (None, 1) };
+    let group = format!("Network {n}");
+    let turn = int(ch.get(K_TRANSACTIONS), None).unwrap_or(1).clamp(1, 99);
+    let name = py_repr_str(name);
+    problems.push(format!(
+        "channel {name}: in virtual network {n}; serialization_group={} with {turn} request(s) a turn, confirm",
+        py_repr_str(&group)
+    ));
+    if let Some(mode) = int(ch.get(K_NETWORK_MODE), None).filter(|m| *m != 0) {
+        problems.push(format!(
+            "channel {name}: virtual network mode {mode} is not known; look at serialization_mode in the node settings"
+        ));
+    }
+    (Some(group), turn)
+}
+
+/// The connect timeout, when it is not the one KEPServerEX gives every device: a driver here may do more while it connects
+/// (read the tag list, ask for every point), so a limit nobody chose is left out (D-766).
+fn connect_timeout(dev: &Obj, dev_id: &str, problems: &mut Vec<String>) -> Option<i64> {
+    let seconds = int(dev.get(K_CONNECT_TIMEOUT), None).filter(|s| *s != KEP_CONNECT_TIMEOUT_S)?;
+    let ms = within_range(&DEVICE_RANGES[0], seconds.saturating_mul(1000), dev_id, problems);
+    problems.push(format!(
+        "{dev_id}: connect_timeout_ms={ms} from KEPServer; it limits the whole connect of the driver, not only the TCP connection"
+    ));
+    Some(ms)
+}
+
 fn build_device(
     ch: &Obj,
     dev: &Obj,
@@ -1941,6 +1994,9 @@ fn build_device(
         problems.push(format!("{dev_id}: KEPServer reads this device only on demand (scan mode 3): imported with scan_mode demand, so nothing is read until somebody asks for it"));
     }
 
+    let connect_timeout_ms = connect_timeout(dev, &dev_id, problems);
+    let inter_request_delay_ms =
+        within_range(&DEVICE_RANGES[1], int(dev.get(K_REQUEST_DELAY), None).unwrap_or(0), &dev_id, problems);
     let attempts = int(dev.get(K_ATTEMPTS), None);
     let demote_on = bool_of(dev, K_DEMOTE_ON, false);
     let mut source = obj(vec![
@@ -1963,6 +2019,7 @@ fn build_device(
         driver: mapped.driver.to_string(),
         host: mapped.host,
         port: mapped.port,
+        hosts: Vec::new(),
         params: mapped.params,
         scan_ms,
         min_scan_ms,
@@ -1972,6 +2029,8 @@ fn build_device(
             _ => ScanMode::Periodic,
         },
         timeout_ms: int(dev.get(K_TIMEOUT), Some(defaults.timeout_ms)).unwrap_or(defaults.timeout_ms),
+        connect_timeout_ms,
+        inter_request_delay_ms,
         retries: attempts.map_or(defaults.retries, |a| (a - 1).max(0)),
         demote_after: if demote_on {
             int(dev.get(K_DEMOTE_AFTER), Some(defaults.demote_after)).unwrap_or(defaults.demote_after)
@@ -2148,11 +2207,12 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
             }
         }
         if !included_devices.is_empty() {
+            let (serialization_group, transactions_per_turn) = serialization(ch, &channel_name, &mut problems);
             channels.push(Channel {
-                name: channel_name,
-                enabled: true,
                 description: description_of(ch),
-                devices: included_devices,
+                serialization_group,
+                transactions_per_turn,
+                ..Channel::new(channel_name, included_devices)
             });
         }
     }

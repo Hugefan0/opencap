@@ -1,0 +1,126 @@
+{
+  "description": "A device that is read on demand has no share in the load, and is not moved",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "devices": [
+        {
+          "name": "Asked",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.10",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T6",
+              "address": "401201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T7",
+              "address": "401401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T8",
+              "address": "401601",
+              "dtype": "int16"
+            }
+          ],
+          "scan_mode": "demand"
+        },
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.11",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T6",
+              "address": "401201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T7",
+              "address": "401401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T8",
+              "address": "401601",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": []
+}

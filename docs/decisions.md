@@ -8169,6 +8169,50 @@ This replaces the refusal of D-515. A path is `Channel/Device/Tag`, so another n
 - **No alias of the old name.** Two names for one tag would be in every client and log for good. The preview (`dry_run`) says which clients have to be changed.
 - **History is not rewritten:** it says what the tag was called at the time.
 
+### D-766 Delays between requests, and a connect timeout
+Issue #105 (CH-05, DEV-16, DEV-17). [Timing on the wire](configuration/timing.md).
+
+- **The wire lock waits, not the device.** The request that has the wire waits out `inter_device_delay_ms` and `inter_request_delay_ms` while it holds it, so nothing gets
+  between the pause and the request and the one-request rule (D-015) stays. The later of the two counts. A close neither waits nor counts.
+- **Writes wait like reads,** and their last look (D-753) comes after the wait. A stopping channel does not wait: the write is refused.
+- **A node that loses its lease while a request waits keeps the request back.** The fence was asked before a cycle only, and a delay can be longer than a lease.
+- **`connect_timeout_ms` can only shorten.** Drivers stop by themselves after `timeout_ms` for each step and issue #105 leaves them alone. The API shows the limit in force.
+- **KEPServerEX:** a connect timeout of 3 s is in every device of the exports we have, so nobody chose it and it is left out: here it would also cut off the tag list of a
+  Logix controller. The name of the inter-device delay is in no export we have, so it is not mapped.
+### D-767 Other addresses of a device
+Issue #113 (DEV-18). [Other addresses of a device](configuration/paths.md).
+
+- **The next address after a failed connect or a demotion** is the rule. Plan 05 asked whether it is the right one: it needs no setting and no second connection, which a PLC
+  with few connections could not give. OpenTag does not go back by itself, because that would cut a connection that works. No site has asked for more yet.
+- **Every address gets one attempt before a pause applies.** With the backoff and the demotion as they were, a device scanned fast was demoted before its second address was
+  tried, and was away for `demote_for_ms` with a working path.
+- **Not together with the `standby_connections` of IEC 60870-5-104.** Those are connections to the one station at `host`; with an alternate in its place the group would reach two stations.
+- **A device read on demand** (D-769) is never demoted, so a read that fails is what ends a path there, and a read-once tries every address once before it gives up.
+- **A switch builds a new driver** with the other address, so no driver changed and there is no second connection.
+- **Writes: the identity is tied to the connection.** A device with `hosts` is written only when its pinned identity was read on the connection the frame goes out on. The
+  check is in the channel worker, under the lock that also keeps the path. A pin of `"none"` cannot tell two PLCs apart, so such a device is written over its first address only.
+- **Values of the other path are not current** for a write (as after a reload, D-754), and a read-back counts only if the path is still that of the write.
+- **Drivers that connect to `host:port` only.** Two serial gateways to one line would be two masters on it.
+- **KEPServerEX:** no export we have has media-level redundancy, so its property names are not known and nothing is imported.
+
+### D-768 Channels that share a medium take turns
+Issue #104 (CH-14, SYS-13). [Channels that share a medium](configuration/shared-medium.md).
+
+- **The group is a second lock behind the wire of the channel.** A channel asks for its turn while it holds its own wire, never the other way round, so there is no deadlock and at
+  most one request waits for each channel. Its delays (D-766) come first, and it gives its turn away for them.
+- **Serialization and concurrency both belong to the channel** (the open question of plan 04). There is no `max_inflight` today: a channel has one request in flight (D-015). If it
+  ever gets one, a channel in a group stays at one request over the whole group.
+- **A turn ends early when nothing more is announced.** The worker says that a cycle has more to read; without that every turn would be one request long, because the next one is only
+  asked for after the last was answered.
+- **`priority` counts PLC writes too,** not only read-once: writes came after the issue was written, and they are first in KEPServerEX. It gives the *next* turn, not all of them, so a large
+  read-once does not shut the others out.
+- **A write's last look (D-753) comes after the turn,** directly before the frame. A write that still waits when the channel stops is not sent.
+- **A close waits for its turn no longer than one request may take,** and not at all when the channel stops. A connection must come to its end also behind a device that does not answer.
+- **`serialization_mode` is a node setting,** as the issue says, and one for all groups.
+- **The numbers count since the engine started,** as the metrics do, and there is no tag to reset them. `_VirtualNetwork` and `_RegisteredTo` are names here, not numbers.
+- **KEPServerEX:** network 0 is no network in the export we have, and the mode is always 0 there, so another mode is reported and not guessed.
+- **The scripts of the Channel properties dialog (`line.js`) and of the rename and move dialog (`move.js`) are loaded when the dialog is first opened,** like that of the Trace tab, so what the web UI loads at first stays below 300 kB.
+
 ### D-769 Scan modes: on demand, and as the clients ask
 #111. `Device.scan_mode` is `periodic` (default, left out of the file), `demand` or `client`.
 
@@ -8195,6 +8239,38 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
   identity itself. The catalogue test refuses `instance` as a field of an event; `poller_started` has it with the name of the node.
 - Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
   by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
+
+### D-772 IEC 60870-5-104: redundancy groups and TLS
+Issue #214, for the driver and the server.
+
+- **The driver keeps every connection open** and has data transfer on one. After a loss or t1 it starts the next that is open and interrogates. A read in between answers with
+  the values that are there: the group is connected as long as one connection is. It does not go back by itself, because each change costs an interrogation.
+- **`standby_connections` is a setting of this driver** and has nothing to do with other addresses of a device: here one station knows all connections and has the same data on
+  each. An address to try after a failure is another thing, and every driver can have it.
+- **The server goes by the address of the client.** The STARTDT that came last wins, as in lib60870; the one before is stopped without a frame, since the standard has none for it.
+- **No shared buffer of events in the server.** What waited for the old connection is dropped at a switch-over. The interrogation that follows brings the values as they are;
+  a change in between can be missed. A buffer would need to know what the other connection had acknowledged.
+- **TLS is always mutual, and there is no switch that skips a check.** `opentag-tls` has rustls with ring, TLS 1.2 and 1.3. rustls has no renegotiation and no suites without
+  forward secrecy; IEC 62351-3 still lists some of these, so an old station may not connect.
+- **One frame is one TLS record** in the server. The master on lib60870-C reads one frame per record and leaves the rest until more arrives; the test with it found that.
+- **The files are read for each connection,** so a renewed certificate needs no restart. The server also reads them at the start, to say at once what is wrong.
+- **The paths in `params` are locked over the API,** as D-762 does it for the settings: the engine would read any file somebody names. A table in the code says which parameters
+  these are (`file_params`). A path that the project has already may move, be copied or go. The same holds for an older version that is brought back, and for trying out a device that is
+  not saved. `pki_dir` of the OPC UA client is older and stays open.
+
+### D-773 DNP3 over serial lines and UDP
+Issue #183. The master has `transport: tcp | serial | udp`, on the same serial layer as Modbus RTU, and the simulated outstation answers on all three.
+
+- **One file has the sockets** (`wire.rs`) and sends in one place, whatever the transport. `tests/read_only.rs` holds that, and that what is sent is made of the codec's closed `Request`.
+- **A port is shared, its reader is not.** Several outstations on one line, or behind one local UDP port, are several devices. One reader per port cuts the
+  frames and hands each to the device with these link addresses, over UDP also with this IP address. So an outstation that reports without being asked is heard at any time.
+- **On a serial line a request holds the line** until its answer is complete. Over UDP nothing waits: there is no line to share.
+- **`link_confirm` is off by default,** also on a serial line. IEEE 1815 leaves it to the installation, and it costs a round trip per frame.
+- **Over UDP a link frame is a datagram,** and what is left of a datagram never goes together with the next one.
+- **The outstation of the engine (north) serves UDP, not a serial line.** The server crates may not be built with the serial ports (`no_write_path.rs`): a program that
+  only answers SCADA has no business on a line that PLCs hang on. That rule stays until somebody decides otherwise.
+- **UDP has no connections,** so `max_connections` counts sender addresses, only a frame of a listed master takes a place, and a master that starts again takes the place
+  of its own host that has been silent for longest.
 
 ### D-774 Windows of derived tags that survive a restart, and windows on the clock
 #439, items 3 and 4. The totalizer reset and its browser test (items 1 and 2) were there: D-601.
@@ -8238,38 +8314,9 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
   tested on a device.
 - **The hints are data:** the validate route has the numbers and names, and the web UI makes its own sentences, so they can be translated. `text` is the sentence of the command line.
 - **The check of one channel** still names the other channels of an endpoint, which are what the hint is about.
-### D-772 IEC 60870-5-104: redundancy groups and TLS
-Issue #214, for the driver and the server.
-
-- **The driver keeps every connection open** and has data transfer on one. After a loss or t1 it starts the next that is open and interrogates. A read in between answers with
-  the values that are there: the group is connected as long as one connection is. It does not go back by itself, because each change costs an interrogation.
-- **`standby_connections` is a setting of this driver** and has nothing to do with other addresses of a device: here one station knows all connections and has the same data on
-  each. An address to try after a failure is another thing, and every driver can have it.
-- **The server goes by the address of the client.** The STARTDT that came last wins, as in lib60870; the one before is stopped without a frame, since the standard has none for it.
-- **No shared buffer of events in the server.** What waited for the old connection is dropped at a switch-over. The interrogation that follows brings the values as they are;
-  a change in between can be missed. A buffer would need to know what the other connection had acknowledged.
-- **TLS is always mutual, and there is no switch that skips a check.** `opentag-tls` has rustls with ring, TLS 1.2 and 1.3. rustls has no renegotiation and no suites without
-  forward secrecy; IEC 62351-3 still lists some of these, so an old station may not connect.
-- **One frame is one TLS record** in the server. The master on lib60870-C reads one frame per record and leaves the rest until more arrives; the test with it found that.
-- **The files are read for each connection,** so a renewed certificate needs no restart. The server also reads them at the start, to say at once what is wrong.
-- **The paths in `params` are locked over the API,** as D-762 does it for the settings: the engine would read any file somebody names. A table in the code says which parameters
-  these are (`file_params`). A path that the project has already may move, be copied or go. The same holds for an older version that is brought back, and for trying out a device that is
-  not saved. `pki_dir` of the OPC UA client is older and stays open.
-
-### D-773 DNP3 over serial lines and UDP
-Issue #183. The master has `transport: tcp | serial | udp`, on the same serial layer as Modbus RTU, and the simulated outstation answers on all three.
-
-- **One file has the sockets** (`wire.rs`) and sends in one place, whatever the transport. `tests/read_only.rs` holds that, and that what is sent is made of the codec's closed `Request`.
-- **A port is shared, its reader is not.** Several outstations on one line, or behind one local UDP port, are several devices. One reader per port cuts the
-  frames and hands each to the device with these link addresses, over UDP also with this IP address. So an outstation that reports without being asked is heard at any time.
-- **On a serial line a request holds the line** until its answer is complete. Over UDP nothing waits: there is no line to share.
-- **`link_confirm` is off by default,** also on a serial line. IEEE 1815 leaves it to the installation, and it costs a round trip per frame.
-- **Over UDP a link frame is a datagram,** and what is left of a datagram never goes together with the next one.
-- **The outstation of the engine (north) serves UDP, not a serial line.** The server crates may not be built with the serial ports (`no_write_path.rs`): a program that
-  only answers SCADA has no business on a line that PLCs hang on. That rule stays until somebody decides otherwise.
-- **UDP has no connections,** so `max_connections` counts sender addresses, only a frame of a listed master takes a place, and a master that starts again takes the place
-  of its own host that has been silent for longest.
-
+- **The estimate is the one of the table** (`estimate.rs`), with the pauses (D-766). For the channels of a serialization group (D-768) there is no advice to move a device, but one
+  hint for the group: what one channel gives away, another has to do on the same medium. An address in `hosts` (D-767) counts as an endpoint of the device.
+- **Whether a driver speaks UDP is said once,** in the column `udp`, which knows the parameter that decides it.
 ### D-777 What the import takes from an IEC 60870-5-104 Client channel, and the BACnet device ID
 Issue #215. It replaces the last sentence of D-350: k, w, the timers and the periods are imported now.
 

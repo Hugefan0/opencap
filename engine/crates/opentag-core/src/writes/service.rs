@@ -36,7 +36,7 @@ use super::limits::Limiter;
 use super::validate::{validate, Validated};
 use super::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 use crate::config::audit::{Actor, AuditFilter, AuditLog, Change};
-use crate::config::grants::{Confirm, TagWrite, WritesCfg};
+use crate::config::grants::{pin_fault, Confirm, TagWrite, WritesCfg};
 use crate::config::{station_of, Device, Permission, Permissions, Role, Tag};
 use crate::files::sync_dir;
 use crate::sync::{lock, rlock, wlock};
@@ -646,13 +646,8 @@ impl WriteService {
                         "the device's identity could not be read, so it cannot be checked against its pin",
                     );
                 };
-                for (k, v) in pin {
-                    if seen.get(k) != Some(v) {
-                        return refuse(
-                            Code::Identity,
-                            format!("identity {k}: the device reports {:?}, the pin says {v}", seen.get(k)),
-                        );
-                    }
+                if let Some(why) = pin_fault(pin, seen) {
+                    return refuse(Code::Identity, why);
                 }
             }
             _ => return refuse(Code::Identity, "the device has no pinned identity"),

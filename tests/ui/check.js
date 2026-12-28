@@ -63,7 +63,7 @@ async function withNode(name, channels, settings, body) {
 async function open(browser, base) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   holder.page = page;
-  page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(`console ${m.type()}: ${m.text()}`); });
+  page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !m.location().url.endsWith("/favicon.ico")) problems.push(`console ${m.type()}: ${m.text()}`); });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   await page.goto(base + "/ui/#/check");
   await signIn(page, ADA);
@@ -75,16 +75,21 @@ async function open(browser, base) {
 async function main() {
   const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
   const closed = await freePort();
+  const [g1, g2] = [await freePort(), await freePort()];
   try {
     const busy = [
       { name: "Busy", devices: [device("Busy", "Small", closed, 2), device("Busy", "Large", closed, 9)] },
       { name: "Other", devices: [device("Other", "Same", closed, 1)] },
+      { name: "G1", serialization_group: "Radio", devices: [device("G1", "D", g1, 6)] },
+      { name: "G2", serialization_group: "Radio", devices: [device("G2", "D", g2, 7)] },
     ];
     await withNode("busy", busy, (dir) => `check: {est_rtt_ms: 100, outage_hours: 48}\nsaf: {path: ${dir}/saf.sqlite, max_bytes: 100000}`, async (base) => {
       const page = await open(browser, base);
       await page.waitForSelector("#check-hints li");
       const move = await page.locator("#check-hints li[data-kind=own_channel]").allTextContents();
       check(move.length === 1 && move[0] === "Busy has an estimated load of 110%. To a channel of its own: Busy/Large. That leaves 20%.", "the overloaded channel says what to move: " + move.join("|"));
+      const medium = await page.locator("#check-hints li[data-kind=shared_medium]").allTextContents();
+      check(medium.length === 1 && medium[0].startsWith("The group Radio (G1, G2) has an estimated load of 130%."), "channels that take turns are judged together: " + medium.join("|"));
       const shared = await page.locator("#check-hints li[data-kind=shared_endpoint]").allTextContents();
       check(shared.length === 1 && shared[0] === `127.0.0.1:${closed} is polled by 3 device(s) of: Busy, Other. That is up to 3 connection(s).`, "two channels on one endpoint are named: " + shared.join("|"));
       check(/outage of 48 h/.test(await page.locator("#check-outboxes h2").textContent()), "the outage it is sized for is said");

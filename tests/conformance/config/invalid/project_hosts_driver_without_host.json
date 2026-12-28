@@ -1,0 +1,36 @@
+{
+  "document": "project",
+  "expected_error": "opcua_client does not connect to host:port",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Line 1",
+        "devices": [
+          {
+            "id": "Line 1/PLC1",
+            "channel": "Line 1",
+            "name": "PLC1",
+            "driver": "opcua_client",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "ns=2;s=T1",
+                "dtype": "uint16"
+              }
+            ],
+            "hosts": [
+              {
+                "host": "192.0.2.11",
+                "port": 502
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

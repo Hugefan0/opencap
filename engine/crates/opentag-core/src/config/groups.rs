@@ -389,12 +389,7 @@ mod tests {
         let d = device(&["Pump", "Pump.Speed", "Level"], &[]);
         assert!(d.validate().is_ok(), "such a project loaded before and still does");
         assert_eq!(tag_group_clashes(&d), ["Pump"]);
-        let ch = Channel {
-            name: "Plant A".into(),
-            enabled: true,
-            description: None,
-            devices: vec![d, device(&["A.B"], &[])],
-        };
+        let ch = Channel::new("Plant A", vec![d, device(&["A.B"], &[])]);
         let w = clash_warnings(&[ch]);
         assert_eq!(w.len(), 1);
         assert!(w[0].starts_with("Plant A/PLC1: ['Pump'] is both a tag and a tag group"), "{w:?}");

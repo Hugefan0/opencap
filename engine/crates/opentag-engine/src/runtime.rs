@@ -50,6 +50,7 @@ use opentag_core::driver::DriverFactory;
 use opentag_core::dynamic::DynamicTags;
 use opentag_core::store::TagStore;
 use opentag_core::sync::{lock, rlock, wlock};
+use opentag_core::turn::TurnGroups;
 use opentag_core::worker::{open_fence, Fence};
 use opentag_core::FIRM_VERSION;
 
@@ -77,6 +78,8 @@ pub struct Poller {
     channels: RwLock<Channels>,
     /// Dynamic tags (TAG-13, D-650): what OPC UA clients hold, per device with the feature on. The workers poll them.
     dynamic: Arc<DynamicTags>,
+    /// The channels that share a medium (D-768).
+    turns: Arc<TurnGroups>,
     /// How often the OPC UA clients want the tags of the devices with `scan_mode: client` (#111).
     client_rates: Arc<ClientRates>,
     derived: derived::Derived,
@@ -134,6 +137,7 @@ impl Poller {
             store,
             channels: RwLock::new(Channels::none(&factory)),
             dynamic: DynamicTags::new(factory.clone()),
+            turns: Arc::default(),
             client_rates: ClientRates::new(),
             factory,
             derived: Default::default(),

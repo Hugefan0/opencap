@@ -51,6 +51,8 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 | `poll_cycle_seconds` | histogram | `device` |
 | `poll_overrun_total` | counter | `device` (cycles longer than their scan rate) |
 | `device_state` | gauge | `device` (0 ok, 1 offline, 2 demoted) |
+| `device_path_switches_total` | counter | `device`: changes to the next of its [addresses](../configuration/paths.md); only for devices with `hosts` |
+| `serialization_turns_total`, `serialization_owned_seconds_total` | counter | `channel`: its turns in its [`serialization_group`](../configuration/shared-medium.md) and the seconds they took; only for channels with one |
 | `push_updates_total` | counter | `device`: values a driver delivered between scans (a subscription, D-460); only for devices that subscribe |
 | `push_overflow_total` | counter | `device`: pushed values dropped because the engine's queue was full (the newest value of each tag is kept) |
 | `driver_events_total` | counter | `driver`, `event`: things a driver counts on its own; the SNMP trap listener (D-500) counts `trap_accepted`, `inform_acknowledged`, `inform_repeated`, `varbind_unmatched` and each reason a datagram was dropped (`unknown_source`, `bad_community`, `malformed`, `oversize`, `rate_limited`, ...). Series appear with the first event |

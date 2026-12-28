@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use opentag_api::EngineView;
-use opentag_core::config::load_revision;
+use opentag_core::config::{load_revision, SerializationMode};
 use opentag_core::value::Value as V;
 use opentag_testkit::wait::eventually;
 
@@ -687,6 +687,111 @@ async fn reload_unregisters_the_devices_it_removes() {
     assert!(poller.store.contains("A/S"), "a device that stays keeps its slot");
     assert!(!poller.store.contains("A/S2"), "a removed device of a kept channel is unregistered");
     assert!(!poller.store.contains("B/S"), "a removed channel's devices are unregistered");
+    poller.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DEV-18 (D-767): one of two Modbus servers is killed, and the engine says over which it reads: in the log, the status, the
+/// system tag and the metric. On one thread, because the log is caught on it.
+#[tokio::test]
+async fn a_device_with_two_addresses_goes_on_over_the_second() {
+    let (log, _guard) = crate::logging::tests::listen(crate::logging::FloodControl::system());
+    let dir = std::env::temp_dir().join(format!("opentag-paths-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = dir.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let probes = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [first, second] = [0, 1].map(|i: usize| probes[i].local_addr().unwrap().port());
+    drop(probes);
+    let device = json!({"id": "Two/PLC1", "channel": "Two", "name": "PLC1", "driver": "modbus_tcp",
+        "host": "127.0.0.1", "port": first, "hosts": [{"host": "127.0.0.1", "port": second}],
+        "scan_ms": 50, "min_scan_ms": 50, "timeout_ms": 300, "retries": 0,
+        "tags": [{"name": "T1", "address": "400001", "dtype": "int16"}]});
+    let project = json!({"version": 2, "channels": [{"name": "Two", "devices": [device]}]});
+    std::fs::write(cfg.join("project.json"), project.to_string()).unwrap();
+    let saf = dir.join("saf.sqlite").display().to_string().replace('\\', "/");
+    std::fs::write(
+        cfg.join("node.yaml"),
+        format!("instance: t\nmqtt: {{host: 127.0.0.1, port: 1}}\nsaf: {{path: \"{saf}\"}}\n"),
+    )
+    .unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = fake_modbus(first, stop.clone()).await;
+    let _other = fake_modbus(second, Arc::new(AtomicBool::new(false))).await;
+    let loaded = load_revision(&cfg).expect("config");
+    let poller = Poller::new(cfg.clone(), loaded, None, opentag_drivers::default_factory());
+    poller.start().await.expect("start");
+    let shown = |key: &str| poller.device_detail("Two/PLC1").unwrap()[key].clone();
+    let tag = || poller.store.get("Two.PLC1._System", "_ActivePath").and_then(|t| t.value);
+    let (from, to) = (format!("127.0.0.1:{first}"), format!("127.0.0.1:{second}"));
+    eventually("the first address", 20, || shown("state") == "ok" && tag() == Some(V::Str(from.clone()))).await;
+    assert_eq!((shown("active_path"), shown("path_switches")), (json!(from), json!(0)));
+
+    stop.store(true, Ordering::SeqCst);
+    server.await.unwrap();
+    eventually("the second address", 20, || shown("active_path") == json!(to) && shown("state") == "ok").await;
+    eventually("its system tag", 20, || tag() == Some(V::Str(to.clone()))).await;
+    assert_eq!(shown("path_switches"), json!(1));
+    let line = crate::logging::tests::lines(&log).into_iter().find(|l| l["event"] == "device.path_switched").unwrap();
+    assert_eq!((line["from"].clone(), line["to"].clone()), (json!(from), json!(to)), "{line}");
+    assert!(line["error"].as_str().unwrap().contains("connect failed") && line["reason"] == "refused", "{line}");
+    let metrics = opentag_core::metrics::render();
+    assert!(metrics.contains("device_path_switches_total{device=\"Two/PLC1\"} 1"), "{metrics}");
+    poller.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// CH-14, SYS-13 (D-768): two channels in one group say of their turns the same in the status, the system tags and the metrics,
+/// and a reload that changes only the mode reaches the workers that go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channels_of_a_group_show_their_turns() {
+    let dir = std::env::temp_dir().join(format!("opentag-turns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = dir.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let channel = |name: &str, more: Value| {
+        let mut ch = json!({"name": name, "devices": [{"id": format!("{name}/S"), "channel": name, "name": "S",
+            "driver": "simulator", "host": "sim", "port": 0, "scan_ms": 50, "min_scan_ms": 50,
+            "tags": [{"name": "N", "address": "CONST(1)", "dtype": "float32"}]}]});
+        ch.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ch
+    };
+    let group = json!({"serialization_group": "Radio 1", "transactions_per_turn": 3});
+    let channels = [channel("Turn A", group.clone()), channel("Turn B", group), channel("Turn C", json!({}))];
+    std::fs::write(cfg.join("project.json"), json!({"version": 2, "channels": channels}).to_string()).unwrap();
+    let saf = dir.join("saf.sqlite").display().to_string().replace('\\', "/");
+    let node = format!("instance: t\nmqtt: {{host: 127.0.0.1, port: 1}}\nsaf: {{path: \"{saf}\"}}\n");
+    std::fs::write(cfg.join("node.yaml"), &node).unwrap();
+    let poller =
+        Poller::new(cfg.clone(), load_revision(&cfg).expect("config"), None, opentag_drivers::default_factory());
+    poller.start().await.expect("start");
+
+    let tag = |channel: &str, name: &str| {
+        poller.store.get(&format!("{channel}._CommunicationSerialization"), name).and_then(|t| t.value)
+    };
+    let turns = |channel: &str| match tag(channel, "_StatisticNetworkOwnershipCount") {
+        Some(V::Int(n)) => n,
+        _ => 0,
+    };
+    eventually("turns of both", 20, || turns("Turn A") > 2 && turns("Turn B") > 2).await;
+    assert_eq!(tag("Turn A", "_RegisteredTo"), Some(V::Str("Radio 1".into())));
+    assert_eq!(tag("Turn A", "_TransactionsPerCycle"), Some(V::Int(3)));
+    assert_eq!(tag("Turn C", "_Registered"), None, "a channel on its own has no such tags");
+    let status = poller.channels_summary_json();
+    let turn = &status[0]["serialization"];
+    assert_eq!((&turn["group"], &turn["transactions_per_turn"]), (&json!("Radio 1"), &json!(3)), "{status}");
+    assert!(turn["turns"].as_u64().unwrap() > 2 && turn["owner"].is_boolean() && turn["owned_seconds"].is_number());
+    assert!(status[2].get("serialization").is_none());
+    let metrics = opentag_core::metrics::render();
+    assert!(metrics.contains("serialization_turns_total{channel=\"Turn A\"}"), "{metrics}");
+    assert!(metrics.contains("serialization_owned_seconds_total{channel=\"Turn B\"}"), "{metrics}");
+    assert!(!metrics.contains("serialization_turns_total{channel=\"Turn C\"}"));
+
+    assert_eq!(poller.turns.mode(), SerializationMode::LoadBalanced);
+    std::fs::write(cfg.join("node.yaml"), format!("{node}serialization_mode: priority\n")).unwrap();
+    poller.reload().await.expect("reload");
+    assert_eq!(poller.turns.mode(), SerializationMode::Priority);
     poller.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

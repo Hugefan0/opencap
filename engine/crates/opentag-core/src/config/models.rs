@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use super::drivers::{driver_info, driver_name_error};
+use super::paths::HostPort;
 use super::roles::Role;
+use super::serialization::SerializationMode;
 use crate::pyfmt::{py_repr_list, py_repr_str};
 use crate::value::Value;
 
@@ -532,6 +534,9 @@ pub struct Device {
     pub driver: String,
     pub host: String,
     pub port: i64,
+    /// Other addresses of the same device, taken in turn when it cannot be reached (DEV-18, D-767, `super::paths`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<HostPort>,
     #[serde(default)]
     pub params: Map<String, Json>,
     #[serde(default = "d_1000")]
@@ -543,6 +548,12 @@ pub struct Device {
     pub scan_mode: super::scan_mode::ScanMode,
     #[serde(default = "d_3000")]
     pub timeout_ms: i64,
+    /// The most one connect attempt may take (DEV-16, D-766, `super::timing`); not set: what the driver needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_ms: Option<i64>,
+    /// The pause between the end of a request to this device and its next one, during which the channel waits (DEV-17, D-766).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inter_request_delay_ms: i64,
     #[serde(default = "d_2")]
     pub retries: i64,
     #[serde(default = "d_3")]
@@ -638,11 +649,14 @@ impl Device {
             driver: driver.into(),
             host: host.into(),
             port,
+            hosts: Vec::new(),
             params: Map::new(),
             scan_ms: 1000,
             min_scan_ms: 1000,
             scan_mode: Default::default(),
             timeout_ms: 3000,
+            connect_timeout_ms: None,
+            inter_request_delay_ms: 0,
             retries: 2,
             demote_after: 3,
             demote_for_ms: 30_000,
@@ -667,6 +681,8 @@ impl Device {
         if let Some(d) = &self.dynamic_tags {
             d.validate(&self.id)?;
         }
+        super::timing::check_device(self)?;
+        super::paths::check_device(self)?;
         self.check_scan_mode()?;
         crate::device_time::check_param(self.params.get("device_timezone"))
             .map_err(|e| format!("{}: params.device_timezone {e}", self.id))?;
@@ -741,6 +757,18 @@ impl Device {
     }
 }
 
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+fn d_one() -> i64 {
+    1
+}
+
+fn is_one(v: &i64) -> bool {
+    *v == 1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
@@ -750,7 +778,42 @@ pub struct Channel {
     /// As a device's (D-778).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// How long the wire stays idle before a request to another device than the last one (CH-05, D-766).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inter_device_delay_ms: i64,
+    /// Channels with the same group share one medium: one request at a time over all of them, in turns (CH-14, D-768).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialization_group: Option<String>,
+    /// Requests of one turn in the group.
+    #[serde(default = "d_one", skip_serializing_if = "is_one")]
+    pub transactions_per_turn: i64,
     pub devices: Vec<Device>,
+}
+
+impl Channel {
+    /// An enabled channel with the model defaults.
+    pub fn new(name: impl Into<String>, devices: Vec<Device>) -> Self {
+        Self {
+            name: name.into(),
+            enabled: true,
+            description: None,
+            inter_device_delay_ms: 0,
+            serialization_group: None,
+            transactions_per_turn: 1,
+            devices,
+        }
+    }
+
+    /// The channel's own settings, without its devices.
+    pub fn settings(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            serialization_group: self.serialization_group.clone(),
+            devices: Vec::new(),
+            ..*self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -865,6 +928,7 @@ fn validate_channels(channels: &[Channel]) -> Result<(), String> {
                     py_repr_str(word)
                 ));
             }
+            super::timing::check_channel(ch)?;
             for dev in &ch.devices {
                 dev.validate()?;
                 if !seen.insert(dev.id.as_str()) {
@@ -1692,6 +1756,9 @@ pub struct PollerConfig {
     pub log_level: String,
     #[serde(default = "d_stats")]
     pub stats_interval_s: f64,
+    /// Who has the next turn among the channels of a `serialization_group` (D-768).
+    #[serde(default, skip_serializing_if = "SerializationMode::is_default")]
+    pub serialization_mode: SerializationMode,
     #[serde(default = "d_obj")]
     pub mqtt: MqttCfg,
     #[serde(default = "d_obj")]
