@@ -304,7 +304,7 @@ checks:
         - open: "#/config"
         - see: ["#view-config", Water Plant]
         - open: "#/check"
-        - see: ["#view-check", Mixer]
+        - see: ["#view-check", Mixer, "#check-outboxes"]
         - open: "#/import"
         - see: "#import-form"
         - open: "#/audit"
@@ -435,6 +435,7 @@ checks:
         - menu: [Edit, New Tag]
         - fill: {"input[name=tag-name]": Pressure, "input[name=tag-address]": nonsense}
         - select: {"select[name=tag-dtype]": uint16}
+        - see: {in: "#tag-address-says", text: "Not valid:"}
         - click: "#ws-tdlg .ws-dlg-foot button.primary"
         - see: not a Modbus address
         - fill: {"input[name=tag-address]": "400002"}
@@ -632,8 +633,11 @@ checks:
       steps:
         - open: "#/alarms"
         - click: "#al-new"
-        - select: {"#al-dlg select[name=al-device]": Water Plant/Tank1}
-        - select: {"#al-dlg select[name=al-tag]": Setpoint}
+        - click: "#al-pick"
+        - fill: {"#pick-dlg input[name=pick-search]": setpoint}
+        - click: {in: "#pick-tree .br-row", text: Water Plant/Tank1/Setpoint}
+        - click: "#pick-ok"
+        - not_see: "#pick-dlg"
         - click: "#al-save"
         - see: Switch on at least one limit.
         - tick: "#al-dlg input[name=al-on-hi]"
@@ -735,6 +739,17 @@ checks:
         - see: "#drv-errors"
         - press: Escape
         - not_see: "#drv-dlg"
+    - check: A time window can follow the clock of a time zone
+      as: ada
+      steps:
+        - open: "#/tree/advanced"
+        - click: "#drv-new"
+        - select: {"#drv-dlg select[name=drv-kind]": Time window}
+        - select: {"#drv-dlg select[name=drv-window-mode]": "tumbling: one window after the other, the last that ended"}
+        - not_see: "#drv-dlg input[name=drv-time-zone]"
+        - tick: "#drv-dlg input[name=drv-window-clock]"
+        - see: "#drv-dlg input[name=drv-time-zone]"
+        - press: Escape
 
   Writing to a PLC:
     - check: A value outside the limits never leaves

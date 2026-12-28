@@ -1,6 +1,7 @@
 //! `check`: validate config, print the block plan and estimated cycle time per site.
 
 mod accounts;
+mod advice;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -295,6 +296,9 @@ pub fn run_check(
     if !overloaded.is_empty() {
         out(format!("OVERLOAD (estimated load > 100%, cycles will overrun): {}", overloaded.join(", ")));
     }
+    for hint in advice::hints(&loaded.channels, site, &registry, rtt) {
+        out(format!("HINT: {}", hint.text()));
+    }
     let outboxes = outbox_check(&loaded, &channels);
     if !outboxes.lines.is_empty() {
         out(String::new());
@@ -398,6 +402,8 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
     errors.extend(script_file_problems(config_dir, &loaded).into_iter().map(|e| format!("script: {e}")));
     let mut warnings = loaded.warnings.clone();
     warnings.extend(outboxes.warnings.iter().cloned());
+    let hints: Vec<Value> =
+        advice::hints(&loaded.channels, site, &registry, rtt).iter().map(advice::Hint::to_json).collect();
     let plans: Vec<&DevicePlan> = registry.plans.values().map(|p| p.as_ref()).collect();
     let mut by_driver: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for dp in &plans {
@@ -417,6 +423,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
             "subscribed_tags": plans.iter().map(|d| d.subscribed_tags()).sum::<usize>(),
             "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
         "overloaded": overloaded, "warnings": warnings, "outboxes": outboxes.sizing,
+        "hints": hints,
     })
 }
 

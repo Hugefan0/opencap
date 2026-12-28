@@ -367,6 +367,10 @@ pub trait EngineView: Send + Sync + 'static {
     fn system_tags(&self, _prefix: &str) -> Value {
         json!({"items": [], "revision": ""})
     }
+    /// The system tags whose path begins with `prefix`: their paths and dtypes, for `GET /api/v1/browse`.
+    fn system_tag_names(&self, _prefix: &str) -> Vec<(String, &'static str)> {
+        Vec::new()
+    }
     /// `POST /api/v1/devices/{id}/read-once`: read the device now and answer with what came back.
     async fn read_once(&self, _device_id: &str) -> Result<Value, ReadOnceError> {
         Err(ReadOnceError::UnknownDevice)

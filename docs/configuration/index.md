@@ -99,6 +99,7 @@ Every key is optional and has a default. The keys below are the whole list.
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opentag-engine check` estimates |
 | `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
 | `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
+| `derived.window_persist_interval_s` | `60` | how often the samples of time windows with `persist` are written (10 to 3600), to `derived-state.windows.json` beside the state file |
 | `opcua_server.dynamic_tags_anonymous` | `false` | may an anonymous OPC UA session make or read a dynamic tag (a device's `dynamic_tags`, [OPC UA server](../northbound/opcua-server/index.md#dynamic-tags))? Off: `BadUserAccessDenied`; a user name or certificate session is served. Left out of the file while `false` |
 | `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `manage_grants` (`api`: an admin sets the grants in the web UI, or `file`: only on the command line), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
@@ -374,6 +375,21 @@ A project can list **output streams** (RFC 0006): each one selects tags, says wh
 [history](#where-it-is-kept), the answer's `changes` lists what was removed and the audit line names it. A change the loader
 would refuse, or one whose audit line cannot be written, changes nothing. To give one another
 name, [rename it](#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel).
+
+## What `check` advises
+
+`opentag-engine check --config DIR` estimates how busy each channel is: the requests of a scan times `check.est_rtt_ms`. Its devices are read one after the other, so over 100 % the cycles
+overrun. The lines with `HINT:` say what to do about it, and the page **Check** of the web UI (**Tools**, **Check project**) shows the same:
+
+| Hint | What to do |
+|---|---|
+| *move A/Large to a channel of its own, which leaves 70%* | Make a channel for each device that is named; channels are read at the same time. The devices of one serial line are named together, because they share it |
+| *over 100% alone* | Another channel does not help this device: raise its `scan_ms`, read fewer tags, or put addresses next to each other |
+| *2 channels poll 192.0.2.10:502 … up to 2 connection(s)* | Nothing, if it is meant. Each device opens a connection of its own, and many PLCs and gateways take only a few |
+| *a Micro800 takes 16* | A limit that the maker names. For other devices look it up in the manual |
+| *on one line, so the channels wait for each other* | A second channel does not make a serial line faster |
+
+These are estimates: set `check.est_rtt_ms` to what you measure. How long an outage the outboxes cover is in the table *store and forward* ([how it is estimated](../northbound/index.md)).
 
 ## Secrets and environment variables
 

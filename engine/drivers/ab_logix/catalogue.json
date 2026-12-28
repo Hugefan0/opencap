@@ -9,6 +9,38 @@
     "Motor1.Status.Running",
     "Flags.5"
   ],
+  "address_help": [
+    {
+      "area": "Controller tag",
+      "form": "Tag",
+      "example": "Pump1_Speed",
+      "dtype": "float32"
+    },
+    {
+      "area": "Program tag",
+      "form": "Program:Name.Tag",
+      "example": "Program:MainProgram.Counter",
+      "dtype": "int32"
+    },
+    {
+      "area": "Array element",
+      "form": "Tag[index]",
+      "example": "Recipe[3]",
+      "dtype": "int32"
+    },
+    {
+      "area": "Structure member",
+      "form": "Tag.Member",
+      "example": "Motor1.Status.Running",
+      "dtype": "bool"
+    },
+    {
+      "area": "One bit of an integer",
+      "form": "Tag.bit",
+      "example": "Flags.5",
+      "dtype": "bool"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

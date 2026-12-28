@@ -968,6 +968,19 @@ impl SystemTagWriter {
         out
     }
 
+    /// The path and dtype of every tag whose path starts with `prefix`, without their values.
+    pub fn names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        let holds = |f: &str| f.starts_with(prefix) || prefix.strip_prefix(f).is_some_and(|r| r.starts_with('.'));
+        let mut folders: Vec<&String> = self.folders.keys().filter(|f| holds(f)).collect();
+        folders.sort();
+        let of = |folder: &String| {
+            let f = &self.folders[folder];
+            let named = f.names.iter().filter_map(|name| Some((format!("{folder}.{name}"), f.last.get(name)?.dtype())));
+            named.collect::<Vec<_>>()
+        };
+        folders.into_iter().flat_map(of).filter(|(path, _)| path.starts_with(prefix)).collect()
+    }
+
     /// The dtype of each of [`Self::device_values`]' tags, by the same keys.
     pub fn device_dtypes(&self, base: &str) -> serde_json::Map<String, serde_json::Value> {
         let mut out = serde_json::Map::new();

@@ -40,6 +40,23 @@ pub struct SerialLink {
     pub needs_port_on_network: bool,
 }
 
+/// The connections its devices take, and how many the other side has for us (D-776). `check` warns with it; nothing is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connections {
+    /// One for each device (one for each line, on a serial line). No limit is known that holds for every product.
+    OnePerDevice,
+    /// UDP: there are none to run out of.
+    Datagrams,
+    /// One for each device, and the maker names a limit.
+    AtMost {
+        most: u16,
+        /// The parameter that says the device is of the kind the limit is about; `None`: all are.
+        when: Option<&'static str>,
+        /// What has the limit, as the subject of "takes 16".
+        what: &'static str,
+    },
+}
+
 /// How a driver's tags are arrays (D-471).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arrays {
@@ -69,6 +86,7 @@ pub struct DriverInfo {
     /// The configuration's `driver:` name.
     pub name: &'static str,
     pub link: Link,
+    pub connections: Connections,
     /// The port a new device starts with; `None` when the protocol has no usual one.
     pub default_port: Option<u16>,
     pub arrays: Arrays,
@@ -129,6 +147,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "modbus_tcp",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(502),
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("400001 [10]")),
@@ -141,6 +160,12 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ab_logix",
         link: Link::Network,
+        connections: Connections::AtMost {
+            // Rockwell, Micro800 "communication protocol support": 16 EtherNet/IP server connections
+            most: 16,
+            when: Some("micro800"),
+            what: "a Micro800",
+        },
         default_port: Some(44_818),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Spaced("Recipe [8], Grid[0] [2,3]")),
@@ -153,6 +178,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ab_pccc",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(44_818),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Attached("N7:0 [10]")),
@@ -165,6 +191,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "s7",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(102),
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("DB1.DBW0 [5]")),
@@ -177,6 +204,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "melsec_mc",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("D100 [10]")),
@@ -189,6 +217,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "opcua_client",
         link: Link::NamedEndpoint,
+        connections: Connections::OnePerDevice,
         default_port: Some(4840),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Spaced("ns=2;s=Line1.Values [10]")),
@@ -206,6 +235,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[],
             needs_port_on_network: false,
         }),
+        connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("400001 [10]")),
@@ -223,6 +253,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[("error_check", "crc")],
             needs_port_on_network: false,
         }),
+        connections: Connections::OnePerDevice,
         default_port: None,
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Attached("N7:0 [10]")),
@@ -235,6 +266,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "simulator",
         link: Link::Simulated,
+        connections: Connections::Datagrams,
         default_port: None,
         arrays: Arrays::Field,
         kep_arrays: None,
@@ -247,6 +279,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "omron_fins",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(9600),
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("D100 [10]")),
@@ -264,6 +297,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             line_params: &[],
             needs_port_on_network: true,
         }),
+        connections: Connections::OnePerDevice,
         default_port: Some(20_000),
         arrays: Arrays::SingleValues(
             "a DNP3 point is read by its own index and the protocol has no array of points; make one tag per point \
@@ -279,6 +313,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "bacnet_ip",
         link: Link::Network,
+        connections: Connections::Datagrams,
         default_port: Some(47_808),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Element(
@@ -294,6 +329,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "snmp",
         link: Link::Network,
+        connections: Connections::Datagrams,
         default_port: Some(161),
         arrays: Arrays::SingleValues(
             "an SNMP value is one OID, and a table is columns of different types; make one tag per OID (a table \
@@ -309,6 +345,12 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "ads",
         link: Link::Network,
+        connections: Connections::AtMost {
+            // Beckhoff/ADS issue 201: the router closes the first connection when the same address opens a second
+            most: 1,
+            when: None,
+            what: "a TwinCAT router, from one address,",
+        },
         default_port: Some(48_898),
         arrays: Arrays::Field,
         kep_arrays: Some(KepArrays::Spaced("MAIN.aValues [10]")),
@@ -321,6 +363,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "iec104",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(2404),
         arrays: Arrays::SingleValues(
             "an IEC 60870-5-104 point is one information object with its own address; make one tag per \
@@ -336,6 +379,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
     DriverInfo {
         name: "enip",
         link: Link::Network,
+        connections: Connections::OnePerDevice,
         default_port: Some(44_818),
         arrays: Arrays::SingleValues(
             "an EtherNet/IP tag is one value at a byte offset of an assembly or an attribute; make one tag per value \

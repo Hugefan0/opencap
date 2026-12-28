@@ -204,6 +204,8 @@ async fn act(
     match part {
         Part::Tags => tags::create(edit, id, &body).await,
         Part::Generate => tags::generate(edit, id, &params, &body).await,
+        // nothing else is done with a POST to a tag, so one that is called `validate` loses nothing
+        Part::Tag(name) if name == "validate" => tags::validate(app, id, &body).await,
         Part::Groups => groups::create(edit, id, &body).await,
         Part::ReadOnce => running::read_once(&app, &id).await,
         Part::Browse => probe::browse(app, &caller, &id, &params, &body, Some(&headers)).await,

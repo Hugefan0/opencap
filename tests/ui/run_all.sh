@@ -17,11 +17,11 @@ engine="$bin/opentag-engine"
 export UI_TRACE_DIR="$out/traces"
 
 # name:simulator ("-" when the test needs only the engine)
-tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- trend_math:- trends:- trends_truth:- trends_use:- derived:- signing_in:- users:- roles:- stations:- node_config:- import_merge:- opcua_server:- north_servers:- trace:- outbox:- streams:- connections:- tag_types_arrays:- tag_groups:- move:- project_view:- redundancy:- dynamic_tags:- field_check:- discover:enip_sim publish_settings:- desktop_window:- launcher:- stop_writes:- writes:- checklist:modbus_slave"
+tests="browse_dialogs:logix_browse_sim wizards:logix_browse_sim bacnet:bacnet_sim snmp:snmp_sim ads:ads_sim iec104:iec104_sim dnp3_wizard:dnp3_outstation_sim alarms:- datalogger:- trend_math:- trends:- trends_truth:- trends_use:- derived:- signing_in:- users:- roles:- stations:- node_config:- import_merge:- opcua_server:- north_servers:- trace:- outbox:- streams:- connections:- tag_types_arrays:- tag_groups:- move:- check:- picker:- project_view:- redundancy:- dynamic_tags:- field_check:- discover:enip_sim publish_settings:- desktop_window:- launcher:- stop_writes:- writes:- checklist:modbus_slave"
 # a test that nobody lists would never run. Not tests: a measurement, and what the tests share
 for file in "$here"/*.js; do
   name="$(basename "$file" .js)"
-  case " $tests explore_large: live_world: trend_page: accounts: accounts_world: stored: " in *" $name:"*) ;; *) echo "$name.js is not in the list of $0" >&2; exit 2 ;; esac
+  case " $tests explore_large: live_world: trend_page: accounts: accounts_world: stored: pick: " in *" $name:"*) ;; *) echo "$name.js is not in the list of $0" >&2; exit 2 ;; esac
 done
 failed=""; ran=0
 for entry in $tests; do

@@ -177,6 +177,7 @@ mod catalogue_tests {
                 "params_schema",
                 "dtypes",
                 "address_examples",
+                "address_help",
             ] {
                 assert!(!e[key].is_null(), "{} lacks {key}", e["name"]);
             }

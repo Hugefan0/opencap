@@ -1700,6 +1700,26 @@ Fields: `file` (string), `detail` (string), `moved` (boolean).
 
 Fields: `file` (string), `error` (string).
 
+### `derived.windows_unusable`
+
+`warning`, since 3.1.0. Time windows start empty: `problem`
+
+**Why:** The file is damaged or may not be read, or the clock of the computer is behind the time in it.
+
+**What to do:** The windows fill again by themselves. If the clock was wrong, set up time synchronisation that is done before the service starts; otherwise look at the disk and the rights of the file.
+
+Fields: `file` (string), `problem` (string).
+
+### `derived.windows_write_failed`
+
+`error`, since 3.1.0. The samples of the time windows cannot be saved to `file`: `error`
+
+**Why:** The disk is full or cannot be written. The windows go on in memory; after a restart they would start empty.
+
+**What to do:** Free disk space, or let the user of the service write the folder of `derived.state_file`.
+
+Fields: `file` (string), `error` (string).
+
 ### `derived.total_reset`
 
 `info`, since 2.0.1. The total of `derived` was set from `previous` to `value`.
@@ -1715,6 +1735,14 @@ Fields: `derived` (string), `previous` (number), `value` (number), `saved` (bool
 **Why:** The engine started.
 
 Fields: `file` (string), `restored` (integer).
+
+### `derived.windows_restored`
+
+`info`, since 3.1.0. `restored` time windows go on with the samples in `file`; no samples were taken for `off_s` s.
+
+**Why:** The engine started, and the project has windows that are kept across a restart.
+
+Fields: `file` (string), `restored` (integer), `off_s` (integer).
 
 ## Output streams
 

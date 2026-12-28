@@ -432,13 +432,15 @@ async fn every_window_vector_gives_the_hand_worked_answer_with_an_injected_clock
         if extra.get("dtype").is_none() {
             extra["dtype"] = json!("float64");
         }
+        // a window that does not follow the clock gives the same answer whatever it says
+        let wall = case.get("wall").and_then(Json::as_str).map_or(secs(100), |w| w.parse().unwrap());
         let (state, mono) = clocked();
         let set = DerivedSet::build(&[window_spec(extra)], &float, &ScriptLimits::default(), state);
         assert!(set.problems().is_empty(), "{name}: {:?}", set.problems());
         for step in case["steps"].as_array().unwrap() {
             let t = step["t"].as_i64().unwrap();
             mono.store(t, Ordering::Relaxed);
-            let out = set.evaluate(0, &[input_of(step)], secs(100 + t / 1000)).await;
+            let out = set.evaluate(0, &[input_of(step)], wall + chrono::Duration::milliseconds(t)).await;
             let at = format!("{name} @ {t} ms");
             assert!(out.error.is_none(), "{at}: {out:?}");
             match (step.get("expect"), step.get("expect_quality")) {
@@ -528,6 +530,22 @@ async fn a_window_is_not_fooled_by_the_wall_clock() {
         let o = set.evaluate(0, &[good(1.0, secs(1))], wall).await;
         assert_eq!(o.value, Some(Value::Float((i + 1) as f64)), "step {i}");
     }
+}
+
+#[tokio::test]
+async fn a_clock_that_is_set_back_does_not_hold_up_a_tag_on_a_timer() {
+    let w = World::new();
+    w.set("a", 1.0);
+    let timer = window_spec(json!({"inputs": {"x": "P/D/a"}, "aggregate": "count", "window_ms": 60_000,
+                                   "trigger": {"kind": "interval", "every_ms": 50}}));
+    let (stop, h, _) = w.start(&[timer]);
+    let count = || w.get("D/C", "win").value.and_then(|v| v.as_f64()).unwrap_or(0.0);
+    eventually("the first samples", 10, || count() >= 2.0).await;
+    w.now.fetch_sub(3_600_000, Ordering::Relaxed);
+    let before = count();
+    eventually("samples after the step", 10, || count() >= before + 3.0).await;
+    stop.cancel();
+    h.await.unwrap();
 }
 
 #[tokio::test]

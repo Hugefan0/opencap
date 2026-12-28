@@ -4,6 +4,7 @@ pub mod alarm_edit;
 pub mod alarms;
 pub mod arrays;
 pub mod audit;
+pub mod browse;
 pub mod cache;
 mod change;
 pub mod connection_edit;

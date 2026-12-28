@@ -642,13 +642,7 @@
             </div>
           </template>
         </div>
-        <div class="drv-pick" id="drv-pick">
-          <select name="drv-pick-device" x-model="dd.pick.device" @change="drvPickDevice()" :aria-label="t('derived.pick_device')"><option value="" x-text="t('derived.pick_device')"></option><template x-for="d in drvDevices()" :key="d"><option :value="d" x-text="d"></option></template></select>
-          <select name="drv-pick-tag" x-model="dd.pick.tag" :disabled="!dd.pick.tags.length" :aria-label="t('derived.pick_tag')"><option value="" x-text="t('derived.pick_tag')"></option><template x-for="n in dd.pick.tags" :key="n"><option :value="n" x-text="n"></option></template></select>
-          <input type="text" name="drv-pick-name" class="drv-in-name" autocomplete="off" x-model="dd.pick.name" :placeholder="t('derived.input_name')" :aria-label="t('derived.input_name')">
-          <button type="button" id="drv-pick-add" @click="drvPickAdd()" :disabled="!dd.pick.tag" x-text="t('derived.pick_add')"></button>
-          <select name="drv-pick-derived" @change="drvPickDerived($event.target.value); $event.target.value = ''" :aria-label="t('derived.pick_derived')"><option value="" x-text="t('derived.pick_derived')"></option><template x-for="p in drvDerivedPaths()" :key="p"><option :value="p" x-text="p"></option></template></select>
-        </div>
+        <p><button type="button" id="drv-pick" @click="drvPick()" x-text="t('pick.open')"></button></p>
         <template x-if="drvIsExpr()">
           <div class="stack">
             <h3 x-text="t(dd.f.kind === 'script' ? 'derived.f_script' : 'derived.f_expression')"></h3>
@@ -672,6 +666,9 @@
             <label class="field"><span x-text="t('derived.f_aggregate')"></span> <select name="drv-aggregate" x-model="dd.f.aggregate"><template x-for="a in drvAggs" :key="a"><option :value="a" x-text="t('derived.agg_' + a)"></option></template></select></label>
             <label class="field"><span x-text="t('derived.f_window_s')"></span> <input type="text" inputmode="decimal" name="drv-window-s" x-model="dd.f.window_s"><span class="error small" x-show="drvErr('window_s')" x-text="drvErr('window_s')"></span></label>
             <label class="field"><span x-text="t('derived.f_window_mode')"></span> <select name="drv-window-mode" x-model="dd.f.window_mode"><option value="sliding" x-text="t('derived.mode_sliding')"></option><option value="tumbling" x-text="t('derived.mode_tumbling')"></option></select></label>
+            <label class="field check" x-show="drvIsTumbling()"><span x-text="t('derived.f_window_clock')"></span> <input type="checkbox" name="drv-window-clock" x-model="dd.f.window_clock" @change="drvClockChanged()"></label>
+            <label class="field" x-show="drvOnClock()"><span x-text="t('derived.f_time_zone')"></span> <input type="text" name="drv-time-zone" autocomplete="off" spellcheck="false" x-model="dd.f.time_zone"><span class="error small" x-show="drvErr('time_zone')" x-text="drvErr('time_zone')"></span></label>
+            <label class="field check"><span x-text="t('derived.f_window_persist')"></span> <input type="checkbox" name="drv-window-persist" x-model="dd.f.window_persist"></label>
             <label class="field" x-show="drvIsRate()"><span x-text="t('derived.f_per')"></span> <select name="drv-window-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
             <p class="muted small wide" x-text="t('derived.window_help')"></p>
           </fieldset>
@@ -715,15 +712,14 @@
           <div class="stack">
             <fieldset>
               <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="tag-name" autocomplete="off" x-model="tagDlg.f.name" :disabled="tgIsEdit()"><span class="error small" x-show="tgErr('name')" x-text="tgErr('name')"></span></label>
-              <label class="field"><span><span x-text="t('common.address')"></span> <button type="button" class="link small" name="tag-address-help" @click.prevent="openAddressHelp('tag')" x-text="t('help.menu')"></button></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span></label>
-              <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype"><template x-for="n in tgDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
-              <label class="field" x-show="tgArrays()"><span x-text="t('ws.tag_array')"></span> <input type="text" name="tag-array" autocomplete="off" spellcheck="false" x-model="tagDlg.f.array" :placeholder="t('ws.tag_array_hint')"><span class="error small" x-show="tgErr('array')" x-text="tgErr('array')"></span></label>
+              <label class="field"><span><span x-text="t('common.address')"></span> <button type="button" class="link small" name="tag-address-help" @click.prevent="openAddressHelp('tag')" x-text="t('help.menu')"></button></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address" @input="tgCheck()"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span><span id="tag-address-says" role="status" :class="tgVerdict().css" x-show="tgVerdict().text && !tgErr('address')" x-text="tgVerdict().text"></span></label>
+              <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype" @change="tgCheck()"><template x-for="n in tgDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
+              <label class="field" x-show="tgArrays()"><span x-text="t('ws.tag_array')"></span> <input type="text" name="tag-array" autocomplete="off" spellcheck="false" x-model="tagDlg.f.array" @input="tgCheck()" :placeholder="t('ws.tag_array_hint')"><span class="error small" x-show="tgErr('array')" x-text="tgErr('array')"></span></label>
               <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="tag-scan" x-model="tagDlg.f.scan_ms"><span class="error small" x-show="tgErr('scan_ms')" x-text="tgErr('scan_ms')"></span></label>
               <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="tag-enabled" x-model="tagDlg.f.enabled"></label>
             </fieldset>
             <p class="muted small tag-examples" x-show="tgExamples().length"><span x-text="t('ws.tag_examples', {driver: tgDriverName()})"></span>
-              <template x-for="a in tgExamples()" :key="a"><button type="button" class="chip" @click="tgPickExample(a)" x-text="a"></button></template></p>
-            <p class="muted small" x-text="t('ws.tag_address_hint')"></p>
+              <template x-for="a in tgForms()" :key="a.area + a.form"><button type="button" class="chip" :title="tgFormTitle(a)" @click="tgPickForm(a)" x-text="a.example"></button></template></p>
             <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="tag-description" autocomplete="off" x-model="tagDlg.f.description"><span class="error small" x-show="tgErr('description')" x-text="tgErr('description')"></span></label>
             <label class="field check"><span x-text="t('ws.tag_scaling')"></span> <input type="checkbox" name="tag-scaled" x-model="tagDlg.f.scaled"></label>
             <fieldset x-show="tgScaled()">
@@ -1141,9 +1137,9 @@
       <div class="ws-dlg-body">
         <p x-text="ahSyntax(ah.driver)"></p>
         <h3 class="gn-h" x-text="t('help.examples')"></h3>
-        <ul class="ah-examples">
-          <template x-for="a in ahExamples()" :key="a"><li><button type="button" class="link" @click="ahPick(a)"><code x-text="a"></code></button></li></template>
-        </ul>
+        <table class="grid" id="ah-forms">
+          <tbody><template x-for="a in ahForms()" :key="a.area + a.form"><tr><td x-text="a.area"></td><td><code x-text="a.form"></code></td><td><button type="button" class="link" @click="ahPick(a)"><code x-text="a.example"></code></button></td><td x-text="a.dtype"></td></tr></template></tbody>
+        </table>
         <p class="small"><span x-text="t('help.dtypes')"></span> <span x-text="ahDtypes().join(', ')"></span></p>
         <h3 class="gn-h" x-text="t('help.check')"></h3>
         <div class="gn-part">
@@ -1152,7 +1148,7 @@
           <button type="button" name="help-check" :disabled="!ahCanCheck()" @click="ahCheck()" x-text="t('help.check_btn')"></button>
         </div>
         <p :class="ah.resultClass" x-show="ah.result" x-text="ah.result"></p>
-        <p class="muted small" x-show="!may('devices.probe')" x-text="t('help.check_admin')"></p>
+        <p class="muted small" x-show="!may('project.edit')" x-text="t('help.check_admin')"></p>
       </div>
       <div class="ws-dlg-foot"><button type="button" class="primary" @click="closeAddressHelp()" x-text="t('help.close')"></button></div>
     </div>
@@ -1308,6 +1304,7 @@
   <p class="muted small" x-rich="rich(writesLive() ? 'writes.quick_intro' : 'quick.intro')"></p>
   <div class="quick">
     <nav class="quick-tree" :aria-label="t('common.devices')">
+      <button type="button" id="quick-pick" @click="pickTag()" x-text="t('quick.pick')"></button>
       <input type="search" :placeholder="t('common.filter_devices_placeholder')" :aria-label="t('common.filter_devices')" x-model="q">
       <p class="error" x-show="devError" x-text="devError"></p>
       <p class="muted small" x-show="!devError && !has(tree())" x-text="t('quick.no_polled_device_matches')"></p>
@@ -1581,6 +1578,8 @@
     <div>
       <div class="error-box" x-show="has(report.errors)"><strong x-text="t('check.drivers_reject_some_devices')"></strong><ul><template x-for="(e, i) in report.errors" :key="i"><li x-text="e"></li></template></ul></div>
       <div class="banner warn" x-show="has(report.overloaded)" x-text="t('check.overloaded', {devices: join(report.overloaded)})"></div>
+      <template x-if="advice"><div x-data="checkAdvice" id="check-hints" x-show="has(hints())"><h2 x-text="t('check.hints')"></h2>
+        <ul><template x-for="h in hints()" :key="h.id"><li :data-kind="h.kind" :class="h.bad ? 'error' : ''" x-text="h.text"></li></template></ul><p class="muted" x-text="moreHints()"></p></div></template>
       <div class="cards">
         <div class="card"><div class="label" x-text="t('common.devices')"></div><div class="value" x-text="totals().devices"></div><div class="sub" x-text="t('check.devices_sub', {channels: totals().channels, excluded: totals().excluded_at_import})"></div></div>
         <div class="card"><div class="label" x-text="t('check.blocks')"></div><div class="value" x-text="totals().blocks"></div></div>
@@ -1610,6 +1609,13 @@
           </template>
         </table>
       </div>
+      <template x-if="advice"><div x-data="checkAdvice" id="check-outboxes" x-show="has(outboxRows())"><h2 x-text="outageText()"></h2>
+        <div class="table-wrap"><table class="responsive">
+          <thead><tr><th x-text="t('check.agent')"></th><th x-text="t('check.messages_per_s')"></th><th x-text="t('check.needed')"></th><th x-text="t('check.capacity')"></th><th x-text="t('check.covers')"></th></tr></thead>
+          <tbody><template x-for="o in outboxRows()" :key="o.agent"><tr>
+            <td :data-label="t('check.agent')" x-text="o.agent"></td><td :data-label="t('check.messages_per_s')" x-text="o.rate"></td><td :data-label="t('check.needed')" x-text="o.needed"></td><td :data-label="t('check.capacity')" x-text="o.capacity"></td>
+            <td :data-label="t('check.covers')"><span x-text="o.covers"></span> <span class="badge state-demoted" x-show="!o.enough" x-text="t('check.too_small')"></span></td>
+          </tr></template></tbody></table></div></div></template>
       <template x-if="has(report.warnings)"><div><h2 x-text="t('common.warnings')"></h2><ul class="warnings"><template x-for="(w, i) in report.warnings" :key="i"><li x-text="w"></li></template></ul></div></template>
     </div>
   </template>
@@ -1792,6 +1798,8 @@
       <h3 x-text="t('streams.sec_select')"></h3>
       <label class="wide"><span x-text="t('streams.include')"></span>
         <textarea name="include" rows="3" spellcheck="false" x-model="form.include" :placeholder="t('streams.include_hint')"></textarea><span class="field-error" x-show="err('select.include')" x-text="err('select.include')"></span></label>
+      <p class="wide" x-show="mayEdit()"><button type="button" id="stream-pick" @click="pickFor('include')" x-text="t('pick.open')"></button>
+        <button type="button" id="stream-pick-not" @click="pickFor('exclude')" x-text="t('streams.pick_not')"></button></p>
       <label class="wide"><span x-text="t('streams.exclude')"></span>
         <textarea name="exclude" rows="2" spellcheck="false" x-model="form.exclude"></textarea><span class="field-error" x-show="err('select.exclude')" x-text="err('select.exclude')"></span></label>
       <label><span x-text="t('streams.quality')"></span>
@@ -2267,8 +2275,7 @@
       <form class="ws-dlg-body grid-form" @submit.prevent="alSave()">
         <div class="error-box" id="al-errors" x-show="has(ed.general)"><ul><template x-for="(e, i) in ed.general" :key="i"><li x-text="e"></li></template></ul></div>
         <fieldset x-show="alPicking()">
-          <label class="field"><span x-text="t('derived.pick_device')"></span> <select name="al-device" x-model="ed.device" @change="alPickDevice()"><option value="" x-text="t('derived.none')"></option><template x-for="d in ed.devices" :key="d"><option :value="d" x-text="d"></option></template></select></label>
-          <label class="field"><span x-text="t('derived.pick_tag')"></span> <select name="al-tag" x-model="ed.name" :disabled="!ed.tags.length" @change="alPickTag()"><option value="" x-text="t('derived.none')"></option><template x-for="n in ed.tags" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+          <p class="wide"><button type="button" id="al-pick" @click="alPick()" x-text="t('pick.open_one')"></button></p>
         </fieldset>
         <h3 x-text="t('alarms.sec_general')"></h3>
         <fieldset>
@@ -2493,9 +2500,7 @@
         </fieldset>
         <h3 x-text="t('logger.sec_items')"></h3>
         <fieldset>
-          <label class="field"><span x-text="t('derived.pick_device')"></span> <select name="dl-device" x-model="ed.device" @change="dlPickDevice()"><option value="" x-text="t('derived.none')"></option><template x-for="d in ed.devices" :key="d"><option :value="d" x-text="d"></option></template></select></label>
-          <label class="field"><span x-text="t('derived.pick_tag')"></span> <select name="dl-tag" x-model="ed.name" :disabled="!ed.tags.length"><option value="" x-text="t('logger.all_tags')"></option><template x-for="n in ed.tags" :key="n"><option :value="n" x-text="n"></option></template></select></label>
-          <div class="field wide"><button type="button" class="small" id="dl-add-tag" :disabled="dlAddDisabled()" @click="dlAddTag()" x-text="t('logger.add_item')"></button></div>
+          <p class="wide"><button type="button" id="dl-pick" @click="dlPick()" x-text="t('pick.open')"></button></p>
           <label class="field wide"><span x-text="t('logger.include')"></span> <textarea name="dl-include" rows="4" spellcheck="false" autocomplete="off" x-model="ed.f.include" @input="dlSyncWide()"></textarea><span class="muted small" x-text="t('logger.include_hint')"></span><span class="error small" x-show="dlErr('include')" x-text="dlErr('include')"></span></label>
           <label class="field wide"><span x-text="t('logger.exclude')"></span> <textarea name="dl-exclude" rows="2" spellcheck="false" autocomplete="off" x-model="ed.f.exclude"></textarea></label>
           <label class="field"><span x-text="t('logger.quality')"></span> <select name="dl-quality" x-model="ed.f.quality"><template x-for="q in dlQualities" :key="q"><option :value="q" :selected="q === ed.f.quality" x-text="t('logger.quality_' + q)"></option></template></select></label>

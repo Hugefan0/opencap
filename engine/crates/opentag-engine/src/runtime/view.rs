@@ -65,6 +65,10 @@ impl EngineView for Poller {
         json!({"items": self.systags.items(prefix), "revision": config_revision(&self.config_dir)})
     }
 
+    fn system_tag_names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        self.systags.names(prefix)
+    }
+
     fn redundancy(&self) -> Value {
         self.pair_json()
     }

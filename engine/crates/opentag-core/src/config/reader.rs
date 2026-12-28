@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value as Json};
 
+use super::browse::Browse;
 use super::cache::DirCache;
 use super::history_tags::HistoryTags;
 use super::loader::{is_v2, load_project, ConfigError, PROJECT_FILE};
@@ -168,12 +169,18 @@ pub struct ConfigReader {
     /// The warnings of `load_config`, or why it fails.
     validity: DirCache<Result<Vec<String>, String>>,
     history: DirCache<Arc<HistoryTags>>,
+    browse: DirCache<Arc<Browse>>,
 }
 
 impl ConfigReader {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let (parsed, validity, history) = (DirCache::default(), DirCache::default(), DirCache::default());
-        Self { dir: dir.into(), parsed, validity, history }
+        Self {
+            dir: dir.into(),
+            parsed: DirCache::default(),
+            validity: DirCache::default(),
+            history: DirCache::default(),
+            browse: DirCache::default(),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -294,6 +301,18 @@ impl ConfigReader {
         Err(ReadError::not_found(format!("unknown device {}", r(id))))
     }
 
+    /// The device without its tags and groups, to look at a tag that it does not have yet.
+    pub fn device_without_tags(&self, id: &str) -> Result<Json, ReadError> {
+        let st = self.state()?;
+        let found = Self::channels(&st).iter().flat_map(|c| &c.devices).find(|d| d.id == id);
+        let device = found.ok_or_else(|| ReadError::not_found(format!("unknown device {}", r(id))))?;
+        let mut bare =
+            Device::new(&device.id, &device.channel, &device.name, &device.driver, &device.host, device.port, vec![]);
+        bare.params = device.params.clone();
+        bare.scan_ms = device.scan_ms;
+        Self::device_json(&bare)
+    }
+
     pub fn get_tag(&self, id: &str, tag: &str) -> Result<Json, ReadError> {
         let dev = self.get_device(id)?;
         for t in dev["device"]["tags"].as_array().into_iter().flatten() {
@@ -309,6 +328,14 @@ impl ConfigReader {
         self.history.get_or(&self.dir, || {
             let State { revision, project } = self.state()?;
             Ok(Arc::new(HistoryTags::new(revision, project, &history_sources(&self.dir)?)))
+        })
+    }
+
+    /// The channels, devices, groups and tags, to look through a level at a time.
+    pub fn browse(&self) -> Result<Arc<Browse>, ReadError> {
+        self.browse.get_or(&self.dir, || {
+            let State { revision, project } = self.state()?;
+            Ok(Arc::new(Browse::new(revision, project)))
         })
     }
 

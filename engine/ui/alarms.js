@@ -147,7 +147,7 @@
       al: { loaded: false, items: [], total: 0, summary: null, error: "", q: "", min: "", comment: "", busy: false },
       hs: { loaded: false, items: [], next: null, pages: [], q: "", event: "", error: "" },
       df: { loaded: false, list: [], problems: [], revision: "", error: "", q: "" },
-      ed: { open: false, mode: "new", tag: "", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, picking: false, device: "", name: "", devices: [], tags: [] },
+      ed: { open: false, mode: "new", tag: "", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, picking: false },
       alTypes: TYPES, alLimits: LIMITS, alPers: PERS, alDirections: DIRECTIONS, alEvents: EVENTS,
 
       init: function () {
@@ -311,7 +311,6 @@
         else { ed.mode = "new"; ed.orig = ""; ed.f = blank(); if (tag) ed.f.id = this.alFreeId(tag); }
         ed.open = true;
         ed.picking = !tag;
-        if (!tag) { ed.device = ""; ed.name = ""; ed.tags = []; this.alLoadDevices(); }
         // New alarm is offered on every tab, but the definitions (and the revision a save must quote) load only on the Definitions tab
         if (!this.df.loaded || !this.df.revision) this.alDefinitions();
         ui.focusDialog("al-dlg");
@@ -337,29 +336,9 @@
       alPicking: function () { return this.ed.picking; },
       alTitle: function () { return this.ed.tag ? tr("alarms.dlg_tag", { tag: this.ed.tag }) : tr("alarms.dlg_new"); },
       alIsEdit: function () { return this.ed.mode === "edit"; },
-      alLoadDevices: function () {
+      alPick: function () {
         var self = this;
-        Promise.all([call("GET", "/api/v1/status"), call("GET", "/api/v1/derived").catch(function () { return { derived: [] }; })]).then(function (r) {
-          var ids = [];
-          (r[0].channels || []).forEach(function (c) { c.devices.forEach(function (d) { ids.push(d.id); }); });
-          (r[1].derived || []).forEach(function (d) { var id = splitTag(d.path)[0]; if (id && ids.indexOf(id) === -1) ids.push(id); });
-          self.ed.devices = ids.sort();
-        }).catch(function (e) { self.ed.general = [e.message]; });
-      },
-      alPickDevice: function () {
-        var self = this, ed = this.ed, id = ed.device;
-        ed.name = ""; ed.tags = []; ed.tag = "";
-        if (!id) return;
-        var names = function (list) { if (ed.device === id) ed.tags = list; };
-        call("GET", "/api/v1/devices/" + encId(id) + "/values").then(function (v) { names(Object.keys(v || {})); })
-          .catch(function () {
-            call("GET", "/api/v1/devices/" + encId(id) + "/tags").then(function (r) { names((r.tags || []).map(function (t) { return t.name; })); }).catch(function (e) { self.ed.general = [e.message]; });
-          });
-      },
-      alPickTag: function () {
-        var ed = this.ed;
-        ed.tag = ed.device && ed.name ? ed.device + "/" + ed.name : "";
-        if (ed.tag) ed.f.id = this.alFreeId(ed.tag);
+        ui.pickTags({ title: tr("alarms.pick_title"), done: function (l) { self.ed.tag = l[0].path; self.ed.f.id = self.alFreeId(l[0].path); } });
       },
       alIsLimit: function () { return this.ed.f.type === "limit"; },
       alIsDigital: function () { return this.ed.f.type === "digital"; },

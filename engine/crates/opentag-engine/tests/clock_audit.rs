@@ -54,6 +54,25 @@ fn alarm_delays_and_windows_use_the_monotonic_clock() {
 }
 
 #[test]
+fn derived_tags_are_due_and_windows_age_by_the_monotonic_clock() {
+    // The time on the wall comes in as `DerivedTask`'s `clock`: it stamps the values, integrates the totalizers (which skip a
+    // stretch that is negative or longer than ten periods), and tells a window on the clock (`window_align`, D-774) when to
+    // turn. When a tag is evaluated and when a sample is too old is decided with `Instant` and `DerivedState::mono`.
+    audit(
+        &guard::sources_in("north"),
+        "north/streams/src/derived",
+        &[
+            // the time of an error, and the time of the dummy inputs of a draft
+            (".rs", &["stats.fail(Utc::now(), ", "ts: Some(Utc::now()) }", "set.evaluate(0, &probe, Utc::now())"]),
+            // the time in the file and in the status
+            ("/state.rs", &["me.save(Utc::now())"]),
+            // the same; it is also the only way to know how long the engine was off
+            ("/window_file.rs", &["me.save(Utc::now())"]),
+        ],
+    );
+}
+
+#[test]
 fn the_data_logger_stamps_records_with_the_wall_clock_and_the_retention_cutoff_goes_through_the_guard() {
     audit(
         &guard::sources_in("north"),

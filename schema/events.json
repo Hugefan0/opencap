@@ -2032,6 +2032,39 @@
       "fix": "Free disk space, or let the user of the service write the folder of `derived.state_file`."
     },
     {
+      "name": "derived.windows_restored",
+      "levels": ["info"],
+      "source": "derived",
+      "since": "3.1.0",
+      "required": {"file": "string", "restored": "integer", "off_s": "integer"},
+      "optional": {},
+      "message": "{restored} time windows go on with the samples in {file}; no samples were taken for {off_s} s.",
+      "cause": "The engine started, and the project has windows that are kept across a restart.",
+      "fix": ""
+    },
+    {
+      "name": "derived.windows_unusable",
+      "levels": ["warning"],
+      "source": "derived",
+      "since": "3.1.0",
+      "required": {"file": "string", "problem": "string"},
+      "optional": {},
+      "message": "Time windows start empty: {problem}",
+      "cause": "The file is damaged or may not be read, or the clock of the computer is behind the time in it.",
+      "fix": "The windows fill again by themselves. If the clock was wrong, set up time synchronisation that is done before the service starts; otherwise look at the disk and the rights of the file."
+    },
+    {
+      "name": "derived.windows_write_failed",
+      "levels": ["error"],
+      "source": "derived",
+      "since": "3.1.0",
+      "required": {"file": "string", "error": "string"},
+      "optional": {},
+      "message": "The samples of the time windows cannot be saved to {file}: {error}",
+      "cause": "The disk is full or cannot be written. The windows go on in memory; after a restart they would start empty.",
+      "fix": "Free disk space, or let the user of the service write the folder of `derived.state_file`."
+    },
+    {
       "name": "stream.not_running",
       "levels": ["warning"],
       "source": "stream",

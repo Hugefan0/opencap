@@ -35,6 +35,10 @@ pub const MAX_WINDOW_MS: i64 = 7 * 86_400_000;
 pub const MAX_WINDOW_SAMPLES: i64 = 10_000;
 /// ...and this many over all the sliding windows of a node (16 bytes a sample: 16 MB at most).
 pub const MAX_NODE_WINDOW_SAMPLES: i64 = 1_000_000;
+/// The windows that are kept across a restart hold at most this many samples together (D-774): their file is written as a whole,
+/// and with this many it has about 3 MB.
+pub const MAX_KEPT_WINDOW_SAMPLES: i64 = 100_000;
+const DAY_MS: i64 = 86_400_000;
 
 /// Words an input cannot be named, because the expression language uses them.
 const RESERVED: &[&str] = &[
@@ -88,7 +92,7 @@ fn d_true() -> bool {
     true
 }
 
-/// The `derived` section of the node settings: where totalizers keep their totals (D-571).
+/// The `derived` section of the node settings: where totalizers keep their totals (D-571) and windows their samples (D-774).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DerivedNodeCfg {
@@ -98,9 +102,18 @@ pub struct DerivedNodeCfg {
     /// How often the totals are written. A crash of the node loses at most this much accumulation.
     #[serde(default = "d_persist_interval")]
     pub persist_interval_s: u64,
+    /// How often the samples of the windows that persist are written. A crash loses at most this much of them, or longer when
+    /// they are many (`opentag_streams::derived::window_file`).
+    #[serde(default = "d_window_persist_interval")]
+    pub window_persist_interval_s: u64,
 }
 
 pub const DEFAULT_PERSIST_INTERVAL_S: u64 = 10;
+pub const DEFAULT_WINDOW_PERSIST_INTERVAL_S: u64 = 60;
+
+fn d_window_persist_interval() -> u64 {
+    DEFAULT_WINDOW_PERSIST_INTERVAL_S
+}
 
 fn d_persist_interval() -> u64 {
     DEFAULT_PERSIST_INTERVAL_S
@@ -108,7 +121,11 @@ fn d_persist_interval() -> u64 {
 
 impl Default for DerivedNodeCfg {
     fn default() -> Self {
-        Self { state_file: None, persist_interval_s: DEFAULT_PERSIST_INTERVAL_S }
+        Self {
+            state_file: None,
+            persist_interval_s: DEFAULT_PERSIST_INTERVAL_S,
+            window_persist_interval_s: DEFAULT_WINDOW_PERSIST_INTERVAL_S,
+        }
     }
 }
 
@@ -124,6 +141,12 @@ impl DerivedNodeCfg {
         if !(1..=3600).contains(&self.persist_interval_s) {
             return Err(format!("derived.persist_interval_s: {} is not between 1 and 3600", self.persist_interval_s));
         }
+        if !(10..=3600).contains(&self.window_persist_interval_s) {
+            return Err(format!(
+                "derived.window_persist_interval_s: {} is not between 10 and 3600",
+                self.window_persist_interval_s
+            ));
+        }
         Ok(())
     }
 
@@ -133,6 +156,11 @@ impl DerivedNodeCfg {
             Some(p) => p.into(),
             None => std::path::Path::new(saf_path).with_file_name("derived-state.json"),
         }
+    }
+
+    /// The file with the samples of the windows: beside the state file and named after it (`derived-state.windows.json`).
+    pub fn window_file(&self, saf_path: &str) -> std::path::PathBuf {
+        self.file(saf_path).with_extension("windows.json")
     }
 }
 
@@ -181,8 +209,23 @@ pub enum WindowMode {
     /// The last `window_ms` before now, recomputed at every evaluation.
     #[default]
     Sliding,
-    /// Consecutive windows of `window_ms` from the start of the tag; the output is the last window that ended.
+    /// Consecutive windows of `window_ms`; the output is the last window that ended.
     Tumbling,
+}
+
+/// Where the windows of a tumbling window begin (D-774).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAlign {
+    /// At the first evaluation of the tag.
+    #[default]
+    Start,
+    /// At round times of the clock in the tag's `time_zone`: on the hour, at midnight, on Monday.
+    Clock,
+}
+
+fn is_start(a: &WindowAlign) -> bool {
+    *a == WindowAlign::Start
 }
 
 fn is_sliding(m: &WindowMode) -> bool {
@@ -257,7 +300,7 @@ pub struct DerivedSpec {
     pub per: Option<Per>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<String>,
-    /// Totalizer: keep the total across restarts (default true; D-571).
+    /// Keep the total of a totalizer (default true; D-571) or the samples of a window (default false; D-774) across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persist: Option<bool>,
     /// Window: what is computed, over how long (`window_ms`), and how the window moves (D-570).
@@ -267,6 +310,11 @@ pub struct DerivedSpec {
     pub window_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "is_sliding")]
     pub window_mode: WindowMode,
+    /// Tumbling window: where the windows begin, and for `clock` in which time zone (IANA name; UTC when it is left out).
+    #[serde(default, skip_serializing_if = "is_start")]
+    pub window_align: WindowAlign,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     #[serde(default, skip_serializing_if = "is_propagate")]
     pub quality: QualityMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,6 +347,11 @@ impl DerivedSpec {
     /// Whether a totalizer keeps its total across restarts (the default).
     pub fn persists(&self) -> bool {
         self.kind == DerivedKind::Totalizer && self.persist.unwrap_or(true)
+    }
+
+    /// Whether a window keeps its samples across restarts (not unless it says so).
+    pub fn keeps_window(&self) -> bool {
+        self.kind == DerivedKind::Window && self.persist == Some(true)
     }
 
     /// The samples a sliding window of this tag can hold (0 for any other tag): `window_ms / every_ms`, rounded up.
@@ -467,11 +520,15 @@ impl DerivedSpec {
                         ),
                     );
                 }
-                self.no_other(at, &["expression", "script", "rate", "reset", "persist"])?;
+                self.validate_alignment(at, w)?;
+                self.no_other(at, &["expression", "script", "rate", "reset"])?;
             }
         }
-        if self.kind != DerivedKind::Totalizer && self.persist.is_some() {
-            return err("persist", "only a totalizer can keep its value across restarts");
+        if !matches!(self.kind, DerivedKind::Totalizer | DerivedKind::Window) && self.persist.is_some() {
+            return err("persist", "only a totalizer and a window can keep what they have across restarts");
+        }
+        if self.kind != DerivedKind::Window && (self.window_align != WindowAlign::Start || self.time_zone.is_some()) {
+            return err("window_align", "window_align and time_zone belong to a window tag");
         }
         if self.kind != DerivedKind::Window
             && (self.aggregate.is_some() || self.window_ms.is_some() || self.window_mode != WindowMode::Sliding)
@@ -483,6 +540,32 @@ impl DerivedSpec {
         }
         if self.kind != DerivedKind::Totalizer && self.inputs.is_empty() {
             return err("inputs", "a derived tag needs at least one input");
+        }
+        Ok(())
+    }
+
+    /// A window that follows the clock begins at midnight or at an even part of a day, or on Monday (D-774).
+    fn validate_alignment(&self, at: &str, window_ms: i64) -> Result<(), String> {
+        let err = |field: &str, msg: &str| Err(format!("{at}.{field}: {msg}"));
+        if self.window_align == WindowAlign::Start {
+            return match self.time_zone {
+                Some(_) => err("time_zone", "only a window that follows the clock has one: set window_align to clock"),
+                None => Ok(()),
+            };
+        }
+        if self.window_mode != WindowMode::Tumbling {
+            return err("window_align", "a sliding window has no begin to align: use window_mode tumbling");
+        }
+        if window_ms != 7 * DAY_MS && DAY_MS % window_ms != 0 {
+            return err(
+                "window_ms",
+                "a window that follows the clock divides a day evenly (1, 5, 10 or 15 minutes, 1, 2, 3, 4, 6, 8 or 12 hours, a day), or is 7 days long",
+            );
+        }
+        if let Some(zone) = &self.time_zone {
+            if !super::models::is_known_zone(zone) {
+                return err("time_zone", &format!("{zone:?} is not an IANA time zone name like Europe/Berlin"));
+            }
         }
         Ok(())
     }
@@ -545,6 +628,12 @@ pub fn validate_derived(list: &[DerivedSpec]) -> Result<(), String> {
     if samples > MAX_NODE_WINDOW_SAMPLES {
         return Err(format!(
             "derived: the sliding windows of this node would hold {samples} samples; at most {MAX_NODE_WINDOW_SAMPLES} (16 MB): use longer intervals, shorter windows or tumbling windows"
+        ));
+    }
+    let kept: i64 = list.iter().filter(|s| s.enabled && s.keeps_window()).map(|s| s.window_samples().max(1)).sum();
+    if kept > MAX_KEPT_WINDOW_SAMPLES {
+        return Err(format!(
+            "derived: the windows with persist would keep {kept} samples in their file; at most {MAX_KEPT_WINDOW_SAMPLES}: use longer intervals, shorter windows or tumbling windows, or keep fewer of them"
         ));
     }
     order(list).map(|_| ())
@@ -860,7 +949,6 @@ mod tests {
             assert!(w(json!({"dtype": d})).unwrap_err().contains(".dtype"), "{d}");
         }
         assert!(w(json!({"expression": "1"})).unwrap_err().contains(".expression"));
-        assert!(w(json!({"persist": true})).unwrap_err().contains(".persist"));
         // a rate has its unit, the others none
         assert!(w(json!({"aggregate": "rate"})).unwrap_err().contains(".per: a rate needs"));
         assert!(w(json!({"aggregate": "rate", "per": "minute"})).is_ok());
@@ -903,7 +991,50 @@ mod tests {
     }
 
     #[test]
-    fn a_totalizer_may_opt_out_of_persistence_and_nothing_else_may_ask_for_it() {
+    fn the_windows_that_are_kept_across_a_restart_have_a_smaller_budget_of_their_own() {
+        // 10 000 samples each: eleven are fine in memory and too many for the file
+        let list = |n: usize, persist: bool| -> Vec<DerivedSpec> {
+            (0..n)
+                .map(|i| {
+                    let mut s = spec(json!({"id": format!("w{i}"), "path": format!("D/C/w{i}"), "dtype": "float64",
+                        "kind": "window", "inputs": {"x": "P/D/x"}, "aggregate": "avg", "window_ms": 9_999_000}));
+                    s.persist = persist.then_some(true);
+                    s
+                })
+                .collect()
+        };
+        validate_derived(&list(11, false)).unwrap();
+        validate_derived(&list(10, true)).unwrap();
+        let e = validate_derived(&list(11, true)).unwrap_err();
+        assert!(e.contains("with persist") && e.contains("100000"), "{e}");
+    }
+
+    #[test]
+    fn a_window_that_follows_the_clock_is_tumbling_and_divides_a_day_or_is_a_week() {
+        let w = |extra: serde_json::Value| {
+            let mut v = json!({"id": "w", "path": "D/C/w", "dtype": "float64", "kind": "window", "inputs": {"x": "P/D/x"},
+                "aggregate": "avg", "window_ms": 3_600_000, "window_mode": "tumbling", "window_align": "clock"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            spec(v).validate("derived[0]")
+        };
+        w(json!({})).unwrap();
+        w(json!({"time_zone": "Asia/Kolkata"})).unwrap();
+        for ms in [60_000, 900_000, 28_800_000, 86_400_000, 604_800_000] {
+            w(json!({"window_ms": ms})).unwrap();
+        }
+        for ms in [7_000 * 1000, 2 * 86_400_000, 5 * 3_600_000] {
+            assert!(w(json!({"window_ms": ms})).unwrap_err().contains(".window_ms"), "{ms}");
+        }
+        assert!(w(json!({"window_mode": "sliding"})).unwrap_err().contains(".window_align"));
+        assert!(w(json!({"time_zone": "Mars/Base"})).unwrap_err().contains("Mars/Base"));
+        assert!(w(json!({"window_align": "start", "time_zone": "UTC"})).unwrap_err().contains(".time_zone"));
+        let mut e = expr("e", "D/C/e", &[("a", "P/D/a")], "a");
+        e.window_align = WindowAlign::Clock;
+        assert!(e.validate("d").unwrap_err().contains("window_align"));
+    }
+
+    #[test]
+    fn a_totalizer_may_opt_out_of_persistence_and_an_expression_may_not_ask_for_it() {
         let mut t = spec(json!({"id": "tot", "path": "D/C/T", "dtype": "float64", "kind": "totalizer",
                                 "inputs": {"flow": "Plant A/PLC1/FLOW_1"}, "rate": "flow", "per": "hour"}));
         assert!(t.persists(), "persisted unless said otherwise");

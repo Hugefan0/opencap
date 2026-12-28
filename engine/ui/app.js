@@ -442,6 +442,12 @@
   var SCRIPT_TEMPLATE = "/** @type {typeof import(\"opentag-script\").default} */\nexport default function shape(frame, ctx) {\n  const out = {};\n  for (const s of frame.samples) out[s.path] = s.value;\n  return { payload: out, key: frame.stream };\n}\n";
   var STREAM_ID = /^[a-z0-9][a-z0-9-]*$/;
   function lines(text) { return String(text || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean); }
+  // what the picker gave, as lines of a selection, each once
+  function addPatterns(text, list) {
+    var have = lines(text);
+    list.forEach(function (i) { if (have.indexOf(i.pattern) === -1) have.push(i.pattern); });
+    return have.join("\n");
+  }
   function period(ms) { return ms % 1000 === 0 ? (ms / 1000) + " s" : ms + " ms"; }
   function triggerSummary(t) {
     if (!t) return "";
@@ -826,10 +832,15 @@
     }
     return scripts[src];
   }
+  // The tag picker (D-775). `o` is described in picker.js.
+  function pickTags(o) {
+    loadScript("picker.js").then(function () { window.opentagPicker({ call: call, tr: tr, enc: enc, cover: cover, uncover: uncover }, o); })
+      .catch(function () { Alpine.store("app").flash = { message: tr("pick.not_loaded"), level: "error" }; });
+  }
   function mixin(name, more) {
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
-                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, cover: cover, uncover: uncover,
+                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, pickTags: pickTags, addPatterns: addPatterns, cover: cover, uncover: uncover,
                                        may: may, mayAll: mayAll, maySomewhere: maySomewhere, isLimited: isLimited, accessText: accessText }, more)) : {};
   }
 
@@ -1168,6 +1179,16 @@
           var self = this;
           call("GET", "/api/v1/status").then(function (d) { self.channels = d.channels || []; self.devError = ""; })
             .catch(function (e) { self.devError = e.message; });
+        },
+        // a tag of any device: its device opens with the table on that tag; a system tag is shown in the project tree
+        pickTag: function () {
+          var self = this;
+          pickTags({ title: tr("quick.pick"), system: true, done: function (l) {
+            var tag = l[0], parts = tag.path.split("/");
+            if (tag.system) { go("tree", "sys/" + tag.path); return; }
+            self.tq = parts.slice(2).join("/");
+            go("quick", parts.slice(0, 2).join("/"));
+          } });
         },
         tree: function () {
           var q = this.q.trim().toLowerCase(), out = [];
@@ -2494,9 +2515,8 @@
         // the driver of the device the tag dialog is for, with its address examples and data types
         tgDriverName: function () { var c = this.cfg[this.tagDlg.device]; return c && c.driver ? c.driver : ""; },
         tgInfo: function () { return this.drvInfo[this.tgDriverName()] || null; },
-        tgExamples: function () { var i = this.tgInfo(); return i && i.address_examples ? i.address_examples : []; },
+        tgExamples: function () { return this.tgForms().map(function (a) { return a.example; }); },
         tgDtypes: function () { var i = this.tgInfo(); return i && i.dtypes && i.dtypes.length ? i.dtypes : DTYPES; },
-        tgPickExample: function (a) { this.tagDlg.f.address = a; },
         // the Array field (D-471) is offered for a driver that reads arrays (the catalogue's `arrays`), and for a tag that has one
         tgArrays: function () { var i = this.tgInfo(); return !!(i && i.arrays) || !!String(this.tagDlg.f.array || "").trim(); },
         // ---- tag CSV: export the selected device's tags; import a file (KEPServerEX column and data type names too) into the bulk box
@@ -3399,7 +3419,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("fieldcheck"), mixin("move"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
+      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("move"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
     });
 
     // ------------------------------------------------------------ the dialog of a connection (connections.js)
@@ -3986,6 +4006,11 @@
         pvSkipped: function () { var d = this.pv.data; return d && d.skipped ? tr("streams.preview_skipped") : ""; },
         pvWarnings: function () { var d = this.pv.data; return (d && d.warnings) || []; },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+        // tags, or whole channels, devices and groups, as lines of the selection
+        pickFor: function (key) {
+          var f = this.form;
+          pickTags({ title: tr(key === "include" ? "pick.open" : "streams.pick_not"), multi: true, branches: true, done: function (l) { f[key] = addPatterns(f[key], l); } });
+        },
         err: function (k) { return this.errors[k] || ""; },
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
@@ -4141,8 +4166,8 @@
 
     Alpine.data("checkView", function () {
       return Object.assign({}, helpers, {
-        site: "", report: null, error: "",
-        init: function () { this.load(); },
+        site: "", report: null, error: "", advice: false,
+        init: function () { var self = this; this.load(); loadScript("check.js").then(function () { self.advice = true; }, function () {}); },
         load: function () {
           var self = this;
           this.error = "";
@@ -4161,6 +4186,8 @@
         rates: function (d) { var self = this; return (d.rates_ms || []).map(function (r) { return self.rateText(r); }).join(","); },
       });
     });
+    // what the page advises, a part of it: its script is loaded when the page is opened
+    Alpine.data("checkAdvice", function () { return mixin("check"); });
 
     // ------------------------------------------------------------ import wizard (upload -> review -> apply, #33)
     Alpine.data("importView", function () {

@@ -32,6 +32,14 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **Scan mode of a device:** `demand` reads nothing until somebody asks, `client` reads as often as the fastest OPC UA client wants
   ([how](configuration/index.md#scan-mode)). The import takes both over from KEPServerEX: most devices come in as `client`, and their tags keep their scan rates.
 - **An OPC UA client that vanishes** no longer leaves its monitored items counted and its dynamic tags read until a restart.
+- **Time windows of derived tags** can begin on the hour, at midnight or on Monday in a time zone of your choice, also over daylight saving, and can keep their samples across a
+  restart ([how](spec/derived-tags.md#25-time-windows)). Both are off until you set them.
+- **Pick tags from a tree:** streams, derived tags, alarms, log groups and the Quick Client share one dialog with a search, several tags at once and whole devices or groups
+  ([how](web-ui.md)). The tag dialog says while you type whether the driver can read the address. Programs have both through the
+  [API](api/index.md): `GET /browse` and `POST …/tags/validate`.
+- **A clock that is set back** no longer holds up derived tags that are evaluated on a timer until it has caught up.
+- **`opentag-engine check` advises:** which devices to give a channel of their own when a channel is overloaded, and which endpoints several channels poll, with the connections that takes.
+  The Check page of the web UI shows it too, and how long an outage the outboxes cover ([how](configuration/index.md#what-check-advises)).
 - **In the log at `debug`,** the lines of the drivers have other names: `modbus_tcp.connect` for `modbus connect`. The names at `info` and above are as before.
 - **The log line `bacnet_ip.identity`** has the number of the BACnet device as `device_instance`. It was `instance`, which hid the name of the node on that line: change a filter that uses it.
 - **Tag lists as CSV:** `R/W` and `RO`, the words of a real KEPServerEX file, are understood, and an export has them, too. Until now `R/W` was called unknown.

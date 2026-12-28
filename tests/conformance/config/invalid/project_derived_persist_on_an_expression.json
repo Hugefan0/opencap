@@ -1,6 +1,6 @@
 {
   "document": "project",
-  "expected_error": "only a totalizer can keep",
+  "expected_error": "only a totalizer and a window can keep",
   "semantic": true,
   "data": {
     "version": 2,

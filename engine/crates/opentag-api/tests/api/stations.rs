@@ -177,6 +177,13 @@ async fn another_station_is_not_there_and_its_name_is_in_no_answer() {
         (names(&status["channels"], "name"), &status["health"]["devices"]),
         (vec![json!(HERE)], &json!({"ok": 1}))
     );
+    // D-775: the same in the levels of the browse, and in a search through all of them
+    assert_eq!(names(&get("/api/v1/browse").await["items"], "path"), [HERE]);
+    let found = get("/api/v1/browse?q=level&include_system=true").await;
+    assert_eq!((names(&found["items"], "path"), &found["total"]), (vec![json!("Line 1/PLC/LEVEL")], &json!(1)));
+    for path in ["Hidden 9", "Hidden 9/PLC", "Hidden 9/_System"] {
+        a.get(&format!("/api/v1/browse?path={path}")).by("zoe").await.expect(404);
+    }
     let changed = json!({"added": [], "removed": [], "changed": [HERE]});
     assert_eq!((&status["config"]["channels"], &status["config"]["pending_reload"]), (&changed, &json!(true)));
     let counts = &get("/api/v1/project/status").await["counts"];

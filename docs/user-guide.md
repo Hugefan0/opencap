@@ -297,7 +297,7 @@ For the complete topic and quality rules, see the [payload spec](northbound/payl
 
 A derived tag is computed from other tags: a sum, an average, a bit of a status word, a scaled value, a totalizer. In the
 Configuration window it is the **Derived Tags** branch of the project tree; **New derived tag** opens a dialog with the
-inputs (pick a device and a tag, give the input a name), an editor for the expression, and a live preview that shows the
+inputs (**Pick tags…** shows the project as a tree; each input gets a name you can change), an editor for the expression, and a live preview that shows the
 result on the real input values and which engine runs it. A derived tag lives on a virtual device (for example
 `Derived/Calc`) and is published like any other tag, to MQTT, to the OPC UA server and to the API. It is read-only and never
 reaches a PLC. If an input is bad the derived tag is bad. The full rules are in the [spec](spec/derived-tags.md); saving
@@ -307,9 +307,11 @@ Two kinds of derived tag keep state over time:
 
 - **Time window** (kind *Time window*): the average, minimum, maximum, sum, count or rate of change of **one** tag over the
   last N seconds (a *sliding* window) or over consecutive N-second windows (a *tumbling* one, which gives the last window
-  that ended, for example an hourly average). Samples that are not good are left out, and a window with no good sample is
+  that ended, for example an hourly average). Consecutive windows can begin at round times of the clock in a time zone: every
+  hour on the hour, a day at midnight, a week on Monday. Samples that are not good are left out, and a window with no good sample is
   bad. A restart begins with an empty window, so a 60-second average is only the average of what there is for the first
-  minute. A sliding window holds at most 10 000 samples (the window divided by the interval); for a day use a tumbling
+  minute. Tick *Keep the samples across restarts* for a long window: it goes on with the samples it had, and the time the
+  engine was off is a gap without samples ([what that means for each result](spec/derived-tags.md#25-time-windows)). A sliding window holds at most 10 000 samples (the window divided by the interval); for a day use a tumbling
   window or a longer interval.
 - **Totalizer**: the integral of a rate tag (a flow in m3/h becomes a volume in m3). The total **survives a restart**: it
   is written to `derived-state.json` (next to the outbox) every 10 seconds and when the engine stops cleanly. After a

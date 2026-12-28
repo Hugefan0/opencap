@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 pub use opentag_testkit::wait::until;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
+pub const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
 
 /// Give the node this `project.json` or `node.yaml`: the file while it has files, a new version once it has its database.
 pub fn put(dir: &Path, name: &str, text: impl AsRef<str>) {

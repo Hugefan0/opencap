@@ -83,3 +83,23 @@ fn a_fresh_project_v2_is_built_edited_restarted_and_polled_over_the_api() {
     assert_eq!(on_disk["channels"], json!([]));
     assert_eq!(on_disk["version"], json!(2));
 }
+
+/// #121: what `init` makes runs as it is, and a folder without a configuration is refused with the way to make one.
+#[test]
+fn an_empty_project_starts_and_a_missing_one_names_init() {
+    let mut n = Node::from_init("empty");
+    n.start();
+    let (status, health) = n.http("GET", "/health", "vera", None);
+    assert_eq!((status, &health["channels"], &health["devices"]["ok"]), (200, &json!(0), &json!(0)), "{health}");
+    assert_eq!(n.http("GET", "/api/v1/channels", "vera", None).0, 200);
+    let page = n.try_http("GET", "/ui/", None, &[], None).unwrap();
+    assert_eq!(page.0, 200, "the web UI is up");
+    let (_, report) = n.http("GET", "/api/v1/project/validate", "ada", None);
+    assert_eq!((&report["ok"], &report["hints"]), (&json!(true), &json!([])), "{report}");
+
+    let nothing = n.dir.join("nothing");
+    std::fs::create_dir_all(&nothing).unwrap();
+    let run = std::process::Command::new(common::ENGINE).args(["run", "--config"]).arg(&nothing).output().unwrap();
+    let said = String::from_utf8_lossy(&run.stderr).to_string() + &String::from_utf8_lossy(&run.stdout);
+    assert!(!run.status.success() && said.contains("opentag-engine init"), "{said}");
+}

@@ -518,7 +518,7 @@
             }
           ],
           "default": null,
-          "description": "totalizer: keep the total across restarts (default true)"
+          "description": "totalizer: keep the total across restarts (default true); window: keep the samples (default false)"
         },
         "quality": {
           "default": "propagate",
@@ -608,6 +608,28 @@
           ],
           "default": null,
           "description": "window: the length of the window in ms"
+        },
+        "time_zone": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "window with window_align clock: the IANA time zone of its round times, for example Europe/Berlin (default UTC)"
+        },
+        "window_align": {
+          "default": "start",
+          "enum": [
+            "start",
+            "clock"
+          ],
+          "type": "string",
+          "description": "tumbling window: start = the windows begin at the first evaluation; clock = at round times of the clock (window_ms divides a day evenly, or is 7 days, which begin on Monday)"
         }
       },
       "required": [

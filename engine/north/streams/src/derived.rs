@@ -9,10 +9,12 @@
 //!
 //! A derived tag never reaches a PLC: this crate has no driver crate in its tree (`no_write_path.rs` of `opentag-north`).
 
+pub mod calendar;
 pub mod expr;
 pub mod js;
 pub mod state;
 pub mod window;
+pub mod window_file;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +23,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use opentag_core::config::derived::{
-    order, split_tag_path, DerivedKind, DerivedSpec, DerivedTrigger, Per, QualityMode, WindowAgg, WindowMode,
+    order, split_tag_path, DerivedKind, DerivedSpec, DerivedTrigger, Per, QualityMode, WindowAgg, WindowAlign,
     DEFAULT_INTERVAL_MS,
 };
 use opentag_core::config::streams::ScriptLimits;
@@ -29,6 +31,7 @@ use opentag_core::config::DType;
 use opentag_core::store::{Change, DeviceWriter, TagLayout, TagStore};
 use opentag_core::sync::lock;
 use opentag_core::value::{Clock, Quality, TagValue, Value};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -257,6 +260,8 @@ pub type TotalStore = Arc<Mutex<HashMap<String, TotState>>>;
 pub struct WinEntry {
     fp: String,
     window: window::Window,
+    /// Written to the file of the windows (D-774).
+    keep: bool,
 }
 
 pub type WindowStore = Arc<Mutex<HashMap<String, WinEntry>>>;
@@ -288,7 +293,7 @@ enum Engine {
     Plain(Plain),
     Script(ScriptId),
     Totalizer { rate: usize, reset: Option<usize>, per: Per },
-    Window { agg: WindowAgg, mode: WindowMode, span_ms: i64, period_ms: i64, per_s: f64 },
+    Window,
 }
 
 /// A tag that could not be built.
@@ -326,15 +331,38 @@ fn fingerprint_of(spec: &DerivedSpec, paths: &[String]) -> String {
             format!("rate={rate};per={}", spec.per.map_or("", |p| per_name(p)))
         }
         DerivedKind::Window => format!(
-            "in={};agg={};mode={:?};window={};every={:?};per={}",
+            "in={};agg={};mode={:?};window={};every={:?};per={};from={}",
             paths.first().map_or("", String::as_str),
             spec.aggregate.map_or("", WindowAgg::as_str),
             spec.window_mode,
             spec.window_ms.unwrap_or(0),
             spec.effective_trigger(),
             spec.per.map_or("", |p| per_name(p)),
+            match spec.window_align {
+                WindowAlign::Start => "start",
+                WindowAlign::Clock => spec.time_zone.as_deref().unwrap_or("UTC"),
+            },
         ),
         _ => String::new(),
+    }
+}
+
+/// The empty window of a window tag that passed its `validate`.
+fn new_window(spec: &DerivedSpec) -> window::Window {
+    let period_ms = match spec.effective_trigger() {
+        DerivedTrigger::Interval { every_ms } => every_ms,
+        DerivedTrigger::OnChange => DEFAULT_INTERVAL_MS,
+    };
+    let span_ms = spec.window_ms.unwrap_or(0);
+    let agg = spec.aggregate.unwrap_or(WindowAgg::Avg);
+    let per_s = spec.per.map_or(1.0, Per::seconds);
+    let window = window::Window::new(agg, spec.window_mode, span_ms, period_ms, per_s);
+    match spec.window_align {
+        WindowAlign::Start => window,
+        WindowAlign::Clock => {
+            let zone = spec.time_zone.as_deref().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::UTC);
+            window.on(calendar::Calendar::new(zone, span_ms))
+        }
     }
 }
 
@@ -433,19 +461,13 @@ impl DerivedSet {
                     }
                 }
                 DerivedKind::Window => match (spec.aggregate, spec.window_ms, paths.first()) {
-                    (Some(agg), Some(span_ms), Some(input)) => {
+                    (Some(_), Some(_), Some(input)) => {
                         let numeric = !matches!(
                             dtype_of(input).or_else(|| derived_dtype.get(input.as_str()).copied()),
                             Some(DType::String | DType::Date)
                         );
                         if numeric {
-                            Ok(Engine::Window {
-                                agg,
-                                mode: spec.window_mode,
-                                span_ms,
-                                period_ms: every.map_or(DEFAULT_INTERVAL_MS, |d| d.as_millis() as i64),
-                                per_s: spec.per.map_or(1.0, Per::seconds),
-                            })
+                            Ok(Engine::Window)
                         } else {
                             Err(format!("a window aggregates numbers: {input} is text"))
                         }
@@ -459,7 +481,7 @@ impl DerivedSet {
                         Engine::Plain(_) => "plain",
                         Engine::Script(_) => "script",
                         Engine::Totalizer { .. } => "totalizer",
-                        Engine::Window { .. } => "window",
+                        Engine::Window => "window",
                     };
                     Some(e)
                 }
@@ -513,13 +535,13 @@ impl DerivedSet {
             let m = t.stats.last_error().map(|(_, m)| m);
             return Out::bad(Quality::BadConfig, None, m.or_else(|| Some("the tag could not be built".into())));
         };
-        let ts = if t.every.is_some() || matches!(engine, Engine::Totalizer { .. } | Engine::Window { .. }) {
+        let ts = if t.every.is_some() || matches!(engine, Engine::Totalizer { .. } | Engine::Window) {
             Some(now)
         } else {
             newest(inputs)
         };
-        if let Engine::Window { agg, mode, span_ms, period_ms, per_s } = engine {
-            return self.windowed(t, &inputs[0], (*agg, *mode, *span_ms, *period_ms, *per_s), ts);
+        if let Engine::Window = engine {
+            return self.windowed(t, &inputs[0], now);
         }
         let worst = worst(inputs);
         if t.spec.quality == QualityMode::Propagate && worst != Quality::Good {
@@ -558,7 +580,7 @@ impl DerivedSet {
             Engine::Totalizer { rate, reset, per } => {
                 self.totalize(t, inputs, *rate, *reset, *per, now).map(|n| (Res::Num(n), None))
             }
-            Engine::Window { .. } => unreachable!("a window tag is evaluated above"),
+            Engine::Window => unreachable!("a window tag is evaluated above"),
         };
         match result {
             Ok((res, asked)) => match coerce(t.spec.dtype, &res) {
@@ -572,14 +594,10 @@ impl DerivedSet {
         }
     }
 
-    /// One evaluation of a window tag: sample the input at the monotonic time, ask the window.
-    fn windowed(
-        &self,
-        t: &Tag,
-        input: &Reading,
-        (agg, mode, span_ms, period_ms, per_s): (WindowAgg, WindowMode, i64, i64, f64),
-        ts: Option<DateTime<Utc>>,
-    ) -> Out {
+    /// One evaluation of a window tag: sample the input at the monotonic time, ask the window. The time on the wall is only
+    /// for a window that follows the clock.
+    fn windowed(&self, t: &Tag, input: &Reading, now: DateTime<Utc>) -> Out {
+        let ts = Some(now);
         let sample = match (&input.value, input.quality) {
             (Some(Value::Bool(b)), Quality::Good) => window::Sample::Good(f64::from(u8::from(*b))),
             (Some(Value::Str(_)), Quality::Good) => {
@@ -598,17 +616,13 @@ impl DerivedSet {
         let now_ms = (self.state.mono)();
         let out = {
             let mut g = lock(&self.state.windows);
-            let entry = g.entry(t.spec.id.clone()).or_insert_with(|| WinEntry {
-                fp: t.fingerprint.clone(),
-                window: window::Window::new(agg, mode, span_ms, period_ms, per_s),
-            });
+            let new = || WinEntry { fp: t.fingerprint.clone(), window: new_window(&t.spec), keep: false };
+            let entry = g.entry(t.spec.id.clone()).or_insert_with(new);
             if entry.fp != t.fingerprint {
-                *entry = WinEntry {
-                    fp: t.fingerprint.clone(),
-                    window: window::Window::new(agg, mode, span_ms, period_ms, per_s),
-                };
+                *entry = new();
             }
-            entry.window.push(now_ms, sample)
+            entry.keep = t.spec.keeps_window();
+            entry.window.push_at(now_ms, now.timestamp_millis(), sample)
         };
         match out {
             window::WinOut::Value(n) => match coerce(t.spec.dtype, &Res::Num(n)) {
@@ -716,6 +730,8 @@ pub struct DerivedShared {
     pub problems: Arc<Mutex<Vec<BuildProblem>>>,
     /// The state file of the persisted totalizers (D-571).
     pub persistence: Arc<Mutex<state::PersistStatus>>,
+    /// The file of the windows that persist (D-774).
+    pub window_persistence: Arc<Mutex<state::PersistStatus>>,
     /// Asks the running task to evaluate a tag now (after its total was reset, D-601).
     pub poke: Arc<Poke>,
 }
@@ -751,7 +767,8 @@ pub struct DerivedTask {
     /// Input path -> the on-change tags that read it.
     readers: HashMap<String, Vec<usize>>,
     last: Vec<Option<TagValue>>,
-    due: Vec<Option<DateTime<Utc>>>,
+    /// When an `interval` tag is evaluated next: by the monotonic clock, so that a clock set back does not hold it up.
+    due: Vec<Option<Instant>>,
     poke: Arc<Poke>,
 }
 
@@ -822,6 +839,7 @@ impl DerivedTask {
     async fn pass(&mut self, mut dirty: BTreeSet<usize>, now: DateTime<Utc>) {
         let mut overlay: HashMap<String, TagValue> = HashMap::new();
         let mut written: HashMap<String, Vec<(String, TagValue)>> = HashMap::new();
+        let begun = Instant::now();
         while let Some(i) = dirty.pop_first() {
             let inputs: Vec<Reading> = self.set.tags[i].paths.iter().map(|p| self.read(p, &overlay)).collect();
             let out = self.set.evaluate(i, &inputs, now).await;
@@ -831,7 +849,7 @@ impl DerivedTask {
                 None => true,
             };
             if let Some(next) = self.set.tags[i].every {
-                self.due[i] = Some(now + chrono::Duration::from_std(next).unwrap_or_default());
+                self.due[i] = Some(begun + next);
             }
             if !changed {
                 continue;
@@ -861,15 +879,8 @@ impl DerivedTask {
         let start = (self.clock)();
         self.pass(all, start).await;
         loop {
-            let now = (self.clock)();
-            let wait = self
-                .due
-                .iter()
-                .flatten()
-                .min()
-                .map(|t| (*t - now).to_std().unwrap_or_default())
-                .unwrap_or(Duration::from_secs(3600))
-                .min(Duration::from_secs(3600));
+            let hour = Duration::from_secs(3600);
+            let wait = self.due.iter().flatten().min().map_or(hour, |t| t.saturating_duration_since(Instant::now()));
             let mut dirty: BTreeSet<usize> = BTreeSet::new();
             tokio::select! {
                 () = shutdown.cancelled() => break,
@@ -891,17 +902,17 @@ impl DerivedTask {
                         }
                     }
                 }
-                () = tokio::time::sleep(wait) => {}
+                () = tokio::time::sleep(wait.min(hour)) => {}
             }
-            let now = (self.clock)();
+            let at = Instant::now();
             for i in 0..self.set.len() {
-                if self.due[i].is_some_and(|t| t <= now) || (self.due[i].is_none() && self.set.tags[i].every.is_some())
-                {
+                if self.due[i].is_some_and(|t| t <= at) || (self.due[i].is_none() && self.set.tags[i].every.is_some()) {
                     dirty.insert(i);
                 }
             }
             if !dirty.is_empty() {
                 debug!(tags = dirty.len(), "derived.pass");
+                let now = (self.clock)();
                 self.pass(dirty, now).await;
             }
         }

@@ -8196,6 +8196,48 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
 - Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
   by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
 
+### D-774 Windows of derived tags that survive a restart, and windows on the clock
+#439, items 3 and 4. The totalizer reset and its browser test (items 1 and 2) were there: D-601.
+
+- **`persist: true` keeps the samples of a window; the default stays `false`.** For a window of a minute the file is not worth its writes.
+- **The gap is a gap.** Samples age by the time the engine was off, and nothing is filled in. To hold the last value over it would make an average look measured that was not.
+- **The age comes from the wall clock,** because the monotonic one ends with the process. If it is behind the file, the samples are thrown away: an unknown age is worse than an empty window.
+- **A file of its own,** not `derived-state.json`: the totals are small and a figure of record, so they are written every 10 s; the samples are neither. It is JSON and is
+  replaced as a whole. An append-only log would write less, but needs compaction and recovery; a limit of 100 000 samples and of 16 KiB/s on average bounds the cost instead.
+- **`window_align: clock` is an option of a tumbling window, with the zone in the tag.** Not the zone of the computer: moving a project to another server must not move its days.
+- **A window follows local time,** so a day has 23 or 25 hours twice a year. The hour that comes twice is two windows of an hour, because one of two hours would show twice the count under one
+  name; for a longer window the second pass belongs to the same stretch.
+- **A clock set back never opens a window again,** as its result was already given out. Set back by more than a window, it starts over; otherwise the value would stand still until the
+  clock has caught up, which can be years.
+- **Found on the way:** tags on a timer were due by the wall clock, so a clock set back an hour stopped them for an hour. They are due by the monotonic clock now.
+- **Left as it is:** a totalizer integrates over the wall time between two evaluations, so a step of the clock of less than ten periods is counted as time that passed.
+
+### D-775 Browsing the project, checking a draft tag, and one tag picker
+#139. The help for an address was there as a dialog (D-241).
+
+- **`GET /browse` gives one level at a time,** in pages. There is no `depth`: two levels of a device with 20 000 tags are the whole tree again. `all=true` and `q` give a flat list of tags
+  below a path instead, also in pages. It reads the project and not the engine, so it works for a device that is switched off; system tags come from the running node.
+- **Stations (D-764):** another station is 404 here, as a path where nothing is, and is in no list, search or count. The system tags of the node are of no station and are not shown.
+- **The bound is a test:** with 250 000 tags a level under 100 ms and a search under 2 s, in a build without optimisation (measured: 5 ms and 66 ms).
+- **`tags/validate` looks at the one tag alone.** The dry run of `tags:generate` plans the whole device, which is too much for every pause in the typing. A name that is taken is no fault
+  there, because it may be the tag that is edited. A tag called `validate` keeps its other methods at this path.
+- **The forms of an address are in the driver's `catalogue.json`,** and a test plans every example with its dtype. It found that the OPC UA client's documentation offered `nsu=` and `b=`,
+  which the driver refuses; both are gone from the texts.
+- **One picker for all pages,** in place of the lists of devices and tags that three pages had, one of which showed only the first 2 000 tags. It draws itself without Alpine and is fetched when it is
+  opened first, so it is not in the size of the first load.
+- **A branch is a pattern where patterns are understood** and its tags elsewhere, never cut short without a word.
+
+### D-776 `check` advises
+#121. `opentag-engine init` and the estimate of the outboxes were there (D-418, D-406); `init` still has no `--force`, because it would delete a configuration.
+
+- **Which devices to move:** the largest first, until the rest of the channel is at 100 % or below. That takes the fewest moves. A device that is over 100 % alone is named as such,
+  because a channel of its own does not help it. The devices of one serial line move together: a line carries one request at a time.
+- **A shared endpoint is a hint and not an error.** Several channels on one gateway are often meant.
+- **A limit on connections is said only where the maker names one,** as a column of the driver table: 16 for a Micro800, and 1 for each client address of a TwinCAT router. For a limit that is known
+  to be there but depends on the product (Modbus gateways, S7 CPUs) no number is given. The Micro800 number is from Rockwell's help on the L50E and is used for all of them; it is not
+  tested on a device.
+- **The hints are data:** the validate route has the numbers and names, and the web UI makes its own sentences, so they can be translated. `text` is the sentence of the command line.
+- **The check of one channel** still names the other channels of an endpoint, which are what the hint is about.
 ### D-772 IEC 60870-5-104: redundancy groups and TLS
 Issue #214, for the driver and the server.
 

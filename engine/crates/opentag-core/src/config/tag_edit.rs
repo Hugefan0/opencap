@@ -126,6 +126,11 @@ fn checked(tag: &Json, old: Option<&Json>, at: &[&str]) -> Result<(), WriteFailu
     device_limits::tag_scan_fault(tag).map_or(Ok(()), |why| refuse("scan_ms", why))
 }
 
+/// What is wrong with a tag before its driver looks at it; `None`: nothing.
+pub fn draft_fault(tag: &Json) -> Option<String> {
+    checked(tag, None, &[]).err().map(|e| e.message).or_else(|| from_json::<Tag>(tag.clone()).err())
+}
+
 /// `tag` with the merge patch `patch`; a field set to `null` is gone.
 fn patched(tag: &Json, patch: &Json) -> Json {
     let mut new = tag.clone();
@@ -456,8 +461,7 @@ impl ConfigWriter {
         let mut rows: Vec<GeneratedRow> = tags
             .iter()
             .map(|tag| {
-                let refused =
-                    checked(tag, None, &[]).err().map(|e| e.message).or_else(|| from_json::<Tag>(tag.clone()).err());
+                let refused = draft_fault(tag);
                 let there = existing.contains(name_of(tag)).then(|| format!("the device has a tag {:?}", name_of(tag)));
                 let (status, reason) = match (refused, there) {
                     (Some(why), _) => ("invalid", Some(why)),

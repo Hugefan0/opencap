@@ -14,6 +14,62 @@
     "BI:3.TIME",
     "30.0.12.Value"
   ],
+  "address_help": [
+    {
+      "area": "Analog input",
+      "form": "AI:n",
+      "example": "AI:12",
+      "dtype": "float64"
+    },
+    {
+      "area": "Binary input",
+      "form": "BI:n",
+      "example": "BI:3",
+      "dtype": "bool"
+    },
+    {
+      "area": "Double-bit input",
+      "form": "DBI:n",
+      "example": "DBI:1",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Counter",
+      "form": "CNT:n",
+      "example": "CNT:0",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Frozen counter",
+      "form": "FCNT:n",
+      "example": "FCNT:2",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Binary output status",
+      "form": "BO:n",
+      "example": "BO:0",
+      "dtype": "bool"
+    },
+    {
+      "area": "Analog output status",
+      "form": "AO:n",
+      "example": "AO:4",
+      "dtype": "float64"
+    },
+    {
+      "area": "Flags of a point",
+      "form": "Point:n.FLAGS",
+      "example": "AI:4.FLAGS",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Time of the last event",
+      "form": "Point:n.TIME",
+      "example": "BI:3.TIME",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

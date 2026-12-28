@@ -31,8 +31,8 @@
 
 Credentials are **never** copied from the KEPServer export into any generated file.
 
-opcua_client addresses are NodeIds (`ns=7;s=LTI002_PV`, `i=2258`, `ns=4;g=<guid>`,
-`ns=5;b=<base64>`, `nsu=<namespace uri>;s=...`). Params named `username`, `password` (or
+opcua_client addresses are NodeIds: `ns=7;s=LTI002_PV`, `i=2258`, `ns=4;g=<guid>`. The forms
+`b=<base64>` and `nsu=<namespace uri>` are refused. Params named `username`, `password` (or
 `user`, `passwd`, `private_key_password`) are rejected: put secrets in environment variables
 and name them in the `*_env` params. Security policy names: `None`, `Basic256Sha256`,
 `Aes128_Sha256_RsaOaep`, `Aes256_Sha256_RsaPss` (case and underscores do not matter); message

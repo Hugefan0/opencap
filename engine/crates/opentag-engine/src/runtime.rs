@@ -196,8 +196,8 @@ impl Poller {
             task.abort();
         }
         self.derived.stop().await;
-        // the last totals of a clean stop are written before anything else goes (D-571)
-        self.derived.stop_writer().await;
+        // the last totals and windows of a clean stop are written before anything else goes (D-571, D-774)
+        self.derived.stop_writers().await;
         for agent in self.agents() {
             agent.stop().await;
         }

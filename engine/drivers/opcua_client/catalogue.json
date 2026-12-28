@@ -5,8 +5,27 @@
   "address_examples": [
     "ns=2;s=Pump1.Speed",
     "i=2258",
-    "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
-    "nsu=urn:example:plant;s=Tank1.Level"
+    "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a"
+  ],
+  "address_help": [
+    {
+      "area": "Text identifier",
+      "form": "ns=n;s=text",
+      "example": "ns=2;s=Pump1.Speed",
+      "dtype": "float64"
+    },
+    {
+      "area": "Number",
+      "form": "i=n",
+      "example": "i=2258",
+      "dtype": "string"
+    },
+    {
+      "area": "GUID",
+      "form": "ns=n;g=guid",
+      "example": "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
+      "dtype": "float64"
+    }
   ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

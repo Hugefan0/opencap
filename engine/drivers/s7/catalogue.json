@@ -13,6 +13,62 @@
     "T1",
     "C2"
   ],
+  "address_help": [
+    {
+      "area": "Data block, 4-byte float",
+      "form": "DBn,REALbyte",
+      "example": "DB1,REAL8",
+      "dtype": "float32"
+    },
+    {
+      "area": "Data block, word",
+      "form": "DBn,Wbyte",
+      "example": "DB100,W04",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Data block, one bit",
+      "form": "DBn,Xbyte.bit",
+      "example": "DB1,X5.6",
+      "dtype": "bool"
+    },
+    {
+      "area": "Data block, text",
+      "form": "DBn,STRINGbyte.length",
+      "example": "DB1,STRING0.20",
+      "dtype": "string"
+    },
+    {
+      "area": "Marker, one bit",
+      "form": "Mbyte.bit",
+      "example": "M10.3",
+      "dtype": "bool"
+    },
+    {
+      "area": "Input, one bit",
+      "form": "Ibyte.bit",
+      "example": "I0.0",
+      "dtype": "bool"
+    },
+    {
+      "area": "Output, word",
+      "form": "QWbyte",
+      "example": "QW4",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Timer",
+      "form": "Tn",
+      "example": "T1",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Counter",
+      "form": "Cn",
+      "example": "C2",
+      "dtype": "uint16"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

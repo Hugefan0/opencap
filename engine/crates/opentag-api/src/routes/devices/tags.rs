@@ -6,11 +6,13 @@ use serde_json::{json, Value};
 
 use opentag_core::config::generate::{generate as from_template, MAX_GENERATED};
 use opentag_core::config::reader::{ConfigReader, TAG_SORT};
-use opentag_core::config::tag_edit::{GeneratePreview, GeneratedRow, OnDuplicate};
+use opentag_core::config::tag_edit::{draft_fault, GeneratePreview, GeneratedRow, OnDuplicate};
 
 use crate::answer::{self, Answer, Problem};
 use crate::extract::{Edit, JsonBody};
 use crate::params::Params;
+use crate::state::App;
+use crate::work::off_runtime;
 
 /// The most tags the preview of [`generate`] lists; its summary counts them all.
 const PREVIEW_ROWS: usize = 5000;
@@ -94,6 +96,26 @@ pub(super) async fn generate(edit: Edit, id: String, params: &Params, body: &[u8
     }
     edit.make(move |writer, audit, actor, if_match| {
         writer.generate_tags(audit, actor, &id, &tags, on_duplicate, if_match)
+    })
+    .await
+}
+
+/// `POST /api/v1/devices/{id}/tags/validate` (D-775): would the driver of the device read this tag? `{"ok", "reason"}`; nothing is
+/// written, and the device is not asked. It looks at the one tag alone, so it is quick enough for every pause in the typing.
+pub(super) async fn validate(app: App, id: String, body: &[u8]) -> Answer {
+    let mut tag = JsonBody::parse(body)?;
+    let Some(fields) = tag.as_object_mut() else {
+        return Err(fault("body", "the body must be a tag: an object with at least an address and a dtype"));
+    };
+    fields.entry("name").or_insert_with(|| json!("Draft"));
+    fields.remove("write"); // a grant is no part of how a tag is read
+    off_runtime(move || {
+        let mut device = app.reader()?.device_without_tags(&id)?;
+        let reason = draft_fault(&tag).or_else(|| {
+            device["tags"] = json!([tag]);
+            app.view.check_device_tags(&device).into_iter().next().map(|(_, why)| why)
+        });
+        answer::json(json!({"ok": reason.is_none(), "reason": reason}))
     })
     .await
 }

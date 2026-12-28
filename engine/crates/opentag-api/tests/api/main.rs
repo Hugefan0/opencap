@@ -11,6 +11,7 @@ mod engine;
 mod alarms;
 mod auth;
 mod bodies;
+mod browse;
 mod channels;
 mod config_versions;
 mod connections;

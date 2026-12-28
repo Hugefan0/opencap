@@ -71,6 +71,7 @@ These have a [shape of their own](#files-with-a-shape-of-their-own):
 | Files | What they pin | Read by |
 |---|---|---|
 | `config/valid`, `config/invalid` | configurations the engine loads or refuses; see [`schema/README.md`](../../schema/README.md#conformance-fixtures) | `config_conformance.rs`, `schema_drift.rs` and `project_v2.rs` in `crates/opentag-core/tests/` |
+| `check/*.json` | what `opentag-engine check` advises (D-776) | `crates/opentag-engine/src/check/advice/tests.rs` |
 | `derived/*.json` | derived tags: expressions, time windows, the state file of the totalizers | `north/streams/src/derived/tests.rs` |
 | `kep_import/*.json` | what the KEPServerEX importer makes of two exports | `kep_import.rs` and `kep_real_shape.rs` in `crates/opentag-core/tests/` |
 | `simulator/vectors.json` | addresses and values of the simulator driver (D-071); see [its README](simulator/README.md) | `drivers/simulator/tests/vectors.rs` |
@@ -389,8 +390,9 @@ They have no `format` and no `area`.
 
 - **`config/`**: `{"document", "data"}` and for a refused one `expected_error`. [`schema/README.md`](../../schema/README.md)
   describes them.
+- **`check/`**: `node` and `channels` are a configuration, `hints` what the validate route answers for it; the command line prints the `text` of each.
 - **`derived/`** ([spec](../../docs/spec/derived-tags.md)): `functions.json` has expressions, each run on the plain path
-  and in the script engine, which must agree; `window.json` has time windows with an injected clock;
+  and in the script engine, which must agree; `window.json` has time windows with an injected clock (and those on the clock of the wall with its time);
   `totalizer_state.json` has contents of the state file and what the engine must make of them, a broken file included.
 - **`kep_import/`**: `project_sample.expected.json` is what the importer makes of `tests/fixtures/project_sample.json`:
   the channels and devices without nulls and `generated_at`, the summary with its list of problems, the CSV of tags with

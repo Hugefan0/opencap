@@ -9,7 +9,7 @@
   window.opentagMixins = window.opentagMixins || {};
   window.opentagMixins.browse = function (ui) {
     var call = ui.call, tr = ui.tr, encId = ui.encId, changed = ui.changed;
-    var SCAN_DEPTH = 8, SCAN_LIMIT = 20000, SHOWN_ROWS = 400, TREE_ROWS = 1500;
+    var SCAN_DEPTH = 8, SCAN_LIMIT = 20000, SHOWN_ROWS = 400, TREE_ROWS = 1500, CHECK_WAIT_MS = 400, checkTimer = null;
 
     function blankBr() {
       return { open: false, mode: "browse", step: "pick", device: "", driver: "", loading: false, error: "", kids: {}, nodes: {}, opened: {},
@@ -28,7 +28,7 @@
     function failText(e) { return e && e.message ? e.message : String(e); }
 
     return {
-      br: blankBr(), gn: blankGn(), ah: blankAh(),
+      br: blankBr(), gn: blankGn(), ah: blankAh(), tgSaid: { key: "", text: "", css: "" },
 
       // ---------------------------------------------------------------- what the toolbar and menus need
       brDevice: function () { return this.selDeviceId(); },
@@ -429,28 +429,50 @@
       closeAddressHelp: function () { this.ah = blankAh(); },
       ahSyntax: function (driver) { return ui.hasText("help.addr_" + driver) ? tr("help.addr_" + driver) : tr("help.addr_generic"); },
       ahInfo: function () { return this.drvInfo[this.ah.driver] || null; },
-      ahExamples: function () { var i = this.ahInfo(); return i && i.address_examples ? i.address_examples : []; },
+      ahForms: function () { var i = this.ahInfo(); return (i && i.address_help) || []; },
       ahDtypes: function () { var i = this.ahInfo(); return i && i.dtypes && i.dtypes.length ? i.dtypes : ["int16"]; },
       ahTitle: function () { return tr("help.title", { driver: this.ah.driver }); },
       ahPick: function (a) {
-        this.ah.address = a;
-        if (this.ah.target === "tag" && this.tagDlg && this.tagDlg.open) this.tagDlg.f.address = a;
+        this.ah.address = a.example; this.ah.dtype = a.dtype;
+        if (this.ah.target === "tag" && this.tagDlg && this.tagDlg.open) this.tgPickForm(a);
         this.ah.result = ""; this.ah.resultClass = "";
       },
-      ahCanCheck: function () { return ui.may("devices.probe") && !this.ah.working && this.ah.address.trim() !== ""; },
-      // "Check address": the driver's own planner on a draft tag, through the dry run of tags:generate (nothing is saved)
+      ahCanCheck: function () { return ui.may("project.edit") && !this.ah.working && this.ah.address.trim() !== ""; },
+      // the driver's own planner on a draft tag: nothing is saved (D-775). Gives the sentence and its class.
+      tgAsk: function (device, tag) {
+        return call("POST", "/api/v1/devices/" + encId(device) + "/tags/validate", { body: tag }).then(function (r) {
+          return r.ok ? { text: tr("help.check_ok"), css: "ok small" } : { text: tr("help.check_bad", { reason: r.reason || "" }), css: "error small" };
+        }, function (e) { return { text: failText(e), css: "error small" }; });
+      },
       ahCheck: function () {
         var self = this, a = this.ah;
         if (!this.ahCanCheck()) return;
         a.working = true; a.result = ""; a.resultClass = "";
-        var body = { tags: [{ name: "address_check", address: a.address.trim(), dtype: a.dtype }], on_duplicate: "skip", dry_run: true };
-        return call("POST", "/api/v1/devices/" + encId(a.device) + "/tags:generate", { body: body }).then(function (r) {
-          if (self.ah !== a) return;
-          var row = (r.tags || [])[0] || { status: "new" };
-          if (row.status === "invalid") { a.result = tr("help.check_bad", { reason: row.reason || "" }); a.resultClass = "error small"; }
-          else { a.result = tr("help.check_ok"); a.resultClass = "ok small"; }
-        }).catch(function (e) { if (self.ah === a) { a.result = failText(e); a.resultClass = "error small"; } }).then(function () { if (self.ah === a) a.working = false; });
+        return this.tgAsk(a.device, { address: a.address.trim(), dtype: a.dtype }).then(function (v) {
+          a.working = false;
+          if (self.ah === a) { a.result = v.text; a.resultClass = v.css; }
+        });
       },
+
+      // ---- the same check in the tag dialog, a moment after the last key. A verdict is about one address, dtype and array of one
+      // device: it is not shown for another one.
+      tgForms: function () { var i = this.tgInfo(); return (i && i.address_help) || []; },
+      tgFormTitle: function (a) { return a.area + ": " + a.form; },
+      tgPickForm: function (a) { this.tagDlg.f.address = a.example; this.tagDlg.f.dtype = a.dtype; this.tgCheck(); },
+      tgDraft: function () {
+        var d = this.tagDlg, f = d.f, tag = { address: String(f.address).trim(), dtype: f.dtype }, array = ui.parseArrayShape(String(f.array || "").trim());
+        if (array) tag.array = array;
+        return { device: d.device, tag: tag, key: JSON.stringify([d.device, tag]) };
+      },
+      tgCheck: function () {
+        var self = this, draft = this.tgDraft();
+        clearTimeout(checkTimer);
+        if (!draft.tag.address) return;
+        checkTimer = setTimeout(function () {
+          self.tgAsk(draft.device, draft.tag).then(function (v) { self.tgSaid = { key: draft.key, text: v.text, css: v.css }; });
+        }, CHECK_WAIT_MS);
+      },
+      tgVerdict: function () { return this.tagDlg.open && this.tgSaid.key === this.tgDraft().key ? this.tgSaid : { text: "", css: "" }; },
     };
   };
 })();

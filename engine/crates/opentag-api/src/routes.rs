@@ -14,6 +14,7 @@ use crate::ui;
 
 mod alarms;
 mod audit;
+mod browse;
 mod channels;
 mod config;
 mod connections;
@@ -54,6 +55,7 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(node::routes())
         .merge(live::routes())
         .merge(drivers::routes())
+        .merge(browse::routes())
         .merge(project::routes())
         .merge(import::routes())
         .merge(audit::routes())

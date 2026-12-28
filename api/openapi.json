@@ -2812,6 +2812,13 @@
           "transport": {
             "title": "Transport",
             "type": "string"
+          },
+          "address_help": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressForm"
+            },
+            "description": "How an address is written, area by area (since 3.4.0)."
           }
         },
         "required": [
@@ -6455,7 +6462,8 @@
             "enum": [
               "expression",
               "script",
-              "totalizer"
+              "totalizer",
+              "window"
             ],
             "type": "string"
           },
@@ -6545,6 +6553,83 @@
               }
             ],
             "default": null
+          },
+          "persist": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "totalizer: keep the total across restarts (default true); window: keep the samples (default false)"
+          },
+          "aggregate": {
+            "anyOf": [
+              {
+                "enum": [
+                  "avg",
+                  "min",
+                  "max",
+                  "sum",
+                  "count",
+                  "rate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window: what is computed over the good samples of the window"
+          },
+          "window_ms": {
+            "anyOf": [
+              {
+                "maximum": 604800000,
+                "minimum": 1000,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window: the length of the window in ms"
+          },
+          "window_mode": {
+            "default": "sliding",
+            "enum": [
+              "sliding",
+              "tumbling"
+            ],
+            "type": "string",
+            "description": "window: sliding = the last window_ms; tumbling = consecutive windows, the output is the last one that ended"
+          },
+          "window_align": {
+            "default": "start",
+            "enum": [
+              "start",
+              "clock"
+            ],
+            "type": "string",
+            "description": "tumbling window: start = the windows begin at the first evaluation; clock = at round times of the clock (window_ms divides a day evenly, or is 7 days, which begin on Monday)"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window with window_align clock: the IANA time zone of its round times, for example Europe/Berlin (default UTC)"
           }
         },
         "required": [
@@ -6727,6 +6812,45 @@
                   "string",
                   "null"
                 ]
+              },
+              "windows": {
+                "type": "object",
+                "description": "the same for the file of the windows with `persist: true` (D-774): `restored` counts the windows that had samples still inside them at start, and `problem` says why windows started empty",
+                "properties": {
+                  "running": {
+                    "type": "boolean"
+                  },
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "interval_s": {
+                    "type": "integer"
+                  },
+                  "restored": {
+                    "type": "integer"
+                  },
+                  "last_saved": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "problem": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -10103,6 +10227,336 @@
               "write",
               "edit"
             ]
+          }
+        }
+      },
+      "CheckHintOwnChannel": {
+        "type": "object",
+        "title": "CheckHintOwnChannel",
+        "description": "A channel with an estimated load over 100 %.",
+        "required": [
+          "kind",
+          "channel",
+          "load",
+          "move",
+          "load_after",
+          "too_slow",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "own_channel"
+            ]
+          },
+          "channel": {
+            "type": "string"
+          },
+          "load": {
+            "type": "number",
+            "description": "1 is 100 %"
+          },
+          "move": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "what to move, each entry to a channel of its own; empty when moving does not help"
+          },
+          "load_after": {
+            "type": "number",
+            "description": "the load of the channel after the moves"
+          },
+          "too_slow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "over 100 % on their own: only a slower scan or fewer tags help"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "CheckHintSharedEndpoint": {
+        "type": "object",
+        "title": "CheckHintSharedEndpoint",
+        "description": "An endpoint that several channels poll, or that has more devices than it takes connections.",
+        "required": [
+          "kind",
+          "endpoint",
+          "channels",
+          "devices",
+          "connections",
+          "limit",
+          "limit_of",
+          "over_limit",
+          "one_line",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shared_endpoint"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`host:port`, or `tcp host:port` and `serial port` for a serial line"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the channels that poll it"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the ids of their devices"
+          },
+          "connections": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many connections the engine opens to it at most; null for UDP"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many it takes, where the maker names a number"
+          },
+          "limit_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what has the limit"
+          },
+          "over_limit": {
+            "type": "boolean"
+          },
+          "one_line": {
+            "type": "boolean",
+            "description": "one serial line: the channels share the connection and wait for each other"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "AddressForm": {
+        "type": "object",
+        "title": "AddressForm",
+        "description": "One way to write an address of a driver.",
+        "required": [
+          "area",
+          "form",
+          "example",
+          "dtype"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "what it addresses"
+          },
+          "form": {
+            "type": "string",
+            "description": "how it is written"
+          },
+          "example": {
+            "type": "string",
+            "description": "an address that the driver takes"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "the dtype to begin with"
+          }
+        }
+      },
+      "AddressHelp": {
+        "type": "object",
+        "title": "AddressHelp",
+        "required": [
+          "driver",
+          "forms",
+          "examples",
+          "dtypes"
+        ],
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "forms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressForm"
+            },
+            "description": "How an address is written, area by area (since 3.4.0)."
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dtypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the dtypes the driver reads"
+          }
+        }
+      },
+      "BrowseEntry": {
+        "type": "object",
+        "title": "BrowseEntry",
+        "required": [
+          "kind",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "channel",
+              "device",
+              "group",
+              "tag"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "what to ask for next, and for a tag its path as alarms, streams and log groups name it; that of a system tag has dots: `Channel.Device._System._Error`"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "not for a group; of a tag: whether it and everything above it is switched on"
+          },
+          "tags": {
+            "type": "integer",
+            "description": "how many tags are below it; not for a tag"
+          },
+          "devices": {
+            "type": "integer",
+            "description": "of a channel"
+          },
+          "driver": {
+            "type": "string",
+            "description": "of a device; `derived` for the derived tags"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "of a tag"
+          },
+          "address": {
+            "type": "string",
+            "description": "of a tag of a device"
+          },
+          "description": {
+            "type": "string",
+            "description": "of a tag that has one"
+          },
+          "system": {
+            "type": "boolean",
+            "description": "a system tag, or a folder of them"
+          }
+        }
+      },
+      "BrowsePage": {
+        "type": "object",
+        "title": "BrowsePage",
+        "required": [
+          "path",
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "revision"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowseEntry"
+            },
+            "description": "groups before tags, otherwise in the order of the project"
+          },
+          "total": {
+            "type": "integer",
+            "description": "the entries of all pages"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "string"
           }
         }
       },
@@ -14371,6 +14825,143 @@
         ]
       }
     },
+    "/api/v1/devices/{device_id}/tags/validate": {
+      "post": {
+        "description": "Would the driver of the device read this tag (D-775)? The draft is planned as a tag of the device would be: nothing is written and the device is not asked. A draft without a `name` gets one. A tag that is called `validate` keeps its own GET, PUT, PATCH and DELETE at this path.",
+        "operationId": "validate_tag_api_v1_devices__device_id__tags_validate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "address",
+                  "dtype"
+                ],
+                "description": "a tag as in `POST /devices/{device_id}/tags`",
+                "example": {
+                  "address": "400001",
+                  "dtype": "int16"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs `project.edit`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "TagVerdict",
+                  "required": [
+                    "ok",
+                    "reason"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "why the driver would not read it"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`on_duplicate: fail` and the device has a tag of that name; or the project is a v2"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the template or the tags are not valid (the pydantic-style `detail` names the field)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory, or the audit log cannot be written"
+          }
+        },
+        "summary": "Validate Tag",
+        "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
+        ]
+      }
+    },
     "/api/v1/devices/{device_id}": {
       "delete": {
         "operationId": "delete_device_api_v1_devices__device_id__delete",
@@ -18564,6 +19155,238 @@
         ]
       }
     },
+    "/api/v1/drivers/{name}/address-help": {
+      "get": {
+        "description": "How an address of the driver is written: the forms with an example and the dtype to begin with. What the driver makes of an address says `POST /devices/{device_id}/tags/validate` (D-775).",
+        "operationId": "address_help_api_v1_drivers__name__address_help_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressHelp"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "summary": "Address Help",
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
+        ]
+      }
+    },
+    "/api/v1/browse": {
+      "get": {
+        "operationId": "browse_api_v1_browse_get",
+        "summary": "Browse",
+        "description": "The channels, devices, groups and tags of the project, one level at a time: what is directly at `path`. With `q` or `all` the answer is a list of the tags on all levels below it instead. An account with access by station sees its stations only; another one answers 404, as a path where nothing is (D-775).",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": ""
+            },
+            "description": "empty for the channels, `Channel`, `Channel/Device`, `Channel/Device/Group.Inner`, or a folder of system tags such as `Channel/Device/_System`: the `path` of an entry that is no tag"
+          },
+          {
+            "in": "query",
+            "name": "include_system",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "with the system tags of the running node"
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "part of a path or a description, whatever the case"
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "all tags below `path`"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 500
+            },
+            "description": "entries of a page"
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "entries to skip"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowsePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the project or node.yaml does not load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nothing is at the path"
+          }
+        },
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
+        ]
+      }
+    },
     "/api/v1/events": {
       "get": {
         "description": "Viewer. Each item is a log line's fields plus `seq`, `severity` and `source`. `next_before` is null on the last page.",
@@ -19679,7 +20502,7 @@
     },
     "/api/v1/project/validate": {
       "get": {
-        "description": "`opentag check` as JSON: validation, block plan and cycle estimates of the files.",
+        "description": "`opentag check` as JSON: validation, block plan and cycle estimates of the files, with the hints of the check (D-776).",
         "operationId": "project_validate_api_v1_project_validate_get",
         "parameters": [
           {
@@ -19716,7 +20539,31 @@
                 "schema": {
                   "additionalProperties": true,
                   "title": "Response Project Validate Api V1 Project Validate Get",
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "hints": {
+                      "type": "array",
+                      "description": "not there when the configuration does not load",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/CheckHintOwnChannel"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckHintSharedEndpoint"
+                          }
+                        ]
+                      }
+                    },
+                    "outboxes": {
+                      "type": "array",
+                      "description": "for the MQTT agent and the Sparkplug node: the load, what an outage of `check.outage_hours` queues, and how long the outbox lasts (`covered_s`)",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
                 }
               }
             },

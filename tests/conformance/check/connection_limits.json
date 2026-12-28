@@ -1,0 +1,463 @@
+{
+  "description": "A limit that is known is said, also when one channel alone is over it",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "Ads",
+      "devices": [
+        {
+          "name": "P1",
+          "driver": "ads",
+          "host": "192.0.2.20",
+          "port": 48898,
+          "params": {
+            "ams_net_id": "192.0.2.20.1.1"
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "MAIN.n",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "P2",
+          "driver": "ads",
+          "host": "192.0.2.20",
+          "port": 48898,
+          "params": {
+            "ams_net_id": "192.0.2.20.1.1"
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "MAIN.n",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "M1",
+      "devices": [
+        {
+          "name": "D0",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D1",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D2",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D3",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D4",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D5",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D6",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D7",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D8",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D9",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D10",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D11",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D12",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D13",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D14",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "D15",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "M2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "ab_logix",
+          "host": "192.0.2.30",
+          "port": 44818,
+          "params": {
+            "micro800": true
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "X1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "ab_logix",
+          "host": "192.0.2.31",
+          "port": 44818,
+          "params": {
+            "micro800": false
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "X2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "ab_logix",
+          "host": "192.0.2.31",
+          "port": 44818,
+          "params": {
+            "micro800": false
+          },
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T",
+              "address": "T",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.20:48898",
+      "channels": [
+        "Ads"
+      ],
+      "devices": [
+        "Ads/P1",
+        "Ads/P2"
+      ],
+      "connections": 2,
+      "limit": 1,
+      "limit_of": "a TwinCAT router, from one address,",
+      "over_limit": true,
+      "one_line": false,
+      "text": "channel Ads polls 192.0.2.20:48898: 2 device(s), up to 2 connection(s); a TwinCAT router, from one address, takes 1"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.30:44818",
+      "channels": [
+        "M1",
+        "M2"
+      ],
+      "devices": [
+        "M1/D0",
+        "M1/D1",
+        "M1/D2",
+        "M1/D3",
+        "M1/D4",
+        "M1/D5",
+        "M1/D6",
+        "M1/D7",
+        "M1/D8",
+        "M1/D9",
+        "M1/D10",
+        "M1/D11",
+        "M1/D12",
+        "M1/D13",
+        "M1/D14",
+        "M1/D15",
+        "M2/D"
+      ],
+      "connections": 17,
+      "limit": 16,
+      "limit_of": "a Micro800",
+      "over_limit": true,
+      "one_line": false,
+      "text": "2 channels (M1, M2) poll 192.0.2.30:44818: 17 device(s), up to 17 connection(s); a Micro800 takes 16"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.31:44818",
+      "channels": [
+        "X1",
+        "X2"
+      ],
+      "devices": [
+        "X1/D",
+        "X2/D"
+      ],
+      "connections": 2,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (X1, X2) poll 192.0.2.31:44818: 2 device(s), up to 2 connection(s)"
+    }
+  ]
+}

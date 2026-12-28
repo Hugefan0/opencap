@@ -14,6 +14,7 @@ const net = require("net");
 
 const [engine, shots] = process.argv.slice(2);
 const { person, basic, writeAccounts, signIn } = require("./accounts.js");
+const { pick } = require("./pick.js");
 const ADA = person("ada");
 const problems = [];
 
@@ -104,14 +105,7 @@ async function run(base) {
   await page.waitForSelector("#drv-dlg");
   await page.fill("#drv-dlg input[name=drv-id]", "diff");
   await page.fill("#drv-dlg input[name=drv-path]", "Derived/Calc/Diff");
-  await page.selectOption("#drv-dlg select[name=drv-pick-device]", "Sim/S1");
-  await page.waitForFunction(() => document.querySelectorAll("#drv-dlg select[name=drv-pick-tag] option").length > 1);
-  await page.selectOption("#drv-dlg select[name=drv-pick-tag]", "A");
-  await page.fill("#drv-dlg input[name=drv-pick-name]", "a");
-  await page.click("#drv-pick-add");
-  await page.selectOption("#drv-dlg select[name=drv-pick-tag]", "B");
-  await page.fill("#drv-dlg input[name=drv-pick-name]", "b");
-  await page.click("#drv-pick-add");
+  await pick(page, "#drv-pick", "Sim/S1/A", "Sim/S1/B");
   check((await page.locator("#drv-inputs .drv-input").count()) === 2, "the picker added two inputs");
   const frame = page.frameLocator("#script-frame");
   await frame.locator(".monaco-editor").waitFor({ timeout: 30000 });
@@ -200,6 +194,56 @@ async function run(base) {
   // the API says the same
   const vals = await (await fetch(base + "/api/v1/devices/Derived%2FCalc/values", { headers: basic(ADA) })).json();
   check(vals.Total.value >= 5000, "the API shows the total " + vals.Total.value);
+
+  // the fields of a totalizer and of a window: what the dialog makes of them is what the API has
+  const derived = async (id) => (await (await fetch(base + "/api/v1/derived/" + id, { headers: basic(ADA) })).json());
+  const spec = async (id) => { const d = await derived(id); return d.derived || d; };
+  const begin = async (id, kind) => {
+    await page.click("#drv-new");
+    await page.waitForSelector("#drv-dlg");
+    await page.fill("#drv-dlg input[name=drv-id]", id);
+    await page.fill("#drv-dlg input[name=drv-path]", "Derived/Calc/" + id);
+    await page.selectOption("#drv-dlg select[name=drv-kind]", kind);
+    await page.fill("#drv-dlg input[name=drv-in-path]", "Sim/S1/Flow");
+  };
+  const save = async () => { await page.click("#drv-save"); await page.waitForSelector("#drv-dlg", { state: "hidden" }); };
+  await begin("volume", "totalizer");
+  await page.selectOption("#drv-dlg select[name=drv-rate]", "a");
+  await page.selectOption("#drv-dlg select[name=drv-per]", "minute");
+  await page.uncheck("#drv-dlg input[name=drv-persist]");
+  await save();
+  const volume = await spec("volume");
+  check(volume.rate === "a" && volume.per === "minute" && volume.persist === false, "a totalizer is saved with its rate, unit and without persistence");
+
+  await begin("hourly", "window");
+  check(!(await page.locator("#drv-dlg input[name=drv-window-clock]").isVisible()), "a sliding window has nothing to align");
+  await page.selectOption("#drv-dlg select[name=drv-aggregate]", "max");
+  await page.selectOption("#drv-dlg select[name=drv-window-mode]", "tumbling");
+  await page.check("#drv-dlg input[name=drv-window-clock]");
+  check((await page.inputValue("#drv-dlg input[name=drv-time-zone]")).length > 0, "the time zone of the browser is suggested");
+  await page.fill("#drv-dlg input[name=drv-time-zone]", "Mars/Base");
+  await page.fill("#drv-dlg input[name=drv-window-s]", "7000");
+  await page.check("#drv-dlg input[name=drv-window-persist]");
+  await page.click("#drv-save");
+  await page.waitForFunction(() => /divides a day/.test(document.querySelector("#drv-dlg").innerText));
+  check(true, "a window that does not fit into a day is refused beside its field");
+  await page.fill("#drv-dlg input[name=drv-window-s]", "3600");
+  await page.click("#drv-save");
+  await page.waitForFunction(() => /not an IANA time zone/.test(document.querySelector("#drv-dlg").innerText));
+  check(true, "and an unknown time zone, by the engine");
+  await shot(page, "derived-window-clock");
+  await page.fill("#drv-dlg input[name=drv-time-zone]", "Asia/Kolkata");
+  await save();
+  const hourly = await spec("hourly");
+  check(hourly.window_ms === 3600000 && hourly.window_mode === "tumbling" && hourly.window_align === "clock" && hourly.time_zone === "Asia/Kolkata" && hourly.persist === true && hourly.aggregate === "max", "the window is saved as it was filled in");
+  await page.locator("#ws-pane-derived tbody tr", { hasText: "Derived/Calc/hourly" }).locator(".drv-edit").click();
+  await page.waitForSelector("#drv-dlg");
+  check(await page.isChecked("#drv-dlg input[name=drv-window-clock]") && await page.isChecked("#drv-dlg input[name=drv-window-persist]") && (await page.inputValue("#drv-dlg input[name=drv-time-zone]")) === "Asia/Kolkata", "and the dialog shows it again");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#drv-dlg", { state: "hidden" });
+  check((await fetch(base + "/api/v1/reload", { method: "POST", headers: basic(ADA) })).ok, "reload");
+  await page.waitForFunction(() => { const r = [...document.querySelectorAll("#ws-pane-derived tbody tr")].find((x) => /Derived\/Calc\/hourly/.test(x.textContent)); return r && /time window/.test(r.textContent); }, null, { timeout: 30000 });
+  check(true, "the table says that it runs as a time window");
 
   check(problems.length === 0, "no console error or CSP violation: " + problems.join("; "));
   await browser.close();

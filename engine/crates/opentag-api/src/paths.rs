@@ -170,8 +170,9 @@ pub(crate) fn needs_at_a_station(method: &Method, path: &str) -> Option<Permissi
     let parts: Vec<&str> = path.strip_prefix("/api/v1/")?.split('/').collect();
     if is_read(method) {
         return match parts[..] {
-            ["status" | "events" | "ws" | "channels" | "devices" | "drivers" | "alarms" | "history"]
+            ["status" | "events" | "ws" | "channels" | "devices" | "drivers" | "browse" | "alarms" | "history"]
             | ["drivers", _]
+            | ["drivers", _, "address-help"]
             | ["channels", _]
             | ["channels", _, "devices"]
             | ["alarms", "history"]
@@ -213,8 +214,8 @@ fn acknowledges(method: &Method, path: &str) -> bool {
 }
 
 /// Does this request change the project (`project.json`, which a standby copies from the active node)? What acts on this
-/// node only is no edit: an outbox, a paused stream, a test message, a preview, a browse, a search for devices, the total of a
-/// totalizer.
+/// node only is no edit: an outbox, a paused stream, a test message, a preview, a browse, a draft of a tag that is looked at,
+/// a search for devices, the total of a totalizer.
 pub(crate) fn is_project_edit(method: &Method, path: &str) -> bool {
     if is_read(method) {
         return false;
@@ -236,7 +237,7 @@ pub(crate) fn is_project_edit(method: &Method, path: &str) -> bool {
     if below("/api/v1/devices") {
         // the id has a `/` in it, written as such or not, and no device has one of these names with a POST
         let ends = |with: &[&str]| with.iter().any(|end| path.ends_with(end));
-        return *method != Method::POST || !ends(&["/test", "/browse", "/field-check", "/read-once"]);
+        return *method != Method::POST || !ends(&["/test", "/browse", "/field-check", "/read-once", "/tags/validate"]);
     }
     (below("/api/v1/channels") && !is_discovery(path))
         || below("/api/v1/project/import")
@@ -377,7 +378,7 @@ mod tests {
 
     /// What the contract has besides reads and changes of the project: it acts on this node only, so a standby does it too.
     /// An operation that is in neither list would be taken by a standby and lost at the next copy of the project.
-    const ON_THIS_NODE: [&str; 55] = [
+    const ON_THIS_NODE: [&str; 56] = [
         "delete /api/v1/channels/{channel}/discover",
         "delete /api/v1/connections/{name}",
         "delete /api/v1/diagnostics/north/{server}/trace",
@@ -399,6 +400,7 @@ mod tests {
         "post /api/v1/devices/{device_id}/browse",
         "post /api/v1/devices/{device_id}/field-check",
         "post /api/v1/devices/{device_id}/read-once",
+        "post /api/v1/devices/{device_id}/tags/validate",
         "post /api/v1/diagnostics/north/{server}/trace",
         "post /api/v1/login",
         "post /api/v1/logout",

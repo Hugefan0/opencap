@@ -233,7 +233,12 @@ fn restart_project() -> Value {
       {"id": "avg", "path": "Derived/Calc/Avg", "dtype": "float64", "kind": "window", "inputs": {"a": "Sim/S1/A"},
        "aggregate": "avg", "window_ms": 60000, "trigger": {"kind": "interval", "every_ms": 200}},
       {"id": "cnt", "path": "Derived/Calc/Count", "dtype": "uint32", "kind": "window", "inputs": {"a": "Sim/S1/A"},
-       "aggregate": "count", "window_ms": 60000, "trigger": {"kind": "interval", "every_ms": 200}}
+       "aggregate": "count", "window_ms": 60000, "trigger": {"kind": "interval", "every_ms": 200}},
+      {"id": "kept", "path": "Derived/Calc/Kept", "dtype": "uint32", "kind": "window", "inputs": {"a": "Sim/S1/A"},
+       "aggregate": "count", "window_ms": 600000, "trigger": {"kind": "interval", "every_ms": 200}, "persist": true},
+      {"id": "today", "path": "Derived/Calc/Today", "dtype": "uint32", "kind": "window", "inputs": {"a": "Sim/S1/A"},
+       "aggregate": "count", "window_ms": 1000, "window_mode": "tumbling", "window_align": "clock", "time_zone": "Asia/Kolkata",
+       "trigger": {"kind": "interval", "every_ms": 200}}
     ]})
 }
 
@@ -276,7 +281,7 @@ fn a_persisted_total_survives_a_clean_stop_and_a_window_starts_empty() {
     assert!(!state_file(&n).exists(), "nothing written before the interval or a stop");
     assert_eq!(
         st["tags"].as_array().unwrap().iter().filter(|t| t["engine"] == "window").count(),
-        2,
+        4,
         "the engine says which tags are windows: {st}"
     );
 
@@ -298,6 +303,53 @@ fn a_persisted_total_survives_a_clean_stop_and_a_window_starts_empty() {
     until("the window to take its first samples", 40, || total_of(&n, "Count").is_finite());
     assert!(total_of(&n, "Count") < 8.0, "a window does not survive a restart: {}", total_of(&n, "Count"));
     n.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_that_asks_for_it_goes_on_with_its_samples_after_a_restart() {
+    let mut n = Node::prepare("derived-window", restart_project(), false);
+    // an hour between writes: only the clean stop can have written the file
+    n.add_yaml("derived:\n  window_persist_interval_s: 3600\n");
+    n.start();
+    until("40 samples", 60, || total_of(&n, "Kept") >= 40.0);
+    until("a second of the clock with its samples", 40, || (1.0..=6.0).contains(&total_of(&n, "Today")));
+    let file = n.dir.join("derived-state.windows.json");
+    assert!(!file.exists(), "nothing written before the interval or a stop");
+    n.terminate();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["windows"].as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"], "only what asks for it");
+    let samples = saved["windows"]["kept"]["samples"].as_array().unwrap().len() as f64;
+    assert!(samples >= 40.0, "{samples}");
+
+    n.start();
+    until("the windows after the restart", 40, || {
+        total_of(&n, "Kept").is_finite() && total_of(&n, "Count").is_finite()
+    });
+    let (kept, count) = (total_of(&n, "Kept"), total_of(&n, "Count"));
+    assert!(kept > samples && count < samples, "one goes on from {samples} with {kept}, one starts empty with {count}");
+    let (_, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    let w = &st["persistence"]["windows"];
+    assert_eq!(
+        (w["running"].clone(), w["restored"].clone(), w["problem"].clone()),
+        (json!(true), json!(1), Value::Null)
+    );
+    assert_eq!(n.logged("derived.windows_restored").len(), 1);
+
+    // a file nobody can read costs the samples, not the start
+    n.terminate();
+    std::fs::write(&file, "{\"format\": 1,").unwrap();
+    n.start();
+    until("the window without its file", 40, || total_of(&n, "Kept").is_finite());
+    assert!(total_of(&n, "Kept") < samples);
+    let (_, st) = n.http("GET", "/api/v1/derived/_state", "vera", None);
+    assert!(st["persistence"]["windows"]["problem"].as_str().unwrap().contains(".corrupt"), "{st}");
+    assert_eq!(n.logged("derived.windows_unusable").len(), 1);
+
+    // and a file that cannot be written is in the log
+    std::fs::create_dir(&file).unwrap();
+    n.terminate();
+    assert_eq!(n.logged("derived.windows_write_failed").len(), 1);
 }
 
 #[cfg(unix)]

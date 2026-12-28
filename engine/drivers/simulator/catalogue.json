@@ -12,6 +12,56 @@
     "TIME",
     "COUNTER"
   ],
+  "address_help": [
+    {
+      "area": "Ramp",
+      "form": "RAMP(ms, low, high)",
+      "example": "RAMP(10000,0,100)",
+      "dtype": "float32"
+    },
+    {
+      "area": "Sine",
+      "form": "SINE(ms, low, high)",
+      "example": "SINE(60000,-1,1)",
+      "dtype": "float32"
+    },
+    {
+      "area": "Random",
+      "form": "RANDOM(ms, low, high, seed)",
+      "example": "RANDOM(1000,0,10,42)",
+      "dtype": "float32"
+    },
+    {
+      "area": "Square wave",
+      "form": "SQUARE(ms, low, high)",
+      "example": "SQUARE(2000,0,1)",
+      "dtype": "bool"
+    },
+    {
+      "area": "Constant",
+      "form": "CONST(value)",
+      "example": "CONST(5)",
+      "dtype": "int16"
+    },
+    {
+      "area": "Value that is kept",
+      "form": "Kn",
+      "example": "K1",
+      "dtype": "int16"
+    },
+    {
+      "area": "Time of day",
+      "form": "TIME",
+      "example": "TIME",
+      "dtype": "string"
+    },
+    {
+      "area": "Counts the reads",
+      "form": "COUNTER",
+      "example": "COUNTER",
+      "dtype": "uint32"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

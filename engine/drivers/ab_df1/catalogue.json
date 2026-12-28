@@ -9,6 +9,38 @@
     "T4:0.ACC",
     "ST10:0"
   ],
+  "address_help": [
+    {
+      "area": "Integer file",
+      "form": "Nf:element",
+      "example": "N7:0",
+      "dtype": "int16"
+    },
+    {
+      "area": "Float file",
+      "form": "Ff:element",
+      "example": "F8:3",
+      "dtype": "float32"
+    },
+    {
+      "area": "Bit file, one bit",
+      "form": "Bf:element/bit",
+      "example": "B3:0/5",
+      "dtype": "bool"
+    },
+    {
+      "area": "Timer",
+      "form": "Tf:element.member",
+      "example": "T4:0.ACC",
+      "dtype": "int16"
+    },
+    {
+      "area": "Text file",
+      "form": "STf:element",
+      "example": "ST10:0",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

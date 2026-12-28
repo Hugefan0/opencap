@@ -9,6 +9,38 @@
     "47.1001.NT",
     "47.1001.TIME"
   ],
+  "address_help": [
+    {
+      "area": "Measured value",
+      "form": "common address.object",
+      "example": "47.1001",
+      "dtype": "float32"
+    },
+    {
+      "area": "Measured value, type checked",
+      "form": "common address.object.TYPE",
+      "example": "47.1001.M_ME_NC_1",
+      "dtype": "float32"
+    },
+    {
+      "area": "Single point",
+      "form": "object.SP",
+      "example": "1001.SP",
+      "dtype": "bool"
+    },
+    {
+      "area": "Quality bit",
+      "form": "common address.object.NT",
+      "example": "47.1001.NT",
+      "dtype": "bool"
+    },
+    {
+      "area": "Time of the value",
+      "form": "common address.object.TIME",
+      "example": "47.1001.TIME",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

@@ -12,6 +12,50 @@
     "D200.10H",
     "D300[4]"
   ],
+  "address_help": [
+    {
+      "area": "Data memory",
+      "form": "Dn",
+      "example": "D100",
+      "dtype": "uint16"
+    },
+    {
+      "area": "CIO, one bit",
+      "form": "CIOn.bit",
+      "example": "CIO10.05",
+      "dtype": "bool"
+    },
+    {
+      "area": "Work area",
+      "form": "Wn",
+      "example": "W3",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Holding area",
+      "form": "Hn",
+      "example": "H5",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Extended memory",
+      "form": "Ebank:n",
+      "example": "E00:00100",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Timer, present value",
+      "form": "Tn",
+      "example": "T5",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Text in data memory",
+      "form": "Dn.lengthH",
+      "example": "D200.10H",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

@@ -9,6 +9,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { pick } = require("./pick.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -72,10 +73,7 @@ async function main() {
     await page.goto(base + "/ui/#/alarms");
     await page.waitForSelector("#al-new");
     await page.click("#al-new");
-    await waitFor(async () => (await page.locator("#al-dlg select[name=al-device] option").count()) > 1, "the device list", 15000);
-    await page.selectOption("#al-dlg select[name=al-device]", "Water Plant/Pump1");
-    await waitFor(async () => (await page.locator("#al-dlg select[name=al-tag] option").count()) > 1, "the tag list", 15000);
-    await page.selectOption("#al-dlg select[name=al-tag]", "K");
+    await pick(page, "#al-pick", "Water Plant/Pump1/K");
     await page.check("#al-dlg input[name=al-on-hi]");
     await page.fill("#al-dlg input[name=al-value-hi]", "50");
     await page.click("#al-save");

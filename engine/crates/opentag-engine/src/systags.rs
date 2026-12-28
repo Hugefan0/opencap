@@ -204,6 +204,11 @@ impl SystemTags {
         lock(&self.inner).writer.items(prefix)
     }
 
+    /// The path and dtype of every tag whose path starts with `prefix`.
+    pub fn names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        lock(&self.inner).writer.names(prefix)
+    }
+
     /// A device's system and statistics tags keyed by device-relative path.
     pub fn device_values(&self, channel: &str, device: &str) -> serde_json::Map<String, serde_json::Value> {
         lock(&self.inner).writer.device_values(&format!("{channel}.{device}"))

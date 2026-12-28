@@ -8,6 +8,7 @@
 process.argv.splice(3, 0, "unused");
 process.env.UI_OPERATOR = "t-operator";
 const w = require("./live_world.js");
+const { pick } = require("./pick.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -123,10 +124,7 @@ async function main() {
         // a new alarm: pick the device and the tag, save, reload, and it fires
         await page.click("#al-new");
         await page.waitForSelector("#al-dlg", { state: "visible" });
-        await waitFor(async () => (await page.locator("#al-dlg select[name=al-device] option").count()) > 1, "the device list", 15000);
-        await page.selectOption("#al-dlg select[name=al-device]", "Plant A/PLC1");
-        await waitFor(async () => (await page.locator("#al-dlg select[name=al-tag] option").count()) > 1, "the tag list", 15000);
-        await page.selectOption("#al-dlg select[name=al-tag]", "SPARE");
+        await pick(page, "#al-pick", "Plant A/PLC1/SPARE");
         check((await page.inputValue("#al-dlg input[name=al-id]")) === "spare", "an id is proposed from the tag");
         await page.click("#al-save");
         await waitFor(async () => (await page.locator("#al-dlg").innerText()).includes("at least one limit"), "the page's refusal of a limit alarm without a limit", 10000);
