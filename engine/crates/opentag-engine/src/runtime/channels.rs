@@ -244,9 +244,13 @@ impl Poller {
         let channels = self.each_channel(|(channel, worker)| {
             let device = |device: &Device| {
                 let status = worker.map_or_else(|| json!({"state": "offline"}), |w| device_status_json(w, &device.id));
-                json!({"id": device.id, "driver": device.driver, "state": status["state"],
-                       "last_good": status.get("last_good"), "errors": status.get("errors"),
-                       "cycle_ms": status.get("cycle_ms")})
+                let mut out = json!({"id": device.id, "driver": device.driver, "state": status["state"],
+                                     "last_good": status.get("last_good"), "errors": status.get("errors"),
+                                     "cycle_ms": status.get("cycle_ms")});
+                if let Some(mode) = status.get("scan_mode") {
+                    out["scan_mode"] = mode.clone();
+                }
+                out
             };
             json!({"name": channel.name, "devices": channel.devices.iter().map(device).collect::<Vec<Value>>()})
         });

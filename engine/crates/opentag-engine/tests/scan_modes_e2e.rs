@@ -32,7 +32,7 @@ fn project(devices: Vec<Value>) -> Value {
 }
 
 fn status(node: &Node, device: &str) -> Value {
-    node.get(&format!("/api/v1/devices/Plant%2F{device}"))
+    node.get(&format!("/api/v1/devices/Plant%2F{device}/status"))
 }
 
 #[test]
@@ -78,6 +78,9 @@ async fn a_device_on_demand_is_asked_nothing_until_somebody_reads_it() {
     let st = status(&node, "Quiet");
     assert_eq!((&st["scan_mode"], &st["last_error"]), (&json!("demand"), &Value::Null), "{st}");
     assert_eq!(status(&node, "Busy")["scan_mode"], Value::Null);
+    // the summary says it as well: the tree of the web UI is made from it
+    let all = node.get("/api/v1/status");
+    assert_eq!(all["channels"][0]["devices"][0]["scan_mode"], "demand", "{all}");
 
     let (code, body) = node.http("POST", "/api/v1/devices/Plant%2FQuiet/read-once", "ada", None);
     assert_eq!(code, 200, "{body}");

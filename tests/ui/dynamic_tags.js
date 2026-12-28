@@ -108,7 +108,7 @@ async function main() {
         await waitFor(async () => onDisk()[1].scan_mode === "demand", "the scan mode in project.json", 15000);
         await closed();
         check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload with a device on demand");
-        await waitFor(async () => (await api("GET", "/api/v1/devices/Sim%2FS2")).scan_mode === "demand", "the engine runs it on demand", 30000);
+        await waitFor(async () => (await api("GET", "/api/v1/devices/Sim%2FS2/status")).scan_mode === "demand", "the engine runs it on demand", 30000);
         await page.reload();
         await page.waitForSelector(".state-demand", { timeout: 15000 });
         check(true, "the page shows the device as on demand");

@@ -1360,7 +1360,7 @@
     function csvCell(v) { v = v === undefined || v === null ? "" : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     // a device that is read on demand and was not asked yet, or answered: that is no fault, so not "offline"
-    function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.last_error ? "demand" : d.state; }
+    function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.errors && !d.last_error ? "demand" : d.state; }
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_DEVICE_ROWS = 300;        // device rows drawn per channel (the selected one always); the filter narrows the rest (D-660)
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
@@ -2937,7 +2937,7 @@
           var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
           if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); }
           else if (t === "scan_mode" && cd) {
-            add(tr("tree.scan_mode"), tr("scan_mode." + (cd.scan_mode || "periodic")));
+            add(tr("tree.scan_mode"), tr("scanmode." + (cd.scan_mode || "periodic")));
             add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
             var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
             add(tr("ws.tag_scan_overrides"), own);
@@ -3274,7 +3274,7 @@
               if (d.bad_config && d.bad_config.length) add(tr("common.bad_config_tags"), d.bad_config.join(", "), "warn");
             }
             if (cd) {
-              if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scan_mode." + cd.scan_mode));
+              if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scanmode." + cd.scan_mode));
               add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
               add(tr("tree.timeout"), this.ms(cd.timeout_ms)); add(tr("tree.retries"), cd.retries);
               add(tr("tree.demotion"), tr("tree.demotion_text", { n: cd.demote_after, time: this.ms(cd.demote_for_ms) }));
