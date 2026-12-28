@@ -1569,8 +1569,30 @@
       "required": {"peer": "string", "started": "boolean"},
       "optional": {},
       "message": "The IEC 104 client {peer} switched data transfer on or off.",
-      "cause": "The client sent STARTDT (`started` is true) or STOPDT.",
+      "cause": "The client sent STARTDT (`started` is true) or STOPDT, or another connection of its redundancy group was started.",
       "fix": ""
+    },
+    {
+      "name": "iec104_server.switchover",
+      "levels": ["info"],
+      "source": "iec104_server",
+      "since": "3.1.0",
+      "required": {"group": "string", "peer": "string", "previous": "string"},
+      "optional": {},
+      "message": "The clients of the redundancy group {group} now take the data over {peer} instead of {previous}.",
+      "cause": "The control centre started data transfer on another of its connections, by hand or because the one before failed.",
+      "fix": ""
+    },
+    {
+      "name": "iec104_server.tls_refused",
+      "levels": ["warning"],
+      "source": "iec104_server",
+      "since": "3.1.0",
+      "required": {"peer": "string", "error": "string"},
+      "optional": {},
+      "message": "The IEC 104 server refused a TLS connection of {peer}: {error}",
+      "cause": "The client showed no certificate or one that `iec104_server.tls.ca_file` did not sign, speaks no TLS, or does not trust the certificate of the server.",
+      "fix": "Compare the certificates and authorities of both sides, and their clocks. If you do not know the address in `peer`, find out who it is."
     },
     {
       "name": "iec104_server_connection_lagged",
@@ -3143,6 +3165,50 @@
       "message": "{device} did not say that its interrogation was over.",
       "cause": "The station leaves this message out, or needs longer than `gi_timeout_s`. The values that came are used.",
       "fix": "If values are missing, raise `gi_timeout_s` of the device."
+    },
+    {
+      "name": "iec104.interrogation_unanswered",
+      "levels": ["warning"],
+      "source": "iec104",
+      "since": "3.1.0",
+      "required": {"device": "string", "error": "string"},
+      "optional": {},
+      "message": "{device} did not answer the interrogation after another connection took over: {error}",
+      "cause": "The station confirmed the connection and then left the interrogation without an answer. The values it sends by itself are read, and the next scan asks again.",
+      "fix": "If it goes on, look whether the station is overloaded, or raise `gi_timeout_s` of the device."
+    },
+    {
+      "name": "iec104.standby_lost",
+      "levels": ["warning"],
+      "source": "iec104",
+      "since": "3.1.0",
+      "required": {"device": "string", "connection": "string", "error": "string"},
+      "optional": {},
+      "message": "{device} has no standby at {connection}: {error}",
+      "cause": "A connection of the redundancy group could not be opened, or ended. The data comes over another one, and this one is tried again every `standby_retry_s`.",
+      "fix": "Look at the network to this address and at the station's port. Until it is back, one more fault can cut the station off."
+    },
+    {
+      "name": "iec104.standby_ready",
+      "levels": ["info"],
+      "source": "iec104",
+      "since": "3.1.0",
+      "required": {"device": "string", "connection": "string"},
+      "optional": {},
+      "message": "{device} has a standby at {connection}.",
+      "cause": "A connection of the redundancy group is open and answers test frames. It takes over when the one with the data fails.",
+      "fix": ""
+    },
+    {
+      "name": "iec104.switchover",
+      "levels": ["warning"],
+      "source": "iec104",
+      "since": "3.1.0",
+      "required": {"device": "string", "from": "string", "to": "string", "switchovers": "integer", "error": "string"},
+      "optional": {},
+      "message": "{device} is now read over {to} instead of {from}: {error}",
+      "cause": "The connection with the data ended or did not answer within `t1_s`, so the next one of the redundancy group took over and the station was interrogated.",
+      "fix": "Look at the network to the address in `from`. The values go on meanwhile."
     },
     {
       "name": "iec104.undecodable_asdu: {notice:?}",

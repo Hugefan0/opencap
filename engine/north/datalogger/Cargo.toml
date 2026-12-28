@@ -19,6 +19,7 @@ odbc = ["dep:odbc-api"]
 # `no_write_path.rs` of `opentag-north` fails otherwise.
 [dependencies]
 opentag-core.workspace = true
+opentag-tls.workspace = true
 opentag-north.workspace = true
 opentag-streams.workspace = true
 async-trait.workspace = true

@@ -33,6 +33,8 @@ pub struct Link {
     local: u16,
     masters: Vec<u16>,
     decoder: Decoder,
+    /// Bad frames of the decoders before this one (a datagram starts a new one).
+    bad_before: u64,
     reassemblers: HashMap<u16, Reassembler>,
     /// The FCB the next confirmed frame of the master has to carry; `None` until the master resets the link.
     expected_fcb: Option<bool>,
@@ -46,6 +48,7 @@ impl Link {
             local,
             masters,
             decoder: Decoder::new(),
+            bad_before: 0,
             reassemblers: HashMap::new(),
             expected_fcb: None,
             tx_seq: 0,
@@ -59,7 +62,7 @@ impl Link {
 
     /// Frames with a bad CRC or start that the decoder skipped.
     pub fn bad_frames(&self) -> u64 {
-        self.decoder.errors()
+        self.bad_before + self.decoder.errors()
     }
 
     /// Feed bytes of the stream; whatever they complete comes back in order.
@@ -70,6 +73,22 @@ impl Link {
             self.on_frame(frame, &mut out);
         }
         out
+    }
+
+    /// Feed a datagram. It holds whole frames: what is left over does not go together with the next one.
+    pub fn feed_datagram(&mut self, bytes: &[u8]) -> Vec<Event> {
+        self.bad_before += self.decoder.errors();
+        self.decoder = Decoder::new();
+        self.feed(bytes)
+    }
+
+    /// Whether `datagram` starts with a frame this outstation would use: only that makes its sender a master over UDP.
+    pub fn is_for(local: u16, masters: &[u16], datagram: &[u8]) -> bool {
+        let mut decoder = Decoder::new();
+        decoder.push(datagram);
+        decoder.next_frame().is_some_and(|f| {
+            f.from_master() && f.is_primary() && f.dest == local && (masters.is_empty() || masters.contains(&f.src))
+        })
     }
 
     fn on_frame(&mut self, frame: Frame, out: &mut Vec<Event>) {
@@ -130,13 +149,14 @@ impl Link {
     }
 
     /// An application fragment as link frames to `master`: transport segments, each in an UNCONFIRMED_USER_DATA frame.
-    pub fn encode(&mut self, master: u16, fragment: &[u8]) -> Vec<u8> {
-        let mut wire = Vec::new();
-        for segment in segment(fragment, &mut self.tx_seq) {
-            let frame = outstation::user_data(master, self.local, segment);
-            wire.extend(link::encode(&frame).expect("a transport segment fits a link frame"));
-        }
-        wire
+    pub fn encode(&mut self, master: u16, fragment: &[u8]) -> Vec<Vec<u8>> {
+        let segments = segment(fragment, &mut self.tx_seq).into_iter();
+        segments
+            .map(|segment| {
+                let frame = outstation::user_data(master, self.local, segment);
+                link::encode(&frame).expect("a transport segment fits a link frame")
+            })
+            .collect()
     }
 
     /// A link reply as wire bytes.

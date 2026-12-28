@@ -1,0 +1,23 @@
+{
+  "document": "poller",
+  "semantic": true,
+  "expected_error": "is in a group already",
+  "data": {
+    "iec104_server": {
+      "redundancy_groups": [
+        {
+          "name": "A",
+          "clients": [
+            "192.0.2.5"
+          ]
+        },
+        {
+          "name": "B",
+          "clients": [
+            "192.0.2.5"
+          ]
+        }
+      ]
+    }
+  }
+}

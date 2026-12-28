@@ -1290,6 +1290,16 @@ Fields: `connections` (integer), `requests` (integer), `exceptions` (integer).
 
 ## The IEC 60870-5-104 server
 
+### `iec104_server.tls_refused`
+
+`warning`, since 3.1.0. The IEC 104 server refused a TLS connection of `peer`: `error`
+
+**Why:** The client showed no certificate or one that `iec104_server.tls.ca_file` did not sign, speaks no TLS, or does not trust the certificate of the server.
+
+**What to do:** Compare the certificates and authorities of both sides, and their clocks. If you do not know the address in `peer`, find out who it is.
+
+Fields: `peer` (string), `error` (string).
+
 ### `iec104_server_connection_lagged`
 
 `warning`, since 2.0.1. Changes for the IEC 104 client `peer` were lost.
@@ -1370,9 +1380,17 @@ Fields: `peer` (string), `reason` (string).
 
 `info`, since 2.0.1. The IEC 104 client `peer` switched data transfer on or off.
 
-**Why:** The client sent STARTDT (`started` is true) or STOPDT.
+**Why:** The client sent STARTDT (`started` is true) or STOPDT, or another connection of its redundancy group was started.
 
 Fields: `peer` (string), `started` (boolean).
+
+### `iec104_server.switchover`
+
+`info`, since 3.1.0. The clients of the redundancy group `group` now take the data over `peer` instead of `previous`.
+
+**Why:** The control centre started data transfer on another of its connections, by hand or because the one before failed.
+
+Fields: `group` (string), `peer` (string), `previous` (string).
 
 ## The DNP3 outstation
 
@@ -2642,6 +2660,36 @@ Fields: `device` (string), `detail` (string), `common_address` (integer), `cause
 
 Fields: `device` (string).
 
+### `iec104.interrogation_unanswered`
+
+`warning`, since 3.1.0. `device` did not answer the interrogation after another connection took over: `error`
+
+**Why:** The station confirmed the connection and then left the interrogation without an answer. The values it sends by itself are read, and the next scan asks again.
+
+**What to do:** If it goes on, look whether the station is overloaded, or raise `gi_timeout_s` of the device.
+
+Fields: `device` (string), `error` (string).
+
+### `iec104.standby_lost`
+
+`warning`, since 3.1.0. `device` has no standby at `connection`: `error`
+
+**Why:** A connection of the redundancy group could not be opened, or ended. The data comes over another one, and this one is tried again every `standby_retry_s`.
+
+**What to do:** Look at the network to this address and at the station's port. Until it is back, one more fault can cut the station off.
+
+Fields: `device` (string), `connection` (string), `error` (string).
+
+### `iec104.switchover`
+
+`warning`, since 3.1.0. `device` is now read over `to` instead of `from`: `error`
+
+**Why:** The connection with the data ended or did not answer within `t1_s`, so the next one of the redundancy group took over and the station was interrogated.
+
+**What to do:** Look at the network to the address in `from`. The values go on meanwhile.
+
+Fields: `device` (string), `from` (string), `to` (string), `switchovers` (integer), `error` (string).
+
 ### `iec104.undecodable_asdu: {notice:?}`
 
 `warning`, since 1.0.0. A message of `device` cannot be read: `error`
@@ -2677,6 +2725,14 @@ Fields: `device` (string), `objects` (integer).
 **Why:** It says so itself. It is interrogated again.
 
 Fields: `device` (string), `cause` (integer).
+
+### `iec104.standby_ready`
+
+`info`, since 3.1.0. `device` has a standby at `connection`.
+
+**Why:** A connection of the redundancy group is open and answers test frames. It takes over when the one with the data fails.
+
+Fields: `device` (string), `connection` (string).
 
 ## Driver Mitsubishi MC
 

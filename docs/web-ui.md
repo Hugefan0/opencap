@@ -354,7 +354,7 @@ here as a line.
   listed; the count is always complete.
 - **Counters:** requests answered and refused, **commands refused** (every control, command and write a client sends is refused:
   these servers are read-only), connections accepted and turned away, bytes, and what the protocol counts (Modbus exceptions by
-  code, IEC 104 interrogations and spontaneous ASDUs, DNP3 events buffered, confirmed and lost, refusals by function code).
+  code, IEC 104 interrogations and spontaneous ASDUs, who has the data of an IEC 104 redundancy group, DNP3 events buffered, confirmed and lost, refusals by function code).
 
 The page is read-only for every role. The settings of these servers are on the page **Settings** and apply at the next reload; each card links
 to the documentation page of its server. The page reads `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and

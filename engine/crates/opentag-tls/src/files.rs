@@ -1,0 +1,61 @@
+//! Certificate and key files as the settings name them.
+//!
+//! The path comes from whoever writes the settings, and an error is shown to them: it says what is wrong with the file and
+//! never what is in it, as the messages of the PEM parser do.
+
+use std::fs::File;
+use std::io::Read;
+
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use rustls::RootCertStore;
+
+/// Larger than the authorities of the whole world, and small enough to read.
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+fn read(setting: &str, path: &str, what: &str) -> Result<Vec<u8>, String> {
+    let bad = |why: &str| format!("{setting} {path}: {why}");
+    // before it is opened: a pipe would wait for somebody to write into it
+    let about = std::fs::metadata(path).map_err(|e| bad(&e.to_string()))?;
+    if !about.is_file() || about.len() > MAX_BYTES {
+        return Err(bad(&format!("not a file of {what}")));
+    }
+    let mut bytes = Vec::new();
+    File::open(path).and_then(|f| f.take(MAX_BYTES).read_to_end(&mut bytes)).map_err(|e| bad(&e.to_string()))?;
+    Ok(bytes)
+}
+
+fn is_pem(bytes: &[u8]) -> bool {
+    bytes.windows(10).any(|w| w == b"-----BEGIN")
+}
+
+/// Every certificate of a PEM file, or the one of a DER file. `setting` names the setting in an error.
+pub fn certificates(setting: &str, path: &str) -> Result<Vec<CertificateDer<'static>>, String> {
+    let bad = |why: &str| format!("{setting} {path}: {why}");
+    let bytes = read(setting, path, "certificates")?;
+    let certs: Vec<CertificateDer<'static>> = if is_pem(&bytes) {
+        CertificateDer::pem_slice_iter(&bytes).collect::<Result<_, _>>().map_err(|_| bad("not a valid PEM file"))?
+    } else if bytes.is_empty() {
+        Vec::new()
+    } else {
+        vec![CertificateDer::from(bytes)]
+    };
+    // a file that is not a certificate is an error here, not a refused handshake later
+    if certs.iter().any(|c| RootCertStore::empty().add(c.clone()).is_err()) {
+        return Err(bad("not a certificate"));
+    }
+    if certs.is_empty() {
+        return Err(bad("no certificate in the file"));
+    }
+    Ok(certs)
+}
+
+/// The private key of a PEM or DER file (PKCS #8, PKCS #1 or SEC 1), without a passphrase.
+pub fn private_key(setting: &str, path: &str) -> Result<PrivateKeyDer<'static>, String> {
+    let bad = |why: &str| format!("{setting} {path}: {why}");
+    let bytes = read(setting, path, "a private key")?;
+    if is_pem(&bytes) {
+        PrivateKeyDer::from_pem_slice(&bytes).map_err(|_| bad("no private key without a passphrase in the file"))
+    } else {
+        PrivateKeyDer::try_from(bytes).map_err(|_| bad("not a private key"))
+    }
+}

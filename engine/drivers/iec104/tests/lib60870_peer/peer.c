@@ -5,8 +5,10 @@
  * built and linked into this one test executable in CI (.github/workflows/iec104-peer.yml, build.sh), the executable
  * is never distributed, and nothing of lib60870 is linked into, vendored in or copied into opentag.
  *
- *   iec104-peer <port>
+ *   iec104-peer <port> [tls <authority> <certificate> <key> <12|13>]
  *
+ * All its connections are one redundancy group: the one started last has data transfer. With `tls` it wants a certificate
+ * that the authority signed from the client too.
  * Station 1: floats (good, IV, NT, with CP56Time2a and with CP24Time2a), a double point, a step position, a normalised
  * and a scaled value, a bitstring, a single point with SB and BL, and a counter (served on counter interrogation).
  * Station 2: one float. Any other common address is answered with cause 46. Every message received is logged to
@@ -22,6 +24,7 @@
 #include "cs104_slave.h"
 #include "hal_thread.h"
 #include "hal_time.h"
+#include "tls_config.h"
 
 static volatile bool running = true;
 
@@ -35,11 +38,13 @@ static void raw(void* parameter, IMasterConnection connection, uint8_t* msg, int
 {
     (void)parameter;
     (void)connection;
+    flockfile(stdout); /* every connection has a thread */
     printf("%s", sent ? "SENT: " : "RCVD: ");
     for (int i = 0; i < size; i++)
         printf("%02x", msg[i]);
     printf("\n");
     fflush(stdout);
+    funlockfile(stdout);
 }
 
 static bool forbidden(void* parameter, IMasterConnection connection, CS101_ASDU asdu)
@@ -173,15 +178,34 @@ static bool counters(void* parameter, IMasterConnection c, CS101_ASDU asdu, Qual
     return true;
 }
 
+/* tls <authority> <certificate> <key> <12|13>: files (PEM), and the one version of TLS that is spoken */
+static TLSConfiguration tls_files(char** arg)
+{
+    TLSConfiguration tls = TLSConfiguration_create();
+    TLSConfigVersion version = strcmp(arg[3], "13") == 0 ? TLS_VERSION_TLS_1_3 : TLS_VERSION_TLS_1_2;
+    TLSConfiguration_setMinTlsVersion(tls, version);
+    TLSConfiguration_setMaxTlsVersion(tls, version);
+    TLSConfiguration_setChainValidation(tls, true);
+    TLSConfiguration_setAllowOnlyKnownCertificates(tls, false);
+    TLSConfiguration_setMinimumKeyLength(tls, 256); /* its default is made for RSA and refuses P-256 */
+    if (!TLSConfiguration_addCACertificateFromFile(tls, arg[0]) || !TLSConfiguration_setOwnCertificateFromFile(tls, arg[1]) ||
+        !TLSConfiguration_setOwnKeyFromFile(tls, arg[2], NULL)) {
+        fprintf(stderr, "cannot read the files of the certificates\n");
+        exit(2);
+    }
+    return tls;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <port>\n", argv[0]);
+        fprintf(stderr, "usage: %s <port> [tls <authority> <certificate> <key> <12|13>]\n", argv[0]);
         return 2;
     }
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
-    CS104_Slave slave = CS104_Slave_create(10, 10);
+    CS104_Slave slave =
+        argc == 7 ? CS104_Slave_createSecure(10, 10, tls_files(argv + 3)) : CS104_Slave_create(10, 10);
     CS104_Slave_setLocalAddress(slave, "127.0.0.1");
     CS104_Slave_setLocalPort(slave, atoi(argv[1]));
     CS104_Slave_setServerMode(slave, CS104_MODE_SINGLE_REDUNDANCY_GROUP);

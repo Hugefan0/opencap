@@ -103,7 +103,7 @@ async function main() {
   fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
     `instance: ui-north\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-north}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n` +
     `modbus_server:\n  enabled: true\n  bind: 127.0.0.1\n  port: ${mbPort}\n  map:\n    - {tag: Sim.S1.LEVEL, table: holding, address: 0, type: float32}\n    - {tag: Sim.S1.RUN, table: coils, address: 0, type: bool}\n    - {tag: Sim.S1.GONE, table: holding, address: 10, type: uint16}\n` +
-    `iec104_server:\n  enabled: true\n  bind: 127.0.0.1\n  port: ${iecPort}\n  time_zone: UTC\n  map:\n    - {tag: Sim.S1.LEVEL, ioa: 1, type: M_ME_NC_1}\n    - {tag: Sim.S1.RUN, ioa: 2, type: M_SP_NA_1}\n` +
+    `iec104_server:\n  enabled: true\n  bind: 127.0.0.1\n  port: ${iecPort}\n  time_zone: UTC\n  map:\n    - {tag: Sim.S1.LEVEL, ioa: 1, type: M_ME_NC_1}\n    - {tag: Sim.S1.RUN, ioa: 2, type: M_SP_NA_1}\n  redundancy_groups:\n    - {name: Centre, clients: [127.0.0.1]}\n` +
     `dnp3_server:\n  enabled: true\n  bind: 127.0.0.1\n  port: ${dnpPort}\n  outstation_address: 10\n  master_addresses: [1]\n  map:\n    - {tag: Sim.S1.LEVEL, type: analog_input, index: 0}\n    - {tag: Sim.S1.RUN, type: binary_input, index: 0}\n`);
   w.writeAccounts(path.join(dir, "cfg"), { ada: "admin", vera: "viewer" });
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir }, "engine");
@@ -196,6 +196,8 @@ async function main() {
     check((await card("iec104").locator('.n-connections td[data-id=transfer]').innerText()).trim() === "on", "the connection row says data transfer is on");
     iec.write(iFrame(0, iec.received(), "64 01 06 00 01 00 00 00 00 14"));
     check((await heard(iec)).length > 20, "the interrogation is answered");
+    const group = await card("iec104").locator(".n-extras").innerText();
+    check(/^Group Centre: data transfer with 127\.0\.0\.1:\d+\. Switch-overs: 0$/.test(group.replace(/\s+/g, " ").trim()), `the redundancy group and who has its data (${group})`);
     await waitFor(async () => (await count("iec104", "interrogations")) === "1", "the interrogation to be counted", 10000);
     iec.write(iFrame(1, iec.received(), "2D 01 06 00 01 00 88 13 00 01"));
     await heard(iec);

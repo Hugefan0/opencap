@@ -521,3 +521,50 @@ fn a_node_can_keep_its_grants_out_of_the_api() {
         fs::remove_dir_all(&d).unwrap();
     }
 }
+
+/// D-772: over the API a device names no file of the computer that the project does not name already.
+#[test]
+fn an_edit_brings_no_new_path_of_a_certificate_or_a_key() {
+    let files = json!({"tls": true, "ca_file": "/etc/opentag/ca.pem", "certificate": "/etc/opentag/a.pem",
+                       "private_key": "/etc/opentag/a.key"});
+    let rtu = |name: &str, params: Json| {
+        json!({"id": format!("Site 001/{name}"), "channel": "Site 001", "name": name, "driver": "iec104",
+               "host": "192.0.2.7", "port": 19998, "params": params, "tags": []})
+    };
+    let mut plant = plant();
+    plant["channels"][0]["devices"].as_array_mut().unwrap().push(rtu("RTU", files.clone()));
+    let (d, w, audit) = directory("project-edit-files", &plant, "instance: t\n");
+    let before = project_text(&d);
+    let rev = config_revision(&d);
+    let refused = |e: WriteFailure, param: &str| {
+        assert_eq!((e.status, &e.errors[0]["loc"]), (403, &json!(["body", "params", param])), "{e:?}");
+        assert!(e.message.contains("opentag-engine config import") && e.message.contains(param), "{}", e.message);
+    };
+    let mut other = files.clone();
+    other["private_key"] = json!("/etc/shadow");
+    let change = |body: Json, rev: &str| w.update_device(&audit, &actor(), "Site 001/RTU", &body, true, Some(rev));
+    refused(change(json!({"params": other}), &rev).unwrap_err(), "private_key");
+    refused(
+        w.create_device(&audit, &actor(), "Site 001", &rtu("NEW", other.clone()), Some(&rev)).unwrap_err(),
+        "private_key",
+    );
+    let channel = json!({"name": "C2", "devices": [{"name": "NEW", "driver": "iec104", "host": "192.0.2.8", "port": 2404,
+                         "params": {"ca_file": "x.pem"}, "tags": []}]});
+    refused(w.create_channel(&audit, &actor(), &channel, Some(&rev)).unwrap_err(), "ca_file");
+    // a driver that was another one, with the parameters it had
+    let body = json!({"driver": "iec104", "params": {"certificate": "b.pem"}});
+    let e = w.update_device(&audit, &actor(), "Site 001/PUMP", &body, true, Some(&rev)).unwrap_err();
+    refused(e, "certificate");
+    assert_eq!(project_text(&d), before, "nothing was written");
+    // what the project names already is copied, and everything else about the device changes as ever
+    let o = w.create_device(&audit, &actor(), "Site 001", &rtu("COPY", files.clone()), Some(&rev)).unwrap();
+    let mut slower = files.clone();
+    slower["t1_s"] = json!(20);
+    let o = change(json!({"params": slower}), &o.revision).unwrap();
+    let none = json!({"tls": false, "ca_file": null, "certificate": null, "private_key": null, "t1_s": null});
+    let o = change(json!({"params": none}), &o.revision).unwrap();
+    assert_eq!(project(&d)["channels"][0]["devices"][1]["params"]["tls"], json!(false));
+    assert!(project(&d)["channels"][0]["devices"][1]["params"]["private_key"].is_null());
+    // the copy names them still
+    change(json!({"params": files}), &o.revision).unwrap();
+}

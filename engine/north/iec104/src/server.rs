@@ -5,6 +5,9 @@
 //! interrogation bursts), spontaneous changes (bounded, the oldest dropped and counted), and the background scan, which is
 //! read from the store only when there is room for it, so that it can never overtake a newer change. A spontaneous change
 //! waiting in the queue is dropped when a burst that carries a newer value of the same point is queued.
+//!
+//! With TLS a connection begins with the handshake, in its own task and within t1 (D-772). Of the connections of a
+//! redundancy group one has data transfer ([`group`](crate::group)).
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -15,8 +18,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono_tz::Tz;
 use serde_json::{json, Value as Json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +32,9 @@ use opentag_iec104::asdu::{cot, parse_header, Element};
 use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
 use opentag_north::server::{Connection, Server, ServerReport, ServerSocket, TagSource};
 use opentag_north::server_status::{ConnGuard, ServerStatus};
+use opentag_tls::{read_files, Files};
 
+use crate::group::{Groups, Place};
 use crate::link::{Link, LinkCfg, LinkError};
 use crate::points::Points;
 use crate::refuse;
@@ -73,6 +77,7 @@ pub struct Iec104Status {
     pub counters: Arc<Counters>,
     /// The common address of the station; a map entry may name another.
     common_address: i64,
+    groups: Groups,
     core: ServerStatus,
 }
 
@@ -98,6 +103,9 @@ impl ServerReport for Iec104Status {
         v["negative_confirmations"] = json!(n(&c.negative) + n(&c.commands_refused) + n(&c.unknown_types));
         v["unknown_types"] = json!(n(&c.unknown_types));
         v["link_errors"] = json!(n(&c.link_errors));
+        if let Some(groups) = self.groups.snapshot() {
+            v["redundancy_groups"] = groups;
+        }
         v
     }
 }
@@ -129,6 +137,7 @@ impl Server for Iec104North {
         Iec104Status {
             counters: Arc::default(),
             common_address: cfg.common_address,
+            groups: Groups::new(cfg),
             core: ServerStatus::new(Self::KIND, cfg.enabled, &cfg.bind, cfg.port, cfg.max_connections),
         }
     }
@@ -158,8 +167,21 @@ struct Shared {
     measurands: Vec<usize>,
     /// Every point but the counters, for the background scan.
     background_points: Vec<usize>,
+    groups: Groups,
+    tls: Option<Files>,
     counters: Arc<Counters>,
     core: ServerStatus,
+}
+
+/// The files of `tls`, `None` when it is off.
+fn tls_files(cfg: &Iec104ServerCfg) -> Option<Files> {
+    let path = |p: &Option<String>| p.clone().unwrap_or_default(); // the settings are checked: they are there
+    let tls = &cfg.tls;
+    tls.enabled.then(|| Files {
+        ca_file: path(&tls.ca_file),
+        certificate: path(&tls.certificate),
+        private_key: path(&tls.private_key),
+    })
 }
 
 fn seconds(s: f64) -> Duration {
@@ -174,8 +196,17 @@ impl NorthPlugin for Iec104North {
 
     async fn run(self: Box<Self>, ctx: NorthContext) -> Result<(), NorthError> {
         let Iec104North { cfg, station, status, listener } = *self;
-        let Iec104Status { counters, core, .. } = status;
+        let Iec104Status { counters, core, groups, .. } = status;
         let NorthContext { store, shutdown, events, .. } = ctx;
+        let tls = tls_files(&cfg);
+        if let Some(files) = &tls {
+            // every connection reads them again; what is wrong with them is said before the first
+            if let Err(why) = read_files(files, Files::acceptor).await {
+                core.set_start_error(format!("tls: {why}"));
+                core.set_stopped();
+                return Err(NorthError::Other(format!("iec104_server: tls: {why}")));
+            }
+        }
         let socket = ServerSocket::listen(&core, &cfg.allowed_clients, listener).await?;
         info!(
             bind = %socket.local(),
@@ -200,6 +231,8 @@ impl NorthPlugin for Iec104North {
             event_queue: cfg.event_queue as usize,
             periodic: (cfg.periodic_s > 0).then(|| Duration::from_secs(cfg.periodic_s as u64)),
             background: (cfg.background_s > 0).then(|| Duration::from_secs(cfg.background_s as u64)),
+            groups,
+            tls,
             counters: counters.clone(),
             core: core.clone(),
         });
@@ -286,10 +319,49 @@ async fn serve_connection(
     events: broadcast::Receiver<Arc<Vec<PointMsg>>>,
 ) -> String {
     let Connection { stream, peer, guard, stop } = conn;
-    let (rd, wr) = stream.into_split();
+    let stopped = || "server stopping".to_string();
+    let Some(files) = &shared.tls else {
+        let (rd, wr) = stream.into_split();
+        return tokio::select! {
+            _ = stop.cancelled() => stopped(),
+            reason = serve_link(rd, wr, peer, guard, shared, events) => reason,
+        };
+    };
+    let handshake = async {
+        let acceptor = read_files(files, Files::acceptor).await?;
+        acceptor.accept(stream).await.map_err(|e| e.to_string())
+    };
+    let stream = tokio::select! {
+        _ = stop.cancelled() => return stopped(),
+        done = tokio::time::timeout(shared.link.t1, handshake) => match done {
+            Ok(Ok(stream)) => stream,
+            failed => {
+                let why = failed.map_or_else(|_| "no TLS handshake within t1".to_string(), |r| r.err().unwrap_or_default());
+                warn!(peer = %peer, error = %why, "iec104_server.tls_refused");
+                shared.core.set_error(format!("{peer}: TLS: {why}"));
+                return format!("TLS: {why}");
+            }
+        },
+    };
+    let (rd, wr) = tokio::io::split(stream);
+    tokio::select! {
+        _ = stop.cancelled() => stopped(),
+        reason = serve_link(rd, wr, peer, guard, shared, events) => reason,
+    }
+}
+
+async fn serve_link(
+    rd: impl AsyncRead + Unpin,
+    wr: impl AsyncWrite + Unpin,
+    peer: SocketAddr,
+    guard: ConnGuard,
+    shared: Arc<Shared>,
+    events: broadcast::Receiver<Arc<Vec<PointMsg>>>,
+) -> String {
     let now = Instant::now();
     let mut conn = Conn {
         peer,
+        place: shared.groups.join(peer),
         link: Link::new(shared.link, now),
         shared,
         events,
@@ -302,18 +374,13 @@ async fn serve_connection(
         counted_started: false,
         guard,
     };
-    let reason = tokio::select! {
-        _ = stop.cancelled() => "server stopping".to_string(),
-        r = conn.run(rd, wr) => r,
-    };
-    if conn.counted_started {
-        conn.shared.counters.started.fetch_sub(1, Ordering::Relaxed);
-    }
-    reason
+    conn.run(rd, wr).await
 }
 
 struct Conn {
     peer: SocketAddr,
+    /// Among the connections of its redundancy group.
+    place: Place,
     shared: Arc<Shared>,
     link: Link,
     events: broadcast::Receiver<Arc<Vec<PointMsg>>>,
@@ -332,6 +399,24 @@ struct Conn {
     guard: ConnGuard,
 }
 
+/// The frames in `bytes`, by their length octets.
+fn frames_of(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let length = usize::from(*bytes.get(1)?) + 2;
+        let (frame, rest) = bytes.split_at(length.min(bytes.len()));
+        bytes = rest;
+        Some(frame)
+    })
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.counted_started {
+            self.shared.counters.started.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 fn drop_covered(queue: &mut VecDeque<Item>, covered: &[usize]) {
     if covered.is_empty() || queue.is_empty() {
         return;
@@ -344,10 +429,14 @@ fn drop_covered(queue: &mut VecDeque<Item>, covered: &[usize]) {
 }
 
 impl Conn {
-    async fn run(&mut self, mut rd: OwnedReadHalf, mut wr: OwnedWriteHalf) -> String {
+    async fn run(&mut self, mut rd: impl AsyncRead + Unpin, mut wr: impl AsyncWrite + Unpin) -> String {
         let mut buf = vec![0u8; 4096];
         loop {
             let now = Instant::now();
+            if self.link.started() && self.place.is_replaced() {
+                self.link.stop();
+                self.transfer_changed(false, now);
+            }
             // fill the window
             let mut out = Vec::new();
             while self.link.can_send() {
@@ -405,6 +494,7 @@ impl Conn {
                         self.request(&asdu);
                     }
                 }
+                () = self.place.changed() => {}
                 ev = self.events.recv() => match ev {
                     Ok(batch) => self.on_events(&batch),
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -438,11 +528,22 @@ impl Conn {
     }
 
     /// A write that the client does not take within t1 ends the connection.
-    async fn write(&self, wr: &mut OwnedWriteHalf, bytes: &[u8]) -> Result<(), String> {
+    async fn write(&self, wr: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
             return Ok(());
         }
-        match tokio::time::timeout(self.shared.link.t1, wr.write_all(bytes)).await {
+        let written = async {
+            if self.shared.tls.is_some() {
+                // a record for each: clients on lib60870-C leave what else is in a record until the next one comes
+                for frame in frames_of(bytes) {
+                    wr.write_all(frame).await?;
+                }
+            } else {
+                wr.write_all(bytes).await?;
+            }
+            wr.flush().await // TLS keeps the end of a record otherwise
+        };
+        match tokio::time::timeout(self.shared.link.t1, written).await {
             Ok(Ok(())) => {
                 self.guard.bytes_out(bytes.len());
                 Ok(())
@@ -469,6 +570,11 @@ impl Conn {
             self.counted_started = false;
         }
         self.guard.stats.started.store(started, Ordering::Relaxed);
+        if started {
+            self.place.started();
+        } else {
+            self.place.stopped();
+        }
         info!(peer = %self.peer, started, "iec104_server_data_transfer");
     }
 

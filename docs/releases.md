@@ -22,6 +22,10 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
   [Deployment](deployment.md#priority-and-cpu-pinning). Going back to an older version with the setting in place needs it removed first.
 - **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
   says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
+- **DNP3 over serial lines and UDP** ([how](drivers/dnp3/index.md#serial-line-and-udp)). Several outstations can share a line, and link-layer confirmation can be switched on.
+  The import from KEPServerEX no longer leaves such devices out. The DNP3 outstation can answer over UDP, too.
+- **IEC 60870-5-104 with redundancy groups and TLS,** for the [driver](drivers/iec104/index.md#redundancy-group) and the [server](northbound/iec104-server.md#redundancy-groups).
+  Standby connections stay open and take over without `bad_comm`. TLS wants a certificate from both sides; its files are chosen on the computer of the engine.
 - **What a line of the event log means:** a new page lists all of them with the cause and what to do ([Event log messages](commissioning/event-log.md)).
 - **Protocol trace of the OPC UA server:** an admin records for a few minutes what clients ask and what they are told, in the new **Trace** tab of the event log
   ([how, and what it cannot show](northbound/opcua-server/index.md#protocol-trace)).

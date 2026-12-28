@@ -279,3 +279,43 @@ fn what_the_command_line_did_is_told_once() {
     store::set_audited(&n.dir, found[1].id).unwrap();
     assert!(store::not_audited(&n.dir).unwrap().is_empty());
 }
+
+/// D-772: a version with a path that is not in force would choose a file of the computer over the API.
+#[test]
+fn a_version_that_names_another_key_of_a_device_comes_back_on_the_command_line_only() {
+    let n = Node::new("files", NODE);
+    let with_key = |key: &str| {
+        let mut p = project(false, "400001");
+        let device = &mut p["channels"][0]["devices"][0];
+        (device["driver"], device["tags"]) = (json!("iec104"), json!([]));
+        device["params"] = json!({"private_key": key});
+        p
+    };
+    n.import(with_key("old.key"));
+    let old = n.version();
+    n.import(with_key("new.key"));
+    let now = n.version();
+    let refused = n.restore(ADMIN, old, None).unwrap_err();
+    assert_eq!((refused.status, n.version()), (403, now), "{refused:?}");
+    assert!(refused.message.contains("params.private_key"), "{}", refused.message);
+    n.restore(Rights::COMMAND_LINE, old, None).unwrap();
+    let device = &store::project(&n.dir).unwrap()["channels"][0]["devices"][0];
+    assert_eq!(device["params"]["private_key"], "old.key");
+}
+
+/// D-762 for the TLS of the IEC 104 server (D-772): its files are chosen on the computer, the redundancy groups anywhere.
+#[test]
+fn the_certificate_files_of_the_iec104_server_do_not_change_over_the_api() {
+    let n =
+        Node::new("iec104-tls", "iec104_server:\n  tls: {enabled: true, ca_file: a, certificate: b, private_key: c}\n");
+    for file in ["ca_file", "certificate", "private_key"] {
+        let path = format!("iec104_server.tls.{file}");
+        let refused = n.change(ADMIN, json!({ &path: "/etc/shadow" })).unwrap_err();
+        assert_eq!(refused.status, 403, "{refused:?}");
+        assert!(refused.message.contains(&path) && refused.message.contains("a file or a folder"), "{refused:?}");
+    }
+    assert_eq!(n.text(ADMIN, "log_level: INFO\n").unwrap_err().status, 403, "the block does not go either");
+    let groups = json!([{"name": "Centre", "clients": ["192.0.2.5", "198.51.100.5"]}]);
+    n.change(ADMIN, json!({"iec104_server.redundancy_groups": groups})).unwrap();
+    n.change(Rights::COMMAND_LINE, json!({"iec104_server.tls.private_key": "d"})).unwrap();
+}

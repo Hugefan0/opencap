@@ -1973,6 +1973,80 @@
       ],
       "type": "object"
     },
+    "Iec104RedundancyGroup": {
+      "additionalProperties": false,
+      "description": "Connections of one control centre, of which one at a time has data transfer: the one started last",
+      "properties": {
+        "name": {
+          "description": "for the log and the status",
+          "minLength": 1,
+          "type": "string"
+        },
+        "clients": {
+          "description": "the addresses its connections come from (exact IPs); an address is in one group only",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "clients"
+      ],
+      "title": "Iec104RedundancyGroup",
+      "type": "object"
+    },
+    "Iec104ServerTls": {
+      "additionalProperties": false,
+      "description": "TLS 1.2 and 1.3 with a certificate on both sides (IEC 62351-3)",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "speak TLS on the port of the server, and nothing else; needs the three files",
+          "type": "boolean"
+        },
+        "ca_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the certificates of the authorities that sign the certificates of the clients (PEM or DER)"
+        },
+        "certificate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the certificate of the server (PEM with the chain, or DER)"
+        },
+        "private_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the key of `certificate` (PEM or DER, without a passphrase)"
+        }
+      },
+      "title": "Iec104ServerTls",
+      "type": "object"
+    },
     "Iec104ServerCfg": {
       "additionalProperties": false,
       "description": "The tag store as an IEC 60870-5-104 controlled station (north, read-only). Every command a master sends is answered with a negative confirmation. Served by the Rust engine (`engine/north/iec104`).",
@@ -2001,6 +2075,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "redundancy_groups": {
+          "default": [],
+          "description": "clients of which one connection at a time has data transfer; a client in no group is on its own",
+          "items": {
+            "$ref": "#/$defs/Iec104RedundancyGroup"
+          },
+          "type": "array"
+        },
+        "tls": {
+          "$ref": "#/$defs/Iec104ServerTls"
         },
         "max_connections": {
           "default": 8,
@@ -2146,6 +2231,15 @@
         "enabled": {
           "default": false,
           "type": "boolean"
+        },
+        "transport": {
+          "default": "tcp",
+          "description": "tcp or udp; over udp each address a master sends from counts as a connection",
+          "enum": [
+            "tcp",
+            "udp"
+          ],
+          "type": "string"
         },
         "bind": {
           "default": "127.0.0.1",

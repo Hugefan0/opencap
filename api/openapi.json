@@ -9184,7 +9184,7 @@
       },
       "Iec104ServerStatus": {
         "title": "Iec104ServerStatus",
-        "description": "The IEC 104 server's live numbers: the shared ones (each connection also has `started`, the STARTDT state, and `queued`), and `common_address`, `data_transfer_started`, `interrogations` ({general, counter}), `reads`, `spontaneous` ({asdus, objects, dropped}), `asdus` ({in, out}), `negative_confirmations`, `unknown_types`, `link_errors`.",
+        "description": "The IEC 104 server's live numbers: the shared ones (each connection also has `started`, the STARTDT state, and `queued`), and `common_address`, `data_transfer_started`, `interrogations` ({general, counter}), `reads`, `spontaneous` ({asdus, objects, dropped}), `asdus` ({in, out}), `negative_confirmations`, `unknown_types`, `link_errors`, and with `iec104_server.redundancy_groups` in the settings `redundancy_groups`: which connection of each group has data transfer, and how often it went to another one.",
         "allOf": [
           {
             "$ref": "#/components/schemas/NorthServerStatus"
@@ -9219,6 +9219,36 @@
               },
               "link_errors": {
                 "type": "integer"
+              },
+              "redundancy_groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "started",
+                    "switchovers"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "started": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "address and port of the client whose connection has data transfer"
+                    },
+                    "switchovers": {
+                      "type": "integer"
+                    }
+                  }
+                }
               }
             }
           }

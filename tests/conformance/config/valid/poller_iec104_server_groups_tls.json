@@ -1,0 +1,38 @@
+{
+  "document": "poller",
+  "data": {
+    "iec104_server": {
+      "enabled": true,
+      "bind": "0.0.0.0",
+      "port": 19998,
+      "allow_remote": true,
+      "allowed_clients": [
+        "192.0.2.5",
+        "198.51.100.5",
+        "192.0.2.9"
+      ],
+      "redundancy_groups": [
+        {
+          "name": "Control centre",
+          "clients": [
+            "192.0.2.5",
+            "198.51.100.5"
+          ]
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "ca_file": "/etc/opentag/iec104/ca.pem",
+        "certificate": "/etc/opentag/iec104/server.pem",
+        "private_key": "/etc/opentag/iec104/server.key"
+      },
+      "map": [
+        {
+          "tag": "SITE.PLC.Level",
+          "ioa": 1001,
+          "type": "M_ME_NC_1"
+        }
+      ]
+    }
+  }
+}

@@ -10,6 +10,7 @@ use serde_json::{json, Value as Json};
 use super::audit::{Actor, AuditLog};
 use super::change::{each_thing, record, thing_name, through_the_model};
 use super::config_revision;
+use super::device_files::DeviceFiles;
 use super::diff::Differences;
 use super::grants::ManageGrants;
 use super::loader::{load_documents, node_from_text, NODE_FILE, PROJECT_FILE};
@@ -214,6 +215,10 @@ impl ConfigWriter {
         };
         if now.project != then.project {
             asked.rights.need(Permission::EditProject, "a change of the project")?;
+            if !asked.rights.is_local {
+                let files = DeviceFiles::of(now.project.as_ref().unwrap_or(&Json::Null));
+                files.check_all(then.project.as_ref().unwrap_or(&Json::Null))?;
+            }
         }
         if now.node != then.node {
             asked.rights.need(Permission::NodeSettings, "a change of the settings of the node")?;

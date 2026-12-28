@@ -71,15 +71,23 @@ impl Peer {
     fn start(events: u16, fragment: u32) -> Self {
         let binary = std::env::var("OPENTAG_DNP3_PEER")
             .expect("set OPENTAG_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
-        Self::start_binary(&binary, events, fragment)
+        Self::start_binary(&binary, events, fragment, &[])
     }
 
-    fn start_binary(binary: &str, events: u16, fragment: u32) -> Self {
+    /// The peer over UDP, answering to the port `master`, or on the serial port `master`.
+    fn start_over(transport: &str, master: &str) -> Self {
+        let binary = std::env::var("OPENTAG_DNP3_PEER")
+            .expect("set OPENTAG_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
+        Self::start_binary(&binary, 50, 2048, &[transport, master])
+    }
+
+    fn start_binary(binary: &str, events: u16, fragment: u32, transport: &[&str]) -> Self {
         let mut failures = Vec::new();
         for attempt in 1..=START_ATTEMPTS {
             let port = free_port();
             let mut child = Command::new(binary)
                 .args([port.to_string(), "4".into(), "3".into(), events.to_string(), fragment.to_string()])
+                .args(transport)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -150,6 +158,8 @@ struct Wire {
     outstation: Vec<Vec<u8>>,
     /// Link function codes of the outstation's primary frames.
     outstation_link: Vec<u8>,
+    /// Link function codes of the outstation's answers to the master's frames.
+    outstation_answers: Vec<u8>,
 }
 
 /// A relay on a free port that decodes both directions.
@@ -194,6 +204,9 @@ async fn pump(
         while let Some(frame) = frames.next_frame() {
             let mut w = wire.lock().unwrap();
             if !frame.is_primary() {
+                if !from_master {
+                    w.outstation_answers.push(frame.function());
+                }
                 continue;
             }
             if !from_master {
@@ -687,9 +700,79 @@ fn a_peer_that_dies_before_ready_is_started_again() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut peer = Peer::start_binary(script.to_str().unwrap(), 4, 2048);
+    let mut peer = Peer::start_binary(script.to_str().unwrap(), 4, 2048, &[]);
     assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 3, "two failed starts, then one that works");
     assert_eq!(peer.ask("report"), "ok");
     drop(peer);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Read everything, take an event and read again; the peer saw no control.
+async fn reads_and_takes_events(peer: &mut Peer, mut d: DnpDriver) {
+    eventually_connected(&mut d).await;
+    let block = plan(&d, &static_tags());
+    let v = read(&mut d, &block).await;
+    assert_eq!(v["FCNT:5"].value, Some(Value::Int(55)));
+    peer.apply(&format!("bi 0 0 1 {}", T0 + 60_000));
+    let v = read(&mut d, &block).await;
+    assert_eq!((v["BI:0"].value.clone(), v["BI:0"].source_ts), (Some(Value::Bool(false)), Some(t(T0 + 60_000))));
+    d.close().await;
+}
+
+/// The peer opens a serial port half a second after it says `ready`.
+async fn eventually_connected(d: &mut DnpDriver) {
+    for _ in 0..5 {
+        if d.connect().await.is_ok() {
+            return;
+        }
+    }
+    d.connect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_acknowledges_confirmed_user_data() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    reads_and_takes_events(&mut peer, driver(port, json!({"link_confirm": true}))).await;
+    {
+        let w = wire.lock().unwrap();
+        // RESET_LINK_STATES, then every fragment of the master; no NACK, so the frame count bit was right each time
+        assert_eq!(w.outstation_answers, vec![0; w.master.len() + 1]);
+    }
+    read_only(&mut peer, &wire, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_over_udp() {
+    for link_confirm in [false, true] {
+        let local = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let mut peer = Peer::start_over("udp", &local.to_string());
+        load(&mut peer);
+        let params = json!({"transport": "udp", "local_port": local, "link_confirm": link_confirm});
+        let d = driver(peer.port, params);
+        reads_and_takes_events(&mut peer, d).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_over_a_serial_line() {
+    use opentag_testkit::serial::SerialBus;
+    for link_confirm in [false, true] {
+        // a cable: two pseudo terminals, end to end
+        let (ours, theirs) = (SerialBus::open(false).unwrap(), SerialBus::open(false).unwrap());
+        let (mut a, mut b) = (ours.attach().await, theirs.attach().await);
+        let cable = tokio::spawn(async move { tokio::io::copy_bidirectional(&mut a, &mut b).await });
+        let mut peer = Peer::start_over("serial", theirs.path().to_str().unwrap());
+        load(&mut peer);
+        let mut device = Device::new("SITE/RTU", "SITE", "RTU", "dnp3", ours.path().to_str().unwrap(), 0, vec![]);
+        device.timeout_ms = 3000;
+        device.params = json!({"transport": "serial", "link_confirm": link_confirm}).as_object().unwrap().clone();
+        reads_and_takes_events(&mut peer, DnpDriver::new(&device).unwrap()).await;
+        cable.abort();
+    }
 }

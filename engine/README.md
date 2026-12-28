@@ -138,6 +138,7 @@ switch a write on: [PLC writes](../docs/configuration/writes.md).
 | [`opentag-serial`](crates/opentag-serial) | Serial lines and what stands in for them (TCP gateways, RFC 2217), and one line shared by several devices; used by `modbus_rtu` and `ab_df1` |
 | [`opentag-bacnet`](crates/opentag-bacnet) | BACnet/IP codec, no I/O (ADR-0016) |
 | [`opentag-dnp3`](crates/opentag-dnp3) | DNP3 codec for a master and an outstation, no I/O (ADR-0015) |
+| [`opentag-tls`](crates/opentag-tls) | TLS with a certificate on both sides, from three files; for the IEC 104 driver and server (D-772) |
 | [`opentag-iec104`](crates/opentag-iec104) | IEC 60870-5-104 codec for a controlling and a controlled station, no I/O (ADR-0017) |
 | [`opentag-plctag-sys`](crates/opentag-plctag-sys) | The binding to the C library libplctag (`vendor/libplctag`), only its functions that read (D-121) |
 | [`opentag-ab-server`](crates/opentag-ab-server) | Tests only: libplctag's PLC simulator `ab_server`, and the tests that run against it |

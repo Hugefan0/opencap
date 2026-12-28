@@ -192,7 +192,7 @@ fn is_credential_key(key: &str) -> bool {
 fn is_address_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     // whole words of the key: `security_policy` holds the letters "uri" and is not an address
-    const WORDS: [&str; 9] = ["mac", "ip", "bbmd", "url", "uri", "server", "netid", "gateway", "peer"];
+    const WORDS: [&str; 10] = ["mac", "ip", "bbmd", "url", "uri", "server", "netid", "gateway", "peer", "connections"];
     k.split(['_', '-', '.']).any(|word| WORDS.contains(&word))
         || ["host", "endpoint", "net_id"].iter().any(|w| k.contains(w))
 }
@@ -680,5 +680,17 @@ mod tests {
         assert_eq!(dotted_octets("1.2.3.256"), None);
         assert_eq!(dotted_octets("1..3"), None);
         assert!(is_ipv6("fe80::1") && is_ipv6("::") && !is_ipv6("1:2:3") && !is_ipv6("1:::2") && !is_ipv6("12345::1"));
+    }
+
+    #[test]
+    fn the_standby_connections_and_the_certificate_files_of_an_rtu_are_replaced() {
+        let params = json!({"standby_connections": ["rtu-b", "rtu-c:2405"], "tls": true, "ca_file": "/etc/site-x/ca.pem",
+                            "private_key": "rtu.key", "t1_s": 15});
+        let shown = Redactor::new(true).params(params.as_object().unwrap(), &|_| None);
+        assert_eq!((&shown["tls"], &shown["t1_s"]), (&json!(true), &json!(15)));
+        let text = json!(shown).to_string();
+        for private in ["rtu-b", "rtu-c", "site-x", "rtu.key"] {
+            assert!(!text.contains(private), "{text}");
+        }
     }
 }

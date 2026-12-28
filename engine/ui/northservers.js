@@ -135,11 +135,17 @@
         }
         return out;
       },
-      // what the protocol counts by kind: Modbus exceptions by code, DNP3 refusals by function code
+      // what the protocol counts by kind: Modbus exceptions by code, DNP3 refusals by function code, IEC 104 switch-overs by group
       nsExtras: function (id, v) {
         if (id === "modbus") {
           return ((v.exceptions && v.exceptions.by_code) || []).map(function (e) {
             return { id: "exc" + e.code, label: tr("north.exception", { code: pad(e.code), name: e.name }), value: e.count };
+          });
+        }
+        if (id === "iec104") {
+          return (v.redundancy_groups || []).map(function (g, i) {
+            var text = g.started ? tr("north.group_started", { name: g.name, peer: g.started }) : tr("north.group_idle", { name: g.name });
+            return { id: "group" + i, label: text, value: g.switchovers };
           });
         }
         if (id === "dnp3") {

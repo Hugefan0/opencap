@@ -5,12 +5,14 @@
  * and linked into this one test executable in CI (.github/workflows/iec104-peer.yml, build.sh), the executable is never
  * distributed, and nothing of lib60870 is linked into, vendored in or copied into opentag.
  *
- *   iec104-client <host> <port> <ca> <wait ms>
+ *   iec104-client <host> <port> <ca> <wait ms> [tls <authority> <certificate> <key> <12|13>]
  *
  * It starts data transfer, sends a general interrogation, a counter interrogation (FRZ 0), a read command, then every
  * kind of command lib60870 can frame (single, double, step, the three set points, bitstring, clock synchronisation,
  * reset process, test) and waits for the answer to each, then stays for <wait ms> printing everything the server sends
- * (spontaneous data), and stops data transfer. One line on stdout per event:
+ * (spontaneous data), and stops data transfer. Before that it opens a second connection, as a control centre with two
+ * networks does, starts data transfer there and interrogates: what arrives over it has SECOND before the line.
+ * One line on stdout per event:
  *
  *   STARTDT_CON | GI_DONE | CI_DONE | READ_DONE | COMMANDS_DONE | STOPDT_CON | DONE
  *   CMD <name> type=<id> answered=<0|1> cot=<cause> neg=<0|1>
@@ -29,6 +31,7 @@
 #include "cs104_connection.h"
 #include "hal_thread.h"
 #include "hal_time.h"
+#include "tls_config.h"
 
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -210,10 +213,54 @@ static void command(CS104_Connection con, const char* name, int type, Informatio
         answered ? last_cot[type] : -1, answered ? last_neg[type] : -1);
 }
 
+static volatile int second_started = 0;
+static volatile int second_done = 0;
+
+static void second_handler(void* parameter, CS104_Connection connection, CS104_ConnectionEvent event)
+{
+    (void)parameter;
+    (void)connection;
+    if (event == CS104_CONNECTION_STARTDT_CON_RECEIVED) {
+        second_started = 1;
+        SAY("SECOND STARTDT_CON");
+    }
+    else if (event == CS104_CONNECTION_CLOSED || event == CS104_CONNECTION_FAILED)
+        SAY("SECOND CLOSED");
+}
+
+static bool second_asdu(void* parameter, int address, CS101_ASDU asdu)
+{
+    (void)parameter;
+    (void)address;
+    int type = CS101_ASDU_getTypeID(asdu), cot = CS101_ASDU_getCOT(asdu);
+    SAY("SECOND ASDU type=%d cot=%d", type, cot);
+    if (type == C_IC_NA_1 && cot == CS101_COT_ACTIVATION_TERMINATION)
+        second_done = 1;
+    return true;
+}
+
+/* tls <authority> <certificate> <key> <12|13>: files (PEM), and the one version of TLS that is spoken */
+static TLSConfiguration tls_files(char** arg)
+{
+    TLSConfiguration tls = TLSConfiguration_create();
+    TLSConfigVersion version = strcmp(arg[3], "13") == 0 ? TLS_VERSION_TLS_1_3 : TLS_VERSION_TLS_1_2;
+    TLSConfiguration_setMinTlsVersion(tls, version);
+    TLSConfiguration_setMaxTlsVersion(tls, version);
+    TLSConfiguration_setChainValidation(tls, true);
+    TLSConfiguration_setAllowOnlyKnownCertificates(tls, false);
+    TLSConfiguration_setMinimumKeyLength(tls, 256); /* its default is made for RSA and refuses P-256 */
+    if (!TLSConfiguration_addCACertificateFromFile(tls, arg[0]) || !TLSConfiguration_setOwnCertificateFromFile(tls, arg[1]) ||
+        !TLSConfiguration_setOwnKeyFromFile(tls, arg[2], NULL)) {
+        fprintf(stderr, "cannot read the files of the certificates\n");
+        exit(2);
+    }
+    return tls;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 5) {
-        fprintf(stderr, "usage: %s <host> <port> <ca> <wait ms>\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <ca> <wait ms> [tls <authority> <certificate> <key> <12|13>]\n", argv[0]);
         return 2;
     }
     const char* host = argv[1];
@@ -221,7 +268,8 @@ int main(int argc, char** argv)
     int ca = atoi(argv[3]);
     int wait_ms = atoi(argv[4]);
 
-    CS104_Connection con = CS104_Connection_create(host, port);
+    bool tls = argc == 10;
+    CS104_Connection con = tls ? CS104_Connection_createSecure(host, port, tls_files(argv + 6)) : CS104_Connection_create(host, port);
     CS104_Connection_setConnectTimeout(con, 5000);
     CS104_Connection_setConnectionHandler(con, conn_handler, NULL);
     CS104_Connection_setASDUReceivedHandler(con, asdu_handler, NULL);
@@ -271,6 +319,23 @@ int main(int argc, char** argv)
 
     for (int waited = 0; waited < wait_ms && !closed; waited += 20)
         Thread_sleep(20);
+
+    CS104_Connection two = tls ? CS104_Connection_createSecure(host, port, tls_files(argv + 6)) : CS104_Connection_create(host, port);
+    CS104_Connection_setConnectTimeout(two, 5000);
+    CS104_Connection_setConnectionHandler(two, second_handler, NULL);
+    CS104_Connection_setASDUReceivedHandler(two, second_asdu, NULL);
+    if (CS104_Connection_connect(two)) {
+        CS104_Connection_sendStartDT(two);
+        for (int waited = 0; waited < 5000 && !second_started; waited += 20)
+            Thread_sleep(20);
+        CS104_Connection_sendInterrogationCommand(two, CS101_COT_ACTIVATION, ca, IEC60870_QOI_STATION);
+        for (int waited = 0; waited < 5000 && !second_done; waited += 20)
+            Thread_sleep(20);
+        SAY("SECOND_DONE first_closed=%d", closed);
+        /* the test changes a value now */
+        Thread_sleep(1500);
+    }
+    CS104_Connection_destroy(two);
 
     CS104_Connection_sendStopDT(con);
     for (int waited = 0; waited < 3000 && !stopdt_con && !closed; waited += 20)

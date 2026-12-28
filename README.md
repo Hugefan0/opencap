@@ -43,10 +43,10 @@ designed as an open alternative to KEPServerEX.
 | `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | simulator only, **field-untested** |
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | simulator only, **field-untested** |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | simulator only, **field-untested** |
-| `dnp3` | DNP3 master over TCP, read-only | RTUs, IEDs, relays, meters | simulator and opendnp3 only, **field-untested** |
+| `dnp3` | DNP3 master over TCP, serial lines and UDP, read-only | RTUs, IEDs, relays, meters | simulator and opendnp3 only, **field-untested** |
 | `bacnet_ip` | BACnet/IP (reads, COV) | building controllers, gateways, routers | simulator and a second BACnet stack only, **field-untested** |
 | `snmp` | SNMP v1, v2c, v3 (GET, GETNEXT, walk; read-only) | switches, UPSs, meters, any SNMP agent | simulator and net-snmp `snmpd` only, **field-untested** |
-| `iec104` | IEC 60870-5-104 controlling station over TCP (interrogation, spontaneous values, quality and time tags; read-only) | RTUs, substation gateways, protection relays | simulator and lib60870-C only, **field-untested**; no redundancy groups or TLS |
+| `iec104` | IEC 60870-5-104 controlling station over TCP (interrogation, spontaneous values, quality and time tags; read-only) | RTUs, substation gateways, protection relays | simulator and lib60870-C only, **field-untested**; redundancy groups and TLS |
 | `enip` | generic EtherNet/IP: assembly instances and CIP attributes (Get_Attribute_Single, Get_Attributes_All; read-only) | drives, I/O blocks, meters, any non-Logix EtherNet/IP device | simulator only, **field-untested**; no independent EtherNet/IP peer was available |
 | `ads` | Beckhoff ADS / TwinCAT (reads by symbol or index group; read-only) | TwinCAT 2 and 3 PLCs, CX controllers | simulator, pyads test server and ads-rs only, **field-untested**; symbol upload not checked against an independent server |
 | `opcua_client` | OPC UA, polled reads or subscriptions | any OPC UA server | simulator and open62541 (reads, subscriptions, secured sessions) only, **field-untested** |

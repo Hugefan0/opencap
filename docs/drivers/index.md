@@ -21,7 +21,7 @@ syntax. `opentag-engine drivers` prints the drivers your build includes.
 | `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | [Siemens S7](s7/index.md) |
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | [Mitsubishi MC](melsec-mc/index.md) |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | [Omron FINS](omron-fins/index.md) |
-| `dnp3` | DNP3 (IEEE 1815) master over TCP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
+| `dnp3` | DNP3 (IEEE 1815) master over TCP, serial lines and UDP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
 | `bacnet_ip` | BACnet/IP: reads and COV | building controllers, BACnet gateways and routers | [BACnet/IP](bacnet-ip/index.md) |
 | `snmp` | SNMP v1, v2c and v3: GET, GETNEXT, walk (read-only) | switches, UPSs, power meters, PDUs, anything with an SNMP agent | [SNMP](snmp/index.md) |
 | `iec104` | IEC 60870-5-104 controlling station over TCP: interrogation, spontaneous values, quality and time tags (read-only) | RTUs, substation gateways, protection relays | [IEC 60870-5-104](iec104/index.md) |

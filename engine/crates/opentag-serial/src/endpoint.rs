@@ -12,7 +12,7 @@ use crate::settings::SerialSettings;
 
 /// The `params.transport` values a configuration may hold. `rfc2217` (a Telnet COM-port-control server) is a name no driver
 /// supports yet: the driver table says which ones a driver runs on.
-pub const TRANSPORTS: [&str; 4] = ["tcp", "serial", "rfc2217", "unmapped"];
+pub const TRANSPORTS: [&str; 5] = ["tcp", "serial", "udp", "rfc2217", "unmapped"];
 
 /// The serial side of the device's driver (the driver table); `None` when it is not a serial driver.
 pub(crate) fn serial_link(device: &Device) -> Option<&'static SerialLink> {
@@ -25,6 +25,8 @@ pub enum Kind {
     Tcp,
     /// a local serial port; `host` is the device path (`/dev/ttyUSB0`, `COM3`)
     Serial,
+    /// UDP datagrams to `host:port` (D-773). There is no line behind it: the driver has a socket of its own
+    Udp,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
         match self {
             Kind::Tcp => "tcp",
             Kind::Serial => "serial",
+            Kind::Udp => "udp",
         }
     }
 
@@ -39,6 +42,7 @@ impl Kind {
         match text {
             "tcp" => Some(Kind::Tcp),
             "serial" => Some(Kind::Serial),
+            "udp" => Some(Kind::Udp),
             _ => None,
         }
     }
@@ -216,12 +220,16 @@ mod tests {
             .to_string()
             .contains("the serial port has no transport yet"));
         assert_eq!(
-            e("h", 1, json!({"transport": "udp"})).to_string(),
-            "SITE/PLC: param transport='udp': must be one of tcp, serial, rfc2217, unmapped"
+            e("h", 1, json!({"transport": "x25"})).to_string(),
+            "SITE/PLC: param transport='x25': must be one of tcp, serial, udp, rfc2217, unmapped"
         );
         assert_eq!(
             e("h", 1, json!({"transport": "rfc2217"})).to_string(),
             "SITE/PLC: transport rfc2217 is not supported by modbus_rtu (supported: tcp, serial)"
+        );
+        assert_eq!(
+            e("h", 1, json!({"transport": "udp"})).to_string(),
+            "SITE/PLC: transport udp is not supported by modbus_rtu (supported: tcp, serial)"
         );
         assert_eq!(
             e("", 0, json!({"transport": "serial"})).to_string(),

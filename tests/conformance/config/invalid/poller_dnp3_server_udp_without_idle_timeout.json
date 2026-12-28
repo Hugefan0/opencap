@@ -1,0 +1,12 @@
+{
+  "document": "poller",
+  "expected_error": "idle_timeout_s",
+  "semantic": true,
+  "data": {
+    "dnp3_server": {
+      "enabled": true,
+      "transport": "udp",
+      "idle_timeout_s": 0
+    }
+  }
+}

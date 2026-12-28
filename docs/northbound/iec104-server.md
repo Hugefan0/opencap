@@ -38,9 +38,11 @@ iec104_server:
 |---|---|---|
 | `enabled` | `false` | Start the server. |
 | `bind`, `port` | `127.0.0.1`, `2404` | Where it listens. |
-| `allow_remote` | `false` | Required to bind to anything but loopback. IEC 104 has no authentication or encryption. |
+| `allow_remote` | `false` | Required to bind to anything but loopback. IEC 104 has no authentication or encryption of its own: use [`tls`](#tls). |
 | `allowed_clients` | `[]` | Master IP addresses that may connect (exact addresses); empty: any. Use it, and a firewall, on a network. |
-| `max_connections` | `8` | More connections are closed at once. Every connection can have data transfer started: this is not a redundancy group. |
+| `max_connections` | `8` | More connections are closed at once. Every connection can have data transfer started, except in a redundancy group. |
+| `redundancy_groups` | `[]` | Clients of which one connection at a time has data transfer: [below](#redundancy-groups). |
+| `tls` | off | `enabled`, `ca_file`, `certificate`, `private_key`: [below](#tls). |
 | `common_address` | `1` | The common address (the station, 1 to 65534) of an entry that names none. |
 | `k`, `w` | `12`, `8` | At most `k` I frames are sent and not yet acknowledged (the server waits when the window is full); an S frame acknowledges after `w` received I frames (`w` is not above `k`). |
 | `t1_s`, `t2_s`, `t3_s` | `15`, `10`, `20` | The standard's timers: a frame not acknowledged within `t1_s` closes the connection; received frames are acknowledged after `t2_s` (shorter than `t1_s`); a test frame goes out after `t3_s` of silence. |
@@ -56,6 +58,48 @@ A map entry: `tag` is `<channel>.<device>.<tag>` as in the OPC UA address space;
 group, 1 to 16 (for a counter, a counter group 1 to 4); `deadband` for measurands. A common address with an object address is
 used once. A mistake is refused when the file loads, a map entry whose tag is not in the project (a device was renamed or
 removed) is skipped with a log line (`iec104_server_tag_not_in_project`) instead of stopping the server.
+
+## Redundancy groups
+
+A control centre often connects more than once: over two networks, or from a pair of computers. Say which addresses belong together:
+
+```yaml
+iec104_server:
+  redundancy_groups:
+    - {name: Control centre, clients: [192.0.2.5, 198.51.100.5]}
+    - {name: Backup centre, clients: [203.0.113.5]}
+```
+
+- Of the connections of a group **one** has data transfer: the one that sent STARTDT last. The one before stays open and answers test
+  frames, and gets no data. A request on it closes it, as the standard says for a stopped connection.
+- A master interrogates after it switched, and gets every value as it is now. Changes that waited for the old connection are not sent
+  again over the new one, so a value that changed twice in that moment is seen once.
+- Each group is on its own, and so is each connection of a client in no group.
+- `clients` are exact IP addresses. An address is in one group only, and in `allowed_clients` when that is set.
+- A switch-over is logged (`iec104_server.switchover`) and counted in the status.
+
+## TLS
+
+```yaml
+iec104_server:
+  port: 19998                                   # the usual port of IEC 104 over TLS
+  bind: 0.0.0.0
+  allow_remote: true
+  tls:
+    enabled: true
+    ca_file: /etc/opentag/iec104/ca.pem         # who signs the certificates of the masters
+    certificate: /etc/opentag/iec104/server.pem # with the chain
+    private_key: /etc/opentag/iec104/server.key # without a passphrase
+```
+
+- **Both sides show a certificate** (IEC 62351-3). A master without one that an authority in `ca_file` signed is not let in, and neither is one
+  without TLS. That is logged as `iec104_server.tls_refused`.
+- TLS 1.2 and 1.3, with ECDHE key exchange and AES-GCM or ChaCha20-Poly1305, and no renegotiation.
+- A certificate with an RSA key (2048 bits or more) suits most masters; some refuse ECDSA. Give it the address of the server as a *subject alternative name*.
+- The server does not start when it cannot use the files, and says which one. They are read again for every connection, so a renewed
+  certificate needs no restart.
+- The three paths change on the computer of the engine only (`opentag-engine config set iec104_server.tls.ca_file …`), like every path
+  in the settings. No export has the key in it.
 
 ## Types and values
 
@@ -146,6 +190,7 @@ The answer has the fields every north server has (`running`, `listen`, `since`, 
 |---|---|
 | `connections.listed[].started` | data transfer is on for this master (STARTDT confirmed, not stopped since). `queued`: ASDUs waiting for the window of the master to open. |
 | `data_transfer_started` | masters with data transfer on. |
+| `redundancy_groups` | only with groups in the settings: `name`, `started` (the client whose connection has data transfer, or `null`) and `switchovers`. |
 | `requests.answered` | general interrogations, counter interrogations and reads. |
 | `requests.refused` | requests answered with a negative confirmation or an error cause: every command, a request for a station or an object the server does not have, a cause it does not know, a type it does not know. |
 | `requests.refused_commands` | of the refused, the commands, set points, clock synchronisations and the like (every control-direction ASDU in the table above). Each is also logged with the peer and the type. |
@@ -158,8 +203,8 @@ The counters start at zero when the server starts, and again at every reload tha
 ## Limits and not yet
 
 - Read-only by design: no write to a PLC, no command, no clock set from the master.
-- No authentication or TLS (IEC 62351-3): restrict it with `allowed_clients` and a firewall, or run it on loopback behind a tunnel.
-- No redundancy groups (104 edition 2): each connection is independent, and a master that holds two connections starts both or one as it likes.
+- Without `tls` there is no authentication: restrict it with `allowed_clients` and a firewall, or run it on loopback behind a tunnel.
+- No certificate revocation lists, and no buffer of events that a redundancy group shares.
 - No M_EI_NA_1 (end of initialisation) after a start, no packed sequences of objects (SQ = 1), no CP24Time2a types, no protection
   equipment types, no file transfer, no parameter objects, no delay acquisition.
 - No integrated totals freeze or reset: a counter is read as the tag holds it.

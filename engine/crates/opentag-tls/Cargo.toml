@@ -1,0 +1,21 @@
+[package]
+name = "opentag-tls"
+description = "Certificate and key files, and the rustls settings for protocols where both sides show a certificate (IEC 60870-5-104 over TLS)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+opentag-testkit = { path = "../opentag-testkit" }
+
+[lints]
+workspace = true

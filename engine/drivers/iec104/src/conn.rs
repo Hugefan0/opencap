@@ -1,4 +1,4 @@
-//! One TCP connection to a station, run by its own task: the APCI state machine (STARTDT, the k and w windows,
+//! One connection to a station, over TCP or TLS, run by its own task: the APCI state machine (STARTDT, the k and w windows,
 //! the timers t1, t2 and t3, TESTFR in both directions) and the interrogations.
 //!
 //! Everything that goes out is a U frame, an S frame, or an I frame whose ASDU was built by
@@ -6,18 +6,19 @@
 //! has no way to build any other (ADR-0008). The socket is written in one place, [`Link::send`].
 //!
 //! A sequence error (an N(S) that is not the next one, or an N(R) that acknowledges frames never sent), a t1 that
-//! expires, a framing error or a closed socket end the connection: the session is no longer alive and the driver
-//! reports `ConnectionLost`.
+//! expires, a framing error or a closed socket end the connection: the session is no longer alive. What follows is up to
+//! the [`group`](crate::group) it belongs to.
+//!
+//! A connection starts stopped, as the standard has it, and is a standby then: it exchanges test frames and nothing else
+//! until [`Handle::start`].
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
@@ -26,6 +27,7 @@ use opentag_core::value::now_utc;
 use opentag_iec104::apci::{self, Apdu, Decoder, UFunction};
 use opentag_iec104::asdu::{self, parse_asdu, Asdu, Body};
 use opentag_iec104::request::Request;
+use opentag_tls::{read_files, Files, ServerName};
 
 use crate::station::{Notice, Station, TimeSettings};
 
@@ -59,17 +61,73 @@ pub enum InterrogationError {
     Lost(String),
 }
 
+/// Where a connection goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub tls: Option<Tls>,
+}
+
+/// How the two sides know each other (D-772).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tls {
+    pub files: Files,
+    /// The name in the station's certificate, when it is not the host.
+    pub server_name: Option<String>,
+}
+
+impl std::fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+type Reader = Box<dyn AsyncRead + Send + Unpin>;
+type Writer = Box<dyn AsyncWrite + Send + Unpin>;
+
+impl Endpoint {
+    async fn connect(&self) -> Result<(Reader, Writer), String> {
+        // the files first: what is wrong with them is said also while the station is away
+        let tls = match &self.tls {
+            None => None,
+            Some(tls) => {
+                let name = tls.server_name.as_ref().unwrap_or(&self.host);
+                let name = ServerName::try_from(name.clone())
+                    .map_err(|_| format!("tls_server_name: {name} is not a host name or an address"))?;
+                Some((read_files(&tls.files, Files::connector).await?, name))
+            }
+        };
+        let stream = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(|e| e.to_string())?;
+        let _ = stream.set_nodelay(true);
+        let Some((connector, name)) = tls else {
+            let (read, write) = stream.into_split();
+            return Ok((Box::new(read), Box::new(write)));
+        };
+        let stream = connector.connect(name, stream).await.map_err(|e| format!("TLS: {e}"))?;
+        let (read, write) = tokio::io::split(stream);
+        Ok((Box::new(read), Box::new(write)))
+    }
+}
+
 type Answer = Result<(), InterrogationError>;
+type Done = oneshot::Sender<Result<(), String>>;
 
 enum Command {
+    Start { reply: Done },
+    Test { reply: Done },
     Interrogate { kind: Kind, common_address: u16, timeout: Duration, reply: oneshot::Sender<Answer> },
     Stop { reply: oneshot::Sender<()> },
 }
 
+/// A connection. It ends when this is dropped.
 #[derive(Debug)]
 pub struct Session {
-    commands: mpsc::Sender<Command>,
-    alive: Arc<AtomicBool>,
+    handle: Handle,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -79,20 +137,25 @@ impl Drop for Session {
     }
 }
 
+/// What can be asked of a [`Session`].
+#[derive(Debug, Clone)]
+pub struct Handle {
+    commands: mpsc::Sender<Command>,
+    /// Why the connection ended.
+    ended: watch::Receiver<Option<String>>,
+}
+
+const CLOSED: &str = "the connection is closed";
+
 impl Session {
-    /// TCP connect (within t0) and STARTDT (confirmed within t1).
-    pub async fn open(host: &str, port: u16, settings: Settings, station: Arc<Mutex<Station>>) -> Result<Self, String> {
-        let stream = match tokio::time::timeout(settings.t0, TcpStream::connect((host, port))).await {
-            Err(_) => return Err(format!("no TCP connection within t0 ({} s)", settings.t0.as_secs_f64())),
-            Ok(Err(e)) => return Err(e.to_string()),
-            Ok(Ok(s)) => s,
+    /// TCP connect and the TLS handshake (within t0). The connection is stopped: a standby.
+    pub async fn open(endpoint: &Endpoint, settings: Settings, station: Arc<Mutex<Station>>) -> Result<Self, String> {
+        let (read, write) = match tokio::time::timeout(settings.t0, endpoint.connect()).await {
+            Err(_) => return Err(format!("no connection within t0 ({} s)", settings.t0.as_secs_f64())),
+            Ok(connected) => connected?,
         };
-        let _ = stream.set_nodelay(true);
-        let (read, write) = stream.into_split();
         let (tx, rx) = mpsc::channel(8);
-        let (started_tx, started_rx) = oneshot::channel();
-        let alive = Arc::new(AtomicBool::new(true));
-        let now = Instant::now();
+        let (ended_tx, ended) = watch::channel(None);
         let link = Link {
             station,
             write,
@@ -103,11 +166,13 @@ impl Session {
             sent: VecDeque::new(),
             recv_unacked: 0,
             first_unacked_recv: None,
-            last_rx: now,
+            last_rx: Instant::now(),
             active: false,
             startdt_pending: None,
             stopdt_pending: None,
             testfr_pending: None,
+            start_reply: None,
+            test_reply: None,
             stop_reply: None,
             queue: VecDeque::new(),
             gi: None,
@@ -115,26 +180,60 @@ impl Session {
             logged_undecodable: false,
             settings,
         };
-        let flag = alive.clone();
         let task = tokio::spawn(async move {
-            link.run(read, rx, started_tx).await;
-            flag.store(false, Ordering::SeqCst);
+            let why = link.run(read, rx).await;
+            ended_tx.send_replace(Some(why));
         });
-        match started_rx.await {
-            Ok(Ok(())) => Ok(Self { commands: tx, alive, task }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("the connection task ended".into()),
+        Ok(Self { handle: Handle { commands: tx, ended }, task })
+    }
+
+    pub fn handle(&self) -> &Handle {
+        &self.handle
+    }
+}
+
+impl Handle {
+    pub fn alive(&self) -> bool {
+        self.ended.borrow().is_none() && !self.commands.is_closed()
+    }
+
+    /// Waits for the end of the connection and says why it ended.
+    pub async fn ended(&self) -> String {
+        let mut ended = self.ended.clone();
+        let why = ended.wait_for(Option::is_some).await.ok().and_then(|why| why.clone());
+        why.unwrap_or_else(|| CLOSED.into())
+    }
+
+    /// Why a request got no answer: the connection ended.
+    async fn lost(&self) -> String {
+        tokio::time::timeout(Duration::from_millis(100), self.ended()).await.unwrap_or_else(|_| CLOSED.into())
+    }
+
+    async fn ask(&self, command: impl FnOnce(Done) -> Command) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        if self.commands.send(command(reply)).await.is_err() {
+            return Err(self.lost().await);
+        }
+        match answer.await {
+            Ok(answer) => answer,
+            Err(_) => Err(self.lost().await),
         }
     }
 
-    pub fn alive(&self) -> bool {
-        self.alive.load(Ordering::SeqCst)
+    /// STARTDT, confirmed within t1: from now on the station sends its data over this connection.
+    pub async fn start(&self) -> Result<(), String> {
+        self.ask(|reply| Command::Start { reply }).await
+    }
+
+    /// TESTFR, confirmed within t1: the station is there. With TLS 1.3 only now is it sure that it took our certificate.
+    pub async fn test(&self) -> Result<(), String> {
+        self.ask(|reply| Command::Test { reply }).await
     }
 
     /// Interrogate one common address and wait for the station to finish (ACT_TERM).
     pub async fn interrogate(&self, kind: Kind, common_address: u16, timeout: Duration) -> Answer {
         let (reply, answer) = oneshot::channel();
-        let gone = || InterrogationError::Lost("the connection is closed".into());
+        let gone = || InterrogationError::Lost(CLOSED.into());
         self.commands.send(Command::Interrogate { kind, common_address, timeout, reply }).await.map_err(|_| gone())?;
         answer.await.map_err(|_| gone())?
     }
@@ -172,7 +271,7 @@ struct Queued {
 struct Link {
     settings: Settings,
     station: Arc<Mutex<Station>>,
-    write: OwnedWriteHalf,
+    write: Writer,
     decoder: Decoder,
     /// Send state variable: N(S) of the next I frame.
     vs: u16,
@@ -186,10 +285,13 @@ struct Link {
     recv_unacked: u16,
     first_unacked_recv: Option<Instant>,
     last_rx: Instant,
+    /// Between STARTDT and STOPDT.
     active: bool,
     startdt_pending: Option<Instant>,
     stopdt_pending: Option<Instant>,
     testfr_pending: Option<Instant>,
+    start_reply: Option<Done>,
+    test_reply: Option<Done>,
     stop_reply: Option<oneshot::Sender<()>>,
     queue: VecDeque<Queued>,
     gi: Option<Interrogation>,
@@ -197,61 +299,53 @@ struct Link {
     logged_undecodable: bool,
 }
 
-type Started = oneshot::Sender<Result<(), String>>;
-
 impl Link {
-    async fn run(mut self, mut read: OwnedReadHalf, mut commands: mpsc::Receiver<Command>, started: Started) {
-        let mut started = Some(started);
+    /// Returns why the connection ended.
+    async fn run(mut self, mut read: Reader, mut commands: mpsc::Receiver<Command>) -> String {
         let mut buf = vec![0u8; 4096];
-        let why = 'run: {
-            if let Err(e) = self.send(apci::encode_u(UFunction::StartDtAct)).await {
-                break 'run e;
-            }
-            self.startdt_pending = Some(Instant::now() + self.settings.t1);
-            loop {
-                let deadline = self.next_deadline();
-                tokio::select! {
-                    command = commands.recv() => {
-                        let Some(command) = command else { return };
-                        if let Err(e) = self.command(command).await {
-                            break 'run e;
-                        }
+        let why = loop {
+            let deadline = self.next_deadline();
+            let went = tokio::select! {
+                command = commands.recv() => match command {
+                    None => Err(CLOSED.to_string()),
+                    Some(command) => self.command(command).await,
+                },
+                got = read.read(&mut buf) => match got {
+                    Ok(0) => Err("closed by the station".to_string()),
+                    Err(e) => Err(e.to_string()),
+                    Ok(n) => {
+                        self.last_rx = Instant::now();
+                        self.decoder.push(&buf[..n]);
+                        self.frames().await
                     }
-                    got = read.read(&mut buf) => {
-                        match got {
-                            Ok(0) => break 'run "closed by the station".to_string(),
-                            Err(e) => break 'run e.to_string(),
-                            Ok(n) => {
-                                self.last_rx = Instant::now();
-                                self.decoder.push(&buf[..n]);
-                                if let Err(e) = self.frames(&mut started).await {
-                                    break 'run e;
-                                }
-                            }
-                        }
-                    }
-                    () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                        if let Err(e) = self.timers().await {
-                            break 'run e;
-                        }
-                    }
+                },
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    self.timers().await
                 }
+            };
+            if let Err(why) = went {
+                break why;
             }
         };
         debug!(device = %self.settings.device, reason = %why, "iec104.connection_ended");
-        if let Some(s) = started.take() {
-            let _ = s.send(Err(why.clone()));
-        }
         self.fail_all(&why);
         commands.close();
         while let Some(command) = commands.recv().await {
-            if let Command::Interrogate { reply, .. } = command {
-                let _ = reply.send(Err(InterrogationError::Lost(why.clone())));
+            match command {
+                Command::Start { reply } | Command::Test { reply } => drop(reply.send(Err(why.clone()))),
+                Command::Interrogate { reply, .. } => {
+                    let _ = reply.send(Err(InterrogationError::Lost(why.clone())));
+                }
+                Command::Stop { reply } => drop(reply.send(())),
             }
         }
+        why
     }
 
     fn fail_all(&mut self, why: &str) {
+        for reply in [self.start_reply.take(), self.test_reply.take()].into_iter().flatten() {
+            let _ = reply.send(Err(why.to_string()));
+        }
         if let Some(gi) = self.gi.take() {
             let _ = gi.reply.send(Err(InterrogationError::Lost(why.to_string())));
         }
@@ -263,6 +357,11 @@ impl Link {
         }
     }
 
+    /// Started, or a standby: not on the way from one to the other.
+    fn settled(&self) -> bool {
+        self.startdt_pending.is_none() && self.stopdt_pending.is_none()
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         let t = &self.settings;
         [
@@ -271,7 +370,7 @@ impl Link {
             self.testfr_pending,
             self.sent.front().map(|s| *s + t.t1),
             self.first_unacked_recv.map(|s| s + t.t2),
-            (self.active && self.testfr_pending.is_none()).then(|| self.last_rx + t.t3),
+            (self.settled() && self.testfr_pending.is_none()).then(|| self.last_rx + t.t3),
             self.gi.as_ref().map(|g| g.deadline),
         ]
         .into_iter()
@@ -300,10 +399,9 @@ impl Link {
         if self.first_unacked_recv.is_some_and(|s| s + t.t2 <= now) {
             self.acknowledge().await?;
         }
-        if self.active && self.testfr_pending.is_none() && self.last_rx + t.t3 <= now {
+        if self.settled() && self.testfr_pending.is_none() && self.last_rx + t.t3 <= now {
             debug!(device = %t.device, "iec104.testfr");
-            self.send(apci::encode_u(UFunction::TestFrAct)).await?;
-            self.testfr_pending = Some(now + t.t1);
+            self.test().await?;
         }
         if self.gi.as_ref().is_some_and(|g| g.deadline <= now) {
             let state = self.gi.as_ref().map(|g| g.state);
@@ -320,10 +418,20 @@ impl Link {
 
     /// The only place the socket is written.
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), String> {
-        match tokio::time::timeout(self.settings.t1, self.write.write_all(&frame)).await {
+        let written = async {
+            self.write.write_all(&frame).await?;
+            self.write.flush().await // TLS keeps the end of a record otherwise
+        };
+        match tokio::time::timeout(self.settings.t1, written).await {
             Err(_) => Err("the station takes no data".into()),
             Ok(r) => r.map_err(|e| e.to_string()),
         }
+    }
+
+    async fn test(&mut self) -> Result<(), String> {
+        self.send(apci::encode_u(UFunction::TestFrAct)).await?;
+        self.testfr_pending = Some(Instant::now() + self.settings.t1);
+        Ok(())
     }
 
     async fn acknowledge(&mut self) -> Result<(), String> {
@@ -346,6 +454,16 @@ impl Link {
 
     async fn command(&mut self, command: Command) -> Result<(), String> {
         match command {
+            Command::Start { reply } => {
+                self.start_reply = Some(reply);
+                self.send(apci::encode_u(UFunction::StartDtAct)).await?;
+                self.startdt_pending = Some(Instant::now() + self.settings.t1);
+                Ok(())
+            }
+            Command::Test { reply } => {
+                self.test_reply = Some(reply);
+                self.test().await
+            }
             Command::Interrogate { kind, common_address, timeout, reply } => {
                 self.queue.push_back(Queued { kind, common_address, timeout, reply });
                 self.pump().await
@@ -416,7 +534,7 @@ impl Link {
         Ok(())
     }
 
-    async fn frames(&mut self, started: &mut Option<Started>) -> Result<(), String> {
+    async fn frames(&mut self) -> Result<(), String> {
         loop {
             let apdu = match self.decoder.next_apdu() {
                 Ok(Some(a)) => a,
@@ -424,12 +542,15 @@ impl Link {
                 Err(e) => return Err(format!("framing error: {e}")),
             };
             match apdu {
-                Apdu::U(f) => self.u_frame(f, started).await?,
+                Apdu::U(f) => self.u_frame(f).await?,
                 Apdu::S { recv } => {
                     self.acknowledged(recv)?;
                     self.pump().await?;
                 }
                 Apdu::I { send, recv, asdu } => {
+                    if !self.active && self.settled() {
+                        return Err("the station sent data over a connection that is not started".into());
+                    }
                     if send != self.vr {
                         return Err(format!("sequence error: I frame with N(S) {send} where {} was expected", self.vr));
                     }
@@ -447,12 +568,12 @@ impl Link {
         }
     }
 
-    async fn u_frame(&mut self, f: UFunction, started: &mut Option<Started>) -> Result<(), String> {
+    async fn u_frame(&mut self, f: UFunction) -> Result<(), String> {
         match f {
             UFunction::StartDtCon => {
                 self.startdt_pending = None;
                 self.active = true;
-                if let Some(s) = started.take() {
+                if let Some(s) = self.start_reply.take() {
                     let _ = s.send(Ok(()));
                 }
                 self.pump().await?;
@@ -464,7 +585,12 @@ impl Link {
                 }
             }
             UFunction::TestFrAct => self.send(apci::encode_u(UFunction::TestFrCon)).await?,
-            UFunction::TestFrCon => self.testfr_pending = None,
+            UFunction::TestFrCon => {
+                self.testfr_pending = None;
+                if let Some(r) = self.test_reply.take() {
+                    let _ = r.send(Ok(()));
+                }
+            }
             UFunction::StopDtAct => {
                 self.send(apci::encode_u(UFunction::StopDtCon)).await?;
                 return Err("the station sent STOPDT".into());

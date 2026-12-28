@@ -1,5 +1,5 @@
 {
-  "transport": "tcp (DNP3, IEEE 1815)",
+  "transport": "tcp, udp, serial (DNP3, IEEE 1815)",
   "supports_identity": true,
   "supports_browse": true,
   "address_examples": [
@@ -33,6 +33,24 @@
         ],
         "type": "integer"
       },
+      "baudrate": {
+        "default": 19200,
+        "description": "line speed (transport serial)",
+        "maximum": 4000000,
+        "minimum": 50,
+        "type": "integer"
+      },
+      "bytesize": {
+        "default": 8,
+        "description": "data bits",
+        "enum": [
+          5,
+          6,
+          7,
+          8
+        ],
+        "type": "integer"
+      },
       "class1_events": {
         "default": true,
         "description": "poll class 1 events",
@@ -47,6 +65,13 @@
         "default": true,
         "description": "poll class 3 events",
         "type": "boolean"
+      },
+      "com_port": {
+        "description": "the KEPServerEX COM port this device used (COM3), for your information",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "device_time": {
         "default": "auto",
@@ -69,6 +94,18 @@
         "minimum": 0,
         "type": "integer"
       },
+      "link_confirm": {
+        "default": false,
+        "description": "send user data with link-layer confirmation: the outstation acknowledges every frame, and one without an answer is sent again (for a serial line that loses frames)",
+        "type": "boolean"
+      },
+      "local_port": {
+        "default": 0,
+        "description": "transport udp: the local port the outstation answers to; 0: any free one. Devices may share a port",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
       "master_address": {
         "default": 3,
         "description": "data link address of opentag (the master)",
@@ -82,6 +119,32 @@
         "maximum": 65519,
         "minimum": 0,
         "type": "integer"
+      },
+      "parity": {
+        "default": "N",
+        "description": "none, even, odd, mark or space (or N, E, O, M, S)",
+        "type": "string"
+      },
+      "stopbits": {
+        "default": 1,
+        "description": "stop bits",
+        "enum": [
+          1,
+          1.5,
+          2
+        ],
+        "type": "number"
+      },
+      "transport": {
+        "default": "tcp",
+        "description": "how the outstation is reached: tcp = a connection to host:port; udp = datagrams to host:port; serial = a local port (host is the device path); unmapped = a KEPServerEX COM port that has no transport yet (the device is skipped)",
+        "enum": [
+          "tcp",
+          "serial",
+          "udp",
+          "unmapped"
+        ],
+        "type": "string"
       },
       "unsolicited": {
         "default": false,

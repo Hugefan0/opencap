@@ -21,7 +21,7 @@ pub enum Link {
     Network,
     /// Over the network, at an endpoint a parameter may name instead of `host:port`, so port 0 is no fault.
     NamedEndpoint,
-    /// On a serial line, or over the network to a gateway to one: `params.transport` says which.
+    /// On a serial line, or over the network (to a gateway to one, or to the device itself): `params.transport` says which.
     Serial(SerialLink),
     /// Nothing to reach: the values are computed.
     Simulated,
@@ -36,6 +36,8 @@ pub struct SerialLink {
     pub unset_transport: &'static str,
     /// The parameters all devices of one line must agree on besides the line settings, each with its default.
     pub line_params: &'static [(&'static str, &'static str)],
+    /// Port 0 is a fault unless `params.transport` is `serial` or `unmapped`. The drivers that had a serial line first take it.
+    pub needs_port_on_network: bool,
 }
 
 /// How a driver's tags are arrays (D-471).
@@ -79,14 +81,20 @@ pub struct DriverInfo {
     pub modicon_addresses: bool,
     /// The parameters that set the byte and word order. The field check names them when a value reads right in another order.
     pub order_params: &'static [&'static str],
+    /// The parameters that name a file of the computer: over the API they are not changed (D-772).
+    pub file_params: &'static [&'static str],
     /// It has `nonnormal_float`, which by default reads a NaN, an infinity and a denormal number as 0.
     pub zeroes_nonnormal_floats: bool,
 }
 
 impl DriverInfo {
-    /// `host:port` is where the driver connects, so a port of 0 cannot work.
-    pub fn needs_port(&self) -> bool {
-        self.link == Link::Network
+    /// `host:port` is where the driver connects with this `params.transport`, so a port of 0 cannot work.
+    pub fn needs_port(&self, transport: Option<&str>) -> bool {
+        match &self.link {
+            Link::Network => true,
+            Link::Serial(line) => line.needs_port_on_network && !matches!(transport, Some("serial" | "unmapped")),
+            Link::NamedEndpoint | Link::Simulated => false,
+        }
     }
 
     pub fn serial(&self) -> Option<&SerialLink> {
@@ -127,6 +135,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BCD,
         modicon_addresses: true,
         order_params: &["first_word_low", "byte_order_big", "first_dword_low"],
+        file_params: &[],
         zeroes_nonnormal_floats: true,
     },
     DriverInfo {
@@ -138,6 +147,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: ALL_FIVE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -149,6 +159,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BCD,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -160,6 +171,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: ALL_FIVE,
         modicon_addresses: false,
         order_params: &["byte_order_big"],
+        file_params: &[],
         zeroes_nonnormal_floats: true,
     },
     DriverInfo {
@@ -171,6 +183,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BCD,
         modicon_addresses: false,
         order_params: &["first_word_low"],
+        file_params: &[],
         zeroes_nonnormal_floats: true,
     },
     DriverInfo {
@@ -182,17 +195,24 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES_AND_DATE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
         name: "modbus_rtu",
-        link: Link::Serial(SerialLink { transports: &["tcp", "serial"], unset_transport: "tcp", line_params: &[] }),
+        link: Link::Serial(SerialLink {
+            transports: &["tcp", "serial"],
+            unset_transport: "tcp",
+            line_params: &[],
+            needs_port_on_network: false,
+        }),
         default_port: None,
         arrays: Arrays::Suffix,
         kep_arrays: Some(KepArrays::Attached("400001 [10]")),
         dtypes: BCD,
         modicon_addresses: true,
         order_params: &["first_word_low", "byte_order_big", "first_dword_low"],
+        file_params: &[],
         zeroes_nonnormal_floats: true,
     },
     DriverInfo {
@@ -201,6 +221,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
             transports: &["tcp", "serial"],
             unset_transport: "unmapped",
             line_params: &[("error_check", "crc")],
+            needs_port_on_network: false,
         }),
         default_port: None,
         arrays: Arrays::Field,
@@ -208,6 +229,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BCD,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -219,6 +241,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: ALL_FIVE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -230,11 +253,17 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BCD,
         modicon_addresses: false,
         order_params: &["first_word_low"],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
         name: "dnp3",
-        link: Link::Network,
+        link: Link::Serial(SerialLink {
+            transports: &["tcp", "serial", "udp"],
+            unset_transport: "tcp",
+            line_params: &[],
+            needs_port_on_network: true,
+        }),
         default_port: Some(20_000),
         arrays: Arrays::SingleValues(
             "a DNP3 point is read by its own index and the protocol has no array of points; make one tag per point \
@@ -244,6 +273,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES_AND_DATE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -258,6 +288,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -272,6 +303,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -283,6 +315,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES_AND_DATE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -297,6 +330,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES_AND_DATE,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &["ca_file", "certificate", "private_key"],
         zeroes_nonnormal_floats: false,
     },
     DriverInfo {
@@ -311,6 +345,7 @@ pub const DRIVERS: [DriverInfo; 16] = [
         dtypes: BYTES,
         modicon_addresses: false,
         order_params: &[],
+        file_params: &[],
         zeroes_nonnormal_floats: false,
     },
 ];

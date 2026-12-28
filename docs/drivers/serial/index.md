@@ -4,7 +4,7 @@
 *The serial settings of `modbus_rtu` in the New Device wizard.*
 
 
-A serial PLC is reached through `params.transport`:
+A serial device (`modbus_rtu`, `ab_df1`, `dnp3`) is reached through `params.transport`:
 
 | `transport` | reached at | notes |
 |---|---|---|
@@ -13,6 +13,8 @@ A serial PLC is reached through `params.transport`:
 
 Common serial params: `baudrate` (19200), `bytesize` (8), `parity` (`N`/`E`/`O`/`M`/`S`, or none/even/odd), `stopbits`
 (1, 1.5, 2).
+
+`dnp3` has a third one, `udp` ([DNP3](../dnp3/index.md#serial-line-and-udp)).
 
 ## Choosing the transport
 

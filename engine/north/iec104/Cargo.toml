@@ -16,6 +16,7 @@ publish.workspace = true
 opentag-core.workspace = true
 opentag-north.workspace = true
 opentag-iec104.workspace = true
+opentag-tls.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
@@ -27,6 +28,7 @@ tracing.workspace = true
 [dev-dependencies]
 opentag-driver-iec104 = { path = "../../drivers/iec104" }
 opentag-testkit = { path = "../../crates/opentag-testkit" }
+tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 
 [lints]

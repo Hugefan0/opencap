@@ -7,7 +7,7 @@
 *The DNP3 device with live values in the web UI.*
 
 
-A read-only **DNP3 master over TCP** (IEEE 1815), for RTUs, IEDs, relays and meters. It does what
+A read-only **DNP3 master** (IEEE 1815) over **TCP, a serial line or UDP**, for RTUs, IEDs, relays and meters. It does what
 KEPServerEX's "DNP3 Client" driver does for reading.
 
 > **Field-untested.** Proven against OpenTag's simulated outstation and against opendnp3 3.1.2, not yet
@@ -49,6 +49,31 @@ Tags page (or Browse and Auto-generate on an existing device).
 **In polling mode (the default) only the latest report of a point reaches the tag.** Several events of one point
 between two scans are all received and confirmed, but only the last value and its time are kept. For every event,
 use `update_mode: subscribe`.
+
+## Serial line and UDP
+
+`params.transport` says how the outstation is reached. The protocol is the same on all three.
+
+| `transport` | `host`, `port` | also |
+|---|---|---|
+| `tcp` (default) | the outstation, or a gateway in raw TCP mode in front of a serial line; port normally 20000 | one connection per device |
+| `serial` | `host` is the device path (`/dev/ttyUSB0`, `COM3`), `port` 0 | `baudrate`, `bytesize`, `parity`, `stopbits` ([serial lines](../serial/index.md)) |
+| `udp` | the outstation; port normally 20000 | `local_port` |
+
+```json
+{"id": "Substation/RTU2", "driver": "dnp3", "host": "/dev/ttyUSB0", "port": 0,
+ "params": {"transport": "serial", "baudrate": 9600, "outstation_address": 5, "link_confirm": true}}
+```
+
+- **Several outstations on one line** are several devices with the same `host` and different `outstation_address`. They share the port,
+  and one request is on the line at a time. Leave `unsolicited` off there: outstations that speak without being asked talk over each other.
+- **A slow line:** at 9600 baud a full response fragment (2048 bytes) takes more than two seconds. On a serial line `timeout_ms` counts from
+  the last part that arrived, but one read still has to finish within about 1.3 times `timeout_ms` in all. Raise it when polls fail on a line that works.
+- **`link_confirm`:** the outstation acknowledges every frame, and a frame without an acknowledgement is sent again, at most twice. It is meant
+  for a line that loses frames. TCP does that by itself, so it is not needed there. It is off by default.
+- **UDP:** every link frame is a datagram of its own. The answer comes to `local_port`; set it when the outstation or a firewall expects a fixed
+  one. Several devices may use the same. A datagram counts only when it comes from the IP address of `host`. A lost datagram is a request
+  without a reply: the next poll asks again. There is no broadcast.
 
 ## Events between scans (`update_mode: subscribe`)
 
@@ -103,8 +128,12 @@ set), and the restart bit is never cleared.
 | `event_poll_ms` | 0, or 50-3600000 | 1000 | `subscribe` only: milliseconds between event polls; 0 needs `unsolicited` and at least one event class |
 | `analog_variation` | 0-6 | 0 | also read analog inputs as g30 variation 1-6 (5: float, 6: double); 0: the outstation's default. Dropped, with a warning, if the outstation refuses it |
 | `device_time` | `auto`, `always`, `never` | `auto` | which time stamps an event, see below |
+| `transport` | `tcp`, `serial`, `udp`, `unmapped` | `tcp` | how the outstation is reached ([above](#serial-line-and-udp)); `unmapped`: an imported COM port that waits for a transport |
+| `link_confirm` | bool | false | user data with link-layer confirmation |
+| `local_port` | 0-65535 | 0 | `udp`: the local port the outstation answers to; 0: any free one |
+| `baudrate`, `bytesize`, `parity`, `stopbits` | | 19200, 8, `N`, 1 | `serial`: the line |
 
-`host` and `port` (normally 20000) are the TCP connection. `timeout_ms` is the longest wait for a reply, or for
+`timeout_ms` is the longest wait for a reply, or for
 the next fragment of one; after two requests in a row without a reply the connection is closed and opened again.
 
 ## Addresses
@@ -186,17 +215,20 @@ overflows, restarts and rejected device times; also `update_mode`, `unsolicited_
 
 `opentag-engine import-kep` maps devices of the "DNP Client Ethernet" (and older "DNP Master Ethernet")
 driver: destination host and port, master (client) and outstation (server) addresses and the integrity poll
-interval. Tag addresses are kept. The property names are matched by their ending and were **not verified
-against a real export**: check every DNP3 device before go-live. Serial and UDP DNP3 devices are listed as
-excluded.
+interval; the protocol UDP becomes `transport: udp`. Tag addresses are kept. The property names are matched by their ending and were **not verified
+against a real export**: check every DNP3 device before go-live.
+
+A device of the "DNP Client Serial" driver keeps its COM port and line settings and comes in with `transport: unmapped`: it is skipped
+with a warning until you set the transport and the `host` that reach the line. Behind a terminal server
+(Ethernet encapsulation over TCP) it comes in with `transport: tcp` and the server's host and port.
 
 ## Limits
 
-- TCP only: no serial lines, UDP or TLS yet.
+- No TLS.
 - An integrity poll made during a scan has to finish within about 1.3 times `timeout_ms`, or the connection is
   reopened (the poll at connect has about 4 times): raise `timeout_ms` for a slow outstation with many points.
 - No Secure Authentication (SAv5).
-- One TCP connection per device. A gateway that serves several outstations behind one port and accepts one
+- With `tcp`, one connection per device. A gateway that serves several outstations behind one port and accepts one
   connection only cannot be read yet.
 - No octet strings, device attributes, data sets, files or time-and-interval objects.
 - The **DNP3 outstation** (serving OpenTag tags to a utility SCADA) is a separate north plugin, see
@@ -206,17 +238,18 @@ excluded.
 
 - `engine/crates/opentag-dnp3`: frames and responses from the IEEE 1815 layouts, truncated and random input.
 - `engine/drivers/dnp3/tests/outstation.rs`: the driver against the simulated outstation of
-  `opentag-testkit`, with faults (silence, bad CRC, hang-up, unknown object, overflow, restart).
+  `opentag-testkit`, with faults (silence, bad CRC, hang-up, unknown object, overflow, restart). The whole suite runs over TCP,
+  over UDP and over a serial line made of pseudo terminals (not on Windows), and there are tests of a shared line, an echo and link confirmation.
 - `engine/drivers/dnp3/tests/push.rs`: `update_mode: subscribe` under the channel worker against the simulated
   outstation (timing against a 60 s scan, several events of a point in order with their times, unsolicited
   responses and their confirms, a collision with a request, a lost confirm, restart, overflow, a lost outstation).
 - `engine/drivers/dnp3/tests/opendnp3_peer.rs`: the driver against opendnp3 3.1.2 built from source (CI job
-  "dnp3 against opendnp3").
+  "dnp3 against opendnp3"), also over UDP, over a serial line and with link confirmation.
 - `tests/conformance/dnp3/`: address vectors, and decode vectors from opendnp3 responses.
 
 ## Check on site
 
-Before relying on it, on the real outstation: the link addresses and port; that every wanted point is in the
+Before relying on it, on the real outstation: the link addresses and port, on a serial line its settings and the turnaround of the RS-485 adapter; that every wanted point is in the
 integrity poll and has an event class; the static and event variations (decimals for analogs); the outstation's
 clock and time base (UTC); event buffer size against the scan rate; whether it insists on the restart bit being
 cleared or on time synchronisation before it reports; behaviour after a cable pull and after a restart.

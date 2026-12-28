@@ -8196,6 +8196,38 @@ Issue #134. `schema/events.json` says of every event at INFO or above why it is 
 - Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
   by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
 
+### D-772 IEC 60870-5-104: redundancy groups and TLS
+Issue #214, for the driver and the server.
+
+- **The driver keeps every connection open** and has data transfer on one. After a loss or t1 it starts the next that is open and interrogates. A read in between answers with
+  the values that are there: the group is connected as long as one connection is. It does not go back by itself, because each change costs an interrogation.
+- **`standby_connections` is a setting of this driver** and has nothing to do with other addresses of a device: here one station knows all connections and has the same data on
+  each. An address to try after a failure is another thing, and every driver can have it.
+- **The server goes by the address of the client.** The STARTDT that came last wins, as in lib60870; the one before is stopped without a frame, since the standard has none for it.
+- **No shared buffer of events in the server.** What waited for the old connection is dropped at a switch-over. The interrogation that follows brings the values as they are;
+  a change in between can be missed. A buffer would need to know what the other connection had acknowledged.
+- **TLS is always mutual, and there is no switch that skips a check.** `opentag-tls` has rustls with ring, TLS 1.2 and 1.3. rustls has no renegotiation and no suites without
+  forward secrecy; IEC 62351-3 still lists some of these, so an old station may not connect.
+- **One frame is one TLS record** in the server. The master on lib60870-C reads one frame per record and leaves the rest until more arrives; the test with it found that.
+- **The files are read for each connection,** so a renewed certificate needs no restart. The server also reads them at the start, to say at once what is wrong.
+- **The paths in `params` are locked over the API,** as D-762 does it for the settings: the engine would read any file somebody names. A table in the code says which parameters
+  these are (`file_params`). A path that the project has already may move, be copied or go. The same holds for an older version that is brought back, and for trying out a device that is
+  not saved. `pki_dir` of the OPC UA client is older and stays open.
+
+### D-773 DNP3 over serial lines and UDP
+Issue #183. The master has `transport: tcp | serial | udp`, on the same serial layer as Modbus RTU, and the simulated outstation answers on all three.
+
+- **One file has the sockets** (`wire.rs`) and sends in one place, whatever the transport. `tests/read_only.rs` holds that, and that what is sent is made of the codec's closed `Request`.
+- **A port is shared, its reader is not.** Several outstations on one line, or behind one local UDP port, are several devices. One reader per port cuts the
+  frames and hands each to the device with these link addresses, over UDP also with this IP address. So an outstation that reports without being asked is heard at any time.
+- **On a serial line a request holds the line** until its answer is complete. Over UDP nothing waits: there is no line to share.
+- **`link_confirm` is off by default,** also on a serial line. IEEE 1815 leaves it to the installation, and it costs a round trip per frame.
+- **Over UDP a link frame is a datagram,** and what is left of a datagram never goes together with the next one.
+- **The outstation of the engine (north) serves UDP, not a serial line.** The server crates may not be built with the serial ports (`no_write_path.rs`): a program that
+  only answers SCADA has no business on a line that PLCs hang on. That rule stays until somebody decides otherwise.
+- **UDP has no connections,** so `max_connections` counts sender addresses, only a frame of a listed master takes a place, and a master that starts again takes the place
+  of its own host that has been silent for longest.
+
 ### D-777 What the import takes from an IEC 60870-5-104 Client channel, and the BACnet device ID
 Issue #215. It replaces the last sentence of D-350: k, w, the timers and the periods are imported now.
 

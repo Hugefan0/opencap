@@ -14,6 +14,7 @@ use serde_json::{json, Value as Json};
 
 use super::audit::{Actor, AuditLog, Change};
 use super::config_revision;
+use super::device_files::DeviceFiles;
 use super::loader::{self, from_json, LoadedConfig, NODE_FILE, PROJECT_FILE};
 use super::models::DevicesFile;
 use super::move_edit::Along;
@@ -92,7 +93,7 @@ impl Applied {
 
 impl ConfigWriter {
     /// A change to the channels, devices and tags, and to what names them in the rest of the project. No write grant
-    /// comes, changes or goes with it (RFC 0002 section 14.2).
+    /// comes, changes or goes with it (RFC 0002 section 14.2), and no device names a file that none did (D-772).
     pub(super) fn change_devices(
         &self,
         asked: &Asked<'_>,
@@ -116,8 +117,10 @@ impl ConfigWriter {
             String::new(),
             |doc| {
                 let grants = Grants::of(doc);
+                let files = DeviceFiles::of(doc);
                 let applied = edit(doc)?;
                 grants.check_unchanged(doc)?;
+                files.check_all(doc)?;
                 through_the_model(doc)?;
                 Ok(applied)
             },

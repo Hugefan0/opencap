@@ -29,6 +29,7 @@ pub async fn open_stream(endpoint: &Endpoint, timeout: Duration) -> Result<Box<d
                 }
             }
         }
+        Kind::Udp => Err("udp carries datagrams and is no line".into()),
         Kind::Serial => {
             let path = serial_device_path(&endpoint.host, cfg!(windows))?;
             let builder = serial_builder(&path, &endpoint.settings)?;

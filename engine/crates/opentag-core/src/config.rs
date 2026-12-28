@@ -10,6 +10,7 @@ pub mod connection_edit;
 pub mod derived;
 mod derived_edit;
 mod device_edit;
+pub mod device_files;
 pub mod device_limits;
 pub mod diff;
 pub mod dnp3_server;
