@@ -1,7 +1,7 @@
 # RFC 0003: redundancy (active and warm standby)
 
 - Status: **Accepted** (2026-12-12). The owner answered the questions of §14 (recorded there). All phases (R1 to R5) are built.
-- Note (2.0.1): `POST /redundancy/force-active` and `opentag check --peer` are not built, `/health` does not become `degraded` when the
+- Note (3.0.0): `POST /redundancy/force-active` and `opentag check --peer` are not built, `/health` does not become `degraded` when the
   witness is away, and the duty can move when the witness comes back. What holds is in
   [Redundancy](../configuration/redundancy.md#known-limits).
 - Date: 2026-12-12

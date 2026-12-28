@@ -193,7 +193,7 @@ envelope as the SubDevice JSON payload (`SubDeviceId`, `FirmVersion`, `Env`, `is
 (an empty list when there is none). Sent at start, after a reload and after every change.
 
 ```json
-{"SubDeviceId":"SUB_PLC1","FirmVersion":"opentag-2.0.1","Env":"prod","isSecure":false,"Alarms":[
+{"SubDeviceId":"SUB_PLC1","FirmVersion":"opentag-3.0.0","Env":"prod","isSecure":false,"Alarms":[
  {"Id":"tank1-level:hi","Tag":"LEVEL","Condition":"hi","State":"active","Severity":600,"Message":"Tank 1 level high",
   "Value":86.4,"Quality":"good","Occurrence":3,"ActiveSince":"2026-12-03 15:45:00","ClearedAt":null,"AckBy":null,
   "AckTime":null}],"DateTime":"2026-12-03 15:45:00"}
