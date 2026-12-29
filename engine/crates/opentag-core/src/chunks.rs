@@ -83,7 +83,7 @@ impl<W: io::Write> fmt::Write for InJsonString<'_, W> {
             self.0.write_all(plain.as_bytes()).map_err(|_| fmt::Error)?;
             if let Some(special) = special {
                 let quoted = serde_json::Value::String(special.into()).to_string();
-                self.0.write_all(quoted[1..quoted.len() - 1].as_bytes()).map_err(|_| fmt::Error)?;
+                self.0.write_all(&quoted.as_bytes()[1..quoted.len() - 1]).map_err(|_| fmt::Error)?;
             }
         }
         Ok(())
