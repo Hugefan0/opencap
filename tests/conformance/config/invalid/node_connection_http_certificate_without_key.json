@@ -1,0 +1,14 @@
+{
+  "document": "node",
+  "expected_error": "private_key",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "bus": {
+        "type": "http",
+        "base_url": "https://erp.example",
+        "certificate": "/etc/opentag/line.pem"
+      }
+    }
+  }
+}

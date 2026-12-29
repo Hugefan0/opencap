@@ -15,8 +15,9 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tracing::{info, warn};
 
-use super::copy::{alarm_revision, pull_alarms, pull_project, Mirror, RevisionCache, SyncHooks};
+use super::copy::{alarm_revision, Mirror, RevisionCache, Source, SyncHooks};
 use super::epoch::EpochFile;
+use super::link::Tls;
 use super::machine::{Change, Machine, PeerSeen, PollUntil, Role, Timing};
 use super::wire::{self, open, seal, Heartbeat, Member, WireError};
 use super::witness::{Call, Reply, Witness};
@@ -25,6 +26,10 @@ use super::{Command, RoleInfo, Status};
 /// How long after a failed copy the same revision is tried again.
 const PROJECT_RETRY: Duration = Duration::from_secs(30);
 const ALARMS_RETRY: Duration = Duration::from_secs(10);
+/// How often a standby looks whether the active node lets it in over TLS, though there may be nothing to copy: a certificate that ran
+/// out is known before the project changes. After a failure sooner.
+const LINK_AGAIN: Duration = Duration::from_secs(3600);
+const LINK_RETRY: Duration = Duration::from_secs(30);
 /// A planned hand-over releases the lease after this time even when the node has not said that it stopped polling: the peer
 /// must not wait for ever.
 const RELEASE_ANYWAY: Duration = Duration::from_secs(15);
@@ -43,6 +48,8 @@ pub(super) struct Task {
     pub machine: Machine,
     pub epochs: EpochFile,
     pub sync: Option<SyncHooks>,
+    /// `None`: copies are made without it.
+    pub tls: Option<Tls>,
     pub fence: Fence,
     pub status: Arc<Mutex<Status>>,
     pub role: watch::Sender<RoleInfo>,
@@ -68,6 +75,9 @@ impl Task {
             revisions: RevisionCache::default(),
             project: Mirror::new(PROJECT_RETRY),
             alarms: Mirror::new(ALARMS_RETRY),
+            apart: false,
+            trying: false,
+            next_try: now,
             tell,
             told,
             buf: vec![0; wire::DATAGRAM],
@@ -97,6 +107,8 @@ enum Event {
 enum What {
     Project,
     Alarms,
+    /// Nothing: only whether it could be.
+    Link,
 }
 
 /// After a planned hand-over: the lease to give up once the node has stopped polling.
@@ -125,6 +137,11 @@ struct Running {
     revisions: RevisionCache,
     project: Mirror,
     alarms: Mirror,
+    /// One node copies over TLS and the other does not, so nothing is copied.
+    apart: bool,
+    /// The connection over TLS is being tried out, and when it is to be the next time.
+    trying: bool,
+    next_try: Instant,
     /// What the calls and the copies, on tasks of their own, have to say.
     tell: mpsc::Sender<Event>,
     told: mpsc::Receiver<Event>,
@@ -176,6 +193,7 @@ impl Running {
             want_switch: machine.want_switch(now),
             project_rev: self.project.ours.clone(),
             alarm_rev: self.alarms.ours.clone(),
+            tls: self.pair.tls.is_some(),
         };
         match self.pair.socket.send_to(&seal(&beat, &me.secret), self.pair.peer_addr).await {
             Ok(_) => lock(&self.pair.status).sent += 1,
@@ -279,8 +297,27 @@ impl Running {
         status.received += 1;
         drop(status);
         self.last_seen = Some((beat.boot, beat.seq));
+        self.compare_tls(&beat);
         let now = Instant::now();
         self.pair.machine.on_peer(now, beat.seen(now))
+    }
+
+    /// The heartbeat says whether the other node copies over TLS. When only one of the two does, nothing is copied until they agree.
+    fn compare_tls(&mut self, beat: &Heartbeat) {
+        let here = self.pair.tls.is_some();
+        // a node that copies nothing names no project
+        let apart = self.pair.sync.is_some() && beat.project_rev.is_some() && here != beat.tls;
+        let mut status = lock(&self.pair.status);
+        status.peer_tls = Some(beat.tls);
+        if apart == self.apart {
+            return;
+        }
+        self.apart = apart;
+        self.next_try = Instant::now();
+        status.tls_error = apart.then(|| not_the_same(here));
+        if apart {
+            warn!(peer = %beat.node, here, "pair.tls_mismatch");
+        }
     }
 
     /// An operator wants the peer to take over.
@@ -318,20 +355,31 @@ impl Running {
         if machine.role() == Role::Active || peer.role != Role::Active || !is_up(peer, now, self.pair.timing) {
             return;
         }
-        let (addr, me) = (self.pair.peer_addr, &self.pair.me);
+        if self.apart {
+            if self.project.ours != peer.project_rev {
+                lock(&self.pair.status).project_sync_error = Some(not_the_same(self.pair.tls.is_some()));
+            }
+            return;
+        }
+        let source = || Source { addr: self.pair.peer_addr, me: self.pair.me.clone(), tls: self.pair.tls.clone() };
+        if self.pair.tls.is_some() && !self.trying && now >= self.next_try {
+            self.trying = true;
+            let source = source();
+            tell_the_end(&self.tell, What::Link, async move { source.try_out().await.map(|()| String::new()) });
+        }
         if self.project.begin(peer.project_rev.as_deref(), now) {
-            let (me, apply) = (me.clone(), sync.apply.clone());
+            let (source, apply) = (source(), sync.apply.clone());
             tell_the_end(&self.tell, What::Project, async move {
-                let (revision, bundle) = pull_project(addr, &me).await?;
+                let (revision, bundle) = source.project().await?;
                 apply(bundle).await?;
                 Ok(revision)
             });
         }
         if let Some(alarms) = &sync.alarms {
             if self.alarms.begin(peer.alarm_rev.as_deref(), now) {
-                let (me, apply) = (me.clone(), alarms.apply.clone());
+                let (source, apply) = (source(), alarms.apply.clone());
                 tell_the_end(&self.tell, What::Alarms, async move {
-                    let (revision, records) = pull_alarms(addr, &me).await?;
+                    let (revision, records) = source.alarms().await?;
                     apply(records)?;
                     Ok(revision)
                 });
@@ -351,15 +399,27 @@ impl Running {
             What::Alarms => {
                 (&mut self.alarms, &mut status.alarm_synced_at, &mut status.alarm_sync_error, &mut status.alarm_syncs)
             }
+            What::Link => {
+                self.trying = false;
+                self.next_try = Instant::now() + if result.is_ok() { LINK_AGAIN } else { LINK_RETRY };
+                if let Err(e) = result {
+                    warn!(error = %e, "pair.link_failed");
+                }
+                return;
+            }
         };
         mirror.end(&result, Instant::now());
+        if result.is_err() {
+            // whether that was the connection, and when it is good again, is not left to the next change of the project
+            self.next_try = self.next_try.min(Instant::now() + LINK_RETRY);
+        }
         match (&result, what) {
             (Ok(_), _) => {
                 *at = Some(Timestamp::now().rfc3339(Digits::Secs));
                 *count += 1;
             }
-            (Err(e), What::Project) => warn!(error = %e, "pair.project_sync_failed"),
             (Err(e), What::Alarms) => warn!(error = %e, "pair.alarm_sync_failed"),
+            (Err(e), _) => warn!(error = %e, "pair.project_sync_failed"),
         }
         *error = result.err();
         status.project_rev = self.project.ours.clone();
@@ -408,6 +468,7 @@ impl Running {
         info!(role = change.role.as_str(), epoch = change.epoch, reason = change.reason, event, "pair.role_changed");
         // tell the peer at once
         self.next_beat = now;
+        self.next_try = now;
         let _ = self.pair.role.send(RoleInfo { role: change.role, epoch: change.epoch });
     }
 
@@ -438,6 +499,12 @@ impl Running {
             status.peer_up = is_up(peer, now, self.pair.timing);
         }
     }
+}
+
+/// Why nothing is copied when only one node has TLS on; `here`: this one.
+fn not_the_same(here: bool) -> String {
+    let (on, off) = if here { ("this node", "the other one") } else { ("the other node", "this one") };
+    format!("redundancy.tls is on at {on} and off at {off}: nothing is copied until both have it")
 }
 
 /// The peer was heard within a takeover time.
@@ -519,6 +586,7 @@ mod tests {
             machine: Machine::new("a", PairPriority::Primary, timing, 1, Instant::now()),
             epochs: epochs(),
             sync: None,
+            tls: None,
             fence: Fence::default(),
             status: Arc::default(),
             role: role_tx,
@@ -541,6 +609,7 @@ mod tests {
             want_switch: false,
             project_rev: None,
             alarm_rev: None,
+            tls: false,
         };
         peer.send_to(&seal(&beat(1, 2), b"secret"), node_addr).await.unwrap();
         role.wait_for(|r| r.role == Role::Standby).await.unwrap();
@@ -585,6 +654,7 @@ mod tests {
                 .with_witness(timing.takeover, None),
             epochs: EpochFile::new(&folder, "redundancy", "p"),
             sync: None,
+            tls: None,
             fence: Fence::default(),
             status: Arc::default(),
             role: role_tx,
@@ -610,6 +680,7 @@ mod tests {
             want_switch: false,
             project_rev: None,
             alarm_rev: None,
+            tls: false,
         };
         // a switchover needs a peer that is up: asked again until its heartbeat has been heard
         loop {

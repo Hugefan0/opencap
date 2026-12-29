@@ -1,0 +1,14 @@
+{
+  "document": "node",
+  "expected_error": "https://",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "bus": {
+        "type": "http",
+        "base_url": "http://erp.example",
+        "ca_file": "/etc/opentag/plant-ca.pem"
+      }
+    }
+  }
+}

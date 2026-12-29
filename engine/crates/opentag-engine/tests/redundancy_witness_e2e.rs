@@ -7,7 +7,6 @@
 #![cfg(unix)]
 
 use std::net::{SocketAddr, UdpSocket};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +15,7 @@ use opentag_testkit::{EnipOptions, EnipSim, ModbusSlave, UdpBehaviour};
 use serde_json::json;
 
 mod common;
-use common::pair::{dual_polling, epoch, modbus_project, polls, role, start, status, Member};
+use common::pair::{dual_polling, epoch, modbus_project, polls, role, start, status, witness, Member, Proc};
 use common::{free_port, until, Node};
 
 const SECRET: &str = "pair-secret-for-tests";
@@ -73,37 +72,6 @@ impl Drop for Relay {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
     }
-}
-
-/// A child process that is killed when the test ends.
-struct Proc(Option<Child>);
-
-impl Proc {
-    fn kill(&mut self) {
-        if let Some(mut c) = self.0.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-impl Drop for Proc {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
-fn witness(port: u16, dir: &std::path::Path) -> Proc {
-    let child = Command::new(env!("CARGO_BIN_EXE_opentag-engine"))
-        .args(["witness", "--listen", &format!("127.0.0.1:{port}"), "--pair", "plant-a", "--state-dir"])
-        .arg(dir)
-        .env("OPENTAG_PAIR_SECRET", SECRET)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the witness");
-    std::thread::sleep(Duration::from_millis(300));
-    Proc(Some(child))
 }
 
 struct Pair {

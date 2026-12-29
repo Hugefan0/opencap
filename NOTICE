@@ -2,7 +2,7 @@ opentag
 Copyright opentag contributors
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-This product includes vendored third-party files, kept unmodified with their licences:
+This product includes vendored third-party files, kept with their licences, and unmodified unless the entry says so:
 
 - Alpine.js 3.17.5, CSP build (@alpinejs/csp)
   engine/ui/vendor/alpine-csp-3.17.5.min.js
@@ -27,6 +27,13 @@ This product includes vendored third-party files, kept unmodified with their lic
   (text in monaco-ThirdPartyNotices.txt).
   Contains the codicon icon font (codicon.ttf), Copyright (c) Microsoft Corporation, CC-BY-4.0:
   engine/ui/vendor/monaco-0.58.0/codicon-NOTICE.txt
+
+- async-opcua-crypto 0.19.0, MODIFIED: src/certificate_store.rs has two functions more
+  engine/vendor/async-opcua-crypto (VENDORED.md there lists the changes, each is marked "OpenTag:" in the source)
+  Copyright (C) 2017-2024 Adam Lock and contributors
+  Mozilla Public License 2.0, the changed file too: engine/vendor/async-opcua-crypto/LICENSE.MPL
+  https://github.com/freeopcua/async-opcua
+  Compiled into the engine; its source, with the changes, is the folder above.
 
 - lib60870-C 2.4.1 (https://github.com/mz-automation/lib60870, GPL-3.0) is used only as a test peer in CI
   (.github/workflows/iec104-peer.yml, engine/drivers/iec104/tests/lib60870_peer/ and

@@ -247,6 +247,9 @@ The **Running** column shows what each stream is doing (running, waiting for dat
 
 Admins also see, for a running stream, **Pause** (it becomes **Resume**) and **Send a test message**. A paused stream drops what it makes and counts it; a test message goes through the stream's own connection, topic, QoS and retain flag even while paused. Both are audited. The delivery section of the editor has the outbox size, what to drop when it is full, the retry times, the rate limit, **Keep messages across restarts** (MQTT sinks only; off keeps them in memory only) and **Dead letters kept**. More in [Output streams](configuration/streams.md).
 
+The **Built in** table lists the outputs a node has without a stream. **Customise…** (for who may change the project) makes a copy that is an ordinary stream: the dialog shows what the copy does not do as the original does and
+what cannot be copied before anything is made, then opens the new stream, disabled, for editing. [How to change over](configuration/streams.md#a-copy-that-you-can-change).
+
 ### Connections
 
 ![The Connections tab](assets/guide/36-connections.png)
@@ -260,6 +263,8 @@ now, with its last error. A connection that no enabled stream uses is not opened
 - **Test connection** tries what is in the form without saving it and says beside the button what happened and how long it took.
 - **Passwords and tokens** are never shown. A field says *is set*, and is kept when you leave it empty. When the address changes or the
   protection gets weaker, the engine asks for the password again, and the message is at that field.
+- **Certificates and credentials files** are files on the computer this node runs on, and the form takes their paths. A web service with `https://` and NATS with TLS
+  can have an authority of your own and a certificate for this node; **Test connection** says when one of the files does not fit.
 - **Delete** asks first. While a stream uses the connection the page names the stream and does not delete.
 - In the form of a stream, **New connection…** beside the choice (or **Set up a connection**, when there is none of the kind) opens the same
   form over the stream. What you typed stays, and the new connection is chosen.

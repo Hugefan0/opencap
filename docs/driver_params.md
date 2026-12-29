@@ -318,8 +318,8 @@ dtypes: `bool`, `int8`, `uint8`, the 16, 32 and 64 bit integers, `float32`, `flo
 | `max_items_per_subscription` | int \| null | null | — (subscribe mode; null = one subscription for the device) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
-| `private_key_password_env` | str \| null | null | — (**not implemented yet**: the driver ignores it, so an encrypted private key is not read) |
-| `server_certificate` | str \| null | null | — (**not implemented yet**: the driver ignores it and takes the server's certificate from GetEndpoints; trust it with `pki_dir/trusted`) |
+| `private_key_password_env` | str \| null | null | — (name of the env var with the password of the encrypted key) |
+| `server_certificate` | str \| null | null | — (path of the one certificate the server must have, DER or PEM, instead of `pki_dir/trusted`; needs a security policy) |
 | `pki_dir` | str \| null | null | — (the client's certificate store: `trusted/`, `rejected/`; null = `opentag/opcua-client-pki` in the user's state directory, which must belong to the user running the engine, D-658) |
 | `trust_server_certs` | bool | false | — (accept a server certificate that is not in `trusted/`; off = fail closed) |
 | `allow_insecure_password` | bool | false | — (send the user name and password over security policy None, where everybody on the network can read them; off = the device does not connect and its last error says why, D-737) |

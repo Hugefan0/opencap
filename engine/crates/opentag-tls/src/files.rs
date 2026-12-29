@@ -6,8 +6,13 @@
 use std::fs::File;
 use std::io::Read;
 
+use rustls::crypto::ring::default_provider;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
+
+/// A certificate with the ones between it and its authority, and its key.
+pub type Identity = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
 
 /// Larger than the authorities of the whole world, and small enough to read.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -58,4 +63,36 @@ pub fn private_key(setting: &str, path: &str) -> Result<PrivateKeyDer<'static>, 
     } else {
         PrivateKeyDer::try_from(bytes).map_err(|_| bad("not a private key"))
     }
+}
+
+/// An error when any user of the computer may read or change the key in the file at `path`. Its group may: that is how a key of
+/// root is given to a service. On Windows the access of a file is not a mode, and nothing is checked.
+pub fn check_key_is_private(setting: &str, path: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bad = |why: &str| format!("{setting} {path}: {why}");
+        let mode = std::fs::metadata(path).map_err(|e| bad(&e.to_string()))?.permissions().mode() & 0o777;
+        if mode & 0o007 != 0 {
+            let why =
+                format!("every user of this computer can use it (mode {mode:o}); take that away, as with chmod 600");
+            return Err(bad(&why));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (setting, path);
+    Ok(())
+}
+
+/// The certificate that this side shows when it is asked for one, and its key. They have to belong together.
+pub fn identity(certificate: &str, key: &str) -> Result<Identity, String> {
+    let (chain, private_key) = (certificates("certificate", certificate)?, private_key("private_key", key)?);
+    CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &default_provider())
+        .map_err(|e| format!("certificate {certificate} with private_key {key}: {e}"))?;
+    Ok((chain, private_key))
+}
+
+/// A file that is a secret as a whole, as text. An error never says what is in it.
+pub fn secret_text(setting: &str, path: &str, what: &str) -> Result<String, String> {
+    String::from_utf8(read(setting, path, what)?).map_err(|_| format!("{setting} {path}: not a file of {what}"))
 }

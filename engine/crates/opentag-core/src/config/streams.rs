@@ -12,6 +12,7 @@
 
 mod connection;
 mod delivery;
+mod duplicates;
 mod fields;
 mod node;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::models::PollerConfig;
 pub use connection::*;
 pub use delivery::*;
+pub use duplicates::duplicate_topics;
 pub use fields::{FieldRows, FieldSource, FieldSpec, FieldType, UnitConvert, MAX_FIELDS, MESSAGE_NAMES};
 pub use node::*;
 pub use script_file::*;

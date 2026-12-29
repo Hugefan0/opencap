@@ -18,7 +18,7 @@ use serde_json::{json, Map, Value as Json};
 
 use self::draft::{variable, Draft, Typed, SECRETS, VARIABLES};
 use super::audit::{Actor, AuditLog};
-use super::change::{record, Asked};
+use super::change::{record, Applied, Asked};
 use super::config_revision;
 use super::list_edit::stored;
 use super::loader::{load_with_node, node_from_text, NODE_FILE};
@@ -330,6 +330,31 @@ impl ConfigWriter {
         }
         Ok(done)
     }
+}
+
+/// `applied` with a new connection `name` in the node's settings, saved and audited as one change with it. The
+/// connection is one the engine made of settings the node has (a copy of the MQTT output): it may name a variable, which a
+/// body cannot.
+pub(super) fn and_connection(
+    dir: &Path,
+    applied: Applied,
+    name: &str,
+    connection: &ConnectionCfg,
+) -> Result<Applied, WriteFailure> {
+    let by_hand = |why: String| WriteFailure::new(409, why);
+    let Node { text, settings } = Node::read(dir)?;
+    if settings.connections.contains_key(name) {
+        return Err(by_hand(format!("a connection {name:?} exists")));
+    }
+    let mut block = node_text::block(&text, KEY).map_err(by_hand)?;
+    block.insert(name.into(), json!(connection));
+    let node = node_text::with_block(&text, KEY, &block).map_err(by_hand)?;
+    Ok(Applied {
+        node: Some(node),
+        node_change: json!({"path": format!("{KEY}.{name}"), "old": null, "new": open_settings(connection)}),
+        comments_lost: node_text::has_comments_in(&text, KEY),
+        ..applied
+    })
 }
 
 /// Where the name of a variable can be taken: in `opentag.ui.env` and in `node.yaml`, both as they are.

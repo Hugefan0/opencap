@@ -464,6 +464,10 @@ fn d_heartbeat() -> i64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishCfg {
+    /// Off: the MQTT output sends no data message of this device, for a stream that does it instead (D-812). Its status
+    /// message goes on.
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub sub_device_id: Option<String>,
     #[serde(default)]
@@ -494,6 +498,7 @@ fn is_false(b: &bool) -> bool {
 impl Default for PublishCfg {
     fn default() -> Self {
         Self {
+            enabled: true,
             sub_device_id: None,
             topic: None,
             env: d_env(),

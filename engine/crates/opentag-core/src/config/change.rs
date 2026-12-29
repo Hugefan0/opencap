@@ -54,6 +54,8 @@ pub(super) struct Applied {
     pub(super) references_updated: Vec<Json>,
     /// The text of the node's settings, when the change is in them too.
     pub(super) node: Option<String>,
+    /// What changed in them, `{path, old, new}`, for the answer and the audit entry.
+    pub(super) node_change: Json,
     /// Comments of the settings went with it.
     pub(super) comments_lost: bool,
 }
@@ -76,6 +78,7 @@ impl Applied {
             warnings: Vec::new(),
             references_updated: Vec::new(),
             node: None,
+            node_change: Json::Null,
             comments_lost: false,
         }
     }
@@ -170,7 +173,8 @@ impl ConfigWriter {
                 Made { on, doc, applied, warnings: loaded.warnings }
             }
         };
-        let Applied { before, after, data, warnings: notes, references_updated, node, comments_lost } = applied;
+        let Applied { before, after, data, warnings: notes, references_updated, node, node_change, comments_lost } =
+            applied;
         let mut done = Outcome {
             action: asked.action.into(),
             target: asked.target.into(),
@@ -189,6 +193,9 @@ impl ConfigWriter {
                 done.files.push(NODE_FILE.into());
             }
             done.changes.push(json!({"path": place, "old": before, "new": after}));
+            if !node_change.is_null() {
+                done.changes.push(node_change.clone());
+            }
             if !done.references_updated.is_empty() {
                 done.changes.push(json!({"path": "references", "old": Json::Null, "new": done.references_updated}));
             }

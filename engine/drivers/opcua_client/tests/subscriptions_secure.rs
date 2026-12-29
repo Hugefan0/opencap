@@ -50,8 +50,10 @@ fn certs() -> &'static Certs {
             client_key: dir.join("client.pem"),
         };
         let server_uri = OpcUaServerCfg::default().application_uri;
-        keys::ensure_keypair(&c.server_cert.to_string_lossy(), &c.server_key.to_string_lossy(), &server_uri).unwrap();
-        keys::ensure_keypair(&c.client_cert.to_string_lossy(), &c.client_key.to_string_lossy(), CLIENT_URI).unwrap();
+        keys::ensure_keypair(&c.server_cert.to_string_lossy(), &c.server_key.to_string_lossy(), &server_uri, None)
+            .unwrap();
+        keys::ensure_keypair(&c.client_cert.to_string_lossy(), &c.client_key.to_string_lossy(), CLIENT_URI, None)
+            .unwrap();
         c
     })
 }
@@ -110,6 +112,24 @@ async fn start(
     trust_client: bool,
     named_port: Option<u16>,
 ) -> Server {
+    let own = OwnPair { cert: &certs().server_cert, key: &certs().server_key };
+    start_as(own, listener, policies, pki, trust_client, named_port).await
+}
+
+/// The certificate and the key a server shows.
+struct OwnPair {
+    cert: &'static Path,
+    key: &'static Path,
+}
+
+async fn start_as(
+    own: OwnPair,
+    listener: tokio::net::TcpListener,
+    policies: &[&str],
+    pki: &Path,
+    trust_client: bool,
+    named_port: Option<u16>,
+) -> Server {
     let port = listener.local_addr().unwrap().port();
     let c = certs();
     if trust_client {
@@ -134,8 +154,8 @@ async fn start(
         users: vec![OpcUaUserCfg { username_env: "UA_TEST_USER".into(), password_env: "UA_TEST_PASSWORD".into() }],
         security_policies: policies.iter().map(|p| p.to_string()).collect(),
         pki_dir: Some(pki.to_string_lossy().to_string()),
-        certificate: Some(c.server_cert.to_string_lossy().to_string()),
-        private_key: Some(c.server_key.to_string_lossy().to_string()),
+        certificate: Some(own.cert.to_string_lossy().to_string()),
+        private_key: Some(own.key.to_string_lossy().to_string()),
         update_ms: 10,
         min_publishing_interval_ms: 20,
         min_sampling_interval_ms: 0,
@@ -606,5 +626,173 @@ async fn a_restarted_secured_server_gets_its_subscription_again_with_its_current
     assert_eq!(good.last(), Some(&78), "{good:?}");
     assert!(good.contains(&77) || good.contains(&0), "{good:?}");
     c.worker.stop().await;
+    s.stop().await;
+}
+
+// ---- a private key with a password, and a pinned server (D-802, D-803)
+
+const KEY_PASSWORD: &str = "key-Pa55-Test";
+const POLICIES: [&str; 1] = ["Basic256Sha256_SignAndEncrypt"];
+
+fn secured(port: u16, pki: &ClientPki, params: serde_json::Value) -> Device {
+    device(port, pki, "Basic256Sha256", "SignAndEncrypt", params)
+}
+
+/// The refusal that says `what`; nothing was read.
+async fn refused(c: &Client, what: &str) -> String {
+    eventually(what, 30.0, || c.last_error().is_some_and(|e| e.contains(what))).await;
+    assert!(!c.push().live);
+    assert_ne!(c.get("Pv").quality, Quality::Good);
+    c.last_error().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_key_with_a_password_is_made_and_read_and_nothing_connects_without_the_right_password() {
+    let s = serve(&POLICIES, &scratch("srv-key"), true).await;
+    let pki = ClientPki::new(true);
+    let (cert, key) = (pki.dir.join("mine/cert.der"), pki.dir.join("mine/key.pem"));
+    let own = json!({
+        "certificate": cert.to_string_lossy(), "private_key": key.to_string_lossy(), "private_key_password_env": "UA_KEY",
+    });
+    let password = Arc::new(Mutex::new(None::<&str>));
+    let pw = password.clone();
+    let env: EnvFn = Arc::new(move |n| match n {
+        "UA_KEY" => pw.lock().unwrap().map(str::to_string),
+        other => client_env(PASSWORD)(other),
+    });
+    let c = Client::start_with_env(secured(s.port, &pki, own), env);
+    refused(&c, "private_key_password_env: environment variable UA_KEY is not set").await;
+    assert!(!cert.exists() && !key.exists(), "no key is made without the password");
+
+    *password.lock().unwrap() = Some(KEY_PASSWORD);
+    eventually("the pair", 60.0, || cert.exists()).await;
+    let text = std::fs::read_to_string(&key).unwrap();
+    assert!(text.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----"), "{}", text.lines().next().unwrap());
+    trust_file(&cert, &s.pki.join("trusted"));
+    let _ = std::fs::remove_dir_all(s.pki.join("rejected"));
+    std::fs::create_dir_all(s.pki.join("rejected")).unwrap();
+    c.subscribed().await;
+    initial_values(&c).await;
+    c.worker.stop().await;
+
+    // the same key with another password: no connection, and neither password is in the error
+    let own = json!({
+        "certificate": cert.to_string_lossy(), "private_key": key.to_string_lossy(), "private_key_password_env": "UA_KEY",
+    });
+    let env: EnvFn = Arc::new(|n| if n == "UA_KEY" { Some("not-the-one".into()) } else { client_env(PASSWORD)(n) });
+    let c = Client::start_with_env(secured(s.port, &pki, own), env);
+    let why = refused(&c, "the password in private_key_password_env does not open it").await;
+    assert!(why.contains("key.pem") && !why.contains("not-the-one") && !why.contains(KEY_PASSWORD), "{why}");
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), text, "the key was not touched");
+    c.worker.stop().await;
+    s.stop().await;
+}
+
+fn pin(file: &Path) -> serde_json::Value {
+    json!({"server_certificate": file.to_string_lossy()})
+}
+
+fn as_pem(der: &Path, to: &Path) {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(std::fs::read(der).unwrap());
+    let lines: Vec<&str> = text.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"));
+    std::fs::write(to, pem).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_needs_no_trusted_folder_and_is_not_put_into_it() {
+    let s = serve(&POLICIES, &scratch("srv-pin"), true).await;
+    let pki = ClientPki::new(false);
+    let pem = pki.dir.join("server.crt");
+    as_pem(&certs().server_cert, &pem);
+    // whoever refused it before it was pinned
+    trust_file(&certs().server_cert, &pki.dir.join("rejected"));
+    for file in [&certs().server_cert, &pem] {
+        let c = Client::start_with_env(secured(s.port, &pki, pin(file)), client_env(PASSWORD));
+        c.subscribed().await;
+        initial_values(&c).await;
+        c.worker.stop().await;
+    }
+    assert_eq!(std::fs::read_dir(pki.dir.join("trusted")).unwrap().count(), 0, "other devices do not trust it by that");
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_another_certificate_than_the_pinned_one_is_refused_whoever_trusts_it() {
+    let s = serve(&POLICIES, &scratch("srv-pin-other"), true).await;
+    // in the trusted folder, and any certificate would do: the pin counts
+    let pki = ClientPki::new(true);
+    let params = json!({"server_certificate": certs().client_cert.to_string_lossy(), "trust_server_certs": true});
+    let c = Client::start_with_env(secured(s.port, &pki, params), client_env(PASSWORD));
+    let why = refused(&c, "the server shows another certificate than server_certificate pins").await;
+    for file in [&certs().server_cert, &certs().client_cert] {
+        let der = std::fs::read(file).unwrap();
+        let thumbprint = opcua::crypto::X509::from_der(&der).unwrap().thumbprint().as_hex_string();
+        assert!(why.contains(&thumbprint), "{why}");
+    }
+    c.worker.stop().await;
+
+    let missing = pki.dir.join("missing.pem");
+    let c = Client::start_with_env(secured(s.port, &pki, pin(&missing)), client_env(PASSWORD));
+    refused(&c, &format!("server_certificate {}: ", missing.display())).await;
+    c.worker.stop().await;
+    let c = Client::start_with_env(secured(s.port, &pki, pin(&certs().client_key)), client_env(PASSWORD));
+    refused(&c, "not a certificate (PEM or DER)").await;
+    c.worker.stop().await;
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_only_shows_the_endpoints_of_the_pinned_one_gets_no_session() {
+    let (s, proxy) = serve_behind_proxy(&POLICIES, &scratch("srv-pin-real")).await;
+    // another server, with a certificate and a key of its own, takes the connection of the session
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let there = listener.local_addr().unwrap();
+    let c = certs();
+    let theirs = OwnPair { cert: &c.client_cert, key: &c.client_key };
+    let other = start_as(theirs, listener, &POLICIES, &scratch("srv-pin-false"), true, Some(proxy.port)).await;
+    proxy.every_second_to(there);
+    let c = Client::start_with_env(
+        secured(proxy.port, &ClientPki::new(true), pin(&certs().server_cert)),
+        client_env(PASSWORD),
+    );
+    refused(&c, "connect failed").await;
+    eventually("several attempts", 60.0, || proxy.accepted() >= 6).await;
+    assert!(!c.push().live && c.int("Pv").is_none(), "{:?}", c.last_error());
+    c.worker.stop().await;
+    s.stop().await;
+    other.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_that_security_policy_none_cannot_check_is_refused_before_a_connection() {
+    let proxy = Proxy::start(1).await;
+    let mut d = device(proxy.port, &ClientPki::new(false), "None", "None", pin(&certs().server_cert));
+    for key in ["username_env", "password_env"] {
+        d.params.remove(key);
+    }
+    let c = Client::start_with_env(d, client_env(PASSWORD));
+    let why = refused(&c, "server_certificate cannot be checked with security_policy None").await;
+    assert!(why.contains("remove server_certificate"), "{why}");
+    assert_eq!(proxy.accepted(), 0);
+    c.worker.stop().await;
+}
+
+/// On one thread, so that the log is this test's own.
+#[tokio::test]
+async fn a_key_without_a_password_is_read_as_before_and_the_log_says_that_the_password_protects_nothing() {
+    let s = serve(&POLICIES, &scratch("srv-open-key"), true).await;
+    let log = opentag_testkit::log::capture();
+    let dev = secured(s.port, &ClientPki::new(true), json!({"private_key_password_env": "UA_KEY"}));
+    let id = dev.id.clone();
+    let env: EnvFn = Arc::new(|n| if n == "UA_KEY" { Some(KEY_PASSWORD.into()) } else { client_env(PASSWORD)(n) });
+    let c = Client::start_with_env(dev, env);
+    c.subscribed().await;
+    initial_values(&c).await;
+    c.worker.stop().await;
+    let warned = log.of("opcua_client.private_key_not_encrypted");
+    assert!(!warned.is_empty() && warned[0]["device"] == id, "{}", log.text());
+    assert!(!log.text().contains(KEY_PASSWORD) && !log.text().contains(PASSWORD));
     s.stop().await;
 }

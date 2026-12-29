@@ -535,6 +535,7 @@ pub fn finalize_project(
         ));
     }
     warnings.extend(duplicate_warnings(&all));
+    warnings.extend(super::streams::duplicate_topics(&project.streams, &node, &channels));
     run_load_checks(&channels, &mut warnings)?;
     warnings.extend(sparkplug_checks(&node, &channels).map_err(invalid)?);
     super::logger::check_log_groups(&project.log_groups, &node.logger)

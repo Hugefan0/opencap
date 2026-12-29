@@ -42,6 +42,8 @@ fn the_redundancy_pair_keeps_time_with_the_monotonic_clock() {
         &[
             // shown on the status page: when the standby last copied the project and the alarms
             ("/task.rs", &["*at = Some(Timestamp::now()"]),
+            // shown there too: the last connection over TLS (a certificate is valid by the wall clock as well, which rustls reads)
+            ("/link.rs", &["status.tls_ok_at = Some(Timestamp::now()"]),
             // the time a file of the project was written, to see whether it changed
             ("/copy.rs", &["type Stamp = ", "use std::time::", "SystemTime::UNIX_EPOCH"]),
         ],

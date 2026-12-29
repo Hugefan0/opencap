@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::select::SelectSpec;
 use super::shape::ContentType;
 use super::sink::{SinkSpec, SqlSink};
-use super::trigger::TriggerSpec;
+use super::trigger::{FramePer, TriggerSpec};
 use crate::config::alarms::split_tag_path;
 use crate::config::logger::is_ident;
 use crate::config::references::entry_selects;
@@ -256,7 +256,7 @@ pub(super) fn check_fields(
 /// Does every frame of this trigger hold all the tags the stream selects?
 fn whole_selection(t: &TriggerSpec) -> bool {
     match t {
-        TriggerSpec::Interval { .. } => true,
+        TriggerSpec::Interval { per, .. } => *per == FramePer::Stream,
         TriggerSpec::Event { include_values, .. } => *include_values,
         TriggerSpec::AnyOf { triggers } => triggers.iter().all(whole_selection),
         TriggerSpec::OnChange { .. } | TriggerSpec::QualityChange { .. } | TriggerSpec::Batch { .. } => false,
@@ -284,7 +284,7 @@ pub(super) fn check_fields_in_stream(
     if rows == FieldRows::Snapshot {
         if !whole_selection(trigger) {
             return Err(format!(
-                "{path}.shape.rows: a snapshot needs a trigger that brings every selected tag each time: interval, or event with include_values (a value change brings only the tags that changed, the others would be empty)"
+                "{path}.shape.rows: a snapshot needs a trigger that brings every selected tag each time: interval (not per device), or event with include_values (a value change brings only the tags that changed, the others would be empty)"
             ));
         }
         for (i, f) in fields.iter().enumerate() {

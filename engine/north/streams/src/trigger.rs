@@ -41,6 +41,8 @@ pub struct Fired {
     pub resync: bool,
     /// The frame's `changed` lists its samples (false for `interval`, heartbeat and event frames).
     pub lists_changes: bool,
+    /// For a frame that holds more than what changed (`on_change` per device): the tags that did.
+    pub moved: Option<Vec<usize>>,
     pub samples: Vec<Obs>,
     pub event: Option<EventObs>,
 }
@@ -138,21 +140,44 @@ struct OnChange {
 }
 
 impl OnChange {
-    fn frames(&mut self, now: Timestamp, obs: Vec<Obs>) -> Vec<Fired> {
+    fn frames(&mut self, now: Timestamp, obs: Vec<Obs>, cur: Current) -> Vec<Fired> {
+        if self.per == Per::Device {
+            return vec![self.device_frame(now, obs, cur)];
+        }
         for o in &obs {
             self.delivered.insert(o.tag, o.cur.clone());
         }
         self.heartbeat_due = self.heartbeat.map(|h| now + h);
-        let mk = |samples| Fired { kind: "on_change", resync: false, lists_changes: true, samples, event: None };
+        let mk = |samples| Fired {
+            kind: "on_change",
+            resync: false,
+            lists_changes: true,
+            samples,
+            event: None,
+            moved: None,
+        };
         match self.per {
-            Per::Stream => vec![mk(obs)],
+            Per::Stream | Per::Device => vec![mk(obs)],
             Per::Tag => obs.into_iter().map(|o| mk(vec![o])).collect(),
         }
     }
 
-    fn flush(&mut self, now: Timestamp) -> Vec<Fired> {
+    /// `per: device`: every selected tag of the device (this trigger is only given one, see `engine.rs`). All of them are
+    /// now delivered, so the next change of each is measured from this frame.
+    fn device_frame(&mut self, now: Timestamp, moved: Vec<Obs>, cur: Current) -> Fired {
+        let mut samples = snapshot(cur);
+        for o in &mut samples {
+            o.prev = moved.iter().find(|m| m.tag == o.tag).and_then(|m| m.prev.clone());
+            self.delivered.insert(o.tag, o.cur.clone());
+        }
+        self.heartbeat_due = self.heartbeat.map(|h| now + h);
+        let moved = Some(moved.into_iter().map(|m| m.tag).collect());
+        Fired { kind: "on_change", resync: false, lists_changes: true, samples, event: None, moved }
+    }
+
+    fn flush(&mut self, now: Timestamp, cur: Current) -> Vec<Fired> {
         match self.pending.take(now) {
-            Some(obs) => self.frames(now, obs),
+            Some(obs) => self.frames(now, obs, cur),
             None => vec![],
         }
     }
@@ -236,7 +261,7 @@ impl Trigger {
                     pending: Pending::default(),
                 })
             }
-            TriggerSpec::Interval { every_ms, align, offset_ms } => {
+            TriggerSpec::Interval { every_ms, align, offset_ms, per: _ } => {
                 let mut i = Interval { every: ms(*every_ms), align: *align, offset: ms(*offset_ms), next: now };
                 i.next = i.after(now);
                 Inner::Interval(i)
@@ -268,7 +293,7 @@ impl Trigger {
     }
 
     /// Value changes of selected tags (as they come from one write of a device, in order).
-    pub fn changes(&mut self, now: Timestamp, changes: &[(usize, TagValue)]) -> Vec<Fired> {
+    pub fn changes(&mut self, now: Timestamp, changes: &[(usize, TagValue)], cur: Current) -> Vec<Fired> {
         match &mut self.inner {
             Inner::OnChange(t) => {
                 for (tag, tv) in changes {
@@ -281,7 +306,7 @@ impl Trigger {
                         t.pending.hold(Obs { tag: *tag, cur: tv.clone(), prev });
                     }
                 }
-                t.flush(now)
+                t.flush(now, cur)
             }
             Inner::Quality(t) => {
                 for (tag, tv) in changes {
@@ -301,7 +326,14 @@ impl Trigger {
                 }
                 match t.pending.take(now) {
                     Some(samples) => {
-                        vec![Fired { kind: "quality_change", resync: false, lists_changes: true, samples, event: None }]
+                        vec![Fired {
+                            kind: "quality_change",
+                            resync: false,
+                            lists_changes: true,
+                            samples,
+                            event: None,
+                            moved: None,
+                        }]
                     }
                     None => vec![],
                 }
@@ -328,7 +360,7 @@ impl Trigger {
                 }
                 out
             }
-            Inner::Any(ts) => ts.iter_mut().flat_map(|t| t.changes(now, changes)).collect(),
+            Inner::Any(ts) => ts.iter_mut().flat_map(|t| t.changes(now, changes, cur)).collect(),
             Inner::Interval(_) | Inner::Event(_) => vec![],
         }
     }
@@ -338,7 +370,14 @@ impl Trigger {
         match &mut self.inner {
             Inner::Event(t) if t.events.contains(&ev.name) => {
                 let samples = if t.include_values { snapshot(cur) } else { vec![] };
-                vec![Fired { kind: "event", resync: false, lists_changes: false, samples, event: Some(ev.clone()) }]
+                vec![Fired {
+                    kind: "event",
+                    resync: false,
+                    lists_changes: false,
+                    samples,
+                    event: Some(ev.clone()),
+                    moved: None,
+                }]
             }
             Inner::Any(ts) => ts.iter_mut().flat_map(|t| t.event(ev, cur)).collect(),
             _ => vec![],
@@ -349,7 +388,7 @@ impl Trigger {
     pub fn tick(&mut self, now: Timestamp, cur: Current) -> Vec<Fired> {
         match &mut self.inner {
             Inner::OnChange(t) => {
-                let mut out = t.flush(now);
+                let mut out = t.flush(now, cur);
                 if t.heartbeat_due.is_some_and(|d| now >= d) {
                     let all = snapshot(cur);
                     if !all.is_empty() {
@@ -363,6 +402,7 @@ impl Trigger {
                             lists_changes: false,
                             samples: all,
                             event: None,
+                            moved: None,
                         });
                     }
                     t.heartbeat_due = t.heartbeat.map(|h| now + h);
@@ -380,11 +420,19 @@ impl Trigger {
                     lists_changes: false,
                     samples: snapshot(cur),
                     event: None,
+                    moved: None,
                 }]
             }
             Inner::Quality(t) => match t.pending.take(now) {
                 Some(samples) => {
-                    vec![Fired { kind: "quality_change", resync: false, lists_changes: true, samples, event: None }]
+                    vec![Fired {
+                        kind: "quality_change",
+                        resync: false,
+                        lists_changes: true,
+                        samples,
+                        event: None,
+                        moved: None,
+                    }]
                 }
                 None => vec![],
             },
@@ -418,7 +466,14 @@ impl Trigger {
                 let all = snapshot(cur);
                 t.delivered = all.iter().map(|o| (o.tag, o.cur.clone())).collect();
                 t.heartbeat_due = t.heartbeat.map(|h| now + h);
-                vec![Fired { kind: "on_change", resync: true, lists_changes: false, samples: all, event: None }]
+                vec![Fired {
+                    kind: "on_change",
+                    resync: true,
+                    lists_changes: false,
+                    samples: all,
+                    event: None,
+                    moved: None,
+                }]
             }
             Inner::Batch(t) => {
                 t.buf.clear();
@@ -450,7 +505,7 @@ impl Trigger {
 }
 
 fn batch_frame(samples: Vec<Obs>, resync: bool) -> Fired {
-    Fired { kind: "batch", resync, lists_changes: !resync, samples, event: None }
+    Fired { kind: "batch", resync, lists_changes: !resync, samples, event: None, moved: None }
 }
 
 #[cfg(test)]
@@ -505,61 +560,61 @@ mod tests {
         let mut t = Trigger::new(&spec(json!({"kind": "on_change"})), at(0));
         // never read: not delivered until it has a value
         let never = TagValue { value: None, quality: Q::Stale, source_ts: None, server_ts: None };
-        assert!(t.changes(at(0), &[(0, never)]).is_empty());
-        let out = t.changes(at(100), &[(0, f(1.0))]);
+        assert!(t.changes(at(0), &[(0, never)], &none).is_empty());
+        let out = t.changes(at(100), &[(0, f(1.0))], &none);
         assert_eq!(values(&out), [[(0, 1.0)]]);
         assert!(out[0].lists_changes && out[0].samples[0].prev.is_none());
-        assert!(t.changes(at(200), &[(0, f(1.0))]).is_empty(), "the same value is not a change");
-        let out = t.changes(at(300), &[(0, f(2.0))]);
+        assert!(t.changes(at(200), &[(0, f(1.0))], &none).is_empty(), "the same value is not a change");
+        let out = t.changes(at(300), &[(0, f(2.0))], &none);
         assert_eq!(out[0].samples[0].prev.as_ref().unwrap().value, Some(Value::Float(1.0)));
         // a quality change is a change even when the value is the same
-        let out = t.changes(at(400), &[(0, q(2.0, Q::BadComm))]);
+        let out = t.changes(at(400), &[(0, q(2.0, Q::BadComm))], &none);
         assert_eq!(out.len(), 1);
     }
 
     #[test]
     fn deadband_is_measured_from_the_last_delivered_value() {
         let mut t = Trigger::new(&spec(json!({"kind": "on_change", "deadband": {"absolute": 1.0}})), at(0));
-        assert_eq!(t.changes(at(0), &[(0, f(10.0))]).len(), 1);
-        assert!(t.changes(at(100), &[(0, f(10.5))]).is_empty());
-        assert!(t.changes(at(200), &[(0, f(10.9))]).is_empty());
-        assert!(t.changes(at(300), &[(0, f(10.0))]).is_empty());
-        assert_eq!(t.changes(at(400), &[(0, f(11.5))]).len(), 1, "more than 1.0 away from 10.0");
+        assert_eq!(t.changes(at(0), &[(0, f(10.0))], &none).len(), 1);
+        assert!(t.changes(at(100), &[(0, f(10.5))], &none).is_empty());
+        assert!(t.changes(at(200), &[(0, f(10.9))], &none).is_empty());
+        assert!(t.changes(at(300), &[(0, f(10.0))], &none).is_empty());
+        assert_eq!(t.changes(at(400), &[(0, f(11.5))], &none).len(), 1, "more than 1.0 away from 10.0");
         // creeping: each step is small, the sum from the delivered value is not
-        assert!(t.changes(at(500), &[(0, f(12.0))]).is_empty());
-        assert_eq!(t.changes(at(600), &[(0, f(12.6))]).len(), 1);
+        assert!(t.changes(at(500), &[(0, f(12.0))], &none).is_empty());
+        assert_eq!(t.changes(at(600), &[(0, f(12.6))], &none).len(), 1);
 
         let mut p = Trigger::new(&spec(json!({"kind": "on_change", "deadband": {"percent": 10.0}})), at(0));
-        assert_eq!(p.changes(at(0), &[(0, f(200.0))]).len(), 1);
-        assert!(p.changes(at(100), &[(0, f(219.0))]).is_empty());
-        assert_eq!(p.changes(at(200), &[(0, f(221.0))]).len(), 1);
+        assert_eq!(p.changes(at(0), &[(0, f(200.0))], &none).len(), 1);
+        assert!(p.changes(at(100), &[(0, f(219.0))], &none).is_empty());
+        assert_eq!(p.changes(at(200), &[(0, f(221.0))], &none).len(), 1);
         // from zero any move counts
         let mut z = Trigger::new(&spec(json!({"kind": "on_change", "deadband": {"percent": 50.0}})), at(0));
-        z.changes(at(0), &[(0, f(0.0))]);
-        assert_eq!(z.changes(at(100), &[(0, f(0.001))]).len(), 1);
+        z.changes(at(0), &[(0, f(0.0))], &none);
+        assert_eq!(z.changes(at(100), &[(0, f(0.001))], &none).len(), 1);
         // a deadband never hides a string or a bool
         let mut s = Trigger::new(&spec(json!({"kind": "on_change", "deadband": {"absolute": 100.0}})), at(0));
         let b = |v: bool| TagValue::new(Some(Value::Bool(v)), Q::Good, Some(t0()));
-        s.changes(at(0), &[(0, b(false))]);
-        assert_eq!(s.changes(at(100), &[(0, b(true))]).len(), 1);
+        s.changes(at(0), &[(0, b(false))], &none);
+        assert_eq!(s.changes(at(100), &[(0, b(true))], &none).len(), 1);
     }
 
     #[test]
     fn per_tag_and_per_stream() {
         let batch = vec![(0, f(1.0)), (1, f(2.0)), (2, f(3.0))];
         let mut a = Trigger::new(&spec(json!({"kind": "on_change", "per": "tag"})), at(0));
-        assert_eq!(values(&a.changes(at(0), &batch)), [[(0, 1.0)], [(1, 2.0)], [(2, 3.0)]]);
+        assert_eq!(values(&a.changes(at(0), &batch, &none)), [[(0, 1.0)], [(1, 2.0)], [(2, 3.0)]]);
         let mut b = Trigger::new(&spec(json!({"kind": "on_change", "per": "stream"})), at(0));
-        assert_eq!(values(&b.changes(at(0), &batch)), [[(0, 1.0), (1, 2.0), (2, 3.0)]]);
+        assert_eq!(values(&b.changes(at(0), &batch, &none)), [[(0, 1.0), (1, 2.0), (2, 3.0)]]);
     }
 
     #[test]
     fn the_floor_holds_changes_and_the_latest_wins() {
         let mut t = Trigger::new(&spec(json!({"kind": "on_change", "per": "stream"})), at(0));
-        assert_eq!(t.changes(at(0), &[(0, f(1.0))]).len(), 1);
+        assert_eq!(t.changes(at(0), &[(0, f(1.0))], &none).len(), 1);
         // 10 ms later: held, not lost
-        assert!(t.changes(at(10), &[(0, f(2.0))]).is_empty());
-        assert!(t.changes(at(20), &[(0, f(3.0)), (1, f(9.0))]).is_empty());
+        assert!(t.changes(at(10), &[(0, f(2.0))], &none).is_empty());
+        assert!(t.changes(at(20), &[(0, f(3.0)), (1, f(9.0))], &none).is_empty());
         assert_eq!(t.next_wakeup(), Some(at(50)));
         assert!(t.tick(at(49), &|| none()).is_empty());
         let out = t.tick(at(50), &|| none());
@@ -579,10 +634,10 @@ mod tests {
         assert!(!out[0].lists_changes && !out[0].resync);
         assert_eq!(t.next_wakeup(), Some(at(2000)));
         // a change restarts the heartbeat
-        t.changes(at(1500), &[(0, f(5.0))]);
+        t.changes(at(1500), &[(0, f(5.0))], &none);
         assert_eq!(t.next_wakeup(), Some(at(2500)));
         // the heartbeat values are the new baseline: the same values are no change
-        assert!(t.changes(at(1600), &[(1, f(2.0))]).is_empty());
+        assert!(t.changes(at(1600), &[(1, f(2.0))], &none).is_empty());
     }
 
     #[test]
@@ -608,7 +663,7 @@ mod tests {
         o.tick(at(15_000), &all);
         assert_eq!(o.next_wakeup(), Some(at(75_000)));
         // changes are not an interval's business
-        assert!(w.changes(at(5001), &[(0, f(1.0))]).is_empty());
+        assert!(w.changes(at(5001), &[(0, f(1.0))], &none).is_empty());
     }
 
     #[test]
@@ -622,22 +677,22 @@ mod tests {
     #[test]
     fn quality_change() {
         let mut t = Trigger::new(&spec(json!({"kind": "quality_change", "to": "bad"})), at(0));
-        assert!(t.changes(at(0), &[(0, q(1.0, Q::Good))]).is_empty(), "the first reading is the baseline");
-        assert!(t.changes(at(100), &[(0, q(1.0, Q::Good))]).is_empty());
-        let out = t.changes(at(200), &[(0, q(1.0, Q::BadComm))]);
+        assert!(t.changes(at(0), &[(0, q(1.0, Q::Good))], &none).is_empty(), "the first reading is the baseline");
+        assert!(t.changes(at(100), &[(0, q(1.0, Q::Good))], &none).is_empty());
+        let out = t.changes(at(200), &[(0, q(1.0, Q::BadComm))], &none);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].samples[0].prev.as_ref().unwrap().quality, Q::Good);
         // bad_comm -> bad_decode is the same class
-        assert!(t.changes(at(300), &[(0, q(1.0, Q::BadDecode))]).is_empty());
+        assert!(t.changes(at(300), &[(0, q(1.0, Q::BadDecode))], &none).is_empty());
         // back to good is not "to bad"
-        assert!(t.changes(at(400), &[(0, q(1.0, Q::Good))]).is_empty());
+        assert!(t.changes(at(400), &[(0, q(1.0, Q::Good))], &none).is_empty());
         let mut any = Trigger::new(&spec(json!({"kind": "quality_change"})), at(0));
-        any.changes(at(0), &[(0, q(1.0, Q::Good))]);
-        assert_eq!(any.changes(at(100), &[(0, q(1.0, Q::Stale))]).len(), 1, "good -> uncertain");
-        assert_eq!(any.changes(at(200), &[(0, q(1.0, Q::Good))]).len(), 1);
+        any.changes(at(0), &[(0, q(1.0, Q::Good))], &none);
+        assert_eq!(any.changes(at(100), &[(0, q(1.0, Q::Stale))], &none).len(), 1, "good -> uncertain");
+        assert_eq!(any.changes(at(200), &[(0, q(1.0, Q::Good))], &none).len(), 1);
         let mut good = Trigger::new(&spec(json!({"kind": "quality_change", "to": "good"})), at(0));
-        good.changes(at(0), &[(0, q(1.0, Q::BadComm))]);
-        assert_eq!(good.changes(at(100), &[(0, q(1.0, Q::Good))]).len(), 1);
+        good.changes(at(0), &[(0, q(1.0, Q::BadComm))], &none);
+        assert_eq!(good.changes(at(100), &[(0, q(1.0, Q::Good))], &none).len(), 1);
     }
 
     #[test]
@@ -653,7 +708,7 @@ mod tests {
             at(0),
         );
         assert_eq!(v.event(&ev("device_status_changed"), &|| two())[0].samples.len(), 2);
-        assert!(t.changes(at(0), &[(0, f(1.0))]).is_empty());
+        assert!(t.changes(at(0), &[(0, f(1.0))], &none).is_empty());
     }
 
     #[test]
@@ -662,8 +717,8 @@ mod tests {
         assert_eq!(t.next_wakeup(), Some(at(1000)));
         assert!(t.tick(at(1000), &|| none()).is_empty(), "an empty window gives no frame");
         assert_eq!(t.next_wakeup(), Some(at(2000)));
-        t.changes(at(1100), &[(0, f(1.0))]);
-        t.changes(at(1200), &[(0, f(2.0)), (1, f(5.0))]);
+        t.changes(at(1100), &[(0, f(1.0))], &none);
+        t.changes(at(1200), &[(0, f(2.0)), (1, f(5.0))], &none);
         let out = t.tick(at(2000), &|| none());
         assert_eq!(values(&out), [[(0, 1.0), (0, 2.0), (1, 5.0)]], "every change, in order");
         assert_eq!(out[0].samples[1].prev.as_ref().unwrap().value, Some(Value::Float(1.0)));
@@ -673,27 +728,27 @@ mod tests {
 
         let mut c = Trigger::new(&spec(json!({"kind": "batch", "max_samples": 3, "flush": "count"})), at(0));
         assert_eq!(c.next_wakeup(), None);
-        assert!(c.changes(at(0), &[(0, f(1.0)), (0, f(2.0))]).is_empty());
-        let out = c.changes(at(10), &[(0, f(3.0)), (0, f(4.0)), (0, f(5.0)), (0, f(6.0)), (0, f(7.0))]);
+        assert!(c.changes(at(0), &[(0, f(1.0)), (0, f(2.0))], &none).is_empty());
+        let out = c.changes(at(10), &[(0, f(3.0)), (0, f(4.0)), (0, f(5.0)), (0, f(6.0)), (0, f(7.0))], &none);
         assert_eq!(values(&out), [[(0, 1.0), (0, 2.0), (0, 3.0)], [(0, 4.0), (0, 5.0), (0, 6.0)]]);
         // the seventh change waits for the next three
-        assert_eq!(c.changes(at(20), &[(0, f(8.0)), (0, f(9.0))]).len(), 1);
+        assert_eq!(c.changes(at(20), &[(0, f(8.0)), (0, f(9.0))], &none).len(), 1);
     }
 
     #[test]
     fn batch_first_opens_a_window_at_the_first_change_and_count_may_time_out() {
         let mut t = Trigger::new(&spec(json!({"kind": "batch", "window_ms": 500, "flush": "first"})), at(0));
         assert_eq!(t.next_wakeup(), None, "idle until a change");
-        t.changes(at(3000), &[(0, f(1.0))]);
+        t.changes(at(3000), &[(0, f(1.0))], &none);
         assert_eq!(t.next_wakeup(), Some(at(3500)));
-        t.changes(at(3200), &[(1, f(2.0))]);
+        t.changes(at(3200), &[(1, f(2.0))], &none);
         let out = t.tick(at(3500), &|| none());
         assert_eq!(values(&out), [[(0, 1.0), (1, 2.0)]]);
         assert_eq!(t.next_wakeup(), None);
 
         let mut c =
             Trigger::new(&spec(json!({"kind": "batch", "window_ms": 500, "max_samples": 10, "flush": "count"})), at(0));
-        c.changes(at(100), &[(0, f(1.0))]);
+        c.changes(at(100), &[(0, f(1.0))], &none);
         assert_eq!(c.next_wakeup(), Some(at(600)), "a partial batch is not held back for ever");
         assert_eq!(c.tick(at(600), &|| none()).len(), 1);
         // the window flush also caps by count
@@ -701,24 +756,24 @@ mod tests {
             &spec(json!({"kind": "batch", "window_ms": 10_000, "max_samples": 2, "flush": "window"})),
             at(0),
         );
-        assert_eq!(w.changes(at(1), &[(0, f(1.0)), (0, f(2.0))]).len(), 1);
+        assert_eq!(w.changes(at(1), &[(0, f(1.0)), (0, f(2.0))], &none).len(), 1);
         assert_eq!(w.next_wakeup(), Some(at(10_000)), "the grid stays");
     }
 
     #[test]
     fn resync_rebuilds_from_the_snapshot() {
         let mut t = Trigger::new(&spec(json!({"kind": "on_change", "heartbeat_ms": 1000})), at(0));
-        t.changes(at(0), &[(0, f(1.0))]);
-        t.changes(at(10), &[(0, f(2.0))]); // held
+        t.changes(at(0), &[(0, f(1.0))], &none);
+        t.changes(at(10), &[(0, f(2.0))], &none); // held
         let out = t.resync(at(20), &|| two());
         assert_eq!(out.len(), 1);
         assert!(out[0].resync && !out[0].lists_changes);
         assert_eq!(out[0].samples.len(), 2);
         assert!(t.tick(at(100), &|| two()).is_empty(), "the held change is part of the snapshot, not sent twice");
-        assert!(t.changes(at(200), &[(0, f(1.0))]).is_empty(), "the snapshot is the baseline");
+        assert!(t.changes(at(200), &[(0, f(1.0))], &none).is_empty(), "the snapshot is the baseline");
         assert_eq!(t.next_wakeup(), Some(at(1020)));
         let mut b = Trigger::new(&spec(json!({"kind": "batch", "window_ms": 1000})), at(0));
-        b.changes(at(5), &[(0, f(7.0))]);
+        b.changes(at(5), &[(0, f(7.0))], &none);
         let out = b.resync(at(10), &|| two());
         assert!(out[0].resync && out[0].samples.len() == 2);
         assert!(b.tick(at(1000), &|| none()).is_empty(), "the buffer was dropped");
@@ -736,7 +791,7 @@ mod tests {
             at(0),
         );
         assert_eq!(t.next_wakeup(), Some(at(60_000)));
-        let out = t.changes(at(100), &[(0, f(1.0))]);
+        let out = t.changes(at(100), &[(0, f(1.0))], &none);
         assert_eq!(out.iter().map(|x| x.kind).collect::<Vec<_>>(), ["on_change"]);
         let out = t.tick(at(60_000), &|| two());
         assert_eq!(out.iter().map(|x| x.kind).collect::<Vec<_>>(), ["interval"]);
@@ -747,9 +802,9 @@ mod tests {
     #[test]
     fn nan_and_infinite_values_are_handled() {
         let mut t = Trigger::new(&spec(json!({"kind": "on_change", "deadband": {"absolute": 1.0}})), at(0));
-        t.changes(at(0), &[(0, f(f64::NAN))]);
-        assert!(t.changes(at(100), &[(0, f(f64::NAN))]).is_empty(), "NaN stays NaN");
-        assert_eq!(t.changes(at(200), &[(0, f(1.0))]).len(), 1, "NaN to a number is a change");
-        assert_eq!(t.changes(at(300), &[(0, f(f64::INFINITY))]).len(), 1);
+        t.changes(at(0), &[(0, f(f64::NAN))], &none);
+        assert!(t.changes(at(100), &[(0, f(f64::NAN))], &none).is_empty(), "NaN stays NaN");
+        assert_eq!(t.changes(at(200), &[(0, f(1.0))], &none).len(), 1, "NaN to a number is a change");
+        assert_eq!(t.changes(at(300), &[(0, f(f64::INFINITY))], &none).len(), 1);
     }
 }

@@ -54,6 +54,9 @@ pub struct Heartbeat {
     /// The revision of this node's alarm state: the standby copies the active's when they differ (R5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alarm_rev: Option<String>,
+    /// This node copies over TLS and answers nobody without it (`redundancy.tls`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
 }
 
 impl Heartbeat {
@@ -157,7 +160,11 @@ mod tests {
             want_switch: false,
             project_rev: None,
             alarm_rev: None,
+            tls: false,
         };
+        let text = |beat: &Heartbeat| serde_json::to_string(beat).unwrap();
+        assert!(!text(&beat).contains("tls"), "without it a heartbeat is what it always was");
+        assert!(text(&Heartbeat { tls: true, ..beat.clone() }).ends_with(r#""tls":true}"#));
         let open = open::<Heartbeat>;
         let datagram = seal(&beat, b"secret");
         assert_eq!(open(&datagram, b"secret"), Ok(beat));

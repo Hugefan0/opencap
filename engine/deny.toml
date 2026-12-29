@@ -6,7 +6,8 @@ all-features = true
 
 [licenses]
 # Permissive licences are allowed. MPL-2.0 is file-level copyleft: allowed for unmodified
-# crates (ADR-0007). LGPL, GPL, AGPL, non-commercial and unknown licences are NOT listed and
+# crates, and a file we change is published under the MPL (ADR-0007; NOTICE names the crate).
+# LGPL, GPL, AGPL, non-commercial and unknown licences are NOT listed and
 # therefore rejected: LGPL only as a dynamically loaded, replaceable library, GPL only as a
 # separately shipped out-of-process plugin with owner approval, never in this build.
 allow = [
@@ -18,7 +19,7 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    # File-level copyleft, allowed for crates used unmodified (ADR-0007). First needed by
+    # File-level copyleft (ADR-0007). First needed unmodified by
     # serialport (via tokio-serial) for the Modbus RTU / serial-line drivers (#47).
     "MPL-2.0",
 ]

@@ -251,9 +251,10 @@ pub fn render(
 }
 
 /// What the OPC UA library says when a client has no certificate of its own. Under security policy None that is as it should
-/// be; the driver marks such a connection with the span `opcua_without_certificate`.
-const NO_CERTIFICATE: [&str; 4] = [
+/// be, and so it is when only the driver can open the key (D-802); it marks both with the span `opcua_without_certificate`.
+const NO_CERTIFICATE: [&str; 5] = [
     "Failed to get cert and private key",
+    "Failed to get cert or private key",
     "Client is missing its application instance certificate",
     "Failed to read own certificate",
     "Failed to read own private key",
