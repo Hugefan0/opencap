@@ -104,7 +104,7 @@
         ]
       },
       "private_key_password_env": {
-        "description": "NAME of the environment variable holding the key password",
+        "description": "NAME of the environment variable holding the password of the encrypted private key (PKCS #8)",
         "minLength": 1,
         "type": [
           "string",
@@ -149,7 +149,7 @@
         "type": "string"
       },
       "server_certificate": {
-        "description": "pin the server certificate (null: take it from GetEndpoints)",
+        "description": "path of the one certificate the server must have, DER or PEM, instead of the trusted folder; needs a security policy (null: the certificate must be in the trusted folder)",
         "minLength": 1,
         "type": [
           "string",

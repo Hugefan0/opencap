@@ -1,5 +1,5 @@
-//! Where the work of a handler runs. The async threads are shared with the pollers, MQTT and the servers (D-656), so a
-//! handler that computes much or waits for the disk does it elsewhere.
+//! Where the work of a handler runs. A few async threads serve all connections, and what changes something shares them with MQTT and
+//! the servers (D-656, D-789), so a handler that computes much or waits for the disk does it elsewhere.
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;

@@ -15,11 +15,6 @@
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
-<script src="datalogger.js" defer></script>
-<script src="trendmath.js" defer></script>
-<script src="trendplot.js" defer></script>
-<script src="trendcharts.js" defer></script>
-<script src="trends.js" defer></script>
 <script src="opcuaserver.js" defer></script>
 <script src="northservers.js" defer></script>
 <script src="connections.js" defer></script>
@@ -27,8 +22,8 @@
 <script src="signin.js" defer></script>
 <script src="config.js" defer></script>
 <script src="roles.js" defer></script>
-<script src="users.js" defer></script>
 <script src="writes.js" defer></script>
+<script src="longlist.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -81,6 +76,7 @@
 </div>
 <div :class="pairClass()" id="pair-banner" x-show="pairShown()" x-cloak>
   <span id="pair-text" x-text="pairText()"></span>
+  <span id="pair-tls" x-show="pairTlsText()" x-text="pairTlsText()"></span>
   <button class="primary small" id="pair-switch" x-show="canSwitch()" @click="switchover()" x-text="t('pair.switch_over')"></button>
 </div>
 <div id="flash" x-show="flashText()" x-cloak>
@@ -174,21 +170,19 @@
   <div class="table-wrap" x-show="!noChannels()">
     <table class="devices dash-grid responsive">
       <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.state')"></th><th x-text="t('common.last_good')"></th><th x-text="t('common.errors')"></th><th x-text="t('common.cycle')"></th></tr></thead>
-      <template x-for="ch in sites()" :key="ch.name">
-        <tbody class="site">
-          <tr class="group"><td colspan="6"><strong x-text="ch.name"></strong> <small class="muted" x-text="t('dashboard.devices_n', {n: count(ch.devices)})"></small> <small class="muted dash-tags" x-text="t('dashboard.tags_n', {n: ch.tags})"></small></td></tr>
-          <template x-for="d in ch.devices" :key="d.id">
-            <tr>
-              <td :data-label="t('common.device')"><a :href="deviceHref(d.id)" x-text="deviceName(d, ch)"></a></td>
-              <td :data-label="t('common.driver')" x-text="d.driver"></td>
-              <td :data-label="t('common.state')"><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td>
-              <td :data-label="t('common.last_good')" :title="d.last_good" x-text="ago(d.last_good)"></td>
-              <td :data-label="t('common.errors')" x-text="errorsText(d)"></td>
-              <td :data-label="t('common.cycle')" x-text="ms(d.cycle_ms)"></td>
-            </tr>
-          </template>
-        </tbody>
-      </template>
+      <tbody class="site" x-long:key="rows()">
+        <template x-for="r in part" :key="r.key">
+          <tr :class="r.d ? '' : 'group'">
+            <template x-if="!r.d"><td colspan="6"><strong x-text="r.ch.name"></strong> <small class="muted" x-text="t('dashboard.devices_n', {n: r.n})"></small> <small class="muted dash-tags" x-text="t('dashboard.tags_n', {n: r.ch.tags})"></small></td></template>
+            <template x-if="r.d"><td :data-label="t('common.device')"><a :href="deviceHref(r.d.id)" x-text="r.name"></a></td></template>
+            <template x-if="r.d"><td :data-label="t('common.driver')" x-text="r.d.driver"></td></template>
+            <template x-if="r.d"><td :data-label="t('common.state')"><span :class="stateClass(r.d.state)" x-text="stateText(r.d.state)"></span></td></template>
+            <template x-if="r.d"><td :data-label="t('common.last_good')" :title="r.d.last_good" x-text="ago(r.d.last_good)"></td></template>
+            <template x-if="r.d"><td :data-label="t('common.errors')" x-text="errorsText(r.d)"></td></template>
+            <template x-if="r.d"><td :data-label="t('common.cycle')" x-text="ms(r.d.cycle_ms)"></td></template>
+          </tr>
+        </template>
+      </tbody>
     </table>
   </div>
 </section>
@@ -225,8 +219,8 @@
   <div class="ws-main">
     <nav class="ws-tree" :aria-label="t('tree.title')">
       <input type="search" :placeholder="t('tree.filter_placeholder')" :aria-label="t('tree.filter')" x-model="q" @input="searchChanged()">
-      <ul id="tree-list" role="tree" @keydown="onKey($event)">
-        <template x-for="r in rows()" :key="r.key">
+      <ul id="tree-list" role="tree" @keydown="onKey($event)" x-long:key="treeItems()" x-long-at="treeAt()">
+        <template x-for="r in treeRows(part)" :key="r.at || r.key">
           <li role="treeitem" :data-key="r.key" :aria-level="r.level" :aria-expanded="expandedAttr(r)" :aria-selected="rowAria(r)" :class="rowClass(r)" @contextmenu="treeCtx($event, r)">
             <button class="tree-toggle" type="button" tabindex="-1" x-show="r.expandable" @click="toggleRow(r)" :aria-label="toggleLabel(r)"><span :class="r.open ? 'caret open' : 'caret'" aria-hidden="true"></span></button>
             <template x-if="isLink(r)">
@@ -277,8 +271,8 @@
       <div class="ws-grid-wrap">
         <table class="grid" id="ws-channels" x-show="isPane('channels')">
           <thead><tr><th class="c-ico"></th><th x-text="t('common.channel')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.devices')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.enabled')"></th><th x-text="t('tree.description')"></th></tr></thead>
-          <tbody>
-            <template x-for="c in channelRows()" :key="c.name">
+          <tbody x-long:name="channelItems()">
+            <template x-for="c in channelRows(part)" :key="c.name">
               <tr tabindex="0" :class="trClass(c)" @click="chPick(c)" @dblclick="chOpen(c)" @keydown="chKey($event, c)" @contextmenu="chCtx($event, c)">
                 <td class="c-ico"><span :class="c.icon"></span></td><td x-text="c.name"></td><td x-text="c.drivers"></td><td class="num" x-text="c.devices"></td><td class="num" x-text="c.tags"></td><td x-text="c.enabled"></td><td x-text="c.description"></td>
               </tr>
@@ -287,8 +281,8 @@
         </table>
         <table class="grid" id="ws-devices" x-show="isPane('devices')">
           <thead><tr><th class="c-ico"></th><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.host')"></th><th x-text="t('tree.scan')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.state')"></th><th x-text="t('tree.description')"></th></tr></thead>
-          <tbody>
-            <template x-for="d in deviceRows()" :key="d.href">
+          <tbody x-long:id="deviceItems()">
+            <template x-for="d in deviceRows(part)" :key="d.href">
               <tr tabindex="0" :class="trClass(d)" @click="devPick(d)" @dblclick="devOpen(d)" @keydown="devKey($event, d)" @contextmenu="devCtx($event, d)">
                 <td class="c-ico"><span :class="'dot state-' + d.state"></span></td><td x-text="d.name"></td><td x-text="d.driver"></td><td x-text="d.host"></td><td class="num" x-text="d.scan"></td><td class="num" x-text="d.tags"></td>
                 <td><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td><td x-text="d.description"></td>
@@ -298,8 +292,8 @@
         </table>
         <table class="grid" id="ws-tags" x-show="isPane('tags')">
           <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_tag_name')"></th><th x-text="t('common.address')"></th><th x-text="t('ws.col_data_type')"></th><th x-text="t('ws.col_scan_rate')"></th><th x-text="t('tree.scaling')"></th><th x-text="t('tree.description')"></th><th x-text="t('common.value')"></th></tr></thead>
-          <tbody>
-            <template x-for="tg in tagTable()" :key="tg.name">
+          <tbody x-long="tagNames()" x-long-at="sel.tag">
+            <template x-for="tg in tagRows(part)" :key="tg.name">
               <tr tabindex="0" :class="trClass(tg)" :aria-selected="trSel(tg)" @click="tagPick(tg, $event)" @dblclick="tagDbl(tg, $event)" @keydown="tagKey($event, tg)" @contextmenu="tagCtx($event, tg)">
                 <td class="c-ico"><span :class="tg.icon" :title="tg.quality"></span></td>
                 <td x-text="tg.name"></td>
@@ -327,8 +321,8 @@
         </table>
         <table class="grid" id="ws-sys" x-show="isPane('sys')">
           <thead><tr><th class="c-ico"></th><th x-text="t('tree.path')"></th><th x-text="t('tree.dtype')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th></tr></thead>
-          <tbody>
-            <template x-for="st in sysRows()" :key="st.path">
+          <tbody x-long:key="sysPane()" x-long-at="sysPaneAt()">
+            <template x-for="st in sysRows(part)" :key="st.key">
               <tr tabindex="0" :class="trClass(st)" :aria-selected="trSel(st)" @click="sysPick(st)" @keydown="sysKey($event, st)">
                 <td class="c-ico"><span :class="'ico-q ico-q-' + st.quality"></span></td><td x-text="st.path"></td><td x-text="st.dtype"></td><td class="num" x-text="st.value"></td><td><span :class="qualityClass(st.quality)" x-text="st.quality"></span></td>
               </tr>
@@ -572,6 +566,7 @@
         </fieldset>
         <fieldset class="wide pub-settings" id="dv-publish">
           <legend x-text="t('edit.publishing')"></legend>
+          <label class="field check"><span x-text="t('ws.pub_enabled')"></span> <input type="checkbox" name="device-pub-enabled" x-model="devDlg.f.pub_enabled"></label>
           <label class="field"><span x-text="t('common.subdeviceid')"></span> <input type="text" name="device-pub-sub-device-id" autocomplete="off" x-model="devDlg.f.pub_sub_device_id"></label>
           <label class="field"><span x-text="t('edit.topic')"></span> <input type="text" name="device-pub-topic" autocomplete="off" :placeholder="t('edit.default_data')" x-model="devDlg.f.pub_topic"></label>
           <label class="field"><span x-text="t('edit.env')"></span> <input type="text" name="device-pub-env" autocomplete="off" :placeholder="t('edit.default')" x-model="devDlg.f.pub_env"></label>
@@ -1279,8 +1274,8 @@
     <div class="table-wrap">
       <table class="values">
         <thead><tr><th x-text="t('common.tag')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th x-text="t('common.source_time')"></th><th></th></tr></thead>
-        <tbody>
-          <template x-for="v in values" :key="v.name">
+        <tbody x-long:name="values">
+          <template x-for="v in part" :key="v.name">
             <tr><td><code x-text="v.name"></code></td><td class="num" x-text="fmt(v.value)"></td><td><span :class="qualityClass(v.quality)" x-text="v.quality"></span></td><td class="muted small" x-text="v.ts || ''"></td><td class="small"><a :href="trendHref(id, v.name)" :aria-label="t('trends.of_tag', {tag: v.name})" x-text="t('trends.tag_button')"></a></td></tr>
           </template>
         </tbody>
@@ -1316,7 +1311,7 @@
       <p class="muted" x-show="!has(invalidRows())" x-text="t('common.none')"></p>
       <table class="compact" x-show="has(invalidRows())">
         <thead><tr><th x-text="t('common.tag')"></th><th x-text="t('device.reason')"></th></tr></thead>
-        <tbody><template x-for="row in invalidRows()" :key="row.name"><tr><td><code x-text="row.name"></code></td><td class="wrap" x-text="row.reason"></td></tr></template></tbody>
+        <tbody x-long:name="invalidRows()"><template x-for="row in part" :key="row.name"><tr><td><code x-text="row.name"></code></td><td class="wrap" x-text="row.reason"></td></tr></template></tbody>
       </table>
     </div>
   </div>
@@ -1337,16 +1332,14 @@
       <input type="search" :placeholder="t('common.filter_devices_placeholder')" :aria-label="t('common.filter_devices')" x-model="q">
       <p class="error" x-show="devError" x-text="devError"></p>
       <p class="muted small" x-show="!devError && !has(tree())" x-text="t('quick.no_polled_device_matches')"></p>
-      <template x-for="ch in tree()" :key="ch.name">
-        <div class="quick-channel">
-          <div class="quick-channel-name" x-text="ch.name"></div>
-          <ul>
-            <template x-for="d in ch.devices" :key="d.id">
-              <li><a :href="quickHref(d.id)" :aria-current="d.id === id ? 'true' : null"><span :class="stateDot(d.state)" aria-hidden="true"></span><span x-text="deviceName(d, ch)"></span></a></li>
-            </template>
-          </ul>
-        </div>
-      </template>
+      <ul x-long:key="tree()" x-long-at="id">
+        <template x-for="r in part" :key="r.key">
+          <li :class="r.d ? '' : 'quick-channel-name'">
+            <template x-if="!r.d"><span x-text="r.ch.name"></span></template>
+            <template x-if="r.d"><a :href="quickHref(r.d.id)" :aria-current="r.d.id === id ? 'true' : null"><span :class="stateDot(r.d.state)" aria-hidden="true"></span><span x-text="r.name"></span></a></template>
+          </li>
+        </template>
+      </ul>
     </nav>
     <div class="quick-main">
       <p class="muted" x-show="!id" x-text="t('quick.choose_a_device_on')"></p>
@@ -1368,8 +1361,8 @@
           <div class="table-wrap" x-show="has(rows)">
             <table class="values" id="quick-values">
               <thead><tr><th x-text="t('common.tag')"></th><th class="opt" x-text="t('common.address')"></th><th class="opt" x-text="t('common.type')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th class="opt" x-text="t('common.source_time')"></th><th x-text="t('quick.age')"></th><th class="opt" x-text="t('quick.updates')"></th></tr></thead>
-              <tbody>
-                <template x-for="r in shown()" :key="r.tag">
+              <tbody x-long:tag="shown()">
+                <template x-for="r in part" :key="r.tag">
                   <tr :class="rowClass(r)" :data-tag="r.tag">
                     <td><code x-text="r.tag"></code></td>
                     <td class="small opt"><code x-show="r.address" x-text="r.address"></code></td>
@@ -1384,7 +1377,6 @@
               </tbody>
             </table>
           </div>
-          <p class="muted small" x-show="shownNote()" x-text="shownNote()"></p>
         </div>
       </template>
     </div>
@@ -1462,8 +1454,8 @@
   <div class="table-wrap">
     <table class="responsive">
       <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.host')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.enabled')"></th><th x-text="t('common.subdeviceid')"></th></tr></thead>
-      <tbody>
-        <template x-for="d in devices()" :key="d.id">
+      <tbody x-long:id="devices()">
+        <template x-for="d in part" :key="d.id">
           <tr>
             <td :data-label="t('common.device')"><a :href="editHref(d.id)" x-text="d.name"></a></td>
             <td :data-label="t('common.driver')" x-text="d.driver"></td>
@@ -1543,8 +1535,8 @@
   <div class="table-wrap">
     <table class="tags">
       <thead><tr><th x-text="t('common.name')"></th><th x-text="t('common.address')"></th><th x-text="t('common.type')"></th><th x-text="t('edit.scan_ms')"></th><th x-text="t('edit.on')"></th><th x-text="t('edit.scale')"></th><th x-text="t('edit.description')"></th><th></th></tr></thead>
-      <tbody id="tags-body">
-        <template x-for="tag in tags" :key="tag.name">
+      <tbody id="tags-body" x-long:name="tags">
+        <template x-for="tag in part" :key="tag.name">
           <tr :class="isEditing(tag) ? 'editing' : rowClass(tag)">
             <template x-if="!isEditing(tag)">
               <td><code x-text="tag.name"></code></td>
@@ -1618,24 +1610,22 @@
       <div class="table-wrap">
         <table class="responsive">
           <thead><tr><th x-text="t('check.site_device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.tags')"></th><th x-text="t('check.bad')"></th><th x-text="t('check.rates')"></th><th x-text="t('check.blocks')"></th><th x-text="t('check.req')"></th><th x-text="t('common.cycle')"></th><th x-text="t('check.load')"></th></tr></thead>
-          <template x-for="ch in report.channels" :key="ch.name">
-            <tbody>
-              <tr class="group"><td colspan="9"><strong x-text="ch.name"></strong><span class="muted" x-text="channelNote(ch)"></span> <span class="badge state-demoted" x-show="ch.overloaded" x-text="t('check.overload')"></span></td></tr>
-              <template x-for="d in ch.devices" :key="d.id">
-                <tr>
-                  <td :data-label="t('common.device')"><a :href="editHref(d.id)" x-text="d.name"></a></td>
-                  <td :data-label="t('common.driver')" x-text="d.driver"></td>
-                  <td :data-label="t('common.tags')" x-text="d.plan_error ? '—' : d.enabled_tags"></td>
-                  <td :data-label="t('check.bad')" x-text="d.plan_error ? '—' : d.bad_config"></td>
-                  <td :data-label="t('check.rates')" x-text="d.plan_error ? t('check.no_plan', {error: d.plan_error}) : rates(d)"></td>
-                  <td :data-label="t('check.blocks')" x-text="d.plan_error ? '—' : d.blocks"></td>
-                  <td :data-label="t('check.req')" x-text="d.plan_error ? '—' : d.wire_requests"></td>
-                  <td :data-label="t('common.cycle')" x-text="d.plan_error ? '—' : ms(d.est_cycle_ms)"></td>
-                  <td :data-label="t('check.load')" x-text="d.plan_error ? '—' : pct(d.load)"></td>
-                </tr>
-              </template>
-            </tbody>
-          </template>
+          <tbody x-long:key="rows()">
+            <template x-for="r in part" :key="r.key">
+              <tr :class="r.d ? '' : 'group'">
+                <template x-if="!r.d"><td colspan="9"><strong x-text="r.ch.name"></strong><span class="muted" x-text="channelNote(r.ch)"></span> <span class="badge state-demoted" x-show="r.ch.overloaded" x-text="t('check.overload')"></span></td></template>
+                <template x-if="r.d"><td :data-label="t('common.device')"><a :href="editHref(r.d.id)" x-text="r.d.name"></a></td></template>
+                <template x-if="r.d"><td :data-label="t('common.driver')" x-text="r.d.driver"></td></template>
+                <template x-if="r.d"><td :data-label="t('common.tags')" x-text="r.d.plan_error ? '—' : r.d.enabled_tags"></td></template>
+                <template x-if="r.d"><td :data-label="t('check.bad')" x-text="r.d.plan_error ? '—' : r.d.bad_config"></td></template>
+                <template x-if="r.d"><td :data-label="t('check.rates')" x-text="r.d.plan_error ? t('check.no_plan', {error: r.d.plan_error}) : rates(r.d)"></td></template>
+                <template x-if="r.d"><td :data-label="t('check.blocks')" x-text="r.d.plan_error ? '—' : r.d.blocks"></td></template>
+                <template x-if="r.d"><td :data-label="t('check.req')" x-text="r.d.plan_error ? '—' : r.d.wire_requests"></td></template>
+                <template x-if="r.d"><td :data-label="t('common.cycle')" x-text="r.d.plan_error ? '—' : ms(r.d.est_cycle_ms)"></td></template>
+                <template x-if="r.d"><td :data-label="t('check.load')" x-text="r.d.plan_error ? '—' : pct(r.d.load)"></td></template>
+              </tr>
+            </template>
+          </tbody>
         </table>
       </div>
       <template x-if="advice"><div x-data="checkAdvice" id="check-outboxes" x-show="has(outboxRows())"><h2 x-text="outageText()"></h2>
@@ -1708,7 +1698,7 @@
     <h2 x-text="t('streams.builtin_title')"></h2>
     <p class="muted" x-text="t('streams.builtin_intro')"></p>
     <div class="table-wrap"><table class="grid" id="streams-builtin-table">
-      <thead><tr><th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th></tr></thead>
+      <thead><tr><th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th><th x-show="mayEdit()"></th></tr></thead>
       <tbody>
         <template x-for="b in builtin" :key="b.id">
           <tr :data-id="b.id">
@@ -1717,12 +1707,46 @@
               <div class="muted small run-counters" x-text="builtinCounters(b)"></div></td>
             <td><span x-text="builtinShape(b)"></span><div class="muted small" x-show="builtinMix(b)" x-text="builtinMix(b)"></div></td>
             <td><code x-text="b.sink + ' · ' + b.connection"></code></td>
+            <td class="actions" x-show="mayEdit()"><button type="button" class="builtin-copy" @click="customise(b)" x-text="t('scopy.open')"></button></td>
           </tr>
         </template>
       </tbody>
     </table></div>
   </div>
   </div>
+
+  <!-- a built-in output as a stream (streamcopy.js) -->
+  <template x-if="copying">
+  <div class="ws-modal" x-data="copyDialog" x-show="sc.open" x-cloak @keydown.escape.window="sc.open && scClose()">
+    <div id="sc-dlg" class="ws-dlg" role="dialog" aria-modal="true" :aria-label="scTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="scTitle()"></h2><button type="button" class="link close" @click="scClose()" :aria-label="t('shell.close')">×</button></div>
+      <form id="sc-form" class="ws-dlg-body" @submit.prevent="scCreate()">
+        <p class="muted" x-show="!sc.plan && !sc.error" x-text="t('scopy.looking')"></p>
+        <p class="error" role="alert" id="sc-error" x-show="sc.error" x-text="sc.error"></p>
+        <div class="stack" x-show="sc.plan">
+          <p x-text="t('scopy.intro')"></p>
+          <label x-show="scHasChoice()"><span x-text="t('scopy.part')"></span> <select name="sc-part" x-model="sc.part"><template x-for="p in scParts()" :key="p.value"><option :value="p.value" x-text="p.text" :selected="p.value === sc.part"></option></template></select>
+            <span class="muted small" x-text="t('scopy.part_note')"></span></label>
+          <p id="sc-devices" class="small" x-text="scDevices()"></p>
+          <label><span x-text="t('streams.id')"></span> <input type="text" name="sc-id" autocomplete="off" spellcheck="false" maxlength="40" x-model="sc.id"></label>
+          <div><h3 x-text="t('scopy.differences')"></h3>
+            <ul id="sc-differences" class="small"><template x-for="d in scDifferences()" :key="d.code"><li :data-code="d.code" x-text="d.text"></li></template></ul></div>
+          <div x-show="scLeft().length"><h3 x-text="t('scopy.left_out')"></h3>
+            <ul id="sc-left" class="small"><template x-for="l in scLeft()" :key="l.device"><li x-text="l.device + ': ' + l.why"></li></template></ul></div>
+        </div>
+        <div class="stack">
+          <label x-show="scHasOthers()"><span x-text="t('streams.connection')"></span> <select name="sc-over" x-model="sc.over" @change="scOver()"><option value="" x-text="t('scopy.connection_same')"></option><template x-for="c in sc.others" :key="c"><option :value="c" x-text="c"></option></template></select></label>
+          <p id="sc-connection" class="small" x-show="sc.plan" x-text="scConnection()"></p>
+          <p class="banner info" id="sc-switch" x-show="sc.plan" x-text="t('scopy.switch')"></p>
+        </div>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="scClose()" x-text="t(sc.plan ? 'ws.cancel' : 'shell.close')"></button>
+        <button type="submit" form="sc-form" class="primary" id="sc-create" x-show="sc.plan" :disabled="scDisabled()" x-text="t('scopy.create')"></button>
+      </div>
+    </div>
+  </div>
+  </template>
 
   <!-- where the streams send to (connections.js) -->
   <div id="connections-tab" x-show="cnTab()">
@@ -1840,7 +1864,7 @@
       <label x-show="!keptTrigger()"><span x-text="t('streams.trigger')"></span>
         <select name="tkind" x-model="form.tkind"><option value="on_change" x-text="t('streams.kind_on_change')"></option><option value="interval" x-text="t('streams.kind_interval')"></option><option value="quality_change" x-text="t('streams.kind_quality')"></option><option value="event" x-text="t('streams.kind_event')"></option><option value="batch" x-text="t('streams.kind_batch')"></option></select></label>
       <template x-if="trig('on_change')"><div class="grid-form wide">
-        <label><span x-text="t('streams.per')"></span><select name="per" x-model="form.per"><option value="tag" x-text="t('streams.per_tag')"></option><option value="stream" x-text="t('streams.per_stream')"></option></select></label>
+        <label><span x-text="t('streams.per')"></span><select name="per" x-model="form.per"><option value="tag" x-text="t('streams.per_tag')"></option><option value="device" x-text="t('streams.per_device')"></option><option value="stream" x-text="t('streams.per_stream')"></option></select></label>
         <label><span x-text="t('streams.deadband')"></span><select name="db_kind" x-model="form.db_kind"><option value="none" x-text="t('streams.deadband_none')"></option><option value="absolute" x-text="t('streams.deadband_absolute')"></option><option value="percent" x-text="t('streams.deadband_percent')"></option></select></label>
         <label x-show="deadbandOn()"><span x-text="t('streams.deadband_value')"></span><input name="db_val" x-model="form.db_val" inputmode="decimal"><span class="field-error" x-show="err('trigger.deadband')" x-text="err('trigger.deadband')"></span></label>
         <label><span x-text="t('streams.heartbeat_ms')"></span><input name="heartbeat" x-model="form.heartbeat" inputmode="numeric" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('trigger.heartbeat_ms')" x-text="err('trigger.heartbeat_ms')"></span></label>
@@ -1848,6 +1872,7 @@
       <template x-if="trig('interval')"><div class="grid-form wide">
         <label><span x-text="t('streams.every_ms')"></span><input name="every" x-model="form.every" inputmode="numeric"><span class="field-error" x-show="err('trigger.every_ms')" x-text="err('trigger.every_ms')"></span></label>
         <label><span x-text="t('streams.align')"></span><select name="align" x-model="form.align"><option value="none" x-text="t('streams.align_none')"></option><option value="wall_clock" x-text="t('streams.align_wall')"></option></select></label>
+        <label><span x-text="t('streams.per')"></span><select name="frame_per" x-model="form.frame_per"><option value="stream" x-text="t('streams.per_stream')"></option><option value="device" x-text="t('streams.per_device')"></option></select></label>
         <label><span x-text="t('streams.offset_ms')"></span><input name="offset" x-model="form.offset" inputmode="numeric"><span class="field-error" x-show="err('trigger.offset_ms')" x-text="err('trigger.offset_ms')"></span></label>
       </div></template>
       <template x-if="trig('quality_change')"><div class="grid-form wide">
@@ -2358,7 +2383,7 @@
 </template>
 
 <!-- ============================================================ data logger (docs/spec/data-logger.md) -->
-<template x-if="view('logger')">
+<template x-if="view('logger') && loaded('datalogger.js')">
 <section x-data="loggerView" id="view-logger">
   <div class="toolbar">
     <h1 x-text="t('logger.title')"></h1>
@@ -2626,7 +2651,7 @@
 </template>
 
 <!-- ============================================================ trends (trends.js) -->
-<template x-if="view('trends')">
+<template x-if="view('trends') && loaded('trendmath.js trendplot.js trendcharts.js trends.js')">
 <section x-data="trendsView" id="view-trends">
   <div class="toolbar">
     <h1><span x-text="t('trends.title')"></span> <span id="trend-mode" :class="modeClass()" x-text="modeText()"></span></h1>
@@ -2959,7 +2984,7 @@
 </template>
 
 <!-- ============================================================ users (users.js) -->
-<template x-if="view('users')">
+<template x-if="view('users') && loaded('users.js')">
 <section x-data="usersView" id="view-users">
   <div class="toolbar">
     <h1 x-text="t('users.title')"></h1>

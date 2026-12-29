@@ -12,14 +12,19 @@ use opentag_core::config::reader::{CollectionQuery, MAX_LIMIT};
 use crate::answer::Problem;
 
 /// The parameters of a request, by name. As an argument of a handler it takes the query; it never refuses one.
-pub(crate) struct Params(HashMap<String, String>);
+pub(crate) struct Params(HashMap<String, Vec<String>>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Params {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
-        let query = Query::from_request_parts(parts, state).await;
-        query.map(|Query(params)| Self(params)).map_err(IntoResponse::into_response)
+        let query = Query::<Vec<(String, String)>>::from_request_parts(parts, state).await;
+        let Query(sent) = query.map_err(IntoResponse::into_response)?;
+        let mut params = HashMap::<_, Vec<_>>::new();
+        for (name, value) in sent {
+            params.entry(name).or_default().push(value);
+        }
+        Ok(Self(params))
     }
 }
 
@@ -29,9 +34,14 @@ pub(crate) fn refused(name: &str, kind: &str, msg: impl Into<String>) -> Problem
 }
 
 impl Params {
-    /// The value as it was sent, also when it is empty.
+    /// The value as it was sent, also when it is empty; the last one of a parameter that is there more than once.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(String::as_str)
+        self.0.get(name)?.last().map(String::as_str)
+    }
+
+    /// Every value of a parameter that may be there more than once.
+    pub fn all(&self, name: &str) -> Vec<&str> {
+        self.0.get(name).into_iter().flatten().map(String::as_str).collect()
     }
 
     /// The value, if it is not empty.

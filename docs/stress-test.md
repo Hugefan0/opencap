@@ -138,17 +138,51 @@ after a change still parses, about 0.9 s).
 The web UI at 2,000 devices (`#/tree/dev/Plant/D0005`, one browser): 37,658 → 11,257 DOM nodes, main thread busy 12 s → 1.6 s of
 every 10 s (D-660). A browser left on any page costs the engine no measurable CPU (0.55 to 0.59 cores with or without it).
 
+Since D-795 (2026-12-29) only the rows in view of a long list are in the page. The same project with one more device of 20,000 tags, one browser, `probe_ui.js`;
+a debug build on a machine that was busy with other work, so the times are only an indication:
+
+| Page | Elements in the page | Main thread busy, ms in 10 s |
+|---|---|---|
+| `#/tree` | 5,449 → 2,348 | 1,155 → 688 |
+| `#/tree/ch/Plant` (2,000 devices) | 27,431 → 2,926 | 3,061 → 538 |
+| `#/tree/dev/Main/Big` (20,000 tags) | 24,638 → 3,988 | 6,834 → 1,090 |
+| `#/tree/sys` (62,115 system tags) | the page did not answer for 90 s → 3,148 | 1,528 |
+| `#/dashboard` | 18,387 → 1,339 | 781 → 0 |
+| `#/quick/Main/Big` | 20,383 → 1,441 | 959 → 124 |
+| `#/device/Main/Big` | 180,424 → 948 | 5,558 → 400 |
+| `#/edit/Main/Big` | 620,513 → 1,476 | 111 → 0 |
+| `#/check` | 22,440 → 1,609 | 1,061 → 85 |
+
+The tree with that device open fetched 13.4 MB in 10 s and fetches 2.5 MB (D-797); the system tags are read 200 at a time instead of 8.6 MB at once (D-796).
+
 Memory at 200,000 tags with no client 461 MB; after one read of each configuration endpoint 707 MB (1,022 MB when the cache held
 JSON); 30 s after a 30 s burst of 16 REST clients 681 MB (1,146 MB).
 
+**With threads of its own for the polling (D-789 to D-793, 2026-12-29).** The same run with everything at once for 60 s, 200,000 tags, on a machine with nothing else to do, three times each and in turns: 3.1.0
+against the version after it. Expected are 2,200 cycles/s and about 2,100 MQTT messages/s.
+
+| Everything at once, 60 s | 3.1.0 | With D-789 to D-797 |
+|---|---|---|
+| Poll cycles/s | 1,283 to 1,311 | **2,111 to 2,151** |
+| Scan overruns | 59,724 to 64,458 | **0** |
+| MQTT msg/s | 1,465 to 1,661 | **2,040 to 2,053** |
+| MQTT messages waiting at the end | 28,254 to 38,867 | **223 to 1,508** |
+| REST requests/s | 23 to 25 | 24 to 35 |
+| WebSocket messages/s (lag p50, p99) | 1,401 to 1,432 (323 to 365 ms, 1.3 to 3.2 s) | 1,805 to 2,087 (382 to 534 ms, 1.2 to 1.4 s) |
+| Memory, most | 3.3 to 3.8 GB | 4.3 to 4.7 GB |
+| Memory before the load | 1.3 GB | 1.4 GB |
+| CPUs in use | 2.4 to 2.5 | 2.6 to 2.7 |
+
+3.1.0 is slower here than in the table above, which has one run of 2026-12-19; only runs of the same day are compared. When other programs took most of the CPU as well (compilers, during development), the polling
+held but MQTT fell behind and caught up afterwards: without enough CPU something has to wait (D-789).
+
 **Not solved yet:**
-- Under everything at once the engine still overruns (about 5% of cycles late, none lost, MQTT not behind). Thread dumps taken during
-  that run show the runtime threads doing data work only (WebSocket fan-out to 100 clients, MQTT, system tags, the OPC UA server); the
-  clients, four Chromium browsers among them, run on the same 4 vCPU machine and the machine is saturated. A separate runtime or
-  priority for acquisition would show whether the overruns remain on a real server.
-- Under heavy API load the engine grows to about 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB,
-  `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly.
-- A tag addition at 200,000 tags still reads and checks the whole project: 2.8 s with no load (D-659).
+- Under heavy API load the engine grows to more than 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB for who asks for all of it, `/metrics` 2.4 MB, `/api/v1/project` 16 MB and more)
+  and gives part of it back slowly. Writing `/metrics` and `/api/v1/project` in pieces (D-793) did not lower that peak.
+- The page of one device reads all its values every 2 s, because it counts them by quality: 2.2 MB each time at 20,000 tags.
+
+**Solved since:** a tag addition at 200,000 tags read and checked the whole project (2.8 s with no load, D-659). It now reads and checks one
+device, the settings of the others and the tags that alarms and the like name (D-760, D-792); the first change after an import still takes the whole project.
 
 ## What to do with this
 

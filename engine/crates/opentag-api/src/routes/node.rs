@@ -181,9 +181,35 @@ async fn events(State(app): State<App>, caller: Caller, params: Params) -> Answe
     }))
 }
 
-/// The tags the node makes about itself, those whose path starts with `?prefix=`.
+/// The entries of a page of the system tags: by default.
+const SYSTEM_PAGE: usize = 500;
+
+/// The tags the node makes about itself, those whose path starts with `?prefix=`: all of them, or with `q`, `limit`, `offset`
+/// or `at` a page, sorted by path (D-796). Whoever sees only some stations is refused by the guard.
 async fn system_tags(State(app): State<App>, params: Params) -> Answer {
-    off_runtime(move || answer::json(app.view.system_tags(params.get("prefix").unwrap_or("")))).await
+    let prefix = params.get("prefix").unwrap_or_default().to_string();
+    if !["q", "limit", "offset", "at"].iter().any(|name| params.get(name).is_some()) {
+        return off_runtime(move || answer::json(app.view.system_tags(&prefix))).await;
+    }
+    let list = params.collection()?;
+    let at = params.text("at").map(str::to_string);
+    off_runtime(move || {
+        let needle = list.q.unwrap_or_default().to_lowercase();
+        let mut paths: Vec<String> = app.view.system_tag_names(&prefix).into_iter().map(|(path, _)| path).collect();
+        paths.retain(|path| needle.is_empty() || path.to_lowercase().contains(&needle));
+        paths.sort_unstable();
+        let limit = list.limit.unwrap_or(SYSTEM_PAGE);
+        let place = at.and_then(|at| paths.binary_search(&at).ok());
+        let offset = place.map_or(list.offset, |place| place - place % limit);
+        let total = paths.len();
+        let page: Vec<String> = paths.into_iter().skip(offset).take(limit).collect();
+        let mut body = app.view.system_tags_at(&page);
+        body["total"] = json!(total);
+        body["limit"] = json!(limit);
+        body["offset"] = json!(offset);
+        answer::json(body)
+    })
+    .await
 }
 
 /// Load the configuration on disk. One that does not load leaves the running one as it is.

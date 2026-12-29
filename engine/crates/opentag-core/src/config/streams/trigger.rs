@@ -25,6 +25,26 @@ pub enum Per {
     Tag,
     /// The changes of one batch (one device write) give one frame with all the samples that changed.
     Stream,
+    /// A change of any tag of a device gives a frame with every selected tag of that device; its `changed` lists the
+    /// ones that moved (D-814).
+    Device,
+}
+
+/// What one frame of an `interval` holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FramePer {
+    /// Every selected tag.
+    #[default]
+    Stream,
+    /// One frame for each device, with every selected tag of that device.
+    Device,
+}
+
+impl FramePer {
+    fn is_stream(&self) -> bool {
+        *self == FramePer::Stream
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -76,6 +96,8 @@ pub enum TriggerSpec {
         align: Align,
         #[serde(default)]
         offset_ms: i64,
+        #[serde(default, skip_serializing_if = "FramePer::is_stream")]
+        per: FramePer,
     },
     QualityChange {
         #[serde(default)]
@@ -101,12 +123,23 @@ pub enum TriggerSpec {
 }
 
 impl TriggerSpec {
+    /// Does each frame hold the tags of one device?
+    pub fn per_device(&self) -> bool {
+        matches!(
+            self,
+            TriggerSpec::OnChange { per: Per::Device, .. } | TriggerSpec::Interval { per: FramePer::Device, .. }
+        )
+    }
+
     /// `at` ends in `.trigger`.
     pub(super) fn check(&self, at: &str) -> Result<(), String> {
         self.check_in(at, false)
     }
 
     fn check_in(&self, path: &str, nested: bool) -> Result<(), String> {
+        if nested && self.per_device() {
+            return Err(format!("{path}.per: \"device\" cannot be used inside any_of; make it a stream of its own"));
+        }
         match self {
             TriggerSpec::OnChange { deadband, heartbeat_ms, .. } => {
                 match deadband {
@@ -191,6 +224,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::samples::{problem, stream, with};
+    use super::TriggerSpec;
 
     #[test]
     fn triggers() {
@@ -212,8 +246,14 @@ mod tests {
         assert!(p(nested).contains("cannot be nested"));
         assert!(p(json!({"kind": "interval", "every_ms": 1000, "bogus": 1})).contains("unknown field"));
         assert!(p(json!({"kind": "cron"})).contains("unknown variant"));
+        assert!(p(json!({"kind": "interval", "every_ms": 1000, "per": "tag"})).contains("unknown variant"));
+        let per_device =
+            json!({"kind": "any_of", "triggers": [{"kind": "quality_change"}, {"kind": "on_change", "per": "device"}]});
+        assert!(p(per_device).contains("cannot be used inside any_of"));
         for ok in [
             json!({"kind": "interval", "every_ms": 5000, "align": "wall_clock", "offset_ms": 1000}),
+            json!({"kind": "interval", "every_ms": 5000, "per": "device"}),
+            json!({"kind": "on_change", "per": "device", "heartbeat_ms": 60000}),
             json!({"kind": "quality_change", "to": "bad"}),
             json!({"kind": "event", "events": ["device_status_changed"], "include_values": true}),
             json!({"kind": "batch", "window_ms": 1000, "max_samples": 500, "flush": "first"}),
@@ -221,5 +261,16 @@ mod tests {
         ] {
             stream(with(&["trigger"], ok.clone())).unwrap().validate("s").unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
+    }
+
+    #[test]
+    fn an_interval_without_per_is_written_as_it_was() {
+        let t: TriggerSpec = serde_json::from_value(json!({"kind": "interval", "every_ms": 1000})).unwrap();
+        assert!(!t.per_device());
+        assert!(serde_json::to_value(&t).unwrap().get("per").is_none());
+        let t: TriggerSpec =
+            serde_json::from_value(json!({"kind": "interval", "every_ms": 1000, "per": "device"})).unwrap();
+        assert!(t.per_device());
+        assert_eq!(serde_json::to_value(&t).unwrap()["per"], json!("device"));
     }
 }

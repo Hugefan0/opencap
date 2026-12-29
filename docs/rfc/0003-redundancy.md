@@ -258,7 +258,7 @@ R1 and R2 are the safety-critical part and ship together as "redundancy (beta)".
 | 3 | Give-back | **Manual by default**; `give_back: auto` is available |
 | 4 | A standby that is not ready when the active dies | **Takes over anyway** and alarms loudly (`pair.takeover` with the reason, `/health` degraded); a planned switchover still refuses a not-ready target |
 | 5 | Alarm state on takeover | **Accepted for the first release**: unacknowledged alarms are raised again until R5 |
-| 6 | Peer link security | **Pre-shared secret with HMAC**; mutual TLS with certificates in a later phase |
+| 6 | Peer link security | **Pre-shared secret with HMAC**; mutual TLS with certificates in a later phase (built for the TCP connection: D-807) |
 | 7 | Licence of the witness | The same binary and licence; no separate product |
 
 Consequence for the phases: with `witness: none` the peer link is the only evidence, so R-03 (a cut of the peer link

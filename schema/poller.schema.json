@@ -273,11 +273,47 @@
               "pattern": "^https?://[^/@?#\\s][^@?#\\s]*$",
               "type": "string"
             },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "certificate": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "password_env": {
               "anyOf": [
                 {
                   "maxLength": 128,
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "private_key": {
+              "anyOf": [
+                {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
@@ -304,6 +340,10 @@
                 }
               ],
               "default": null
+            },
+            "trust_server_certificate": {
+              "default": false,
+              "type": "boolean"
             },
             "type": {
               "const": "http",
@@ -673,11 +713,35 @@
               ],
               "default": null
             },
+            "certificate": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "password_env": {
               "anyOf": [
                 {
                   "maxLength": 128,
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "private_key": {
+              "anyOf": [
+                {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
@@ -718,6 +782,10 @@
                 }
               ],
               "default": null
+            },
+            "trust_server_certificate": {
+              "default": false,
+              "type": "boolean"
             },
             "type": {
               "const": "nats",
@@ -1820,9 +1888,73 @@
         "project_sync": {
           "default": true,
           "type": "boolean"
+        },
+        "tls": {
+          "$ref": "#/$defs/PairTls"
         }
       },
       "title": "RedundancyCfg",
+      "type": "object"
+    },
+    "PairTls": {
+      "additionalProperties": false,
+      "description": "TLS 1.2 and 1.3 with a certificate on both sides for the connection that the standby copies the project over. The heartbeats stay signed and are not encrypted",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "copy the project and the alarm state over TLS, and never without it; needs the three files, and the same on the other node",
+          "type": "boolean"
+        },
+        "ca_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the certificates of the authorities that sign the certificate of the other node (PEM or DER)"
+        },
+        "certificate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the certificate of this node (PEM with the chain, or DER)"
+        },
+        "private_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "path of the key of `certificate` (PEM or DER, without a passphrase, closed to the other users of the computer)"
+        },
+        "peer_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the host name or address in the certificate of the other node; without it the host of `redundancy.peer`"
+        }
+      },
+      "title": "PairTls",
       "type": "object"
     },
     "ModbusServerCfg": {

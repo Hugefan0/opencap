@@ -231,7 +231,7 @@ fn kafka_and_nats_streams_load_against_their_connections_and_no_other() {
     write(&d, NODE_FILE, serde_yaml_ng::to_string(&node).unwrap());
     let loaded = load_config(&d).expect("a project with Kafka and NATS streams loads");
     assert_eq!(loaded.streams.len(), 3);
-    assert_eq!(loaded.poller.connections.len(), 6);
+    assert_eq!(loaded.poller.connections.len(), 8);
     // a Kafka stream pointed at the NATS connection
     let mut wrong = project.clone();
     wrong["streams"][0]["sink"]["connection"] = json!("bus");

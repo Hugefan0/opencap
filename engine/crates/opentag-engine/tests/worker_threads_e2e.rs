@@ -11,9 +11,28 @@ fn node(name: &str) -> Node {
 }
 
 fn threads(node: &Node) -> String {
+    gauge(node, "engine_worker_threads")
+}
+
+fn gauge(node: &Node, name: &str) -> String {
     let metrics = node.metrics();
-    let line = metrics.lines().find(|l| l.starts_with("engine_worker_threads ")).expect("the gauge");
-    line.split_whitespace().nth(1).expect("a value").to_string()
+    let value = metrics.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')).expect("the gauge");
+    value.to_string()
+}
+
+/// How many threads of the process have this name, and how "nice" they are (`/proc/<pid>/task/<tid>/stat`).
+#[cfg(target_os = "linux")]
+fn nice_of(pid: u32, name: &str) -> Vec<i64> {
+    let mut found = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap().flatten() {
+        // a thread that has ended in this moment has no file any more
+        let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else { continue };
+        let (before, after) = stat.rsplit_once(')').unwrap();
+        if before.split_once('(').unwrap().1 == name {
+            found.push(after.split_whitespace().nth(16).unwrap().parse().unwrap());
+        }
+    }
+    found
 }
 
 /// The first two CPUs this test may use itself, as `taskset -c` takes them. Linux says them as `0-3,6`.
@@ -50,6 +69,18 @@ fn the_setting_says_the_worker_threads_and_a_change_waits_for_a_restart() {
     node.set_env("TOKIO_WORKER_THREADS", "5");
     node.start();
     assert_eq!(threads(&node), "3");
+    for (runtime, expected) in [("polls", "3"), ("engine", "3"), ("api", "2")] {
+        assert_eq!(gauge(&node, &format!("engine_runtime_threads{{runtime=\"{runtime}\"}}")), expected, "{runtime}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let of = |name: &str| nice_of(node.child.as_ref().unwrap().id(), name);
+        let (polls, engine, api) = (of("opentag-polls"), of("opentag-engine"), of("opentag-api"));
+        assert!(polls.len() >= 3 && engine.len() >= 3 && api.len() >= 2, "{polls:?} {engine:?} {api:?}");
+        let own = polls[0];
+        assert!(polls.iter().chain(&engine).all(|nice| *nice == own), "{polls:?} {engine:?}");
+        assert!(api.iter().all(|nice| *nice == (own + 5).min(19)), "the API gives way: {api:?}, the others {own}");
+    }
     let settings = node.http("GET", "/api/v1/node/settings", "ada", None).1;
     let revision = settings["revision"].as_str().unwrap();
     let body = json!({"runtime.worker_threads": 2});

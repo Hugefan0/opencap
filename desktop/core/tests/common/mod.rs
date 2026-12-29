@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, thread};
@@ -26,6 +26,16 @@ pub fn fake_engine() -> PathBuf {
     let tests = env::current_exe().unwrap();
     let program = tests.ancestors().map(|folder| folder.join(&name)).find(|program| program.is_file());
     program.expect("first: cargo build -p opentag-desktop-core --examples")
+}
+
+/// A free port for an engine that is started again at the same port. The system gives a port of its own choice (port 0) to another
+/// program, or to another test of this one, as soon as the engine has stopped. These are below the ones that it chooses from, and no two
+/// tests get the same.
+pub fn port_to_keep() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 9_000) as u16;
+    let mut ports = std::iter::from_fn(|| Some(first + NEXT.fetch_add(1, Ordering::Relaxed))).take(1_000);
+    ports.find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok()).expect("a free port")
 }
 
 pub fn app_in(dir: &Path, engine: Option<PathBuf>) -> App {

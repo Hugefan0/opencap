@@ -54,6 +54,8 @@ pub(super) struct Applied {
     pub(super) references_updated: Vec<Json>,
     /// The text of the node's settings, when the change is in them too.
     pub(super) node: Option<String>,
+    /// What changed in them, `{path, old, new}`, for the answer and the audit entry.
+    pub(super) node_change: Json,
     /// Comments of the settings went with it.
     pub(super) comments_lost: bool,
 }
@@ -76,6 +78,7 @@ impl Applied {
             warnings: Vec::new(),
             references_updated: Vec::new(),
             node: None,
+            node_change: Json::Null,
             comments_lost: false,
         }
     }
@@ -170,14 +173,15 @@ impl ConfigWriter {
                 Made { on, doc, applied, warnings: loaded.warnings }
             }
         };
-        let Applied { before, after, data, warnings: notes, references_updated, node, comments_lost } = applied;
+        let Applied { before, after, data, warnings: notes, references_updated, node, node_change, comments_lost } =
+            applied;
         let mut done = Outcome {
             action: asked.action.into(),
             target: asked.target.into(),
             revision: current,
             files: Vec::new(),
             changes: Vec::new(),
-            warnings: warnings.into_iter().chain(notes).collect(),
+            warnings: warnings.iter().cloned().chain(notes).collect(),
             data,
             comments_lost: if comments_lost { vec![NODE_FILE.into()] } else { Vec::new() },
             references_updated,
@@ -189,6 +193,9 @@ impl ConfigWriter {
                 done.files.push(NODE_FILE.into());
             }
             done.changes.push(json!({"path": place, "old": before, "new": after}));
+            if !node_change.is_null() {
+                done.changes.push(node_change.clone());
+            }
             if !done.references_updated.is_empty() {
                 done.changes.push(json!({"path": "references", "old": Json::Null, "new": done.references_updated}));
             }
@@ -201,6 +208,7 @@ impl ConfigWriter {
         let mut documents = vec![Document::Project(doc)];
         documents.extend(node.as_deref().map(Document::Node));
         let saved = store::save(&self.dir, documents, on.as_ref(), &note)?;
+        store::loads(&self.dir, &saved.revision, &warnings);
         if !saved.is_new() {
             return Ok(done);
         }
@@ -226,6 +234,10 @@ impl ConfigWriter {
         load: &impl Fn(&Json) -> Result<LoadedConfig, WriteFailure>,
     ) -> Option<Made> {
         let part = Partial::of(&self.dir, id).ok()??;
+        // the devices without tags change nothing of what the engine says of the project; if one does, all of it is needed
+        if *loader::load_with(&self.dir, &part.doc).ok()?.warnings != **part.warnings {
+            return None;
+        }
         let mut doc = part.doc.clone();
         let applied = edit(&mut doc).ok()?;
         let warnings = load(&doc).ok()?.warnings;

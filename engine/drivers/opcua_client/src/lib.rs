@@ -14,6 +14,7 @@ pub mod browse;
 mod connect;
 pub mod keys;
 pub mod params;
+pub mod pin;
 pub mod pki;
 pub mod subscribe;
 pub mod values;
@@ -27,11 +28,11 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use opcua::client::{ClientBuilder, IdentityToken, Session, SessionPollResult};
 use opcua::crypto::SecurityPolicy;
-use opcua::types::{AttributeId, NodeId, ReadValueId, TimestampsToReturn};
+use opcua::types::{AttributeId, EndpointDescription, NodeId, ReadValueId, TimestampsToReturn};
 use serde_json::{Map, Value as Json};
 use tokio::task::JoinHandle;
-use tracing::debug;
 use tracing::Instrument as _;
+use tracing::{debug, warn};
 
 use opentag_core::config::{Device, Tag};
 use opentag_core::driver::{
@@ -231,6 +232,9 @@ impl OpcUaClientDriver {
         if !certificate || self.params.policy == SecurityPolicy::None {
             return status.to_string();
         }
+        if let Some(path) = &self.params.server_certificate {
+            return pin::refusal(status, path);
+        }
         let pki = self.pki_dir();
         format!(
             "{status} (a certificate was refused: this client keeps the server's certificate in {0}/rejected, move it to {0}/trusted to trust it, \
@@ -241,6 +245,27 @@ impl OpcUaClientDriver {
 
     fn pki_dir(&self) -> std::path::PathBuf {
         self.params.pki_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(pki::default_dir)
+    }
+
+    /// `server_certificate` under security policy None: refused before a socket is opened (D-803).
+    fn useless_pin(&self) -> Result<(), String> {
+        if self.params.server_certificate.is_some() && self.params.policy == SecurityPolicy::None {
+            return Err("server_certificate cannot be checked with security_policy None: the server does not prove there that the certificate \
+                        is its own, so anybody could show it; set security_policy and message_mode, or remove server_certificate"
+                .into());
+        }
+        Ok(())
+    }
+
+    /// The password of the private key. Without a security policy the key is not used.
+    fn key_password(&self) -> Result<Option<String>, String> {
+        let Some(name) =
+            self.params.private_key_password_env.as_ref().filter(|_| self.params.policy != SecurityPolicy::None)
+        else {
+            return Ok(None);
+        };
+        let password = (self.env)(name).filter(|s| !s.is_empty());
+        password.map(Some).ok_or_else(|| format!("private_key_password_env: environment variable {name} is not set"))
     }
 
     fn identity_token(&self) -> Result<IdentityToken, String> {
@@ -264,6 +289,11 @@ impl OpcUaClientDriver {
             _ => Err("set both username_env and password_env, or neither".into()),
         }
     }
+}
+
+/// Work on files, away from the threads of the network.
+async fn files<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
 #[async_trait]
@@ -303,21 +333,24 @@ impl Driver for OpcUaClientDriver {
         let lost =
             |this: &Self, why: String| DriverError::ConnectionLost(format!("{}: connect failed: {why}", this.where_()));
         let identity = self.identity_token().map_err(|e| lost(self, e))?;
+        self.useless_pin().map_err(|e| lost(self, e))?;
+        let password = self.key_password().map_err(|e| lost(self, e))?;
         let p = &self.params;
+        let pinned = match p.server_certificate.clone() {
+            Some(path) => Some(files(move || pin::read(&path)).await.map_err(|e| lost(self, e))?),
+            None => None,
+        };
         let pki = self.pki_dir();
         if p.pki_dir.is_none() {
             // the default store must be this user's own (D-658)
             let dir = pki.clone();
-            tokio::task::spawn_blocking(move || pki::ensure_private(&dir))
-                .await
-                .map_err(|e| lost(self, e.to_string()))?
-                .map_err(|e| lost(self, e))?;
+            files(move || pki::ensure_private(&dir)).await.map_err(|e| lost(self, e))?;
         }
         let mut b = ClientBuilder::new()
             .application_name("opentag")
             .application_uri(p.application_uri.clone())
             .product_uri(p.application_uri.clone())
-            .pki_dir(pki)
+            .pki_dir(pki.clone())
             .trust_server_certs(p.trust_server_certs)
             .session_retry_limit(0)
             .session_timeout(p.session_timeout_ms);
@@ -332,17 +365,27 @@ impl Driver for OpcUaClientDriver {
             // stack's 5 chunks of 64 KiB do not hold that many strings
             b = b.max_message_size(MAX_MESSAGE_SIZE).max_chunk_count(MAX_MESSAGE_SIZE / 65_535 + 1);
         }
-        match (&p.certificate, &p.private_key) {
+        let pair = match (&p.certificate, &p.private_key) {
             (Some(c), Some(k)) => {
-                // documented: a self-signed pair is made at both paths when both files are missing
-                let (c2, k2, uri) = (c.clone(), k.clone(), p.application_uri.clone());
-                tokio::task::spawn_blocking(move || keys::ensure_keypair(&c2, &k2, &uri))
-                    .await
-                    .map_err(|e| lost(self, e.to_string()))?
-                    .map_err(|e| lost(self, e))?;
                 b = b.certificate_path(c.clone()).private_key_path(k.clone());
+                Some((c.clone(), k.clone()))
             }
-            _ => b = b.create_sample_keypair(p.policy != SecurityPolicy::None),
+            // the places where the library keeps a pair of its own, which it would make without the password
+            _ if password.is_some() => {
+                let at = |file: &str| pki.join(file).display().to_string();
+                Some((at("own/cert.der"), at("private/private.pem")))
+            }
+            _ => None,
+        };
+        match pair {
+            // documented: a self-signed pair is made at both paths when both files are missing
+            Some((c, k)) => {
+                let (uri, password) = (p.application_uri.clone(), password.clone());
+                files(move || keys::ensure_keypair(&c, &k, &uri, password.as_deref()))
+                    .await
+                    .map_err(|e| lost(self, e))?;
+            }
+            None => b = b.create_sample_keypair(p.policy != SecurityPolicy::None),
         }
         // under policy None there may be no certificate, and the library calls that an error at every connect: the engine's
         // log leaves those lines out where they come from inside this span (`logging.rs`)
@@ -350,7 +393,20 @@ impl Driver for OpcUaClientDriver {
             SecurityPolicy::None => tracing::error_span!("opcua_without_certificate"),
             _ => tracing::Span::none(),
         };
-        let client = span.in_scope(|| b.client()).map_err(|e| lost(self, e.join("; ")))?;
+        // the library reads the key itself as well and cannot when it is encrypted: that is no error here either
+        let making = if password.is_some() { tracing::error_span!("opcua_without_certificate") } else { span.clone() };
+        let client = making.in_scope(|| b.client()).map_err(|e| lost(self, e.join("; ")))?;
+        if let Some(password) = password {
+            let path = client.certificate_store().read().own_private_key_path();
+            let unlocked = files(move || keys::unlock(&path, &password)).await.map_err(|e| lost(self, e))?;
+            if unlocked.was_open {
+                warn!(device = %self.device.id, "opcua_client.private_key_not_encrypted");
+            }
+            client.certificate_store().read().set_own_private_key(unlocked.key);
+        }
+        if let Some(pinned) = &pinned {
+            client.certificate_store().read().set_pinned_cert(pinned.clone());
+        }
         let policy = p.policy.to_str();
         let bind = net::bind_address(&self.device.params).map_err(|e| lost(self, e))?;
         // the stack would report a failed bind as a status code alone
@@ -359,27 +415,34 @@ impl Driver for OpcUaClientDriver {
         }
         let source = connect::Source { bind, reached: self.reached.clone() };
         // what `Client::connect_to_matching_endpoint` does, over the driver's own TCP connect (D-781)
+        let refused = |e: opcua::types::Error| self.refusal_text(e.status());
         let started = tokio::time::timeout(
             self.timeout(),
             async {
-                let endpoints = client.get_server_endpoints_from_url(source.connector(&p.endpoint)).await?;
+                let mut endpoints =
+                    client.get_server_endpoints_from_url(source.connector(&p.endpoint)).await.map_err(refused)?;
+                if let (Some(pinned), Some(path)) = (&pinned, &p.server_certificate) {
+                    let ours = |e: &EndpointDescription| {
+                        e.security_policy_uri.as_ref() == p.policy.to_uri() && e.security_mode == p.mode
+                    };
+                    endpoints = pin::endpoints(endpoints, ours, pinned, path)?;
+                }
                 client
                     .session_builder()
                     .with_endpoints(endpoints)
-                    .connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode))?
+                    .connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode))
+                    .map_err(refused)?
                     .with_connector(source)
                     .user_identity_token(identity)
                     .build(client.certificate_store().clone())
+                    .map_err(refused)
             }
             .instrument(span.clone()),
         )
         .await;
         let (session, event_loop) = match started {
             Err(_) => return Err(lost(self, format!("no answer within {} ms", self.device.timeout_ms))),
-            Ok(Err(e)) => {
-                let text = self.refusal_text(e.status());
-                return Err(lost(self, if text.starts_with(&e.status().to_string()) { text } else { e.to_string() }));
-            }
+            Ok(Err(why)) => return Err(lost(self, why)),
             Ok(Ok(x)) => x,
         };
         let session_sink = self.session_sink.clone();

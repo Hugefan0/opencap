@@ -2,7 +2,7 @@
 
 Status, assignments and priorities for OpenTag. This file and issue #1 carry the same text.
 
-**Last updated:** 2026-12-28, read from `main` after PR #467 and from the branch that adds the items marked *new*. Released: `v3.0.0` (2026-12-28).
+**Last updated:** 2026-12-29, read from `main` after PR #468 and from the branch for 3.2.0. 3.1.0 is merged and waits for its tag. Released: `v3.0.0` (2026-12-28).
 The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last section, "What is left", is the work list.
 
 ## Decisions in force
@@ -22,15 +22,17 @@ The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last section, "Wh
   scan modes on demand and by the client (D-769); a catalogue of the events, checked in CI (D-770); IEC 104 redundancy groups and TLS, DNP3 over serial and UDP (D-772, D-773); derived windows
   over a restart and on the clock (D-774); one tag picker (D-775); advice in `check` (D-776); more of the KEPServerEX import (D-777, D-779, D-780); descriptions (D-778); a local source address
   (D-781); CPUs and priority (D-782); a protocol trace of the OPC UA server (D-783); jobs for long actions (D-784).
+- **For 3.2.0, not released:** threads of its own for the polling and quick changes of large projects (D-789 to D-793); long lists in the web UI (D-795 to D-797); certificates for HTTP and NATS streams and for the
+  OPC UA client (D-800 to D-803); mutual TLS for the copy between redundant nodes (D-807 to D-811); the built-in MQTT output copied into a stream (D-812 to D-816).
 - **Packaging:** Linux archive, deb and rpm (amd64), Windows service and MSI, desktop apps (MSI, deb, AppImage), container image, docs site.
 
 ## Next (engineering)
 In this order, unless the first real PLC says otherwise.
 
 1. The first field check on a real PLC, and what it turns up.
-2. Large projects under UI load ([stress test](stress-test.md)).
-3. Output streams: a built-in output copied into a stream; inbound sources.
-4. arm64 deb and rpm packages; mutual TLS on the redundancy peer link.
+2. arm64 deb and rpm packages.
+3. Output streams: inbound sources; NATS credentials files and NKeys when the library allows it (D-801).
+4. What is left of large projects under load ([stress test](stress-test.md)).
 5. OPC DA client and bridge on Windows (the bridge waits on the owner, below).
 
 ## Waiting on the owner
@@ -46,7 +48,7 @@ In this order, unless the first real PLC says otherwise.
 - **Owner answers, 2026-12-17 (D-593):** no to modems (#109), the KEPServerEX Configuration API shim (#141) and OPC AE (#145), all closed as not planned; yes to dynamic tags (#118, off by default, ready to build). Two issues are open on 2026-12-29: this board and #169.
 - **Needs outside material:** #169, the IoT Gateway bad-tag fields (labelled `help wanted`; the owner: later).
 - [plan/checklist.md](../plan/checklist.md) is out of date with the work since November.
-- Decision-log numbers: check the highest number in `docs/decisions.md` on `main` before adding one (D-788 at this update).
+- Decision-log numbers: check the highest number in `docs/decisions.md` on `main` before adding one (D-816 at this update).
 
 ## Risks
 - No run against a real PLC or a real SCADA client yet. Everything is simulator- or peer-tested.

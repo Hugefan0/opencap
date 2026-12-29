@@ -232,6 +232,18 @@ checks:
         - see: [Block plan, Speed_FB, "100"]
         - click: Read once
         - see: Speed_SP
+    - check: A page whose script is fetched when it is needed opens by its address, in a browser that has not been there
+      as: ada
+      steps:
+        - open: "#/trends?tag=Water Plant/Tank1/Level_pct&range=5m"
+        - reload_page:
+        - see: {in: "#trend-charts", text: Water Plant/Tank1/Level_pct}
+        - open: "#/logger"
+        - reload_page:
+        - see: ["#view-logger", Log groups]
+        - open: "#/users"
+        - reload_page:
+        - see: {in: "#users-table", text: vera}
     - check: The Quick Client shows live values
       as: vera
       steps:
@@ -549,6 +561,28 @@ checks:
         - see: 2 selected
         - menu: [Edit, Disable selected tags]
         - engine_says: {get: /api/v1/devices/Water Plant/Pump2/tags, has: '"enabled":false'}
+    - check: A long table of tags is used with the keyboard like a short one
+      as: ada
+      steps:
+        - open: "#/tree/dev/Water Plant/Pump2"
+        - menu: [Edit, Generate many tags]
+        - fill: {"input[name=gen-name]": "G{n}", "input[name=gen-text-0]": CONST(, "input[name=gen-from-1]": "1", "input[name=gen-to-1]": "120"}
+        - select: {"select[name=gen-dtype]": int16}
+        - click: "button[name=gen-add-text]"
+        - fill: {"input[name=gen-text-2]": )}
+        - click: "button[name=gen-preview]"
+        - click: "button[name=gen-apply]"
+        - not_see: "#ws-gndlg"
+        - fill: {.ws-pane-filter: G}
+        - see: "#ws-tags[aria-rowcount='121']"
+        - click: "#ws-tags tbody tr:has-text('G2') td:nth-child(3)"
+        - not_see: "#ws-tags tr[aria-rowindex='121']"
+        - press: End
+        - see: "#ws-tags tr[aria-rowindex='121']"
+        - press: ArrowDown
+        - see: "#ws-tags tr[aria-rowindex='4']:focus"
+        - press: Control+a
+        - see: 120 selected
     - check: A tag is renamed
       as: ada
       steps:

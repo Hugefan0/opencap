@@ -337,7 +337,7 @@ jobs:
     # loses no message across a broker outage, a killed engine, a topic or a JetStream stream that is made late, a refused login
     # and a message the broker refuses (docs/configuration/streams.md, D-562, D-564). OPENTAG_TEST_REQUIRE_BROKERS makes a missing
     # broker a failure here, never a skip. NOT RUN where it was written (there is no GitHub runner there): the tests themselves ran
-    # against the nats-server 2.15.4 release binary and Apache Kafka 3.9.2, fetched from these URLs; the YAML and the runner's
+    # against the nats-server 2.15.4 release binary and Apache Kafka 3.9.2, fetched from these places; the YAML and the runner's
     # environment are the untested part.
     env:
       OPENTAG_TEST_REQUIRE_BROKERS: "1"
@@ -358,22 +358,21 @@ jobs:
         run: |
           base=https://github.com/nats-io/nats-server/releases/download/v2.15.4
           file=nats-server-v2.15.4-linux-amd64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$file" "$base/$file"
-          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$file" "$base/$file"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
           (cd "$RUNNER_TEMP" && grep " $file\$" SHA256SUMS | sha256sum -c -)
           mkdir "$RUNNER_TEMP/nats" && tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/nats"
           echo "OPENTAG_TEST_NATS_SERVER=$RUNNER_TEMP/nats/nats-server-v2.15.4-linux-amd64/nats-server" >> "$GITHUB_ENV"
       - name: Apache Kafka 3.9.2 (needs a JVM, which the runner has)
         run: |
           java -version
-          base=https://archive.apache.org/dist/kafka/3.9.2
-          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz" "$base/kafka_2.13-3.9.2.tgz"
-          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz.sha512" "$base/kafka_2.13-3.9.2.tgz.sha512"
-          want="$(tr -d ' \n' < "$RUNNER_TEMP/kafka.tgz.sha512" | sed 's/.*://' | tr 'A-F' 'a-f')"
-          have="$(sha512sum "$RUNNER_TEMP/kafka.tgz" | cut -d' ' -f1)"
-          [ "$want" = "$have" ] || { echo "the Kafka download does not match its published SHA-512"; exit 1; }
-          mkdir "$RUNNER_TEMP/kafka" && tar -xzf "$RUNNER_TEMP/kafka.tgz" -C "$RUNNER_TEMP/kafka"
-          echo "OPENTAG_TEST_KAFKA_HOME=$RUNNER_TEMP/kafka/kafka_2.13-3.9.2" >> "$GITHUB_ENV"
+          # Apache's own image has the whole distribution in /opt/kafka; the digest says which one. Not from archive.apache.org: it can
+          # be away for hours, and the mirrors only have the newest releases.
+          image=apache/kafka@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02   # 3.9.2
+          for try in 1 2 3; do docker pull -q "$image" && break; [ "$try" -lt 3 ] && sleep 10; done
+          docker cp "$(docker create "$image"):/opt/kafka" "$RUNNER_TEMP/kafka"
+          test -f "$RUNNER_TEMP/kafka/libs/kafka_2.13-3.9.2.jar"
+          echo "OPENTAG_TEST_KAFKA_HOME=$RUNNER_TEMP/kafka" >> "$GITHUB_ENV"
       - name: The NATS sink (outage, killed engine, missing stream, refused message, the test message; TLS and a token)
         run: cargo test --locked -p opentag-engine --test streams_nats_e2e -- --nocapture --test-threads=1
       - name: The Kafka sink (outage, killed engine, topic made late, refused record, the test message and Kafka's own partitioner; SASL and TLS)

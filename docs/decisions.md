@@ -8496,3 +8496,244 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
+
+### D-789 Polling, the engine and the API have a runtime each
+One tokio runtime did everything, so a request that kept a thread busy, or a hundred that kept all of them busy, made a poll wait for a thread.
+
+- **Three and not two.** `polls` has the channel workers with their drivers and nothing else. `api` has the listener, the connections, everything that is read and the live feeds. The
+  rest is `engine`: MQTT, Sparkplug, the OPC UA, Modbus, IEC 104 and DNP3 servers, streams, the logger, alarms, derived tags, system tags, the supervisor and the pair. That
+  work grows with the plant and with its SCADA clients: a large payload must not hold up a poll, and the web UI must not hold up MQTT or the lease of the pair.
+- **What changes something runs with the engine.** Such a request already had a task of its own (D-724); it is now started on `engine`. What a reload starts belongs to the runtime it was started on, so
+  nothing that outlives a request is made on `api`. PLC writes run there too.
+- **Drivers stay on `polls`** also when somebody else asks: a one-time read, a browse or a test of a saved device is a task on `polls`, because a socket belongs to the runtime it was
+  opened on. A PLC write is no task of its own and runs on `engine`; it uses the connection that is there and never opens one. A device that is not saved is tested on `engine`.
+- **Threads.** `runtime.worker_threads`, or what tokio finds (D-782), is the number for `polls` and for `engine`; `api` has half, at least one. More threads than CPUs is intended: the system divides
+  the CPUs, and an idle thread costs a stack. One CPU gives three threads.
+- **`engine_worker_threads` means what it meant,** the threads that poll. `engine_runtime_threads{runtime}` has all three.
+- **The end:** the API closes first, then the engine stops as before; what is left of the runtimes goes in the order `api`, `engine`, `polls` within the two seconds there were for one.
+- **The systemd watchdog** asks each runtime to run a task, so one that hangs still restarts the engine.
+- **Without enough CPU something still waits,** and it is no longer the polls. Before, scans were skipped and nobody could have the values later. Now they are read and the MQTT backlog grows in the outbox
+  (`north_backlog_messages`) until there is CPU again; an outbox at its size limit drops the oldest.
+- **Not solved by it:** the locks they share. The tag store holds one per device for microseconds.
+
+### D-790 On Linux the threads of the API give way
+Threads of their own do not help when there are more of them than CPUs. The threads of `api`, its blocking ones too, raise their "nice" by 5 when they start, which an ordinary user may do
+and which a container without rights may do. The rest of the process stays where the service manager put it (D-782), so polling is never above another program because of us.
+
+- **5 and not 19:** at 19 the UI would stand still next to another busy program, and a thread of `api` that holds a lock of the tag store would keep a poll waiting for as long as it gets no CPU.
+- **Through `rustix`,** which was in the tree already; no unsafe code of our own.
+- **Windows and macOS have none.** `SetThreadPriority` needs unsafe code or another crate, and could not be tried here.
+
+### D-791 The text of a project is written, not put together
+`project.json` as text (the export, the project of an import) was made with placeholders that were replaced by the lines of the tags, from a copy of the whole document. It is written straight out now, in the same format; with the
+database, each device is read when its turn comes.
+
+### D-792 A quick change needs a version that is known to load
+A change of one device is made with a part of the project (D-760): the tags of the devices it does not touch are left out and so are not checked. That is right only if they were good before. They need not be: another version of the
+engine may have saved them, or the settings may have come from outside.
+
+- **So a version has to have been loaded as a whole,** by this process, before a quick change is made on it: at the start, by a reload, or by a change that took the whole project. What the quick change saves
+  loads too, so the next one can build on it. Otherwise the change is made with the whole project, which refuses what it always refused.
+- **Of a device that something names, only the named tags are there.** It had all of them, so in a plant with an alarm on many devices a change of one tag still read tens of thousands.
+- **The warnings are the same as well.** A device that the engine warns of keeps its tags, and if the part does not give exactly the warnings of the whole, the whole is used. Before, a change was answered without the
+  warnings of other devices' tags.
+- **What stays with the whole project:** a refusal, which it words; channels, and anything that is about more than one device; a project with more than 64 KB of warnings; the first change after an import.
+- **What is not touched stays as it is written.** A change with the whole project writes all devices anew, with the same meaning; a quick one does not.
+- **Tested** by making thousands of generated changes both ways, good and bad, over tags, groups, devices and write grants, and comparing answers, refusals, warnings, revisions and the projects.
+
+### D-793 Large answers are written in pieces
+- **A text that grows in one buffer** is copied each time the buffer doubles. Answers are written into pieces of 64 KB, sent with their `Content-Length` as before, and each piece is freed when it is sent.
+- **`/metrics`** gathers and writes one metric at a time. `prometheus::Registry` collects the samples of all of them first, so the engine keeps its own list of them; a test compares the text with that of the registry.
+- **`/api/v1/project`** is written a device at a time.
+- **Not changed:** answers that are made as a document in memory first are still made that way, only their text is in pieces.
+
+### D-795 Long lists in the web UI: only the rows in view are in the page
+D-660 stopped the tree at 300 devices of a channel, a table at 500 tags and the Quick Client at 1,000 values, and said "use the filter". Other pages had no limit: the editor of a device with 20,000 tags
+held 620,000 elements, and `_System` of 2,000 devices stopped the browser. Every one of these lists now goes to its end.
+
+- **One piece of our own, `engine/ui/longlist.js`,** as an Alpine directive (`x-long`) and as a function for the tag picker. No library: what there is brings a framework, sets styles that our
+  Content-Security-Policy refuses, or knows neither tables nor trees.
+- **A list of at most 100 rows is drawn whole,** without any of this. A longer one has the rows in view and 30 on either side; two empty rows, hidden from a screen reader, are as high as the others. Heights
+  are measured, not assumed, and the rows in view stay where they are when the guess for the others was wrong.
+- **The list gives the rows, the page still decides what they are.** Selection, filter and order work on the whole list and never on rows of the page, so Ctrl+A, Shift and "disable the selected tags" include
+  what is not drawn.
+- **The row with the keyboard stays in the page** wherever the list is scrolled to, also across a refresh, and a cell that is being edited with it. The arrows go through all rows, in the tree and the
+  picker Home and End too; in a table these two scroll to its ends, as before. Text that is selected keeps its rows, up to 1,000.
+- **A screen reader is told the number of all rows and the place of each** (`aria-rowcount` and `aria-rowindex`; in a tree `aria-setsize` and `aria-posinset`, by level).
+- **Where:** the project tree, its tables of channels, devices, tags and system tags, the dashboard, the Quick Client, the pages of a channel, a device and its editor, the check page, and the tag picker.
+  Not where a list is paged by the engine (audit, history), stops with a note by design (browsing a device, active alarms), or is written by hand and stays short (users, roles, streams, log groups).
+- **Only what is drawn is asked for.** The values of a device with more than 500 tags are asked for by name (D-797), the system tags by page (D-796), and "Expand all" reads a device when it comes into view.
+- **The price:** the search of the browser (Ctrl+F) finds only rows that are drawn. The filter above each list goes through all of them.
+- **The scripts of the pages Data Logger and Trends are loaded when the page is opened,** like that of Users, to make room: what the web UI loads at first is 271 kB of the 300 kB it may be.
+
+### D-796 System tags a page at a time
+`GET /api/v1/system/tags` was one answer with everything: 8.5 MB at 2,000 devices, for a page of the web UI that shows forty rows.
+
+- **`q`, `limit`, `offset` as on the other lists,** and `prefix` as before. With one of the first three (or `at`) the answer is a page of the list sorted by path and has `total`, `limit` and
+  `offset`. Without them it is what it was, byte for byte: scripts read it.
+- **`at=<path>` gives the page that has this tag.** A link to one tag could not be followed otherwise: only the engine knows how many come before it.
+- **Only the values of the page are read.** The paths are listed and sorted for each request (about 62,000 of them in that project), which costs less than writing out one value for each.
+- **Accounts with access by station stay refused** (D-764), pages and totals included: these tags are about the node, and a total would say how large it is.
+
+### D-797 The values of some tags of a device
+`GET /api/v1/devices/{id}/values?tag=A&tag=B` answers for these tags only. The project tree asks every two seconds for the values of the devices that are open; of a device with 20,000 tags that was
+2.2 MB each time, for the rows in view. The name of a tag can hold a comma, so the parameter is repeated and not a list in one. A name the device does not have is left out and is no error: a tag may go
+between two requests.
+
+### D-807 Redundancy: mutual TLS for the copy, and the certificate has to be the peer's
+The standby copied the project over TCP signed and readable. `redundancy.tls` has the names and the rules of `iec104_server.tls` (D-772) and one more setting.
+
+- **The peer is known by its name, and not by its authority.** A plant has one authority for many devices, so "signed by ours" would let each of them fetch the project. The certificate needs
+  `peer_name` as subject alternative name, and without the setting the host of `redundancy.peer`. Both sides look, also the one that listens: rustls does that for a client only, so
+  `opentag_tls::Peer` adds it to the verifier of the server.
+- **Not a fingerprint:** each renewal would be a change of the settings of the other node, and an outage of the copy when it is forgotten.
+- **The HMAC stays inside.** A certificate that somebody got from the authority under the right name is not enough, and neither is the secret alone.
+- **The key is refused when every user of the computer can read or write it** (Unix). `opentag-tls` had no such check, and IEC 104 still has none: there it would stop connections
+  that work today.
+
+### D-808 Redundancy: heartbeats and the witness stay signed and readable
+They are datagrams. rustls has no DTLS, and we do not write our own. They carry names, roles, epochs and revisions, and no part of the project. The docs say so, and that a heartbeat recorded before the
+other node was last started is not recognised as a replay, which is as it was.
+
+### D-809 Redundancy: a pair in which one node has TLS copies nothing and fails over as before
+- **No fallback.** The side with TLS answers nobody without it; the side without does not try.
+- **The heartbeat says that a node has TLS on,** in a field that is left out without it, so a pair without TLS sends what it always sent. Both nodes know at once what is wrong and
+  say it in the status, the log and the banner. An older version ignores the field; its copies fail and the log says why.
+- **Bad files do not stop a node from starting,** as a bad project does not: it could be the only one that is left. `opentag-engine check` fails on them.
+- **That makes it possible to turn TLS on node by node.** The test for it is `redundancy_tls_e2e.rs`.
+
+### D-810 Redundancy: the standby tries the connection though there is nothing to copy
+A project can stay the same for months, and a certificate that ran out would be found at the next change or after a takeover. So with TLS the standby makes a connection at its start, every hour, and
+30 s after a failure. It asks for nothing, signed like the other requests. A handshake has 10 s and a task of its own, so one that stands still holds up neither the copies nor the heartbeats.
+
+### D-811 Settings of the pair are a change that needs a restart
+A reload never took over `redundancy.*`, and the list of pending changes said it would. It now says that a restart is needed.
+
+### D-800 HTTP and NATS connections: a private authority, a client certificate, and files that are only named
+
+**Decision.** An `http` connection with `https://` and a `nats` connection with TLS take `ca_file`, `trust_server_certificate`, `certificate` and `private_key`.
+
+- **A private authority replaces the system's,** it is not added to them: as for PostgreSQL, SQL Server, MySQL (D-602) and Kafka. Whoever names an authority of the plant does
+  not want one of the hundred public ones to be able to answer in the place of the ERP. Both together are possible: both go into the file.
+- **`certificate` and `private_key`** have the names that IEC 104 (D-772) and the OPC UA client use. One without the other is refused at load, and so are all four settings without
+  encryption (`http://`, `nats://` without `tls`), `ca_file` together with `trust_server_certificate` too.
+- **The files are read when a connection is made,** and again after a request that failed. An HTTP client keeps what it has read as long as it works, because reading and
+  checking per message would cost more than the message. A missing file, one that is no certificate, a key of another certificate: no connection, the message waits, and the
+  error has the path and never what is in the file. A key with a passphrase is refused; the setting would need a second secret for each connection, and nobody has asked for it.
+- **Two libraries, one reader.** `opentag-tls` reads and checks the files for both. `ureq` takes the key only as PEM, so it gets it written as PEM in memory. `async-nats`
+  says in its errors what it could not parse, so it never sees a file that was not read before. With a finished TLS configuration it reads the system's authorities as well and
+  stops when one of them is damaged; a connection that has only a `ca_file`, as every one before this version, therefore gives it the path as before.
+- **nginx says 400** when the client certificate is missing or has run out, and 400 rejects a message for good. The two pages of nginx are recognised (looked up with nginx 1.24.0) and the message waits. Otherwise a
+  certificate that runs out on a Sunday turns the data of the plant into dead letters. The same status from any other server still counts as the message's fault.
+- **What an admin of the API gains.** They can name a key by its path and so have the engine prove who it is, to a server of their choice. They cannot read it. D-746
+  refuses the names of variables because their value would be sent; of these files nothing secret is sent. To name a file only in `node.yaml` would close this and would take the setting
+  out of the web UI; the devices of IEC 104 and OPC UA name their keys over the API too. On Windows a path of another computer is refused as for `ca_file` (D-746).
+- **A changed certificate of its own does not ask for the password again,** because it changes neither where the password goes nor who can read it; `ca_file` and
+  `trust_server_certificate` do.
+- **Not done.** Revocation lists; a passphrase; client certificates for the databases, Kafka and MQTT.
+
+### D-801 NATS: no credentials files and no NKeys for now, owner decision
+
+Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both logins had been built and tested.
+
+**Decision.** A `nats` connection logs in with a token or a user and password, over TLS, and can show a client certificate (D-800). `.creds` files and NKeys are left out.
+
+- **Finding:** both need the feature `nkeys` of `async-nats`, because the client refuses a signature without it. It brings in `ed25519-dalek` 2.2 with `curve25519-dalek` 4.1.4, for which
+  `cargo deny check advisories` reports RUSTSEC-2026-0620 (wrong results of the AVX-512 code). The fix is in 5.1.0, which that release cannot use.
+- **Alternative not taken:** to ignore the advisory. The code in question is compiled only with a nightly compiler, and the releases are built with a stable one.
+- **What would bring it back:** an `async-nats` whose `nkeys` uses `curve25519-dalek` >= 5.1.0. The code is in commit 9e689b40.
+- **One login for a connection.** A field that the chosen `auth` does not use is refused, so nobody believes that two are checked.
+
+### D-802 OPC UA client: a private key with a password, decrypted in memory
+
+**Finding.** `private_key_password_env` was in the driver's list of settings, and the driver ignored it: a key with a password could not be read, and the last error was a refused session.
+
+**Decision.** The driver reads an encrypted PKCS #8 key (AES with PBKDF2 or scrypt) with the password of the variable, at every connect.
+
+- **No connection** without the variable, with a wrong password or with a damaged file. The error names the file and the variable, never the password. A library error is not passed on.
+- **The old form of OpenSSL** (`Proc-Type: 4,ENCRYPTED`) is refused with the command that converts it: its key comes from one round of MD5, so the password protects little. The same for
+  3DES and PBKDF2 with SHA-1.
+- **A key that has no password** is read as before, with the warning `opcua_client.private_key_not_encrypted`. To refuse it would stop devices that run today with a setting nobody read.
+- **Both files missing:** the pair is made as before, and the key is encrypted (PBKDF2-SHA256 with 100,000 rounds, AES-256).
+- **With security policy None** the key is not used, so the password is not asked for.
+- **The key is never written without its password.** `async-opcua` 0.19 reads the key from a file at every connect and has no other way in. A temporary file would undo what the password is for. So
+  `async-opcua-crypto` 0.19 is copied to `engine/vendor/async-opcua-crypto` with two functions more (`VENDORED.md` there lists the change) and selected by `[patch.crates-io]`. The next version, 0.20, has
+  both; the copy goes with the update to it. The changed file stays under MPL-2.0 and its source is published here, as ADR-0007 asks of a changed file; `NOTICE` names it. That update changes the OPC UA server and the client at once and is a piece of work of its own.
+- **`pkcs8` with `encryption`** adds `pkcs5`, `scrypt` and `salsa20` to the lock file (MIT or Apache-2.0).
+
+### D-803 OPC UA client: `server_certificate` pins the server, and not under policy None
+
+**Finding.** `server_certificate` was ignored as well: a project that named the server's certificate trusted whatever was in `trusted/`.
+
+**Decision.** The server must have the certificate in that file (PEM or DER, one).
+
+- **The pin takes the place of `pki_dir/trusted`,** for this device alone. The certificate need not be in there and is not put there, a copy in `rejected/` does not count, and a server that is in `trusted/` and is
+  not the pinned one is refused. `trust_server_certs: true` does not weaken it.
+- **Checked twice.** What GetEndpoints answers is compared before a secure channel is opened, and the error has both thumbprints. That answer is not protected, so the stack compares again when the session is made; the
+  server signs there with its key. The channel itself is opened with the pinned key, so a server without it cannot read the first message.
+- **The other checks stay:** the time, the host name, the application URI and the length of the key, as for a certificate in `trusted/`.
+- **Policy None is refused** before a connection is opened, as a password is (D-737). The server proves nothing there and a certificate is public, so anybody could show the right one. A warning would leave a setting that looks
+  like protection and is none.
+- **What changes for a project** that has the setting: with the right certificate nothing. With another one, or with policy None, the device does not connect until the setting is corrected or removed, and the last error
+  says so. `check` does not connect and does not see it. The import from KEPServerEX sets neither of the two settings.
+
+### D-812 `copy_of`: the MQTT output as a stream that is off
+
+**Decision.** `POST /streams` with `copy_of: "_default"` makes an ordinary stream of the project, **disabled**, with the permission, `If-Match` and audit entry of every new stream. The original goes on untouched.
+
+- **Disabled, because the original still sends.** A copy that ran at once would give every subscriber each message twice, on the same topics, before anybody has looked at it. Other topics for the copy were the
+  alternative; then it would not be a copy, and consumers would have to be changed twice.
+- **Enabling it warns.** The load compares the topics of every enabled MQTT stream with those of the devices that the MQTT output sends to the same broker, and warns with the devices (`duplicate_topics`). So the answer to
+  the edit, `check` and the reload say it, for any stream and not only a copy. It is a warning, not an error: two outputs side by side for a while is how somebody compares them. Only a topic that is known before the
+  stream runs is judged: a text, one made of the names of channel and device, or a text in the script.
+- **Refused, with the reason:** `_sparkplug` (its session belongs to the whole node, RFC 0006 §8), any other id, a key next to `copy_of` that would do nothing (`trigger`), a negative `float_decimals`.
+- **`GET /streams/_copy`** answers the same plan without making anything. It is a read, so any account may see it; it has no secret.
+- **The differences are texts of the engine** with a stable `code`, as its warnings are, and the page shows them as they are: one list, which the golden test holds against the messages. A second list in `en.json` could say something else.
+
+**Check.** `opentag-streams` `copy_golden` (the message of the original and of the copy for every payload fixture in both formats: equal but for the announced codes), `opentag-api` `stream_copy`, `opentag-engine`
+`streams_e2e::a_copy_of_the_mqtt_output_sends_what_it_sends_and_takes_over` (a broker, both outputs, then the copy alone), `tests/ui/streams.js`.
+
+**Not done.** A copy of Sparkplug B; a copy that follows the original.
+
+### D-813 `publish.enabled`: the data messages of a device can be switched off
+
+**Decision.** A device's `publish` block has `enabled` (default `true`, and not written then). `false` stops its data messages; its retained status message and the online/offline message of the node go on.
+
+- **Until now nothing switched the original off.** The MQTT agent always runs and sends every enabled device; to disable the device stops the reading too.
+- **Per device, not one switch for the output,** because a copy covers the devices that send in one way: the others have to go on. The status messages stay, because no stream sends them and consumers use them to know that a device is dead.
+- **Changing over is one reload:** the switch and the enabled stream take effect together.
+
+**Check.** `publisher::a_device_that_does_not_publish_keeps_its_status_message`, the end-to-end test above.
+
+**Not done.** One button for all devices of a copy. The devices of derived tags have no `publish` block and cannot be switched off.
+
+### D-814 One stream for each way of sending
+
+**Decision.** Devices with the same format, mode, interval or heartbeat and deadband, and system tags are one stream; a request makes one, and `device` says which.
+
+- **Not one stream for each device:** a node with 300 devices would get 300 streams, over the limit of `max_streams`. **Not one for all:** a stream has one trigger, so some devices would silently send at another time.
+- **One request, one stream,** as everywhere in the API. With more than one way and no `device` the answer is a 422 that names a device of each.
+- **Own topics and names** of the devices are a table in the script. A stream has at most 500 devices and 48 KiB of table (a script has 64 KiB); more devices are another stream.
+- **A device that cannot be copied is left out by name with the reason:** a topic the streams refuse (a leading `/`), a `*` or `?` in its name, a period over 7 days, `publish.enabled: false`.
+
+### D-815 What the stream engine learned for it: a frame per device
+
+**Decision.** `per: device` for `on_change` and `interval`, `ctx.time.local(t, zone)` for scripts, and the filter `topic_level`.
+
+- **Without it a copy would be another output.** The MQTT output sends a whole device when one of its tags changes, and each device by itself. `per: stream` sends only what changed, `per: tag` one tag.
+- **Each device has a trigger of its own** (deadband, 50 ms floor, heartbeat) inside one stream, which keeps one set of counters, one script and one `ctx.state`. Refused inside `any_of`, whose parts share a frame.
+- **System tags do not start a frame per device:** the counters of a device change with every request, so `on_change` would send all the time.
+- **`topic_level` is `config::slug`,** the rule of the MQTT topics (`PLC 1` is `plc_1`); the `slug` of the templates writes `plc-1` and stays as it is, because streams use it.
+- **A script and not a template** is the shape: it is there to be changed, and the message has parts that depend on each other (`DataValid`, `BadTags`, `DateTime`).
+
+**Check.** `opentag-streams` `engine` (`on_change_per_device_sends_the_whole_device_that_changed`, `an_interval_per_device_makes_a_frame_of_each`), `script::a_script_writes_a_time_in_a_time_zone`.
+
+### D-816 The connection of a copy
+
+**Decision.** A copy sends over the node's `mqtt` connection with the host, port, TLS and user name of `mqtt:`; when there is none it is made in the same change as the stream, both or neither.
+
+- **It names the same `password_env`.** The value is never read for it, and the name is in no answer and no audit entry. Making it needs `node.settings` as every connection does; without that the request is a 403 that says so.
+- **A `ca_file` is never dropped.** An MQTT connection of the streams has no such setting, so with `mqtt.ca_file` nothing is made and the caller has to name a connection.
+- **Its own client id** (`<instance>-<connection>`): two sessions with the same one throw each other out. A name whose client id would be that of the original is not used.
+
+**Not done.** `ca_file` for MQTT connections of the streams; `keepalive_s` and `max_inflight` (the answer says when they differ).

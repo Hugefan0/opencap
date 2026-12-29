@@ -16,9 +16,10 @@
 mod partial;
 mod typed;
 
-pub use partial::Partial;
+pub use partial::{loads, Partial};
 pub use typed::{in_force, InForce};
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -99,6 +100,12 @@ impl From<StoreError> for io::Error {
             StoreError::Stale | StoreError::Io(_) => io::ErrorKind::Other,
         };
         Self::new(kind, e.to_string())
+    }
+}
+
+impl From<fmt::Error> for StoreError {
+    fn from(e: fmt::Error) -> Self {
+        Self::Io(e.to_string())
     }
 }
 
@@ -294,6 +301,18 @@ pub fn text(dir: &Path, name: &str) -> Result<String> {
     }
 }
 
+/// [`text`] written into `out`, without holding all of it, or of the project, at once.
+pub fn write_text(dir: &Path, name: &str, out: &mut impl fmt::Write) -> Result<()> {
+    if !is_there(dir) || name != PROJECT_FILE {
+        return Ok(out.write_str(&text(dir, name)?)?);
+    }
+    let mut db = open(&file(dir), false)?;
+    let db = db.transaction()?; // nothing is cleaned away while it is read
+    let objects = Objects(&db);
+    let project = objects.root(&newest(&db)?.root)?.project.ok_or(StoreError::NotFound)?;
+    project_doc::write(out, &objects.json(&project)?, &objects)
+}
+
 /// Is there a document `name`?
 pub fn has(dir: &Path, name: &str) -> bool {
     if !is_there(dir) {
@@ -355,6 +374,15 @@ fn hashes(list: &Json) -> Result<Vec<&str>> {
 }
 
 struct Objects<'a>(&'a Connection);
+
+/// A project names its channels, and a channel its devices.
+impl project_doc::Parts for Objects<'_> {
+    type Error = StoreError;
+    fn part<'a>(&self, value: &'a Json) -> Result<Cow<'a, Json>> {
+        let name = value.as_str().ok_or_else(|| StoreError::Altered("a list of objects".into()))?;
+        self.json(name).map(Cow::Owned)
+    }
+}
 
 impl Objects<'_> {
     fn get(&self, name: &str) -> Result<String> {

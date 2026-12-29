@@ -1,7 +1,6 @@
 // Trends (docs/spec/history-api.md, docs/ui/screens.md): how a few tags went over the last minutes, hours or weeks, and what they
-// do now. This file is a mixin: app.js calls `window.opentagMixins.trends(ui)` for the page and `window.opentagMixins.trendsTree(ui)`
-// for the entry of the project tree. The charts and the table of their values are in trendcharts.js, the
-// arithmetic is in trendmath.js.
+// do now. This file is a mixin: app.js calls `window.opentagMixins.trends(ui)` for the page. The charts and the table of their values
+// are in trendcharts.js, the arithmetic is in trendmath.js. All of them are fetched when the page is opened for the first time.
 //
 // What the page shows is in the address, so every change of tags or range goes there first and comes back through load().
 // The values, the socket and the drawings are kept outside of Alpine's reactive state: `list` is what of them the page writes.
@@ -24,18 +23,6 @@
   function last(list) { return list[list.length - 1]; }
 
   window.opentagMixins = window.opentagMixins || {};
-
-  window.opentagMixins.trendsTree = function () {
-    return {
-      // the trend of the tag selected in the project tree ("" when no tag is selected)
-      trTagHref: function () {
-        var s = this.sel;
-        if (s.kind === "tag" && s.id && s.tag) return this.trendHref(s.id, s.tag);
-        var d = s.kind === "advanced" && s.derived ? this.drv.list.filter(function (x) { return x.id === s.derived; })[0] : null;
-        return d ? this.trendHref.apply(this, splitTag(d.path)) : "";
-      },
-    };
-  };
 
   window.opentagMixins.trends = function (ui) {
     var tr = ui.tr, call = ui.call, enc = ui.enc;

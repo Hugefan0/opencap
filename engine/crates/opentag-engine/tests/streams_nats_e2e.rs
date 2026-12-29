@@ -5,6 +5,7 @@
 //! - A subject no JetStream stream stores gets no answer: the messages wait (they are not dead letters) and are delivered, in
 //!   order, when the stream is made.
 //! - TLS with a certificate authority of the test's own, and a token from an environment variable; a wrong token waits.
+//! - A client certificate, right and wrong.
 //!
 //! The server comes from `nats-server` on `PATH`, `OPENTAG_TEST_NATS_SERVER`, or `OPENTAG_TEST_NATS_URL` with `_STOP` and
 //! `_START` (CI: a docker container). Without one the tests skip, saying so (`common/brokers.rs`).
@@ -14,7 +15,8 @@
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream::{self, stream};
-use serde_json::json;
+use opentag_testkit::pki::{Authority, Signed};
+use serde_json::{json, Value};
 
 mod common;
 use common::brokers::{rt, runs, Nats};
@@ -294,6 +296,70 @@ fn the_test_message_of_the_api_goes_through_the_streams_own_connection_and_subje
     assert_eq!(payload["from"], "to-nats", "{payload}");
     // the audit log has who sent it
     assert!(node.audit_lines().iter().any(|l| l.to_string().contains("test_publish")), "audited");
+}
+
+/// A connection to `port` over TLS, with `more` settings, as a line of `node.yaml`.
+fn secure(port: u16, ca_file: &str, more: Value) -> String {
+    let mut c = json!({"type": "nats", "servers": [format!("tls://127.0.0.1:{port}")], "ca_file": ca_file,
+                       "timeout_ms": 3000});
+    c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    c.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+    c.to_string()
+}
+
+fn node_with(name: &str, connections: &[(&str, String)]) -> Node {
+    let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "secure-nats", "channels": []}), false);
+    let lines: String = connections.iter().map(|(name, c)| format!("  {name}: {c}\n")).collect();
+    node.add_yaml(&format!("connections:\n{lines}"));
+    node
+}
+
+fn tls_server(name: &str, own: &Signed, more: &[&str]) -> Option<Nats> {
+    let tls = ["--tls", "--tlscert", &own.certificate, "--tlskey", &own.private_key];
+    Nats::find_with(name, &[&tls[..], more].concat())
+}
+
+#[test]
+fn a_server_that_wants_a_certificate_and_every_way_in_which_the_two_do_not_know_each_other() {
+    let (ca, other) = (Authority::new(), Authority::new());
+    let wants_one = ["--tlsverify", "--tlscacert", &ca.ca_file];
+    let Some(nats) = tls_server("mtls", &ca.sign("server"), &wants_one) else { return };
+    let elsewhere = tls_server("elsewhere", &ca.sign_for("elsewhere", &["nats.example"]), &[]).unwrap();
+    let old = tls_server("old", &ca.sign_expired("old-server", &["127.0.0.1", "localhost"]), &[]).unwrap();
+    let own = |signed: Signed| json!({"certificate": signed.certificate, "private_key": signed.private_key});
+    let trusting = json!({"ca_file": null, "trust_server_certificate": true});
+    let mut node = node_with(
+        "nats-mtls",
+        &[
+            ("right", secure(nats.port, &ca.ca_file, own(ca.sign("line")))),
+            ("wrong-ca", secure(nats.port, &other.ca_file, own(ca.sign("line-2")))),
+            ("no-certificate", secure(nats.port, &ca.ca_file, json!({}))),
+            ("stranger", secure(nats.port, &ca.ca_file, own(other.sign("stranger")))),
+            ("expired", secure(nats.port, &ca.ca_file, own(ca.sign_expired("expired", &["127.0.0.1", "localhost"])))),
+            ("wrong-host", secure(elsewhere.port, &ca.ca_file, json!({}))),
+            ("old-server", secure(old.port, &ca.ca_file, json!({}))),
+            ("trusting", secure(old.port, "", trusting)),
+        ],
+    );
+    node.start();
+    for name in ["right", "trusting"] {
+        let (works, why) = node.try_connection(name);
+        assert!(works, "{name}: {why}");
+    }
+    for (name, says) in [
+        ("wrong-ca", "UnknownIssuer"),
+        ("no-certificate", "set certificate and private_key"),
+        ("stranger", "does not accept the certificate"),
+        ("expired", "does not accept the certificate"),
+        ("wrong-host", "not valid for name"),
+        ("old-server", "certificate expired"),
+    ] {
+        let (works, why) = node.try_connection(name);
+        // the reason of a server that closes at once can be lost on the way
+        let lost = ["no-certificate", "stranger", "expired"].contains(&name)
+            && why.contains("the server ended the connection: it may want a certificate");
+        assert!(!works && (why.contains(says) || lost), "{name}: {why}");
+    }
 }
 
 /// A short soak and a rate, for the numbers in the decision log (D-564): fifty counters change every 100 ms (about 500 messages a

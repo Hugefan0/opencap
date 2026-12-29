@@ -184,6 +184,13 @@ async fn another_station_is_not_there_and_its_name_is_in_no_answer() {
     for path in ["Hidden 9", "Hidden 9/PLC", "Hidden 9/_System"] {
         a.get(&format!("/api/v1/browse?path={path}")).by("zoe").await.expect(404);
     }
+    // the system tags are about the whole node: neither a page of them nor its total says anything, and nor do the values of a device
+    for query in ["", "?limit=1", "?q=Hidden", "?offset=0", "?at=Hidden 9._System._Name", "?prefix=Line 1.&limit=1"] {
+        let refused = a.get(&format!("/api/v1/system/tags{query}")).by("zoe").await.expect(403);
+        assert!(refused.get("total").is_none() && !refused.to_string().contains(THERE), "{query}: {refused}");
+    }
+    assert_eq!(get("/api/v1/devices/Line 1/PLC/values?tag=LEVEL").await["LEVEL"]["of"], "Line 1/PLC");
+    a.get("/api/v1/devices/Hidden 9/PLC/values?tag=LEVEL").by("zoe").await.expect(404);
     let changed = json!({"added": [], "removed": [], "changed": [HERE]});
     assert_eq!((&status["config"]["channels"], &status["config"]["pending_reload"]), (&changed, &json!(true)));
     let counts = &get("/api/v1/project/status").await["counts"];

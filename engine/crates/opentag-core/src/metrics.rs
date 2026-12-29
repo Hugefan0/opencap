@@ -1,17 +1,56 @@
 //! Prometheus metrics in the classic text exposition format (`text/plain; version=0.0.4`). Dashboards and alert rules
 //! are written against the names, labels and buckets: renaming one breaks them.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
-use crate::sync::{rlock, wlock};
+use crate::sync::{lock, rlock, wlock};
+use prometheus::core::Collector;
 use prometheus::{
     CounterVec, Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
-    IntGaugeVec, Opts, Registry, TextEncoder,
+    IntGaugeVec, Opts, TextEncoder,
 };
 
+/// The metrics by their names. `prometheus::Registry` gathers the samples of all of them before the first one is written, which for
+/// 2,000 devices is 40,000 with their labels; this one has those of one name at a time.
+#[derive(Default)]
+pub struct Families(Mutex<BTreeMap<String, Arc<dyn Collector>>>);
+
+impl Families {
+    /// Take in a metric. `Err`: there is one of this name.
+    pub fn register(&self, metric: Box<dyn Collector>) -> prometheus::Result<()> {
+        let name = metric.desc().first().map(|d| d.fq_name.clone()).unwrap_or_default();
+        let mut all = lock(&self.0);
+        if all.contains_key(&name) {
+            return Err(prometheus::Error::AlreadyReg);
+        }
+        all.insert(name, metric.into());
+        Ok(())
+    }
+
+    /// The text of all of them, by name, and of each the samples by their labels. One without samples is left out.
+    fn write(&self, out: &mut dyn io::Write) -> io::Result<()> {
+        let all: Vec<Arc<dyn Collector>> = lock(&self.0).values().cloned().collect();
+        let mut out = out;
+        for metric in all {
+            for mut family in metric.collect() {
+                if family.get_metric().is_empty() {
+                    continue;
+                }
+                family.mut_metric().sort_by(|a, b| {
+                    let (a, b) = (a.get_label().iter(), b.get_label().iter());
+                    a.map(|label| label.value()).cmp(b.map(|label| label.value()))
+                });
+                TextEncoder::new().encode(&[family], &mut out).map_err(io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Metrics {
-    pub registry: Registry,
+    pub registry: Families,
     /// result: ok | timeout | conn_error | bad_config | error
     pub poll_requests: IntCounterVec,
     pub poll_cycle: HistogramVec,
@@ -44,8 +83,10 @@ pub struct Metrics {
     /// messages the broker may get twice, per agent.
     pub mqtt_resent: IntCounterVec,
     pub saf_queue: IntGauge,
-    /// Threads of the async runtime (D-782), set once when the engine starts.
+    /// Threads that poll the devices (D-782), set once when the engine starts.
     pub engine_worker_threads: IntGauge,
+    /// Threads of each of the three runtimes (D-789): `polls`, `engine` and `api`.
+    pub engine_runtime_threads: IntGaugeVec,
     pub saf_dropped: IntCounter,
     /// Device loops restarted after a panic (03 section 3.4).
     pub driver_panics: IntCounterVec,
@@ -123,7 +164,7 @@ impl OutboxGauges {
 }
 
 pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
-    let registry = Registry::new();
+    let registry = Families::default();
     let poll_requests =
         IntCounterVec::new(Opts::new("poll_requests_total", "Wire requests to PLCs by result"), &["device", "result"])
             .expect("metric");
@@ -212,8 +253,14 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     )
     .expect("metric");
     let engine_worker_threads =
-        IntGauge::new("engine_worker_threads", "Threads of the engine's async runtime").expect("metric");
+        IntGauge::new("engine_worker_threads", "Threads that poll the devices").expect("metric");
     registry.register(Box::new(engine_worker_threads.clone())).expect("register");
+    let engine_runtime_threads = IntGaugeVec::new(
+        Opts::new("engine_runtime_threads", "Threads of each of the engine's async runtimes"),
+        &["runtime"],
+    )
+    .expect("metric");
+    registry.register(Box::new(engine_runtime_threads.clone())).expect("register");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
     let saf_dropped =
         IntCounter::new("saf_dropped_total", "Messages dropped from store-and-forward because of the size cap")
@@ -349,6 +396,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         mqtt_resent,
         saf_queue,
         engine_worker_threads,
+        engine_runtime_threads,
         saf_dropped,
         driver_panics,
         north_lagged,
@@ -452,14 +500,67 @@ pub fn observe_cycle(device: &str, seconds: f64) {
 }
 
 /// Text exposition of every metric.
+pub fn write(out: &mut dyn io::Write) -> io::Result<()> {
+    METRICS.registry.write(out)
+}
+
+/// [`write`] as one text.
 pub fn render() -> String {
-    let mut buf = Vec::new();
-    TextEncoder::new().encode(&METRICS.registry.gather(), &mut buf).expect("text encoding cannot fail");
-    String::from_utf8(buf).expect("prometheus text is UTF-8")
+    let mut text = Vec::new();
+    write(&mut text).expect("text encoding cannot fail");
+    String::from_utf8(text).expect("prometheus text is UTF-8")
 }
 
 #[cfg(test)]
 mod tests {
+    use prometheus::{
+        Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, Opts, Registry, TextEncoder,
+    };
+
+    /// The text is what `prometheus` itself makes of the same metrics.
+    #[test]
+    fn the_metrics_are_written_as_a_registry_gathers_them() {
+        let (ours, theirs) = (super::Families::default(), Registry::new());
+        let counts = IntCounterVec::new(Opts::new("b_total", "Some\nhelp"), &["device", "result"]).unwrap();
+        let empty = GaugeVec::new(Opts::new("empty", "It has no samples"), &["device"]).unwrap();
+        let one = IntGauge::new("c", "One").unwrap();
+        let times =
+            HistogramVec::new(HistogramOpts::new("a_seconds", "Times").buckets(vec![0.1, 1.0]), &["device"]).unwrap();
+        for device in ["P/2", "P/10", "\"q\"", "P/1", "é\n"] {
+            for result in ["ok", "error", ""] {
+                counts.with_label_values(&[device, result]).inc_by(device.len() as u64);
+            }
+            times.with_label_values(&[device]).observe(0.5);
+        }
+        one.set(-3);
+        for registry in [&ours as &dyn Takes, &theirs] {
+            registry.take(Box::new(one.clone()));
+            registry.take(Box::new(times.clone()));
+            registry.take(Box::new(empty.clone()));
+            registry.take(Box::new(counts.clone()));
+        }
+        assert!(ours.register(Box::new(one)).is_err(), "it is there");
+        let mut expected = Vec::new();
+        TextEncoder::new().encode(&theirs.gather(), &mut expected).unwrap();
+        let mut text = Vec::new();
+        ours.write(&mut text).unwrap();
+        assert_eq!(String::from_utf8(text).unwrap(), String::from_utf8(expected).unwrap());
+    }
+
+    trait Takes {
+        fn take(&self, metric: Box<dyn super::Collector>);
+    }
+    impl Takes for super::Families {
+        fn take(&self, metric: Box<dyn super::Collector>) {
+            self.register(metric).unwrap();
+        }
+    }
+    impl Takes for Registry {
+        fn take(&self, metric: Box<dyn super::Collector>) {
+            self.register(metric).unwrap();
+        }
+    }
+
     #[test]
     fn device_counts_are_the_metric_series() {
         let c = super::device_counts("S/Counted");

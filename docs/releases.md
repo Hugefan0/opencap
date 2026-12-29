@@ -5,6 +5,41 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
+## Unreleased
+
+New features since 3.1.0, for 3.2.0. The configuration files, the MQTT payload and the API stay compatible.
+
+**Check this before you update**
+
+- **OPC UA client:** `private_key_password_env` and `server_certificate` were ignored until now and take effect. A device that has a wrong value there no longer connects, and
+  its error says why. A pinned certificate together with the security policy None is refused.
+- **More threads:** the engine now has separate threads for polling, for the rest of its work and for the API: 4, 4 and 2 on a computer with four CPUs. `runtime.worker_threads` sets
+  the first two, each, and the API has half of it.
+- **On a computer that is too small** the web UI gets slower and MQTT messages wait in the outbox, while the polling goes on. An outbox at its size limit drops the oldest messages. Watch
+  `north_backlog_messages` as well as `poll_overrun_total` ([how](deployment.md#priority-and-cpu-pinning)).
+- **Memory:** under the heaviest load of our test (200,000 tags, 64 API clients, 100 live feeds, four browsers) the engine took 4.3 to 4.7 GB at most, and 3.1.0 took 3.3 to 3.8 GB; without clients it is about 0.1 GB more.
+
+**What is new**
+
+- **Polling holds under load:** heavy use of the web UI or the API no longer takes threads from the polling of the devices. On Linux the threads of the API also have a lower priority.
+  In our load test with 200,000 tags on four CPUs no scan was late any more, where 3.1.0 had about 60,000 late scans in a minute, and MQTT kept up ([numbers](stress-test.md)).
+- **The web UI stays fast on large projects:** every list goes to its end with thousands of devices or tags, and the system tags of a node with 2,000 devices open. The search of
+  the browser (Ctrl+F) finds only the rows in view of a long list; the filter above the list finds all of them.
+- **Changes in large projects:** adding or changing a tag reads one device and what names it, not the whole project, also when alarms, streams or log groups name many devices.
+- **Large answers in parts:** `/api/v1/project` and `/metrics` are sent as they are written. `GET /api/v1/system/tags` can be read a page at a time (`q`, `limit`,
+  `offset`, `at`), and `GET /api/v1/devices/{id}/values` takes `tag` ([API](api/index.md)).
+- **Streams over HTTP and NATS** take a private certificate authority, and a client certificate for a server that asks for one
+  ([how](configuration/streams.md#certificates-of-a-connection)). The files are read when a connection is made, so a renewed certificate needs no restart.
+- **OPC UA client:** a private key with a password, and a server that is pinned to one certificate ([how](drivers/opcua-client/index.md)).
+- **Redundant pair:** the standby can copy the project and the alarm state over mutual TLS, and each node accepts only the certificate made out to the other one
+  ([how](configuration/redundancy.md)). It is off by default. Heartbeats and the calls to the witness stay signed and are not encrypted.
+- **Copy the built-in MQTT output into a stream** and change it: **Customise…** on the page Streams, or `copy_of` in the API. It says first what the copy does differently, and
+  the copy starts disabled ([how](configuration/streams.md)). Sparkplug B cannot be copied.
+- **Publish data** (`publish.enabled`) of a device: switched off, the built-in MQTT output sends no values of the device and goes on with its status message.
+- **One message per device** from a stream (`per: device`); scripts have `ctx.time.local`, templates have `topic_level`.
+- **A warning** when a stream and the built-in MQTT output send to the same topics of the same broker.
+- **Pending changes:** a change of the redundancy settings is shown as one that needs a restart, as it always did.
+
 ## 3.1.0
 
 New features and fixes since 3.0.0. The configuration files, the MQTT payload and the API stay compatible.

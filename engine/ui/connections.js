@@ -19,6 +19,8 @@
   var PASSWORD_IF_ANY = { key: "password", control: "password", secret: true };
   var CA_FILE = { key: "ca_file", control: "text", more: true };
   var TRUST = { key: "trust_server_certificate", control: "check", value: false, more: true };
+  // the files are on the node; what is in them never comes here
+  var CERTIFICATES = [CA_FILE, TRUST, { key: "certificate", control: "text", more: true }, { key: "private_key", control: "text", more: true }];
   function text(key) { return { key: key, control: "text", need: true }; }
   function lines(key) { return { key: key, control: "lines", need: true }; }
   function port(number) { return { key: "port", control: "number", value: String(number), lo: 1, hi: 65535 }; }
@@ -30,27 +32,29 @@
   }
   var KINDS = {
     mqtt: [text("host"), port(1883), tls(false), USERNAME, PASSWORD_IF_ANY, { key: "client_id", control: "text", more: true }],
-    http: [text("base_url"), choice("auth", ["none", "bearer_env", "basic_env"]), Object.assign({ need: true }, USERNAME), TOKEN, PASSWORD, wait("timeout_ms", 5000)],
+    http: [text("base_url"), choice("auth", ["none", "bearer_env", "basic_env"]), Object.assign({ need: true }, USERNAME), TOKEN, PASSWORD].concat(CERTIFICATES, wait("timeout_ms", 5000)),
     postgres: database(5432, []),
     mysql: database(3306, [TRUST]),
     sqlserver: database(1433, [TRUST]),
     kafka: [lines("brokers"), tls(false), choice("sasl", ["none", "plain", "scram_sha_256", "scram_sha_512"]), USER, PASSWORD, CA_FILE, wait("timeout_ms", 10000)],
-    nats: [lines("servers"), tls(false), choice("auth", ["none", "token_env", "user_env"]), TOKEN, USER, PASSWORD, CA_FILE, wait("timeout_ms", 5000)],
+    nats: [lines("servers"), tls(false), choice("auth", ["none", "token_env", "user_env"]), TOKEN, USER, PASSWORD].concat(CERTIFICATES, wait("timeout_ms", 5000)),
     file: [text("directory")],
   };
   // the login a choice of `auth` or `sasl` asks for; a kind without such a choice shows all it has
   var LOGIN = { none: [], bearer_env: ["token"], token_env: ["token"], basic_env: ["username", "password"], user_env: ["user", "password"] };
+  var LOGINS = ["token", "user", "username", "password"];
   var PORTS = { plain: "1883", tls: "8883" };
   var DATABASES = ["postgres", "mysql", "sqlserver"];         // they have the same hints
 
+  function encrypted(v) { return !!v.tls || /tls:\/\//.test(v.servers || "") || /^\s*https:/.test(v.base_url || ""); }
   // Has the field a meaning with the values `v` of the others?
   function applies(key, v) {
-    if (key === "token" || key === "user" || key === "username" || key === "password") {
+    if (LOGINS.indexOf(key) !== -1) {
       var by = v.sasl || v.auth;
       return !by || (LOGIN[by] || LOGIN.user_env).indexOf(key) !== -1;
     }
-    if (key === "trust_server_certificate") return !!v.tls;
-    if (key === "ca_file") return (!!v.tls || /tls:\/\//.test(v.servers || "")) && !v.trust_server_certificate;
+    if (key === "trust_server_certificate" || key === "certificate" || key === "private_key") return encrypted(v);
+    if (key === "ca_file") return encrypted(v) && !v.trust_server_certificate;
     return true;
   }
   function rowsOf(d) { return d.parts[0].rows.concat(d.parts[1].rows); }
@@ -296,6 +300,9 @@
         });
         if (d.kind === "mqtt" && body.password && !body.username) {
           rowsOf(d).forEach(function (r) { if (r.key === "username") wrong(r, tr("connections.need_username")); });
+        }
+        if (!body.certificate !== !body.private_key) {           // one is of no use without the other
+          rowsOf(d).forEach(function (r) { if ((r.key === "certificate" || r.key === "private_key") && !body[r.key]) wrong(r, tr("connections.need")); });
         }
         return bad ? null : body;
       },

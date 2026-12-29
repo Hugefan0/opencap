@@ -1,8 +1,8 @@
 //! `project.json` as a JSON document: what a change through the API reads, finds its way in, and writes back. The other
 //! side, the typed project the engine runs, is [`loader`](super::loader).
 
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
+use std::borrow::Cow;
+use std::fmt::{self, Write};
 use std::path::Path;
 
 use serde_json::{json, Value as Json};
@@ -22,47 +22,98 @@ pub(super) fn no_project() -> WriteFailure {
 
 /// The text of a project: indented by 2, one line per tag (a plant has tens of thousands, and a diff of the file should
 /// show the tag that changed).
-pub fn text(mut doc: Json) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    // a random marker: a string of the document that only looks like one is kept as it is (below), and one that is equal to
-    // a marker cannot be guessed
-    let nonce = format!("@@{:x}", RandomState::new().hash_one(0x5bd1_e995_u64));
-    for ch in doc.get_mut("channels").and_then(Json::as_array_mut).into_iter().flatten() {
-        for dev in ch.get_mut("devices").and_then(Json::as_array_mut).into_iter().flatten() {
-            for tag in dev.get_mut("tags").and_then(Json::as_array_mut).into_iter().flatten() {
-                lines.push(tag.to_string());
-                *tag = Json::String(format!("{nonce}:{}@@", lines.len() - 1));
-            }
-        }
-    }
-    let pretty = serde_json::to_string_pretty(&doc).unwrap_or_default();
-    // One pass over the text, putting each tag line where its placeholder stands. (A `replacen` per tag copied the
-    // whole text once per tag: 22,000 tags of a plant made every write take 14 to 28 s.)
-    let marker = format!("\"{nonce}:");
-    let mut text = String::with_capacity(pretty.len() + lines.iter().map(String::len).sum::<usize>() + 1);
-    let mut rest = pretty.as_str();
-    while let Some(pos) = rest.find(&marker) {
-        let after = &rest[pos + marker.len()..];
-        let line = after
-            .find("@@\"")
-            .and_then(|end| after[..end].parse::<usize>().ok().map(|i| (i, end)))
-            .and_then(|(i, end)| lines.get(i).map(|l| (l, end)));
-        match line {
-            Some((l, end)) => {
-                text.push_str(&rest[..pos]);
-                text.push_str(l);
-                rest = &after[end + 3..];
-            }
-            None => {
-                // not one of ours (a string of the document that happens to start like the marker): keep it
-                text.push_str(&rest[..pos + marker.len()]);
-                rest = after;
-            }
-        }
-    }
-    text.push_str(rest);
-    text.push('\n');
+pub fn text(doc: Json) -> String {
+    let mut text = String::new();
+    write(&mut text, &doc, &Whole).expect("a String takes everything");
     text
+}
+
+/// Where the channels and the devices of a document are while it is written.
+pub(super) trait Parts {
+    type Error: From<fmt::Error>;
+    /// What stands in the list `channels` or `devices` of the document as `value`.
+    fn part<'a>(&self, value: &'a Json) -> Result<Cow<'a, Json>, Self::Error>;
+}
+
+/// The document has all of it.
+struct Whole;
+
+impl Parts for Whole {
+    type Error = fmt::Error;
+    fn part<'a>(&self, value: &'a Json) -> Result<Cow<'a, Json>, fmt::Error> {
+        Ok(Cow::Borrowed(value))
+    }
+}
+
+/// [`text`] into `out`, with only one device at a time in memory where `parts` has to look them up.
+pub(super) fn write<P: Parts>(out: &mut impl Write, doc: &Json, parts: &P) -> Result<(), P::Error> {
+    fields::<_, P::Error>(out, doc, 0, "channels", |out, channel| {
+        let channel = parts.part(channel)?;
+        fields::<_, P::Error>(out, &channel, 2, "devices", |out, device| {
+            let device = parts.part(device)?;
+            fields(out, &device, 4, "tags", |out, tag| Ok(write!(out, "{tag}")?))
+        })
+    })?;
+    Ok(out.write_char('\n')?)
+}
+
+/// `value` indented as `serde_json` does it, except that `item` writes what is in the list `special` of it.
+fn fields<W: Write, E: From<fmt::Error>>(
+    out: &mut W,
+    value: &Json,
+    depth: usize,
+    special: &str,
+    mut item: impl FnMut(&mut W, &Json) -> Result<(), E>,
+) -> Result<(), E> {
+    let Json::Object(object) = value else { return Ok(pretty(out, value, depth)?) };
+    block(out, ['{', '}'], depth, object, |out, (key, value)| {
+        write!(out, "{}: ", Quoted(key))?;
+        match value {
+            Json::Array(list) if key == special => block(out, ['[', ']'], depth + 1, list, &mut item),
+            value => Ok(pretty(out, value, depth + 1)?),
+        }
+    })
+}
+
+fn pretty(out: &mut impl Write, value: &Json, depth: usize) -> fmt::Result {
+    match value {
+        Json::Object(object) => block(out, ['{', '}'], depth, object, |out, (key, value)| {
+            write!(out, "{}: ", Quoted(key))?;
+            pretty(out, value, depth + 1)
+        }),
+        Json::Array(list) => block(out, ['[', ']'], depth, list, |out, value| pretty(out, value, depth + 1)),
+        value => write!(out, "{value}"),
+    }
+}
+
+/// The entries of an object or a list, each on lines of its own; `[]` when there are none.
+fn block<W: Write, T, E: From<fmt::Error>>(
+    out: &mut W,
+    [open, close]: [char; 2],
+    depth: usize,
+    entries: impl IntoIterator<Item = T>,
+    mut entry: impl FnMut(&mut W, T) -> Result<(), E>,
+) -> Result<(), E> {
+    out.write_char(open)?;
+    let mut any = false;
+    for one in entries {
+        out.write_str(if any { ",\n" } else { "\n" })?;
+        write!(out, "{:1$}", "", 2 * (depth + 1))?;
+        entry(out, one)?;
+        any = true;
+    }
+    if any {
+        write!(out, "\n{:1$}", "", 2 * depth)?;
+    }
+    Ok(out.write_char(close)?)
+}
+
+struct Quoted<'a>(&'a str);
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&serde_json::to_string(self.0).map_err(|_| fmt::Error)?)
+    }
 }
 
 /// The channels of the project, an empty list where it has none.
@@ -152,14 +203,25 @@ mod tests {
     }
 
     #[test]
-    fn a_project_has_one_line_per_tag_and_its_text_is_made_in_one_pass() {
+    fn a_project_has_one_line_per_tag_and_its_text_is_that_of_serde_otherwise() {
         let mut small = plant(2, 3, 4);
         small["channels"][0]["devices"][1]["tags"] = json!([]);
         assert_eq!(text(small.clone()), text_by_replacing(small));
-        // a string of the document that starts like a marker survives
-        let mut odd = plant(1, 1, 2);
-        odd["note"] = json!("\"@@ x");
-        assert!(text(odd).contains("\"@@ x"));
+        // what is not as it should be is written all the same
+        let mut odd = plant(1, 2, 2);
+        odd["note \"q\""] = json!({"a": [], "b": {}, "c": [1.5, null, "é\n", [true, [{}]]]});
+        odd["channels"][0]["devices"][0]["groups"] = json!([{"path": "A", "tags": [1, 2]}]);
+        odd["channels"][0]["devices"][1]["tags"] = json!([]);
+        odd["channels"][0]["devices"][1]["params"] = json!({"devices": [1], "tags": [{"x": 1}]});
+        assert_eq!(text(odd.clone()), text_by_replacing(odd));
+        for odd in [
+            json!([]),
+            json!({}),
+            json!({"channels": 1}),
+            json!({"channels": [1, {"devices": {"a": 1}}, {"devices": [2]}]}),
+        ] {
+            assert_eq!(text(odd.clone()), serde_json::to_string_pretty(&odd).unwrap() + "\n");
+        }
         // 30,000 tags: this took tens of seconds with one `replacen` per tag
         let big = plant(30, 10, 100);
         let t = std::time::Instant::now();

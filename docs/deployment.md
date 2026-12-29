@@ -182,8 +182,8 @@ design: [ADR-0021](adr/0021-windows-service-and-msi.md). CI installs, upgrades a
 
 ## Priority and CPU pinning
 
-OpenTag does not change its own priority or the CPUs it may run on, and has no setting for it: that is the job of
-whatever starts it. Leave both alone unless you have measured a problem. **A raised priority can starve the other
+OpenTag does not raise its priority or choose the CPUs it runs on, and has no setting for it: that is the job of
+whatever starts it. (It only lets its own API give way to its own polling, see [Threads](#threads).) Leave both alone unless you have measured a problem. **A raised priority can starve the other
 software of the host**: the database, the SCADA, remote access, at worst the tools you would need to stop the engine.
 Lowering the priority or fencing the engine into some CPUs is the safer direction.
 
@@ -218,14 +218,30 @@ $p.ProcessorAffinity = 0x0C        # a bit for each CPU: 2 and 3
 
 ### Threads
 
-The engine polls and serves with one thread for each CPU the process may use. It finds that number when it starts: on
-Linux from the affinity (`CPUAffinity=`, `--cpuset-cpus`, `taskset`) and the CPU quota of the cgroup (`CPUQuota=`,
+The engine has three groups of threads that do not wait for each other:
+
+| Group (`runtime`) | Does | Threads |
+|---|---|---|
+| `polls` | polls the devices | one for each CPU the process may use |
+| `engine` | MQTT, the OPC UA server and the other servers, streams, alarms, the logger, reloads and the changes made through the API | as many |
+| `api` | the web UI, everything the API is asked to read, live values | half as many, at least one |
+
+So a slow request, or a hundred of them, does not hold up a poll. When all CPUs are busy, on Linux the `api` threads also
+stand 5 steps of "nice" below the rest of the process, whatever `Nice=` the process has: polling and MQTT go first, and the UI gets
+slower. This needs no privileges. On Windows and macOS all threads have the same priority.
+
+A computer that is too small shows it in another way now: scans stay on time and MQTT falls behind, so watch
+`north_backlog_messages` and `north_backlog_age_seconds` next to `poll_overrun_total`.
+
+The engine finds the number of CPUs when it starts: on Linux from the affinity (`CPUAffinity=`, `--cpuset-cpus`, `taskset`) and the CPU quota of the cgroup (`CPUQuota=`,
 `--cpus`; rounded down, at least one). On Windows it is the number of CPUs of the computer, an affinity is not looked
 at: set the number yourself when you pin it.
 
 To choose it, set `runtime.worker_threads` in the node's settings (the page Settings, or
 `opentag-engine config set runtime.worker_threads 2`) and restart. Without the setting, the environment variable
-`TOKIO_WORKER_THREADS` is used if it is there. The gauge `engine_worker_threads` of `/metrics` says what is in use.
+`TOKIO_WORKER_THREADS` is used if it is there. The number is for `polls` and for `engine`; `api` has half of it. The gauges
+`engine_worker_threads` (the threads that poll) and `engine_runtime_threads` (each group) of `/metrics` say what is in use.
+To keep the engine from using more than so many CPUs, use the quota or the affinity above and not this setting.
 
 ## Waiting for readiness
 

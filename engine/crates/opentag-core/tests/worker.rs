@@ -46,6 +46,8 @@ struct Script {
     delay: Duration,
     down: bool,
     unsupported: bool,
+    /// the names of the threads it was called on
+    threads: HashSet<String>,
     hang: bool,
     close_on_timeout: bool,
     timeout_blocks: HashSet<String>,
@@ -172,6 +174,7 @@ impl Driver for FakeDriver {
         let (down, unsupported, delay) = {
             let mut s = self.script.lock().unwrap();
             s.connect_attempts.push(mono());
+            s.threads.extend(std::thread::current().name().map(str::to_string));
             (s.down, s.unsupported, s.delay)
         };
         tokio::time::sleep(delay).await;
@@ -812,6 +815,32 @@ async fn a_write_that_waited_for_the_wire_is_not_sent_by_a_worker_that_stopped_o
         };
         assert_eq!(s.rig.script("S/D").writes, frames, "{meanwhile}: {outcome:?}");
         assert_eq!(browse.await.unwrap().is_ok(), meanwhile != "the worker stopped");
+    }
+}
+
+/// With a runtime of its own a worker polls there, and so does what somebody else asks of its drivers: a connection belongs to the
+/// runtime it was made on (D-789).
+#[test]
+fn a_worker_and_its_drivers_run_on_the_runtime_they_are_given() {
+    let runtime = |name: &str| {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name(name).enable_all().build().unwrap()
+    };
+    let (polls, others) = (runtime("polls"), runtime("others"));
+    for asked in ["polled", "read once", "browsed"] {
+        let given = WorkerOptions { runtime: Some(polls.handle().clone()), ..opts() };
+        others.block_on(async {
+            let s = setup_with(vec![device("S/D", &[("X", "a.0")])], true, given);
+            let worker = s.workers[0].clone();
+            match asked {
+                "polled" => worker.start(),
+                "read once" => drop(worker.read_once("S/D").await.unwrap()),
+                _ => drop(worker.browse("S/D", &BrowseRequest::default()).await.unwrap()),
+            }
+            let rig = s.rig.clone();
+            eventually("a connection", 20, move || rig.script("S/D").connects_ok > 0).await;
+            assert_eq!(s.rig.script("S/D").threads, HashSet::from(["polls".to_string()]), "{asked}");
+            worker.stop().await;
+        });
     }
 }
 

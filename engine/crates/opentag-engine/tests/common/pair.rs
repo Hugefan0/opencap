@@ -1,12 +1,16 @@
 //! A pair of nodes (RFC 0003) for the end-to-end tests of its phases: two real `opentag-engine run` processes on loopback, and
 //! what the PLC they poll has seen of each.
 
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use opentag_testkit::ModbusSlave;
 use serde_json::{json, Value};
 
-use super::{until, Node};
+use super::{until, Node, ENGINE};
+
+pub const SECRET: &str = "pair-secret-for-tests";
 
 /// One node of the pair `plant-a`. A test names what it is about; the rest is what most of them need.
 pub struct Member<'a> {
@@ -30,7 +34,7 @@ impl Default for Member<'_> {
             primary: true,
             listen: 0,
             peer: 0,
-            secret: "pair-secret-for-tests",
+            secret: SECRET,
             witness: "{kind: none, i_accept_split_brain: true}",
             heartbeat_ms: 200,
             takeover_ms: 1000,
@@ -59,6 +63,38 @@ impl Member<'_> {
         n.set_env("PAIR_SECRET", self.secret);
         n
     }
+}
+
+/// A child process that is killed when the test ends.
+pub struct Proc(pub Option<Child>);
+
+impl Proc {
+    pub fn kill(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The witness of the pair, which keeps its epoch in `dir`.
+pub fn witness(port: u16, dir: &Path) -> Proc {
+    let child = Command::new(ENGINE)
+        .args(["witness", "--listen", &format!("127.0.0.1:{port}"), "--pair", "plant-a", "--state-dir"])
+        .arg(dir)
+        .env("OPENTAG_PAIR_SECRET", SECRET)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the witness");
+    std::thread::sleep(Duration::from_millis(300));
+    Proc(Some(child))
 }
 
 /// Start both and wait until `a`, the primary, is active and `b` stands by.

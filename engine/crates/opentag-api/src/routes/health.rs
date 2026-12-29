@@ -1,7 +1,7 @@
 //! What a monitoring system asks, without signing in: `/health`, `/health/live`, `/health/ready`, `/metrics`.
 
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -39,5 +39,5 @@ async fn ready(State(app): State<App>) -> Response {
 
 async fn metrics(State(app): State<App>) -> Response {
     let text = off_runtime(move || app.view.metrics()).await;
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], text).into_response()
+    answer::written("text/plain; version=0.0.4; charset=utf-8", text)
 }

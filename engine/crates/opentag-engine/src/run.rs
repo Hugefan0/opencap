@@ -15,17 +15,17 @@ use anyhow::Result;
 use opentag_api::{ApiOptions, EngineView};
 use opentag_core::accounts::Accounts;
 use opentag_core::config::audit::{AuditLog, DEFAULT_RETENTION_DAYS, MAX_BYTES};
-use opentag_core::config::loader::load_node;
 use opentag_core::config::models::ApiCfg;
 use opentag_core::config::{read_config, store, PollerConfig};
-use opentag_core::metrics::METRICS;
 use opentag_shared::child::{self, Failed, Line, Reason};
 use opentag_shared::lock::FileLock;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tracing::{error, info, warn};
 
 use crate::accounts;
+use crate::lanes::Lanes;
 use crate::logging::{self, To};
 use crate::runtime::Poller;
 
@@ -52,32 +52,20 @@ pub struct Args {
     pub secret: Option<String>,
 }
 
-/// The runtime `run` works on: as many threads as the node's setting says (D-782). Without it tokio takes
-/// `TOKIO_WORKER_THREADS`, else the CPUs the process may use (affinity and, on Linux, the cgroup quota). The settings
-/// are read here once, before there is a runtime; what is wrong with them `run` says.
-pub fn runtime(config: &Path) -> std::io::Result<tokio::runtime::Runtime> {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.enable_all();
-    if let Some(n) = load_node(config).ok().and_then(|node| node.runtime.worker_threads) {
-        builder.worker_threads(n);
-    }
-    builder.build()
-}
-
 /// `run` as a command.
-pub async fn command(args: Args) -> Result<i32> {
+pub async fn command(args: Args, lanes: &Lanes) -> Result<i32> {
     if args.child {
-        return Ok(as_child(&args).await);
+        return Ok(as_child(&args, lanes).await);
     }
     let ready = |_port| {
         #[cfg(unix)]
         crate::sdnotify::notify("READY=1\nSTATUS=running");
     };
-    run(&args, signal(), ready).await?;
+    run(&args, lanes, signal(), ready).await?;
     Ok(0)
 }
 
-async fn as_child(args: &Args) -> i32 {
+async fn as_child(args: &Args, lanes: &Lanes) -> i32 {
     let (left, parent) = oneshot::channel();
     child::when_parent_leaves(move || {
         let _ = left.send(());
@@ -93,7 +81,7 @@ async fn as_child(args: &Args) -> i32 {
     };
     // a parent that does not listen any more is one that has left: that stops the engine
     let ready = |port| drop(child::say(&Line::Ready { port, version: env!("CARGO_PKG_VERSION").into() }));
-    match run(args, stop, ready).await {
+    match run(args, lanes, stop, ready).await {
         Ok(()) => 0,
         Err(failed) => {
             let _ = child::say(&Line::Failed(failed));
@@ -104,7 +92,12 @@ async fn as_child(args: &Args) -> i32 {
 
 /// Run until `stop` resolves; it names what stopped the engine. `ready` is called with the port of the API once the
 /// configuration is loaded, the devices are polled and the API listens.
-pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: impl FnOnce(u16)) -> Result<(), Failed> {
+pub async fn run(
+    args: &Args,
+    lanes: &Lanes,
+    stop: impl Future<Output = &'static str>,
+    ready: impl FnOnce(u16),
+) -> Result<(), Failed> {
     let moved = store::move_in(&args.config);
     let read = read_config(&args.config).await;
     let (revision, loaded) = read.map_err(|e| Failed::new(Reason::Config, e.to_string()))?;
@@ -129,13 +122,12 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
         }
     }
 
-    let threads = tokio::runtime::Handle::current().metrics().num_workers();
-    METRICS.engine_worker_threads.set(threads.try_into().unwrap_or(i64::MAX));
+    lanes.count_threads();
     let _outbox = hold_outbox(Path::new(&loaded.poller.saf.path), args.child)?;
     let node = loaded.poller.clone();
     let secret = secret_of_the_parent(args)?;
     // The process does not run without its API: every way the API cannot start is one `api.bind_failed` line (D-079).
-    let listener = open_api(&node.api, args).await.inspect_err(|failed| {
+    let listener = open_api(&node.api, args, lanes).await.inspect_err(|failed| {
         let port = args.api_port.map_or(node.api.port, i64::from);
         error!(bind = %node.api.bind, port, reason = failed.reason.name(), error = %failed, "api.bind_failed");
     })?;
@@ -145,10 +137,11 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
 
     let only = Some(args.site.clone()).filter(|sites| !sites.is_empty());
     let poller = Poller::new(args.config.clone(), (revision, loaded), only, opentag_drivers::default_factory());
+    poller.poll_on(lanes.polls.clone());
     poller.start().await.map_err(|e| Failed::new(Reason::Other, format!("{e:#}")))?;
     poller.spawn_supervisor();
     #[cfg(unix)]
-    let watchdog = watchdog(&poller);
+    let watchdog = watchdog(&poller, lanes);
 
     let options = api_options(args, &node, &poller, &accounts);
     let audit = options.audit_log.clone().expect("api_options makes one");
@@ -158,7 +151,7 @@ pub async fn run(args: &Args, stop: impl Future<Output = &'static str>, ready: i
     }
     let (close, closed) = oneshot::channel::<()>();
     let until_closed = async move { drop(closed.await) };
-    let api = tokio::spawn(opentag_api::serve(
+    let api = lanes.api.spawn(opentag_api::serve(
         listener,
         opentag_api::router(poller.clone() as Arc<dyn EngineView>, auth.clone(), options),
         until_closed,
@@ -220,12 +213,13 @@ fn secret_of_the_parent(args: &Args) -> Result<Option<&str>, Failed> {
     secret.map(Some).ok_or_else(missing)
 }
 
-/// The socket of the API.
-async fn open_api(cfg: &ApiCfg, args: &Args) -> Result<TcpListener, Failed> {
-    let bind = if args.child { "127.0.0.1" } else { &*cfg.bind };
+/// The socket of the API, on the runtime that will serve it.
+async fn open_api(cfg: &ApiCfg, args: &Args, lanes: &Lanes) -> Result<TcpListener, Failed> {
+    let bind = if args.child { "127.0.0.1".to_string() } else { cfg.bind.clone() };
     let port = args.api_port.map_or_else(|| u16::try_from(cfg.port), Ok);
     let port = port.map_err(|_| Failed::new(Reason::Config, "api.port out of range"))?;
-    opentag_api::bind_api(bind, port).await
+    let open = lanes.api.spawn(async move { opentag_api::bind_api(&bind, port).await });
+    open.await.map_err(|e| Failed::new(Reason::Other, e.to_string()))?
 }
 
 /// What the API needs of this node. One audit log for the changes of the configuration and of the accounts and for the PLC writes:
@@ -248,6 +242,7 @@ fn api_options(args: &Args, node: &PollerConfig, poller: &Arc<Poller>, accounts:
         audit_path,
         audit_log: Some(audit_log),
         cors_origins: node.api.cors_origins.clone(),
+        engine: Some(Handle::current()),
         import_max_bytes: usize::try_from(node.api.max_import_bytes).ok(),
         ..ApiOptions::default()
     }
@@ -293,17 +288,21 @@ fn write_service(
     writes
 }
 
-/// Tell systemd that the engine is alive, as often as the unit asks for: the runtime runs this task and the poller still
+/// Tell systemd that the engine is alive, as often as the unit asks for: each runtime still runs a task and the poller still
 /// answers. A lock that is held for ever or a runtime that hangs stops the messages, and systemd starts the unit again.
 #[cfg(unix)]
-fn watchdog(poller: &Arc<Poller>) -> Option<tokio::task::JoinHandle<()>> {
+fn watchdog(poller: &Arc<Poller>, lanes: &Lanes) -> Option<tokio::task::JoinHandle<()>> {
     let every = crate::sdnotify::watchdog_interval()?;
     info!(interval_s = every.as_secs_f64(), "watchdog_started");
-    let poller = poller.clone();
+    let (poller, lanes) = (poller.clone(), lanes.clone());
     Some(tokio::spawn(async move {
         loop {
             let asked = poller.clone();
-            let answer = tokio::task::spawn_blocking(move || EngineView::health(&*asked));
+            let answer = async {
+                lanes.polls.spawn(async {}).await?;
+                lanes.api.spawn(async {}).await?;
+                tokio::task::spawn_blocking(move || EngineView::health(&*asked)).await
+            };
             match tokio::time::timeout(Duration::from_secs(10), answer).await {
                 Ok(Ok(_)) => crate::sdnotify::notify("WATCHDOG=1"),
                 _ => error!("watchdog.no_answer"),
@@ -386,14 +385,17 @@ mod tests {
             let node = format!("api: {api}\nsaf: {{path: '{}'}}\n", saf.display());
             drop(store::import(&dir, "node.yaml", &node, &store::system("test")).unwrap());
             let args = Args { config: dir.clone(), ..Args::default() };
-            let failed = run(&args, std::future::pending(), |_| panic!("must not become ready: {api}")).await;
+            let failed =
+                run(&args, &Lanes::here(), std::future::pending(), |_| panic!("must not become ready: {api}")).await;
             assert_eq!(failed.unwrap_err().reason, reason, "{api}");
         }
         let args = Args { config: dir.clone(), child: true, ..Args::default() };
-        let failed = run(&args, std::future::pending(), |_| panic!("must not become ready")).await.unwrap_err();
+        let failed =
+            run(&args, &Lanes::here(), std::future::pending(), |_| panic!("must not become ready")).await.unwrap_err();
         assert_eq!(failed, Failed::new(Reason::Config, "--child needs a secret in OPENTAG_APP_SECRET"));
         let args = Args { config: dir.clone(), site: vec!["Nowhere".into()], ..Args::default() };
-        let failed = run(&args, std::future::pending(), |_| panic!("must not become ready")).await.unwrap_err();
+        let failed =
+            run(&args, &Lanes::here(), std::future::pending(), |_| panic!("must not become ready")).await.unwrap_err();
         assert_eq!(failed, Failed::new(Reason::Config, "unknown site(s): Nowhere"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

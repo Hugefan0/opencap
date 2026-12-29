@@ -12,6 +12,7 @@ use opentag_api::{
     DiscoveryRun, EngineView, FieldCheckFailure, FieldCheckRequest, HistoryFailure, HistoryRequest, OutboxFailure,
     OutboxOp, ReadOnceError, StreamFailure, StreamOp, TraceFailure, TraceRequest,
 };
+use opentag_core::chunks::Chunks;
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::loader::from_json;
 use opentag_core::config::timing::connect_limit;
@@ -52,10 +53,12 @@ impl EngineView for Poller {
         self.readiness_json()
     }
 
-    fn metrics(&self) -> String {
+    fn metrics(&self) -> Chunks {
         self.refresh_outbox_metrics();
         self.streams.refresh_metrics();
-        opentag_core::metrics::render()
+        let mut text = Chunks::new();
+        opentag_core::metrics::write(&mut text).expect("the text has room for everything");
+        text
     }
 
     fn events(&self, query: &EventQuery) -> Value {
@@ -64,6 +67,10 @@ impl EngineView for Poller {
 
     fn system_tags(&self, prefix: &str) -> Value {
         json!({"items": self.systags.items(prefix), "revision": config_revision(&self.config_dir)})
+    }
+
+    fn system_tags_at(&self, paths: &[String]) -> Value {
+        json!({"items": self.systags.items_at(paths), "revision": config_revision(&self.config_dir)})
     }
 
     fn system_tag_names(&self, prefix: &str) -> Vec<(String, &'static str)> {
@@ -179,6 +186,14 @@ impl EngineView for Poller {
 
     fn device_values(&self, device_id: &str) -> Option<Value> {
         self.has_values(device_id).then(|| Value::Object(values_json(&self.store.snapshot(device_id))))
+    }
+
+    fn device_values_of(&self, device_id: &str, tags: &[&str]) -> Option<Value> {
+        self.has_values(device_id).then(|| {
+            let values = self.store.snapshot(device_id);
+            let one = |name: &&str| Some(((*name).to_string(), values.get(name)?.to_api_json()));
+            Value::Object(tags.iter().filter_map(one).collect())
+        })
     }
 
     fn device_system_values(&self, device_id: &str) -> Option<Value> {

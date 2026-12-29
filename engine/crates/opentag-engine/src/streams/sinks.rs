@@ -15,6 +15,9 @@ mod mysql;
 mod nats;
 mod postgres;
 mod sql;
+mod tls;
+#[cfg(test)]
+mod tls_tests;
 
 use std::collections::BTreeMap;
 use std::future::Future;

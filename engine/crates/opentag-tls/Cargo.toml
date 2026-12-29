@@ -1,6 +1,6 @@
 [package]
 name = "opentag-tls"
-description = "Certificate and key files, and the rustls settings for protocols where both sides show a certificate (IEC 60870-5-104 over TLS)"
+description = "Certificate and key files, and the rustls settings for protocols where both sides show a certificate (IEC 60870-5-104 over TLS, the nodes of a redundant pair)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

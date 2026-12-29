@@ -11,6 +11,7 @@ const { stored, store } = require("./stored.js");
 const ENGINE = w.path.resolve(process.argv[2]);
 const { fs, path, net, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const webServer = require("http");
+const { execFileSync } = require("child_process");
 
 const TOKEN = "erp-token-77", PASSWORD = "line-secret-5";
 
@@ -25,6 +26,22 @@ async function startWeb() {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return { port: server.address().port, got };
+}
+// a web service that lets in whoever has a certificate of the authority `ca.pem` in `dir`; `line.pem` is one, `other.pem` another authority
+async function startSecureWeb(dir) {
+  const openssl = (...args) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+  const file = (name) => path.join(dir, name);
+  const key = (name) => ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", name + ".key", "-subj", "/CN=" + name];
+  for (const name of ["ca", "other"]) openssl("req", "-x509", ...key(name), "-out", name + ".pem", "-days", "2");
+  fs.writeFileSync(file("names"), "subjectAltName=IP:127.0.0.1\n");
+  for (const name of ["web", "line"]) {
+    openssl("req", ...key(name), "-out", name + ".csr");
+    openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", name + ".pem", "-days", "2", "-extfile", "names");
+  }
+  const read = (name) => fs.readFileSync(file(name));
+  const server = require("https").createServer({ key: read("web.key"), cert: read("web.pem"), ca: read("ca.pem"), requestCert: true, rejectUnauthorized: true }, (req, res) => { req.resume(); res.writeHead(200).end(); });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return { port: server.address().port, file };
 }
 // a broker that knows CONNECT, PINGREQ and a PUBLISH, and one password
 async function startBroker() {
@@ -110,6 +127,7 @@ async function main() {
   try {
     w.setShooting(true);
     await asAdmin();
+    await withCertificates();
     w.setShooting(false);
     await inPseudo();
     await asViewer();
@@ -519,12 +537,78 @@ async function main() {
     await page.context().close();
   }
 
+  // an authority of one's own, a certificate for a server that asks for one, and the logins of NATS: files on the node, by their path
+  async function withCertificates() {
+    const files = path.join(dir, "certificates");
+    fs.mkdirSync(files);
+    const secure = await startSecureWeb(files);
+    const page = await (await w.newContext(browser, false)).newPage();
+    watch(page, "certificates");
+    const d = dialog(page), row = (name) => page.locator(`#connections-table tr[data-name=${name}]`);
+    // the form has the fields `shown` and not those of `hidden`
+    const fields = async (what, shown, hidden) => {
+      const right = async () => { for (const key of shown.concat(hidden)) if ((await d.field(key).isVisible()) !== shown.includes(key)) return false; return true; };
+      await waitFor(right, "the fields: " + what, 10000);
+      check(true, what);
+    };
+    await w.login(page, base);
+    await page.goto(base + "/ui/#/streams/connections");
+    await page.click("#connections-new");
+    await d.pick("http");
+    await d.set({ name: "mes-web", base_url: `http://127.0.0.1:${secure.port}/in` });
+    await d.more();
+    await fields("a web service without encryption has no fields for certificates", ["timeout_ms"], ["ca_file", "trust_server_certificate", "certificate", "private_key"]);
+    await d.set({ base_url: `https://127.0.0.1:${secure.port}/in` });
+    await fields("one with https:// has them", ["ca_file", "trust_server_certificate", "certificate", "private_key"], []);
+    check((await d.test("the answer without a certificate file")).includes("name the file of the right one in ca_file"), "a server of an unknown authority is refused, with what to do");
+    await d.set({ ca_file: secure.file("ca.pem") });
+    await d.test("the answer to a client without a certificate").then((said) => check(said.includes("does not work"), "the server lets nobody in without a certificate: " + said));
+    await d.set({ certificate: secure.file("line.pem") });
+    await page.click("#cn-test");
+    await waitFor(async () => (await d.error("private_key").innerText()).includes("needed"), "the missing key", 10000);
+    await d.keyboard("cn-private_key", "at the field of the key that is missing");
+    await d.set({ private_key: secure.file("web.key") });
+    check((await d.test("the answer about the wrong key")).includes("line.pem with private_key"), "a key that belongs to another certificate is found, and the file is named");
+    await d.set({ private_key: secure.file("line.key") });
+    check((await d.test("the answer to the right files")).startsWith("It works"), "with the right files it works");
+    await shot(page, "connections-certificates");
+    await d.set({ ca_file: secure.file("other.pem") });
+    check((await d.test("the answer with another authority")).includes("does not work"), "and with the file of another authority it does not");
+    await d.set({ trust_server_certificate: true });
+    await fields("whoever does not check the server needs no authority", ["certificate"], ["ca_file"]);
+    await d.set({ trust_server_certificate: false, ca_file: secure.file("ca.pem") });
+    await d.save();
+    await row("mes-web").waitFor();
+    const has = (await saved("mes-web")).settings;
+    check(has.ca_file === secure.file("ca.pem") && has.certificate === secure.file("line.pem") && has.private_key === secure.file("line.key"), "the node has the paths of the files: " + JSON.stringify(has));
+    check(!node().includes("BEGIN") && node().includes("line.key"), "and nothing of what is in them");
+    await row("mes-web").locator("button.cn-edit").click();
+    await d.field("base_url").waitFor();
+    check((await d.field("private_key").inputValue()) === secure.file("line.key"), "a form that is opened again shows them");
+    await page.keyboard.press("Escape");
+
+    // ---- NATS: the same files, and the token of the login is shown nowhere
+    const TOKEN = "s3cret-token-of-the-bus";
+    await page.click("#connections-new");
+    await d.pick("nats");
+    await d.set({ name: "site-bus", servers: `tls://127.0.0.1:${nobody}`, auth: "token_env", token: TOKEN });
+    await d.more();
+    await d.set({ ca_file: secure.file("ca.pem"), certificate: secure.file("line.pem"), private_key: secure.file("line.key") });
+    await shot(page, "connections-nats-certificates");
+    await d.save();
+    await row("site-bus").waitFor();
+    const bus = await saved("site-bus");
+    check(bus.settings.private_key === secure.file("line.key") && bus.secrets.token.set && !JSON.stringify(bus).includes(TOKEN) && !node().includes(TOKEN), "NATS keeps the paths, and its token is shown nowhere: " + JSON.stringify(bus.secrets));
+    for (const name of ["mes-web", "site-bus"]) await somebodyElse("DELETE", name);
+    await page.context().close();
+  }
+
   // every text of the list and of the form of every kind comes from the table
   async function inPseudo() {
     const page = await (await w.newContext(browser, true)).newPage();
     watch(page, "pseudo");
     const data = await w.collectData(page), d = dialog(page), translated = w.translator(page, data, true);
-    for (const s of ["to-erp", "erp", "localhost", "http://", "mqtt://"]) data.add(s);
+    for (const s of ["to-erp", "erp", "localhost", "http://", "https://", "mqtt://"]) data.add(s);
     await w.login(page, base);
     await page.goto(base + "/ui/#/streams/connections");
     await page.waitForSelector("#connections-table tr[data-name=erp]");
@@ -539,6 +623,7 @@ async function main() {
     for (const kind of ["mqtt", "http", "postgres", "mysql", "sqlserver", "kafka", "nats", "file"]) {
       await d.pick(kind);
       if (kind === "kafka" || kind === "nats") await d.set({ tls: true });
+      if (kind === "http") await d.set({ base_url: "https://" });
       const login = { http: ["auth", "basic_env"], kafka: ["sasl", "plain"], nats: ["auth", "user_env"] }[kind];
       if (login) await d.set({ [login[0]]: login[1] });
       if (await page.locator("#cn-more-toggle").isVisible()) await d.more();

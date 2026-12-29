@@ -6,11 +6,13 @@
 //!   evidence, so a cut between the nodes can make both of them active until it heals (`witness.i_accept_split_brain`). A
 //!   split heals by epoch: the node with the higher epoch stays active, on a tie the primary;
 //! - [`wire`]: the messages between the nodes and how they are signed; [`epoch`]: the epoch that survives a restart;
-//! - [`copy`]: how a standby copies the project and the alarm state of the active node;
+//! - [`copy`]: how a standby copies the project and the alarm state of the active node; [`link`]: the connection for that, plain
+//!   or with TLS;
 //! - [`task`]: what drives the machine and tells the node its role. [`start`] puts it all together.
 
 mod copy;
 mod epoch;
+mod link;
 mod machine;
 mod task;
 mod wire;
@@ -32,9 +34,11 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 pub use copy::{AlarmHooks, Bundle, SyncHooks};
+pub use link::{check as check_tls, side as tls_of};
 pub use machine::Role;
 
 use epoch::EpochFile;
+use link::Tls;
 use machine::{Machine, Timing};
 use task::Task;
 use wire::Member;
@@ -73,6 +77,12 @@ pub struct Status {
     pub alarm_synced_at: Option<String>,
     pub alarm_sync_error: Option<String>,
     pub alarm_syncs: u64,
+    /// The project and the alarm state are copied over TLS, or not at all; and what the other node says of itself.
+    pub tls: bool,
+    pub peer_tls: Option<bool>,
+    /// The last connection of the two over TLS that both let the other in, and why there was none since.
+    pub tls_ok_at: Option<String>,
+    pub tls_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +180,12 @@ pub async fn start(
         machine = machine.with_witness(timing.takeover, give_back);
     }
     let status = Arc::new(Mutex::new(Status { epoch, witness: witness_name, ..Default::default() }));
+    // it is the copy that goes over TLS: without one there is nothing to encrypt
+    let tls = sync.as_ref().and_then(|_| Tls::new(cfg, status.clone()));
+    if let Some(tls) = &tls {
+        lock(&status).tls = true;
+        tokio::spawn(tls.clone().look_at_the_files());
+    }
     let (role_tx, role) = watch::channel(RoleInfo { role: Role::Starting, epoch });
     let (commands, command_rx) = mpsc::channel(4);
     let deactivated = Arc::new(Notify::new());
@@ -177,7 +193,7 @@ pub async fn start(
     let server = match &sync {
         Some(hooks) => {
             let listener = TcpListener::bind(&cfg.listen).await.map_err(|e| listen(" (TCP, for the project)", e))?;
-            Some(tokio::spawn(copy::serve(listener, me.clone(), hooks.clone(), role.clone())))
+            Some(tokio::spawn(copy::serve(listener, me.clone(), tls.clone(), hooks.clone(), role.clone())))
         }
         None => None,
     };
@@ -193,6 +209,7 @@ pub async fn start(
         machine,
         epochs,
         sync,
+        tls,
         fence,
         status: status.clone(),
         role: role_tx,

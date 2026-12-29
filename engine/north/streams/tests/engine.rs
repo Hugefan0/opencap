@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use opentag_core::config::streams::StreamSpec;
 use opentag_core::config::{Channel, DType, Device, Tag};
-use opentag_core::store::{DeviceWriter, TagStore};
+use opentag_core::store::{DeviceWriter, TagLayout, TagStore};
 use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
@@ -283,4 +283,116 @@ async fn a_snapshot_runs_without_a_tag_that_is_gone_and_says_which() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(payloads(&rig), vec![("a".into(), "{\"flow\":1.5,\"gone\":null}".into(), Some("t/all".into()))]);
     h.stop(Duration::from_secs(1)).await;
+}
+
+/// Two devices in one stream with a frame each; the selection has their system tags too.
+fn two_devices() -> (Vec<Channel>, Catalog) {
+    let tags = || vec![Tag::new("A", "1", DType::Float32), Tag::new("B", "2", DType::Float32)];
+    let device = |name: &str| Device::new(&format!("P/{name}"), "P", name, "simulator", "192.0.2.1", 502, tags());
+    let channels = vec![Channel::new("P", vec![device("D1"), device("D2")])];
+    let catalog = Catalog::from_channels(&channels).with_system_tags(&channels);
+    (channels, catalog)
+}
+
+fn per_device(trigger: Json, system: bool) -> StreamSpec {
+    let source = "export default (f, ctx) => ({ topic: f.samples[0].device, payload: { why: f.trigger, \
+        tags: f.samples.filter((s) => !s.tag.startsWith('_')).map((s) => s.tag + '=' + s.value), \
+        system: f.samples.some((s) => s.tag === '_System._Error'), changed: f.changed, \
+        n: (ctx.state.n = (ctx.state.n || 0) + 1) } })";
+    spec(json!({"id": "d", "select": {"include": ["P/*/*"], "system": system}, "trigger": trigger,
+                "shape": {"kind": "script", "source": source},
+                "sink": {"type": "mqtt", "connection": "c", "topic": "t"}}))
+}
+
+struct TwoRig {
+    store: Arc<TagStore>,
+    writers: Vec<DeviceWriter>,
+    sink: Arc<CollectingSink>,
+    handle: NorthHandle,
+    info: Info,
+}
+
+fn start_two(spec: StreamSpec) -> TwoRig {
+    let (channels, catalog) = two_devices();
+    let store = Arc::new(TagStore::with_options(64, None));
+    let writers = channels[0].devices.iter().map(|d| store.register(d)).collect();
+    let sink = Arc::new(CollectingSink::default());
+    let plugin = StreamsPlugin::build(&[spec], catalog, sink.clone(), clock(), None, Default::default());
+    let info = Info { stats: plugin.stats(), problems: plugin.problems().to_vec(), selected: plugin.selected() };
+    let ctx = NorthContext::new("streams", store.reader(), DeviceStatusReader::new(|_| None));
+    TwoRig { store, writers, sink, handle: plugin::spawn(Box::new(plugin), ctx), info }
+}
+
+impl TwoRig {
+    /// What was sent since the last call: (topic, message).
+    fn sent(&self) -> Vec<(String, Json)> {
+        let all = std::mem::take(&mut *self.sink.messages.lock().unwrap());
+        all.into_iter().map(|(_, _, m)| (m.topic.unwrap(), serde_json::from_slice(&m.payload).unwrap())).collect()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_change_per_device_sends_the_whole_device_that_changed() {
+    let rig = start_two(per_device(json!({"kind": "on_change", "per": "device", "heartbeat_ms": 60_000}), false));
+    assert!(rig.info.problems.is_empty(), "{:?}", rig.info.problems);
+    assert_eq!(rig.info.selected, [("d".to_string(), 4)], "one stream, whatever its frames are");
+    assert_eq!(rig.info.stats.len(), 1);
+    settle().await;
+    rig.writers[0].update([("A", &f(1.5)), ("B", &f(2.5))]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.writers[1].update([("A", &f(7.5))]);
+    settle().await;
+    let sent = rig.sent();
+    let message = |tags: Json, changed: Json, n: i64| json!({"why": "on_change", "tags": tags, "system": false, "changed": changed, "n": n});
+    assert_eq!(
+        sent,
+        [
+            ("D1".to_string(), message(json!(["A=1.5", "B=2.5"]), json!(["P/D1/A", "P/D1/B"]), 1)),
+            // the script has one state for the stream
+            ("D2".to_string(), message(json!(["A=7.5", "B=null"]), json!(["P/D2/A"]), 2)),
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // the frame holds the unchanged tags, and `changed` says which one moved
+    rig.writers[0].update([("B", &f(3.5))]);
+    settle().await;
+    assert_eq!(rig.sent(), [("D1".into(), message(json!(["A=1.5", "B=3.5"]), json!(["P/D1/B"]), 3))]);
+    // each device has a heartbeat of its own, counted from its last frame
+    tokio::time::sleep(Duration::from_millis(59_800)).await;
+    let beats = rig.sent();
+    assert_eq!(beats.len(), 1, "{beats:?}");
+    assert_eq!((beats[0].0.as_str(), &beats[0].1["changed"]), ("D2", &json!([])));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.sent()[0].0, "D1");
+    let st = rig.info.stats("d");
+    assert_eq!(st.get(&st.messages), 5, "one set of counters");
+    rig.handle.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_per_device_makes_a_frame_of_each() {
+    let rig = start_two(per_device(json!({"kind": "interval", "every_ms": 1000, "per": "device"}), false));
+    rig.writers[0].update([("A", &f(1.5))]);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let sent = rig.sent();
+    assert_eq!(
+        sent.iter().map(|(d, m)| (d.as_str(), &m["tags"])).collect::<Vec<_>>(),
+        [("D1", &json!(["A=1.5", "B=null"])), ("D2", &json!(["A=null", "B=null"])),]
+    );
+    rig.handle.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn system_tags_are_in_the_frame_of_a_device_and_start_none() {
+    let rig = start_two(per_device(json!({"kind": "on_change", "per": "device"}), true));
+    let folder = rig.store.register_layout(TagLayout::new("P.D1._System", ["_Error".to_string()]));
+    settle().await;
+    folder.update([("_Error", &TagValue::good(Value::Bool(true), base()))]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(rig.sent().is_empty(), "a system tag is no change of the device");
+    rig.writers[0].update([("A", &f(1.5))]);
+    settle().await;
+    let sent = rig.sent();
+    assert_eq!((sent.len(), &sent[0].1["system"]), (1, &json!(true)));
+    rig.handle.stop(Duration::from_secs(1)).await;
 }

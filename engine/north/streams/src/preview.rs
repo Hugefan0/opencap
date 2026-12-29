@@ -193,6 +193,12 @@ pub fn preview(inp: &PreviewInput) -> Json {
                 let named: std::collections::HashSet<&str> = fields.iter().filter_map(|f| f.tag.as_deref()).collect();
                 order.sort_by_key(|i| !inp.catalog.get(*i).is_some_and(|t| named.contains(t.path.as_str())));
             }
+            // a frame of one device: the first one is shown
+            if spec.trigger.per_device() {
+                let device_of = |i: &usize| inp.catalog.get(*i).map(|t| t.device_id.as_str());
+                let first = order.first().and_then(device_of);
+                order.retain(|i| device_of(i) == first);
+            }
             for id in order.iter().take(MAX_SAMPLES) {
                 let Some(t) = inp.catalog.get(*id) else { continue };
                 let live = (inp.live)(t);

@@ -464,6 +464,10 @@ fn d_heartbeat() -> i64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishCfg {
+    /// Off: the MQTT output sends no data message of this device, for a stream that does it instead (D-812). Its status
+    /// message goes on.
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub sub_device_id: Option<String>,
     #[serde(default)]
@@ -494,6 +498,7 @@ fn is_false(b: &bool) -> bool {
 impl Default for PublishCfg {
     fn default() -> Self {
         Self {
+            enabled: true,
             sub_device_id: None,
             topic: None,
             env: d_env(),
@@ -1329,7 +1334,8 @@ fn d_outage_hours() -> f64 {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeCfg {
-    /// Threads that poll and serve. Without it, as many as the CPUs the process may use. Read at the start.
+    /// Threads that poll; the rest of the engine has as many and the API half (D-789). Without it, as many as the CPUs the process may use.
+    /// Read at the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_threads: Option<usize>,
 }

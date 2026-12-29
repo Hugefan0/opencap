@@ -7,14 +7,14 @@ are separate and unchanged.
 
 A stream shapes with a list of **fields**, a **template**, a **jq program** or **JavaScript** and sends to an **MQTT broker**, a
 **web service (HTTP)**, a **file**, a **PostgreSQL, MySQL/MariaDB or SQL Server database** (a row of a table, or one SQL
-statement of your own, per message), an **Apache Kafka** topic or a **NATS JetStream** subject. InfluxDB as a sink of its own and the built-in presets come
+statement of your own, per message), an **Apache Kafka** topic or a **NATS JetStream** subject. InfluxDB as a sink of its own comes
 later (InfluxDB can be fed through the HTTP sink with a template that writes line protocol); a stream
 that asks for what this build cannot do is listed with its reason and the others run.
 
 ## How a stream works
 
 1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for the [system tags](#system-tags) of the selected devices.
-2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms.
+2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms. `per` says how much a message holds: for `on_change` one changed tag (`tag`, the default), everything that changed (`stream`), or [a whole device](#a-message-per-device) (`device`); for `interval` the whole selection (`stream`, the default) or a device.
 3. **Shape**: a list of fields, a template, a jq program or a script writes the message (and the sink's target, a topic, path or file name, is a template of its own). A message the shape cannot render is dropped and counted as a shape error.
 4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client, the file writer, the database client, the Kafka producer or the NATS publisher. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP, file, Kafka and NATS always; NATS drops the repeats the server can see) or at most once (MQTT QoS 0). A message leaves the outbox only after the broker or the service has **acknowledged** it.
 
@@ -110,7 +110,8 @@ now, with its last error. An admin makes, changes, tries and deletes them there;
 ![The connections of a node](../assets/guide/36-connections.png)
 
 - The form asks for the kind first and then only for what that kind needs. **More settings** has the rest, such as the file of your own
-  certificate authority and the time to wait for an answer.
+  certificate authority, the certificate this node shows to a web service or a NATS server that asks for one, and the time to wait for an
+  answer. Certificates and keys are files on the computer of the node: the form takes their path, not the file.
 - **Test connection** tries what is in the form, saved or not, and says what happened and how long it took. No data is sent.
 - A password or token that is set is never shown. Leave the field empty to keep it. After a change of the address, or with less protection
   than before, it has to be typed again, so that it goes only where it was meant to.
@@ -132,6 +133,8 @@ connections:
   reports:   {type: postgres, host: 192.0.2.20, database: plant, user_env: PG_USER, password_env: PG_PASSWORD}
   events:    {type: kafka, brokers: ["192.0.2.40:9093", "192.0.2.41:9093"], tls: true, ca_file: /etc/opentag/kafka-ca.pem, sasl: scram_sha_256, user_env: KAFKA_USER, password_env: KAFKA_PASSWORD}
   bus:       {type: nats, servers: ["tls://192.0.2.50:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
+  mes:       {type: http, base_url: "https://mes.example/in", ca_file: /etc/opentag/plant-ca.pem, certificate: /etc/opentag/line.pem, private_key: /etc/opentag/line.key}
+  site-bus:  {type: nats, servers: ["tls://nats.example:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -145,6 +148,8 @@ environment variables. A connection made in the web UI needs no variable and no 
 - A stream id is a slug (`[a-z0-9-]`, up to 40); ids starting with `_` are reserved for the built-in presets.
 - No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password. `GET /api/v1/connections` lists the names, types and addresses of the connections and which streams use each.
 - The link of a connection belongs to somebody else's broker: it publishes no `online`/`offline` status and leaves no will on the node's status topic.
+- **Certificates** are named, never copied: `node.yaml`, the project, the exports and the answers of the API have the path of a file and never what is in
+  it. The rules are in [Certificates of a connection](#certificates-of-a-connection).
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
 
 ### Connections over the API
@@ -169,8 +174,10 @@ connections, so change them on both. A change counts from the next reload.
 - **Files.** A file connection made here writes only to the folders of `streams.file_dirs` or below them (default `data/exports`, relative to the
   working directory). `..` and symbolic links are followed before that is decided, and a folder that does not answer within 2 seconds, such as
   a share whose server is away, is refused. A connection that came in on the command line may write anywhere, and stays as it is while its
-  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file` too, is taken only where `node.yaml` names
-  that computer already.
+  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file`, `certificate` and `private_key`
+  too, is taken only where `node.yaml` names that computer already.
+- **An admin of the API can use a key of the computer, and cannot read it.** They name it by its path, and the engine proves
+  with it who it is to the server that they name. Keep files that the engine has no use for out of reach of the account it runs under.
 - **Delete** is refused while a stream, also a disabled one, uses the connection.
 - **Try it** (`POST /api/v1/connections/_test`): settings that need not be saved, with the secrets of the saved connection when the body names one and leaves
   them out. The answer is `ok`, a text and the time it took, after 5 seconds at most; two can run at once. Nothing is sent or stored:
@@ -189,10 +196,10 @@ connections, so change them on both. A change counts from the next reload.
 | `sink.type` | Fields of the stream | Connection (`node.yaml`) | What the sink does |
 |---|---|---|---|
 | `mqtt` | `topic` (template), `qos` 0-2, `retain` | `host`, `port`, `tls`, `username`, `password_env`, `client_id` | publishes through the connection's MQTT 3.1.1 link |
-| `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
+| `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), with `https://` `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file (a CSV of the `fields` shape writes its field names when `header` is not set; `"header": ""` writes none) |
 | `kafka` | `topic` (template), `key` (template, optional) | `brokers` (`host` or `host:port`), `tls`, `ca_file`, `sasl` `none`, `plain`, `scram_sha_256` or `scram_sha_512` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 10 000) | produces one record per message with `acks=all`, to the partition of the key's hash (see below) |
-| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
+| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
 | `sql` | `table` and `key_column` (with a `fields` shape: OpenTag writes the INSERT), or `statement` (one SQL statement) and `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `mysql` and `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
@@ -200,8 +207,28 @@ message stays at the head of its connection's outbox and is tried again with the
 token or a busy service costs time, not data (the RFC rejects `401` and `403` for good; this build does not, so a rotated
 token does not turn the backlog into dead letters). Any other `4xx` and a redirect (never followed: it would leave the
 one host the stream may reach) **reject** the message for good: it becomes a dead letter and the stream goes on. The
-token or password is read when the connection is opened and never written to a log or an answer. HTTPS uses the bundled web PKI roots
-(a private CA is not supported yet); the `Authorization` header and `Idempotency-Key` cannot be set in `headers`.
+token or password is read when the connection is opened and never written to a log or an answer. HTTPS verifies the server; which certificates count, and
+how the node shows one of its own, is in [Certificates of a connection](#certificates-of-a-connection). The `Authorization` header and `Idempotency-Key` cannot be
+set in `headers`. nginx answers a client whose certificate is missing or has run out with `400`, the status of a bad message: OpenTag knows its page and lets
+the message **wait**. Another web server that does so with a page of its own makes dead letters of the messages, so renew a client certificate in time.
+
+#### Certificates of a connection
+
+An `http` connection with an `https://` address and a `nats` connection with TLS have the same four settings; `ca_file` and `trust_server_certificate` mean what
+they mean for a database.
+
+| Setting | What it does |
+|---|---|
+| `ca_file` | The authorities that may have signed the server's certificate: a PEM file, possibly with several, or one DER certificate. **Only** those count then: a private authority replaces the system's, as for the databases and Kafka. Without it the operating system's trust store counts. To trust both, put both into the file. A server with a self-signed certificate can be given with that certificate itself. |
+| `trust_server_certificate` | `true` encrypts and verifies nothing: anybody could answer in the place of the server, and gets the login. For a test server, never for a plant. Not together with `ca_file`. |
+| `certificate`, `private_key` | What the node shows to a server that asks its clients for a certificate: a PEM file with the certificate and the ones between it and its authority, and the file of its key (PKCS #8, PKCS #1 or SEC 1, without a passphrase). Both or neither. |
+
+- The name or address in `base_url` or `servers` must be one that the server's certificate has.
+- Without encryption (`http://`, or `nats://` without `tls: true`) the load refuses these settings: they would look as if they protected something.
+- The files are read when a connection is made and again after a failure, so a renewed file needs no restart. A file that is missing or cannot be
+  used, a key that belongs to another certificate, a certificate that has run out or that nobody vouches for: **no connection**, the messages wait, and
+  the status of the connection and **Test connection** say why. An error names the file and never what is in it.
+- Let only the account of the engine read a key (`chmod 600`).
 
 **File.** `rotate` is `{"by": "none"}` (the default, one file), `{"by": "size", "max_bytes": 10485760}`, `{"by": "hourly"}`
 or `{"by": "daily"}`. A full file is renamed atomically to `<name>.<stamp>.<ext>` before the next line is written, and the
@@ -375,14 +402,22 @@ could not be told from one that was delivered.
 - **Order.** Each message is published and acknowledged before the next, so the stream stores them in the outbox's order.
 - **Waits:** a server that is away, a timeout, a refused login, a subject no stream stores, a full or failing stream, no acknowledgement in time.
   **Dead letters:** a message the server's `max_payload` or the stream's `max_msg_size` cannot take.
-- **Login.** `auth: token_env` (the token) or `auth: user_env` (a user and a password), from environment variables read when the connection is opened. The server
-  gets them as they are, so the load refuses them without TLS (`tls: true`, or `tls://` addresses). TLS verifies the server against `ca_file` or the
-  system's authorities. NKeys, credentials files and client certificates are not supported yet.
+- **Login.** One of these, and the load refuses every one of them without TLS (`tls: true`, or `tls://` addresses only):
+
+    | `auth` | What the connection names |
+    |---|---|
+    | `token_env` | the variable with the token |
+    | `user_env` | the variables with a user (`user_env`) and a password (`password_env`) |
+
+    Credentials files (`.creds`) and NKeys are not supported (D-801). A server that maps client certificates to users
+    (`verify_and_map`) needs `certificate` and `private_key` and `auth: none`.
+- **TLS.** See [Certificates of a connection](#certificates-of-a-connection). They count for every server of a cluster, those too that the client only learns of
+  from the first one.
 - **Durability.** The acknowledgement says the stream has written the message, not that the server's disk has it: JetStream syncs its files every two
   minutes by default (`sync_interval`). Set `sync_interval: always` on the server, and replicate the stream, when a power cut must not lose
   acknowledged messages.
 - Tested against `nats-server` 2.15.4 with JetStream with the server killed and restarted, the engine killed, a subject without a stream, a message
-  the stream refuses, TLS with an authority of the test's own and a token (right and wrong). With a request and its acknowledgement per message it
+  the stream refuses, TLS with an authority of the test's own and a token (right and wrong), and a server that wants a client certificate (right and wrong). With a request and its acknowledgement per message it
   kept up with 500 messages a second and, offered 3000, stored about 900 a second while the outbox grew and then drained, with nothing lost, repeated
   or out of order (a development machine, a debug build, the server on the same four cores).
 
@@ -447,7 +482,7 @@ export default function (frame, ctx) {
   as well. A topic or file name the script sets passes the same checks as the sink's own; with none, the sink's template is used.
 - **`ctx`**: `now` (the frame's time), `stream`, `state`, `log` (to the node's log, at most 20 lines a call), `units.convert`, `text`
   (`utf8Encode`, `utf8Decode`, `hex`, `base64`, `fromBase64`), `tags.get` and `tags.find` (**the samples of this frame only**, not the whole tag
-  store, in this release), `emit`.
+  store, in this release), `time.local(t, "Asia/Kolkata")` (the time of a sample or a `Date` in a time zone, as text with its offset), `emit`.
 - **Sandbox.** It runs in QuickJS on its own thread. No `eval`, `Function`, `fetch`, `require`, `process`, timers or modules; `Date` is the
   frame's time and `Math.random` a seeded generator, so a call is repeatable. A script cannot write to a tag or a device. Limits (node `streams.script`):
   `wall_ms` per call, 16 MiB of heap, `output_max_bytes` and 1000 messages per call. A call over a limit is dropped and counted as a script error
@@ -512,6 +547,7 @@ leading `$` or `/`, or an empty level.
 | Pause and resume one stream | `POST /api/v1/streams/{id}/pause` and `/resume` (admin, audited): what the stream makes is dropped and counted (`paused_dropped`); a reload keeps the pause, a restart does not |
 | One test message | `POST /api/v1/streams/{id}/test-publish` (admin, audited): shapes one message of the saved definition from the live values and queues it through the stream's own connection, topic, QoS and retain flag, also while paused |
 | The dry run behind the editor | `POST /api/v1/streams/_preview` (admin): send a draft stream (and optionally a frame) and get the selected tags, the frame, the messages it would send (for a database the statement and the `row` of parameters of each message) and the errors by stage, with line and column. Nothing is stored or sent. |
+| Copy the built-in MQTT output | `GET /api/v1/streams/_copy` (any account) says what a copy would be, `POST /api/v1/streams` with `copy_of` makes it, see [below](#a-copy-that-you-can-change) |
 | Create, replace, change, delete | `POST /api/v1/streams`, `PUT`, `PATCH` (a JSON merge patch), `DELETE /api/v1/streams/{id}`: admin, `If-Match`, audited as `stream.create`, `stream.update`, `stream.delete`; each shows as a pending reload |
 
 The numbers are also **system tags** (`_System._Streams.<id>.*`, see [system tags](../system-tags.md); other streams can [select
@@ -535,17 +571,71 @@ chosen per device by `publish.format`, and the status topics) and, when `sparkpl
 settings and send exactly the bytes they always did; golden tests compare those bytes with the independent Python reference
 (`opentag-north` `payload_golden`, the `payload/iotgw` conformance area and the Sparkplug vectors). They are never run through
 templates. `GET /api/v1/streams/_status` lists them under `builtin` (`_default` and `_sparkplug`: preset, state, messages
-published, queued for the broker, and for `_default` how many devices use each format), and the Streams page shows them in a
-read-only **Built in** table.
+published, queued for the broker, and for `_default` how many devices use each format), and the Streams page shows them in the
+**Built in** table.
+
+### A copy that you can change
+
+**Customise…** in the **Built in** table makes an ordinary stream that does what the MQTT output does, to be changed like any other. The dialog
+first shows everything the copy does **not** do as the original does, the devices that cannot be copied with the reason, and the connection the
+copy sends over. It needs the right to change the project, and the right to change the node's settings when a connection has to be made.
+
+Over the API, `GET /api/v1/streams/_copy` answers what a copy would be, and this makes it:
+
+```json
+{"copy_of": "_default", "id": "my-output"}
+```
+
+| Key | Meaning |
+|---|---|
+| `copy_of` | `_default`. **Sparkplug B (`_sparkplug`) cannot be copied**: births, deaths, sequence numbers and aliases belong to one session of the whole node. |
+| `id`, `name` | of the new stream; without an `id` it is the first free `mqtt-copy` |
+| `device` | the id of a device. Mode, interval, heartbeat, deadband, format and system tags are settings of each device, and a stream has one trigger and one shape: devices that send in the same way are one stream (at most 500). When there is more than one way the answer is a 422 that names a device of each; make a copy for each. |
+| `connection` | an `mqtt` connection of the node. Without it the one with the address and login of the `mqtt:` settings is used, or made in `node.yaml` (it names the same `password_env`; no answer has it). With `mqtt.ca_file` nothing is made, because an MQTT connection of the streams cannot check against an authority of your own: name a connection. |
+
+The answer has `copy` with the `differences` (each a `code` and a text), `devices`, `left_out` and a `note`.
+
+**What differs.** A copy does not promise the same bytes. Which of these apply depends on the devices, and the dialog and the answer list only those:
+
+- **Numbers.** A float is written as `5`, not `5.0`, and large or small ones without an exponent where JavaScript does so; one exactly half way is rounded away from zero, not to the even digit; a
+  64-bit integer above 2^53 loses its last digits.
+- **Data.** Tags whose names are numbers come first; system tags are sorted by name; a bad tag whose last value was NaN or infinite counts as never read.
+- **Fixed at the time of the copy:** `SubDeviceId`, `Env`, `FirmVersion`, `isSecure`, decimals, time zone, topics of the devices' own, and the list of devices. A device that is added later is not in it. Devices of derived tags are not in it either.
+- **Status.** The status topics and the online/offline message stay with the original.
+- **When** (`on_change`). It also sends for a change that the rounding hides; changes within 50 ms are one message; after a start a device is sent with its first change or heartbeat.
+- **Delivery.** A login, a client id and an outbox of its own; the order between the two outputs is not kept.
+
+**Changing over.** The copy is created **disabled** and the original goes on, so nothing is sent twice. When it is as you want it:
+
+1. Untick **Publish data** in the publishing settings of the copied devices (`"publish": {"enabled": false}`). The original then sends no data message of them, and goes on with their status messages.
+2. Enable the stream.
+3. Reload once. Both changes take effect together.
+
+If the stream is enabled while the original still sends to the same topics on the same broker, the answer to the change, `opentag-engine check` and the
+load warn and name the devices: every subscriber gets both messages. To go back, tick **Publish data** again and disable or delete the stream.
+
+### A message per device
+
+`"per": "device"` makes a frame of each selected device by itself, with **all** its selected tags:
+
+```json
+"trigger": {"kind": "on_change", "per": "device", "deadband": {"absolute": 0.5}, "heartbeat_ms": 60000}
+```
+
+- `on_change`: when a tag of a device changes, the whole device is sent; `changed` in the frame lists what did. The heartbeat is counted for each device from its last message. The
+  system tags of the device are in the frame and do not start one (they change with every request).
+- `interval`: one frame for each device at every turn.
+- The stream has one set of numbers and one `ctx.state`. `per: device` cannot be used inside `any_of`.
 
 ## Limits of this release
 
+- Certificates: a key with a passphrase is not supported for a stream's connection, and no revocation list is read. MQTT and Kafka connections and those of a database cannot show a client certificate.
 - Shapes: fields, templates, jq and JavaScript (see the limits above). Fields: no reading of a tag in another tag's row, no arithmetic beyond units and rounding (a derived tag, jq or JavaScript does it).
 - A named table is only added to: no table is created, no row is updated (write the statement yourself for an upsert), and the preview does not ask the database whether the table is there.
-- Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only, no NKeys, credentials files or client certificates. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
-- HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
+- Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
+- HTTP: no `batch_max` (one request per message), `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
-- The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).
+- The built-in outputs are reported, not run by the stream engine (see above). Of them the MQTT output can be copied into a stream, Sparkplug B cannot.
 
 ### Templates (level 1 shaping)
 
@@ -558,6 +648,6 @@ A stream with `"shape": {"kind": "template", ...}` writes its message from text 
 
 - **Names:** `at`, `now`, `trigger`, `stream.id`, `resync`, `count`, `samples`, `changed`; outside a loop also the fields of the first sample (`channel`, `device`, `tag`, `path`, `dtype`, `value`, `quality`, `ts`, `unit`, `prev.value`). `device.name` and `tag.name` are the same text as `device` and `tag`. A name that does not exist is empty.
 - **Blocks:** `{{#each samples}}…{{/each}}` (also `changed`; `this`, `@index`, `@first`, `@last`), `{{#if cond}}…{{else}}…{{/if}}`, `{{#unless cond}}…{{/unless}}`; conditions use `== != < <= > >=`, `and`, `or`, `not`. `{{! note }}` is a comment, `\{{` a literal `{{`.
-- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
+- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `topic_level` (a name as the built-in MQTT output writes it in its topics), `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
 - **Escaping:** `json` content escapes string contents, `csv` quotes a field with a comma, quote or line break, `text` writes as is. 64-bit integers stay exact unless a numeric filter rounds them (then the message gets a `precision_loss` warning).
 - The sink's `topic` is a template of its own (text); a result with `+`, `#`, an empty level or a leading `$` drops the frame and counts it.
