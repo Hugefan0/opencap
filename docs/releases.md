@@ -18,13 +18,16 @@ New features since 3.1.0, for 3.2.0. The configuration files, the MQTT payload a
 - **On a computer that is too small** the web UI gets slower and MQTT messages wait in the outbox, while the polling goes on. An outbox at its size limit drops the oldest messages. Watch
   `north_backlog_messages` as well as `poll_overrun_total` ([how](deployment.md#priority-and-cpu-pinning)).
 
+- **Memory:** under the heaviest load of our test (200,000 tags, 64 API clients, 100 live feeds, four browsers) the engine took 4.3 to 4.7 GB at most, and 3.1.0 took 3.3 to 3.8 GB; without clients it is about 0.1 GB more.
+
 **What is new**
 
 - **Polling holds under load:** heavy use of the web UI or the API no longer takes threads from the polling of the devices. On Linux the threads of the API also have a lower priority.
+  In our load test with 200,000 tags on four CPUs no scan was late any more, where 3.1.0 had about 60,000 late scans in a minute, and MQTT kept up ([numbers](stress-test.md)).
 - **The web UI stays fast on large projects:** every list goes to its end with thousands of devices or tags, and the system tags of a node with 2,000 devices open. The search of
   the browser (Ctrl+F) finds only the rows in view of a long list; the filter above the list finds all of them.
 - **Changes in large projects:** adding or changing a tag reads one device and what names it, not the whole project, also when alarms, streams or log groups name many devices.
-- **Leaner answers:** `/api/v1/project` and `/metrics` are written piece by piece and take much less memory. `GET /api/v1/system/tags` can be read a page at a time (`q`, `limit`,
+- **Large answers in parts:** `/api/v1/project` and `/metrics` are sent as they are written. `GET /api/v1/system/tags` can be read a page at a time (`q`, `limit`,
   `offset`, `at`), and `GET /api/v1/devices/{id}/values` takes `tag` ([API](api/index.md)).
 - **Streams over HTTP and NATS** take a private certificate authority, and a client certificate for a server that asks for one
   ([how](configuration/streams.md#certificates-of-a-connection)). The files are read when a connection is made, so a renewed certificate needs no restart.

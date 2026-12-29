@@ -156,7 +156,7 @@ Read from `main` on 2026-12-28. Nothing below is started unless it says so.
 
 | Item | Where it comes from |
 |---|---|
-| Large projects under UI load, what is left after D-789 to D-797 (threads of its own for the polling, long lists, quick changes, leaner answers): MQTT that falls behind when the CPU is short, the page of one device that reads all its values, changes of a whole channel | [stress test](docs/stress-test.md#api-and-ui-under-load-does-data-collection-hold-2026-12-19) |
+| Large projects under UI load, what is left after D-789 to D-797 (threads of its own for the polling, long lists, quick changes): the memory taken under API load (more than 4 GB at 200,000 tags), MQTT that falls behind when the CPU is short, the page of one device that reads all its values, changes of a whole channel | [stress test](docs/stress-test.md#api-and-ui-under-load-does-data-collection-hold-2026-12-19) |
 | Output streams: inbound sources; NATS credentials files and NKeys when `async-nats` can use a fixed `curve25519-dalek` (D-801); client certificates for databases, Kafka and MQTT | Output streams row, [known gaps](docs/known-gaps.md) |
 | OPC DA client driver (Windows) | its row above; builds on the bridge's COM layer |
 | arm64 deb/rpm packages | Linux installers row |

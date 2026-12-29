@@ -158,15 +158,27 @@ The tree with that device open fetched 13.4 MB in 10 s and fetches 2.5 MB (D-797
 Memory at 200,000 tags with no client 461 MB; after one read of each configuration endpoint 707 MB (1,022 MB when the cache held
 JSON); 30 s after a 30 s burst of 16 REST clients 681 MB (1,146 MB).
 
+**With threads of its own for the polling (D-789 to D-793, 2026-12-29).** The same run with everything at once for 60 s, 200,000 tags, on a machine with nothing else to do, three times each and in turns: 3.1.0
+against the version after it. Expected are 2,200 cycles/s and about 2,100 MQTT messages/s.
+
+| Everything at once, 60 s | 3.1.0 | With D-789 to D-797 |
+|---|---|---|
+| Poll cycles/s | 1,283 to 1,311 | **2,111 to 2,151** |
+| Scan overruns | 59,724 to 64,458 | **0** |
+| MQTT msg/s | 1,465 to 1,661 | **2,040 to 2,053** |
+| MQTT messages waiting at the end | 28,254 to 38,867 | **223 to 1,508** |
+| REST requests/s | 23 to 25 | 24 to 35 |
+| WebSocket messages/s (lag p50, p99) | 1,401 to 1,432 (323 to 365 ms, 1.3 to 3.2 s) | 1,805 to 2,087 (382 to 534 ms, 1.2 to 1.4 s) |
+| Memory, most | 3.3 to 3.8 GB | 4.3 to 4.7 GB |
+| Memory before the load | 1.3 GB | 1.4 GB |
+| CPUs in use | 2.4 to 2.5 | 2.6 to 2.7 |
+
+3.1.0 is slower here than in the table above, which has one run of 2026-12-19; only runs of the same day are compared. When other programs took most of the CPU as well (compilers, during development), the polling
+held but MQTT fell behind and caught up afterwards: without enough CPU something has to wait (D-789).
+
 **Not solved yet:**
-- Under everything at once the engine still overruns (about 5% of cycles late, none lost, MQTT not behind). Thread dumps taken during
-  that run showed the runtime threads doing data work only (WebSocket fan-out to 100 clients, MQTT, system tags, the OPC UA server); the
-  clients, four Chromium browsers among them, run on the same 4 vCPU machine and the machine is saturated. A separate runtime or
-  priority for acquisition would show whether the overruns remain on a real server. **Since then:** polling, the rest of the engine and
-  the API have threads of their own, and on Linux those of the API give way (D-789, D-790). The numbers above are from before that.
-- Under heavy API load the engine grows to about 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB
-  for who asks for all of it, `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly. **Since then:** `/metrics` and `/api/v1/project` are
-  written a metric and a device at a time, and every answer goes out in pieces that are freed as they are sent (D-793). The numbers above are from before that.
+- Under heavy API load the engine grows to more than 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB for who asks for all of it, `/metrics` 2.4 MB, `/api/v1/project` 16 MB and more)
+  and gives part of it back slowly. Writing `/metrics` and `/api/v1/project` in pieces (D-793) did not lower that peak.
 - The page of one device reads all its values every 2 s, because it counts them by quality: 2.2 MB each time at 20,000 tags.
 
 **Solved since:** a tag addition at 200,000 tags read and checked the whole project (2.8 s with no load, D-659). It now reads and checks one
