@@ -52,6 +52,7 @@ redundancy:
   give_back: manual                  # or auto (needs a witness)
   give_back_after_s: 300             # auto: how long the primary stands by, ready, before it asks for the duty back
   project_sync: true                 # the standby copies the active node's project (the default)
+  # tls: ...                         # copy it encrypted: see "Copy the project over TLS"
 ```
 
 Node B is the same with `priority: secondary` and the addresses the other way round. `heartbeat_ms` and `takeover_ms` must be the
@@ -69,7 +70,8 @@ The load refuses a pair that is not consistent, with a plain sentence.
 The standby **pulls the project of the active node** whenever their revisions differ (each heartbeat carries the revision of
 `project.json` and `scripts/`): at the start, and after every change made on the active node, through the UI, the API or
 the command line. What is copied is the project only; **`node.yaml` is never copied** (hosts, secrets, outbox paths, the pair's own
-settings differ by design). The copy travels over TCP on the redundancy port, signed with the pair's secret.
+settings differ by design). The copy travels over TCP on the redundancy port, signed with the pair's secret. It is signed and not
+encrypted, unless you [switch TLS on](#copy-the-project-over-tls).
 
 - A project is **checked before it is written**: it is loaded with this node's own settings by the ordinary
   loader. One that does not load here (an unknown driver, a stream that names a connection this node lacks) is refused; the
@@ -89,6 +91,92 @@ settings differ by design). The copy travels over TCP on the redundancy port, si
   standby lacks is refused there).
 - `project_sync: false` turns all of this off (the standby keeps its own project and takes edits). Use it only if something
   else, for example configuration management, keeps the two projects equal.
+
+## Copy the project over TLS
+
+```yaml
+redundancy:
+  # the settings above, and
+  tls:
+    enabled: true
+    ca_file: /etc/opentag/pair/ca.pem             # the authorities that sign the certificate of the OTHER node
+    certificate: /etc/opentag/pair/node-a.pem     # the certificate of this node, with the chain
+    private_key: /etc/opentag/pair/node-a.key
+    peer_name: node-b                             # the name in the certificate of the other node; without it the host of `peer`
+```
+
+| What passes between the nodes | With `tls` | Without |
+|---|---|---|
+| the project, the scripts and the alarm state (TCP) | **encrypted**; both nodes show a certificate; signed with the pair's secret inside | signed, readable |
+| heartbeats (UDP): names, roles, epochs, revisions, whether TLS is on | signed, **readable** | the same |
+| calls to a witness host (UDP) | signed, **readable** | the same |
+| the lease on a broker | as the [connection to the broker](index.md) is | the same |
+
+So TLS keeps what is confidential, the project, from whoever listens on the network. It does not hide that there is a pair or which node
+is active, and it does not change how the pair decides: the shared secret is still needed. The protection of the heartbeats against
+replay is what it was. A node drops a heartbeat that is not newer than the last one of the same start of the other node. It does not
+recognise one that was recorded before the other node was last started.
+
+**Which certificate is accepted.** One that `ca_file` signs, that has not run out, and that has the name of the other node as *subject
+alternative name*: `peer_name`, or the host of `peer` when `peer_name` is not set. Both nodes check this, also the one that is
+called, so another computer with a certificate of the same authority gets nothing. The *common name* does not count. Each node calls the
+other one at some time, so its certificate must be good for a server and for a client: *extended key usage* `serverAuth` **and**
+`clientAuth`, or none. Do not use one certificate, or one with a wildcard, for several computers. Revocation lists are not read: to
+shut a certificate out before it ends, use an authority for the pair alone and replace it.
+
+**The key** must be closed to the other users of the computer (`chmod 600`, or `640` with the group of the engine). On Linux and macOS
+the engine does not use a key that every user can read or write. On Windows it does not look: set the permissions of the folder yourself.
+
+**There is no way back to a copy without TLS.** When a file is missing or wrong, a certificate is refused, or only one node has TLS on,
+nothing is copied. The heartbeats and a takeover go on, and **a standby that takes over does so with the last project it copied**. You see it
+
+- in the banner of the web UI of both nodes, and as `status.tls_error` of `GET /api/v1/redundancy`;
+- in the event log, as `pair.tls_files_unusable`, `pair.tls_refused`, `pair.tls_mismatch` or `pair.link_failed`;
+- for the files of a node, before you start it, with `opentag-engine check`.
+
+The standby tries the connection when it starts, every hour, and 30 seconds after a failure, also when there is nothing to copy. So a
+certificate that ran out is noticed within the hour.
+
+**To renew a certificate,** put the new files in place of the old ones, the key first. They are read again for each connection; nothing is
+restarted. When the authority changes too, put both, the old and the new one, into `ca_file` of both nodes first.
+
+The three paths are changed on the computer of the engine only (`opentag-engine config set redundancy.tls.ca_file …`), like every path of the
+settings. `enabled` and `peer_name` can also be changed on the page **Settings** and over the API. All of them need a restart of the engine.
+
+### Make the certificates
+
+Any authority will do. With OpenSSL, on a computer that you keep safe:
+
+```bash
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+  -subj "/CN=OpenTag pair" -keyout ca.key -out ca.pem
+for node in node-a node-b; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$node" -keyout $node.key -out $node.csr
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\n' "$node" > $node.ext
+  openssl x509 -req -in $node.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 825 -extfile $node.ext -out $node.pem
+done
+```
+
+Each node gets `ca.pem` and its own `.pem` and `.key`. `ca.key` belongs on neither. For a node that is known by its address, write
+`subjectAltName=IP:192.0.2.11`.
+
+### Turn it on in a pair that runs
+
+A node is restarted once each, always while it is the standby, so the only pause in the data is that of one planned switchover (about one
+scan). In between, the project is not copied: **do not change it from step 2 until step 3 is done.** What is acknowledged on the alarms in
+that time does not reach the other node either.
+
+1. On both nodes: put the files in place, set `ca_file`, `certificate`, `private_key` and, if needed, `peer_name`. Leave `enabled` off.
+   Look at `GET /api/v1/redundancy` of both: `witness_ok` and `peer_up` are true, and `project_sync_error` is null.
+2. On the **standby**: `opentag-engine config set redundancy.tls.enabled true`, then `opentag-engine check`, then restart it. Both nodes now say
+   that TLS is on at one of them only. That is right.
+3. When `witness_ok` and `peer_up` are true on both again: switch over (**Switch over** on the active node).
+4. On the node that is the standby now: the same as in step 2. When it is back, `tls_error` is null and `tls_ok_at` has a time on both
+   nodes, and the banner says that the project is copied over TLS.
+5. If the other node is to be the active one, switch over again.
+
+To turn it off, do the same with `false`. Without a witness there is no planned switchover: restart the standby, then the active
+node; the other one takes over after `takeover_ms`.
 
 ## Alarms keep their state across a takeover
 
@@ -110,7 +198,8 @@ a value that is not real. (The server does not publish a `ServerUriArray`: give 
 ## The web UI
 
 Every page of a node that belongs to a pair shows a **banner**: whether this node is the active one or a standby (and, on a
-standby, that changes are made on the active node), its epoch, and whether the other node is up. An admin gets a **Switch over**
+standby, that changes are made on the active node), its epoch, and whether the other node is up. With [TLS](#copy-the-project-over-tls)
+it also says that the project is copied over it, or why nothing is copied. An admin gets a **Switch over**
 button on the active node when the pair has a witness and the other node is ready; a viewer sees the banner only.
 
 ## What each role does
@@ -153,12 +242,14 @@ configuration reload on a standby keeps the new project and polls nothing until 
 
 - `GET /api/v1/redundancy` (viewer): `{enabled, pair, priority, witness, status: {role, epoch, since_ms, reason, peer_node, peer_role,
   peer_epoch, peer_silent_for_ms, peer_up, witness, witness_ok, lease_holder, sent, received, rejected_*, takeovers, demotions,
-  switchovers}}`.
+  switchovers, tls, peer_tls, tls_ok_at, tls_error}}`. `tls` and `peer_tls` say whether this node and the other one copy over TLS,
+  `tls_ok_at` is the last connection that both accepted, and `tls_error` why there was none since.
 - `/health` gains `role` (`active`, `standby`, `isolated`, `starting`), `epoch` and `pair_ok`; its `status` is `degraded` while the
   peer is silent. It stays `ok` while the witness is down, although nobody takes over then: watch `status.witness_ok` of
   `GET /api/v1/redundancy` on both nodes too.
 - The log: `pair.started`, `pair.role_changed` (with the reason: `claimed`, `takeover`, `peer_holds_lease`, `lease_lost`,
   `lease_unrenewed`, `peer_has_higher_epoch`, `switchover`, `giveback`), `pair.witness_unreachable`, `pair.bad_mac`, `pair.no_witness`;
+  with TLS `pair.tls_files_unusable`, `pair.tls_refused`, `pair.tls_mismatch`, `pair.link_failed`;
   `node_active` and `node_standby` when the node starts or stops its work.
 - The log of the witness: `witness.started`, `witness.lease_changed` (with the new holder and the epoch), `witness.bad_mac` and
   `witness.other_pair` for a request it does not answer, `witness.receive_failed`, `witness.epoch_not_saved`.

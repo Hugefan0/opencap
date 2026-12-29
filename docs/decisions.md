@@ -8496,3 +8496,32 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
+
+### D-807 Redundancy: mutual TLS for the copy, and the certificate has to be the peer's
+The standby copied the project over TCP signed and readable. `redundancy.tls` has the names and the rules of `iec104_server.tls` (D-772) and one more setting.
+
+- **The peer is known by its name, and not by its authority.** A plant has one authority for many devices, so "signed by ours" would let each of them fetch the project. The certificate needs
+  `peer_name` as subject alternative name, and without the setting the host of `redundancy.peer`. Both sides look, also the one that listens: rustls does that for a client only, so
+  `opentag_tls::Peer` adds it to the verifier of the server.
+- **Not a fingerprint:** each renewal would be a change of the settings of the other node, and an outage of the copy when it is forgotten.
+- **The HMAC stays inside.** A certificate that somebody got from the authority under the right name is not enough, and neither is the secret alone.
+- **The key is refused when every user of the computer can read or write it** (Unix). `opentag-tls` had no such check, and IEC 104 still has none: there it would stop connections
+  that work today.
+
+### D-808 Redundancy: heartbeats and the witness stay signed and readable
+They are datagrams. rustls has no DTLS, and we do not write our own. They carry names, roles, epochs and revisions, and no part of the project. The docs say so, and that a heartbeat recorded before the
+other node was last started is not recognised as a replay, which is as it was.
+
+### D-809 Redundancy: a pair in which one node has TLS copies nothing and fails over as before
+- **No fallback.** The side with TLS answers nobody without it; the side without does not try.
+- **The heartbeat says that a node has TLS on,** in a field that is left out without it, so a pair without TLS sends what it always sent. Both nodes know at once what is wrong and
+  say it in the status, the log and the banner. An older version ignores the field; its copies fail and the log says why.
+- **Bad files do not stop a node from starting,** as a bad project does not: it could be the only one that is left. `opentag-engine check` fails on them.
+- **That makes it possible to turn TLS on node by node.** The test for it is `redundancy_tls_e2e.rs`.
+
+### D-810 Redundancy: the standby tries the connection though there is nothing to copy
+A project can stay the same for months, and a certificate that ran out would be found at the next change or after a takeover. So with TLS the standby makes a connection at its start, every hour, and
+30 s after a failure. It asks for nothing, signed like the other requests. A handshake has 10 s and a task of its own, so one that stands still holds up neither the copies nor the heartbeats.
+
+### D-811 Settings of the pair are a change that needs a restart
+A reload never took over `redundancy.*`, and the list of pending changes said it would. It now says that a restart is needed.
