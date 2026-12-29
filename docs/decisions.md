@@ -8497,6 +8497,25 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
 
+### D-795 Long lists in the web UI: only the rows in view are in the page
+D-660 stopped the tree at 300 devices of a channel, a table at 500 tags and the Quick Client at 1,000 values, and said "use the filter". Other pages had no limit: the editor of a device with 20,000 tags
+held 620,000 elements, and `_System` of 2,000 devices stopped the browser. Every one of these lists now goes to its end.
+
+- **One piece of our own, `engine/ui/longlist.js`,** as an Alpine directive (`x-long`) and as a function for the tag picker. No library: what there is brings a framework, sets styles that our
+  Content-Security-Policy refuses, or knows neither tables nor trees.
+- **A list of at most 100 rows is drawn whole,** without any of this. A longer one has the rows in view and 30 on either side; two empty rows, hidden from a screen reader, are as high as the others. Heights
+  are measured, not assumed, and the rows in view stay where they are when the guess for the others was wrong.
+- **The list gives the rows, the page still decides what they are.** Selection, filter and order work on the whole list and never on rows of the page, so Ctrl+A, Shift and "disable the selected tags" include
+  what is not drawn.
+- **The row with the keyboard stays in the page** wherever the list is scrolled to, also across a refresh, and a cell that is being edited with it. The arrows go through all rows, in the tree and the
+  picker Home and End too; in a table these two scroll to its ends, as before. Text that is selected keeps its rows, up to 1,000.
+- **A screen reader is told the number of all rows and the place of each** (`aria-rowcount` and `aria-rowindex`; in a tree `aria-setsize` and `aria-posinset`, by level).
+- **Where:** the project tree, its tables of channels, devices, tags and system tags, the dashboard, the Quick Client, the pages of a channel, a device and its editor, the check page, and the tag picker.
+  Not where a list is paged by the engine (audit, history), stops with a note by design (browsing a device, active alarms), or is written by hand and stays short (users, roles, streams, log groups).
+- **Only what is drawn is asked for.** The values of a device with more than 500 tags are asked for by name (D-797), the system tags by page (D-796), and "Expand all" reads a device when it comes into view.
+- **The price:** the search of the browser (Ctrl+F) finds only rows that are drawn. The filter above each list goes through all of them.
+- **The script of the page Data Logger is loaded when that page is opened,** to make room: what the web UI loads at first stays below 300 kB.
+
 ### D-796 System tags a page at a time
 `GET /api/v1/system/tags` was one answer with everything: 8.5 MB at 2,000 devices, for a page of the web UI that shows forty rows.
 
