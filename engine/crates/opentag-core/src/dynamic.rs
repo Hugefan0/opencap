@@ -23,7 +23,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use tokio::sync::Notify;
 
@@ -32,6 +31,7 @@ use crate::config::drivers::{driver_info, Link};
 use crate::config::{DType, Device, DynamicTagsCfg, Tag};
 use crate::driver::{Driver, DriverFactory};
 use crate::sync::lock;
+use crate::time::Timestamp;
 
 /// The store slot of a device's dynamic tags. A device id is `channel/device` and a channel can never be named `_System`
 /// (reserved), so this is never the id of a device.
@@ -215,8 +215,8 @@ pub struct DynInfo {
     pub address: String,
     pub dtype: DType,
     pub dims: Option<Vec<u32>>,
-    pub created: DateTime<Utc>,
-    pub last_used: DateTime<Utc>,
+    pub created: Timestamp,
+    pub last_used: Timestamp,
     /// Monitored items that hold the tag now.
     pub items: usize,
 }
@@ -225,8 +225,8 @@ struct Entry {
     address: String,
     dtype: DType,
     dims: Option<Vec<u32>>,
-    created: DateTime<Utc>,
-    last_used: DateTime<Utc>,
+    created: Timestamp,
+    last_used: Timestamp,
     used: Instant,
     items: usize,
 }
@@ -416,7 +416,7 @@ impl DynamicTags {
             )));
         };
         let key = key_of(address, dtype);
-        let wall = Utc::now();
+        let wall = Timestamp::now();
         if let Some(e) = st.wanted.get_mut(&key) {
             e.used = now;
             e.last_used = wall;
@@ -467,7 +467,7 @@ impl DynamicTags {
     pub fn touch(&self, device_id: &str, key: &str) {
         if let Some(e) = lock(&self.inner).devices.get_mut(device_id).and_then(|d| d.wanted.get_mut(key)) {
             e.used = Instant::now();
-            e.last_used = Utc::now();
+            e.last_used = Timestamp::now();
         }
     }
 
@@ -476,7 +476,7 @@ impl DynamicTags {
         if let Some(e) = lock(&self.inner).devices.get_mut(device_id).and_then(|d| d.wanted.get_mut(key)) {
             e.items = e.items.saturating_add_signed(delta);
             e.used = Instant::now();
-            e.last_used = Utc::now();
+            e.last_used = Timestamp::now();
         }
     }
 

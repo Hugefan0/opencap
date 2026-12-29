@@ -13,6 +13,7 @@
 | `byte_order_big` | bool | true | `siemens_tcpip_ethernet.DEVICE_ADDRESSING_BYTE_ORDER` (false = Kepware "Little Endian": the bytes of every 16/32/64-bit value reversed; not applied to timers, counters, strings) |
 | `max_gap` | int | 16 | — (unused bytes allowed between merged tags; timers/counters: `max_gap` / 2 elements) |
 | `nonnormal_float` | "zero" \| "unmodified" | "zero" | — (NaN/Inf/denormal REAL/LREAL; Kepware's channel default "Replace with Zero") |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 **No browse.** S7 has no service that lists tags: symbol names exist only in the TIA Portal project, so the browse route
 answers 409 with that reason. Add tags by hand (`DB1,REAL8`, `M10.3`, `I0.0`, `QW4`) or generate many from a template

@@ -374,7 +374,7 @@ fn run_service() -> Result<i32> {
         set(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0, Duration::ZERO);
         eventlog::report(eventlog::Level::Info, &format!("{SERVICE_NAME} started (config {})", config_label()));
     };
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = run::runtime(&config)?;
     let log_file = Some(base.join("logs").join("opentag-engine.log"));
     let args = run::Args { config, log_file, ..run::Args::default() };
     let result = rt.block_on(run::run(&args, stop, ready));

@@ -97,6 +97,17 @@ async fn run_read_change_restart_and_the_wizard_routes() {
     let (_, dry) = node.http("POST", &path, "ada", Some(&json!({"tags": found})));
     assert_eq!((dry["summary"]["new"].clone(), dry["summary"]["invalid"].clone()), (json!(4), json!(0)), "{dry}");
 
+    // over the API no device names a file of the computer that the project does not name (D-772)
+    let mut files = unsaved.clone();
+    files["params"] = json!({"tls": true, "ca_file": "/etc/hostname", "certificate": "a.pem", "private_key": "a.key"});
+    let locked = "changes on the computer of the engine only";
+    let (st, e) = node.http("POST", "/api/v1/devices/test", "ada", Some(&files));
+    assert!((400..500).contains(&st) && e.to_string().contains(locked), "{st} {e}");
+    let (st, e) = node.http("POST", "/api/v1/devices/browse", "ada", Some(&json!({"device": files})));
+    assert!((400..500).contains(&st) && e.to_string().contains(locked), "{st} {e}");
+    let (st, e) = node.change("POST", "/api/v1/channels/Sub/devices", Some(&files));
+    assert!(st == 403 && e.to_string().contains(locked), "{st} {e}");
+
     // a setting no device can run with is refused at the write
     let body = json!({"name": "Z", "driver": "iec104", "host": "192.0.2.1", "port": 2404, "params": {"k": 4, "w": 9}});
     let (st, e) = node.change("POST", "/api/v1/channels/Sub/devices", Some(&body));

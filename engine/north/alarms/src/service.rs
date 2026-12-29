@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::Value as Json;
 use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
@@ -24,7 +24,7 @@ use crate::store::{HistoryQuery, Store, StoreError, Write};
 #[derive(Debug, Clone, Copy)]
 pub struct Now {
     pub ms: i64,
-    pub utc: DateTime<Utc>,
+    pub utc: Timestamp,
 }
 
 impl Now {

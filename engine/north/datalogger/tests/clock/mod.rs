@@ -5,33 +5,33 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 
 use opentag_datalogger::sink::{Clock, PruneControl, PruneGuard, PruneStats};
 
 /// `pass` moves both clocks (time going by); `step_wall` moves only the wall clock (an NTP step, a manual change).
 pub struct ManualClock {
-    wall: Mutex<DateTime<Utc>>,
+    wall: Mutex<Timestamp>,
     mono: Mutex<Duration>,
 }
 
 impl ManualClock {
-    pub fn new(wall: DateTime<Utc>) -> Arc<ManualClock> {
+    pub fn new(wall: Timestamp) -> Arc<ManualClock> {
         Arc::new(ManualClock { wall: Mutex::new(wall), mono: Mutex::new(Duration::from_secs(1000)) })
     }
 
     pub fn pass(&self, d: Duration) {
-        *self.wall.lock().unwrap() += chrono::Duration::from_std(d).unwrap();
+        *self.wall.lock().unwrap() += Span::try_from(d).unwrap();
         *self.mono.lock().unwrap() += d;
     }
 
-    pub fn step_wall(&self, d: chrono::Duration) {
+    pub fn step_wall(&self, d: Span) {
         *self.wall.lock().unwrap() += d;
     }
 }
 
 impl Clock for ManualClock {
-    fn wall(&self) -> DateTime<Utc> {
+    fn wall(&self) -> Timestamp {
         *self.wall.lock().unwrap()
     }
 
@@ -43,8 +43,8 @@ impl Clock for ManualClock {
 pub const HOUR: Duration = Duration::from_secs(3600);
 
 /// The true time of the tests: 2026-12-03 12:00 UTC.
-pub fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 3, 12, 0, 0).unwrap()
+pub fn t0() -> Timestamp {
+    Timestamp::utc(2026, 12, 3, 12, 0, 0).unwrap()
 }
 
 /// A guard on `clock` with a step limit of an hour and a hold of a day, and the numbers it feeds.

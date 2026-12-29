@@ -24,7 +24,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use opentag_core::config::iec104_server::{Iec104RedundancyGroup, Iec104ServerTls};
+use opentag_core::time::Span;
 use opentag_core::value::{Quality, Value};
+use opentag_north::server::ServerReport;
+use opentag_testkit::pki::Authority;
 use rig::*;
 
 /// 2026-06-15 12:30:01.500 UTC, which is `rig::t0()`.
@@ -47,7 +51,7 @@ fn required() -> bool {
     std::env::var_os("OPENTAG_REQUIRE_IEC104_PEER").is_some()
 }
 
-fn start(port: u16, wait_ms: u32) -> Option<Master> {
+fn start(port: u16, wait_ms: u32, tls: &[&str]) -> Option<Master> {
     let Some(exe) = std::env::var_os("OPENTAG_IEC104_CLIENT").filter(|p| std::path::Path::new(p).is_file()) else {
         assert!(!required(), "OPENTAG_REQUIRE_IEC104_PEER is set but OPENTAG_IEC104_CLIENT names no executable");
         eprintln!(
@@ -58,6 +62,7 @@ fn start(port: u16, wait_ms: u32) -> Option<Master> {
     // CP56Time2a of lib60870 is local time: the expected values are UTC
     let mut child = Command::new(exe)
         .args(["127.0.0.1", &port.to_string(), "1", &wait_ms.to_string()])
+        .args(tls)
         .env("TZ", "UTC")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -133,7 +138,7 @@ impl Master {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_foreign_master_interrogates_reads_is_refused_when_it_commands_and_gets_spontaneous_data() {
     let r = rig(|_| {}).await;
-    let Some(mut m) = start(r.port, 6000) else { return };
+    let Some(mut m) = start(r.port, 6000, &[]) else { return };
 
     m.wait_for("COMMANDS_DONE").await;
     // everything the master did until now, as it decoded the server's answers
@@ -179,7 +184,7 @@ async fn a_foreign_master_interrogates_reads_is_refused_when_it_commands_and_get
     assert_eq!(c.reads.load(Relaxed), 1);
 
     // spontaneous data while the master is connected: the new value with its source time, then quality changes
-    let t1 = t0() + chrono::Duration::minutes(5);
+    let t1 = t0() + Span::from_mins(5);
     r.set_at("Level", Value::Float(20.25), t1);
     let l = m.wait_for_line("OBJ ioa=1001 value=20.250", "").await;
     assert_eq!(l, format!("OBJ ioa=1001 value=20.250 q=0x00 time_ms={} time_iv=0 time_su=0", T0_MS + 300_000));
@@ -210,4 +215,38 @@ async fn a_foreign_master_interrogates_reads_is_refused_when_it_commands_and_get
     }
     eprintln!("lib60870-C master saw:\n{}", m.seen.join("\n"));
     r.stop().await;
+}
+
+/// The two connections of the master are one redundancy group: the second takes the data over, the first stays open and gets
+/// nothing any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_master_switches_to_its_second_connection_over_tls_1_2_and_1_3() {
+    let ca = Authority::new();
+    let (server, client) = (ca.sign("server"), ca.sign("client"));
+    for version in ["12", "13"] {
+        let r = rig(|c| {
+            c.redundancy_groups =
+                vec![Iec104RedundancyGroup { name: "Centre".into(), clients: vec!["127.0.0.1".into()] }];
+            c.tls = Iec104ServerTls {
+                enabled: true,
+                ca_file: Some(ca.ca_file.clone()),
+                certificate: Some(server.certificate.clone()),
+                private_key: Some(server.private_key.clone()),
+            };
+        })
+        .await;
+        let tls = ["tls", &ca.ca_file, &client.certificate, &client.private_key, version];
+        let Some(mut m) = start(r.port, 0, &tls) else { return };
+        m.wait_for("COMMANDS_DONE").await;
+        assert_eq!(m.objects("ASDU type=13 cot=20 ca=1 ")[0], "OBJ ioa=1001 value=12.500 q=0x00", "TLS {version}");
+        m.wait_for("SECOND_DONE first_closed=0").await;
+        assert!(m.has("SECOND ASDU type=13 cot=20"), "the interrogation over the second connection: {:?}", m.seen);
+        r.set("Level", Value::Float(20.25));
+        m.wait_for_line("SECOND ASDU type=36 cot=3", "").await;
+        assert!(!m.seen.iter().any(|l| l.contains("value=20.250")), "the first connection gets nothing any more");
+        let group = r.status.snapshot()["redundancy_groups"][0].clone();
+        assert_eq!((&group["name"], &group["switchovers"]), (&"Centre".into(), &1.into()));
+        m.wait_for("DONE").await;
+        r.stop().await;
+    }
 }

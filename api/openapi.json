@@ -179,6 +179,15 @@
             ],
             "title": "Last Good"
           },
+          "scan_mode": {
+            "description": "Only for a device that is not periodic (D-769). One that is read on demand and was not asked yet is `offline` without a `last_error`.",
+            "enum": [
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "state": {
             "anyOf": [
               {
@@ -297,15 +306,72 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one; left out while it is 0",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Left out while the channel has none."
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Drivers",
+            "description": "The drivers of its devices, sorted, each once (D-778)."
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of all its devices."
+          },
+          "tags_enabled": {
+            "type": "integer",
+            "title": "Tags Enabled",
+            "description": "Those whose own switch and tag groups are on. The switches of the channel and the device are not looked at."
           }
         },
         "required": [
           "name",
           "enabled",
-          "devices"
+          "devices",
+          "drivers",
+          "tags",
+          "tags_enabled"
         ],
         "title": "ChannelListItem",
         "type": "object"
@@ -325,6 +391,14 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one; left out while it is 0",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -332,13 +406,62 @@
           "revision": {
             "title": "Revision",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Left out while the channel has none."
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Drivers",
+            "description": "The drivers of its devices, sorted, each once (D-778)."
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of all its devices."
+          },
+          "tags_enabled": {
+            "type": "integer",
+            "title": "Tags Enabled",
+            "description": "Those whose own switch and tag groups are on. The switches of the channel and the device are not looked at."
           }
         },
         "required": [
           "revision",
           "name",
           "enabled",
-          "devices"
+          "devices",
+          "drivers",
+          "tags",
+          "tags_enabled"
         ],
         "title": "ChannelResource",
         "type": "object"
@@ -356,11 +479,20 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "serialization": {
+            "$ref": "#/components/schemas/ChannelSerialization"
+          },
+          "tags": {
+            "type": "integer",
+            "title": "Tags",
+            "description": "Configured tags of its devices."
           }
         },
         "required": [
           "name",
-          "devices"
+          "devices",
+          "tags"
         ],
         "title": "ChannelStatus",
         "type": "object"
@@ -380,9 +512,52 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -407,9 +582,52 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "inter_device_delay_ms": {
+            "default": 0,
+            "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+            "maximum": 60000,
+            "minimum": 0,
+            "title": "Inter Device Delay Ms",
+            "type": "integer"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "default": 1,
+            "description": "requests of one turn in the group",
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -419,7 +637,7 @@
       },
       "ConfigChannelPatch": {
         "additionalProperties": false,
-        "description": "Rename or enable/disable a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
+        "description": "Rename, describe, switch or set a channel (devices have their own routes). JSON merge patch (RFC 7386): only the keys to change; null removes a key.",
         "properties": {
           "enabled": {
             "anyOf": [
@@ -427,6 +645,21 @@
                 "default": true,
                 "title": "Enabled",
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inter_device_delay_ms": {
+            "anyOf": [
+              {
+                "default": 0,
+                "description": "how long the wire of the channel stays idle before a request to another device than the last one",
+                "maximum": 60000,
+                "minimum": 0,
+                "title": "Inter Device Delay Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -443,6 +676,46 @@
                 "type": "null"
               }
             ]
+          },
+          "serialization_group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "channels with the same group share one medium: one request at a time over all of them, in turns",
+            "title": "Serialization Group"
+          },
+          "transactions_per_turn": {
+            "anyOf": [
+              {
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "requests of one turn in the group",
+            "title": "Transactions Per Turn"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`. null removes it."
           }
         },
         "type": "object"
@@ -453,6 +726,21 @@
           "channel": {
             "title": "Channel",
             "type": "string"
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "demote_after": {
             "default": 3,
@@ -504,9 +792,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -547,6 +852,17 @@
             "title": "Retries",
             "type": "integer"
           },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "scan_ms": {
             "default": 1000,
             "title": "Scan Ms",
@@ -568,6 +884,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -590,6 +918,21 @@
             "title": "Channel",
             "type": "string"
           },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "demote_after": {
             "default": 3,
             "title": "Demote After",
@@ -640,9 +983,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -683,6 +1043,17 @@
             "title": "Retries",
             "type": "integer"
           },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "scan_ms": {
             "default": 1000,
             "title": "Scan Ms",
@@ -704,6 +1075,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -723,6 +1106,20 @@
               {
                 "title": "Channel",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -814,11 +1211,42 @@
               }
             ]
           },
+          "hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HostPort"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "title": "Hosts"
+          },
           "id": {
             "anyOf": [
               {
                 "title": "Id",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inter_request_delay_ms": {
+            "anyOf": [
+              {
+                "default": 0,
+                "description": "the pause after each request to this device before its next one; the channel waits with it",
+                "maximum": 300000,
+                "minimum": 0,
+                "title": "Inter Request Delay Ms",
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -913,6 +1341,23 @@
               }
             ]
           },
+          "scan_mode": {
+            "anyOf": [
+              {
+                "default": "periodic",
+                "enum": [
+                  "periodic",
+                  "demand",
+                  "client"
+                ],
+                "title": "Scan Mode",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "scan_ms": {
             "anyOf": [
               {
@@ -962,6 +1407,18 @@
                 "type": "null"
               }
             ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "type": "object"
@@ -973,6 +1430,21 @@
           "channel": {
             "title": "Channel",
             "type": "string"
+          },
+          "connect_timeout_ms": {
+            "anyOf": [
+              {
+                "description": "the most one connect attempt may take; it can only shorten what the driver allows; not set: what the driver needs",
+                "maximum": 30000,
+                "minimum": 1000,
+                "title": "Connect Timeout Ms",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "demote_after": {
             "default": 3,
@@ -1024,9 +1496,26 @@
             "title": "Host",
             "type": "string"
           },
+          "hosts": {
+            "description": "other addresses of the same device, taken in turn when it cannot be reached; `host` and `port` come first",
+            "items": {
+              "$ref": "#/components/schemas/HostPort"
+            },
+            "maxItems": 8,
+            "title": "Hosts",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inter_request_delay_ms": {
+            "default": 0,
+            "description": "the pause after each request to this device before its next one; the channel waits with it",
+            "maximum": 300000,
+            "minimum": 0,
+            "title": "Inter Request Delay Ms",
+            "type": "integer"
           },
           "min_scan_ms": {
             "default": 1000,
@@ -1067,6 +1556,17 @@
             "title": "Retries",
             "type": "integer"
           },
+          "scan_mode": {
+            "default": "periodic",
+            "description": "Who decides when the device is read (D-769): `periodic` reads every tag at its rate; `demand` reads nothing until somebody asks (read-once); `client` reads a tag without a `scan_ms` of its own as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at `scan_ms` while no client watches it.",
+            "enum": [
+              "periodic",
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
+          },
           "scan_ms": {
             "default": 1000,
             "title": "Scan Ms",
@@ -1088,6 +1588,18 @@
             "default": 3000,
             "title": "Timeout Ms",
             "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "A note for people (D-778). It is shown by the API, the web UI and `_System._Description`."
           }
         },
         "required": [
@@ -1184,6 +1696,36 @@
             "default": false,
             "title": "Clamp Lo",
             "type": "boolean"
+          },
+          "dtype": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bool",
+                  "int16",
+                  "uint16",
+                  "int32",
+                  "uint32",
+                  "int64",
+                  "uint64",
+                  "float32",
+                  "float64",
+                  "string",
+                  "int8",
+                  "uint8",
+                  "bcd16",
+                  "bcd32",
+                  "date"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The type of the value after scaling (D-780): a whole-number type rounds half to even, and a value it cannot hold is bad_decode. Absent or null: float64. It and the tag's own type must be numbers (not bool, string or date).",
+            "title": "Dtype"
           },
           "eng_hi": {
             "default": 1000.0,
@@ -1588,6 +2130,11 @@
       "DeviceDetail": {
         "additionalProperties": true,
         "properties": {
+          "active_path": {
+            "description": "`host:port` in use now; only for a device with `hosts`",
+            "title": "Active Path",
+            "type": "string"
+          },
           "bad_config": {
             "items": {
               "type": "string"
@@ -1601,6 +2148,31 @@
           "channel": {
             "title": "Channel",
             "type": "string"
+          },
+          "connect_timeout": {
+            "additionalProperties": false,
+            "description": "The most one connect attempt takes: `effective_ms`, and what it comes from: `connect_timeout_ms` of the device (`explicit`), what the driver needs (`driver`), or `timeout_ms` with a margin (`request_timeout`)",
+            "properties": {
+              "effective_ms": {
+                "title": "Effective Ms",
+                "type": "integer"
+              },
+              "source": {
+                "enum": [
+                  "explicit",
+                  "driver",
+                  "request_timeout"
+                ],
+                "title": "Source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective_ms",
+              "source"
+            ],
+            "title": "Connect Timeout",
+            "type": "object"
           },
           "driver": {
             "title": "Driver",
@@ -1624,6 +2196,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "path_switches": {
+            "description": "Changes to the next address since the channel started; only for a device with `hosts`",
+            "title": "Path Switches",
+            "type": "integer"
           },
           "plan_error": {
             "anyOf": [
@@ -1652,6 +2229,15 @@
             "description": "Only for a device with tags delivered between scans (D-460): live (a subscription is established), subscribed_tags, refused (tag -> the device's reason; these tags are polled), updates and overflow (counters since the process started), queued, queue_capacity.",
             "title": "Push",
             "type": "object"
+          },
+          "scan_mode": {
+            "description": "Only for a device that is not periodic (D-769). One that is read on demand and was not asked yet is `offline` without a `last_error`.",
+            "enum": [
+              "demand",
+              "client"
+            ],
+            "title": "Scan Mode",
+            "type": "string"
           },
           "state": {
             "anyOf": [
@@ -2572,6 +3158,13 @@
           "transport": {
             "title": "Transport",
             "type": "string"
+          },
+          "address_help": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressForm"
+            },
+            "description": "How an address is written, area by area (since 3.4.0)."
           }
         },
         "required": [
@@ -4285,6 +4878,11 @@
           "data": {
             "title": "Data"
           },
+          "dry_run": {
+            "description": "the change was asked for with `dry_run`: nothing was written, and `revision` is the one there is",
+            "title": "Dry Run",
+            "type": "boolean"
+          },
           "files": {
             "items": {
               "type": "string"
@@ -4301,7 +4899,7 @@
             "type": "boolean"
           },
           "references_updated": {
-            "description": "what the rename of a tag rewrote elsewhere in the project in the same write: each `{kind, id, field, from, to}` (an alarm's `tag`, a derived tag's input, a column or a literal `select` entry of a stream or log group); left out when nothing was rewritten",
+            "description": "what a rename (of a tag, a group, a device or a channel) rewrote elsewhere in the same write: each `{kind, id, field, from, to}` (an alarm's `tag`, a derived tag's input, a column or a `select` entry of a stream or log group, a setting of the node); left out when nothing was rewritten",
             "items": {
               "additionalProperties": true,
               "type": "object"
@@ -6210,7 +6808,8 @@
             "enum": [
               "expression",
               "script",
-              "totalizer"
+              "totalizer",
+              "window"
             ],
             "type": "string"
           },
@@ -6300,6 +6899,83 @@
               }
             ],
             "default": null
+          },
+          "persist": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "totalizer: keep the total across restarts (default true); window: keep the samples (default false)"
+          },
+          "aggregate": {
+            "anyOf": [
+              {
+                "enum": [
+                  "avg",
+                  "min",
+                  "max",
+                  "sum",
+                  "count",
+                  "rate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window: what is computed over the good samples of the window"
+          },
+          "window_ms": {
+            "anyOf": [
+              {
+                "maximum": 604800000,
+                "minimum": 1000,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window: the length of the window in ms"
+          },
+          "window_mode": {
+            "default": "sliding",
+            "enum": [
+              "sliding",
+              "tumbling"
+            ],
+            "type": "string",
+            "description": "window: sliding = the last window_ms; tumbling = consecutive windows, the output is the last one that ended"
+          },
+          "window_align": {
+            "default": "start",
+            "enum": [
+              "start",
+              "clock"
+            ],
+            "type": "string",
+            "description": "tumbling window: start = the windows begin at the first evaluation; clock = at round times of the clock (window_ms divides a day evenly, or is 7 days, which begin on Monday)"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "window with window_align clock: the IANA time zone of its round times, for example Europe/Berlin (default UTC)"
           }
         },
         "required": [
@@ -6482,6 +7158,45 @@
                   "string",
                   "null"
                 ]
+              },
+              "windows": {
+                "type": "object",
+                "description": "the same for the file of the windows with `persist: true` (D-774): `restored` counts the windows that had samples still inside them at start, and `problem` says why windows started empty",
+                "properties": {
+                  "running": {
+                    "type": "boolean"
+                  },
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "interval_s": {
+                    "type": "integer"
+                  },
+                  "restored": {
+                    "type": "integer"
+                  },
+                  "last_saved": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "problem": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -8939,7 +9654,7 @@
       },
       "Iec104ServerStatus": {
         "title": "Iec104ServerStatus",
-        "description": "The IEC 104 server's live numbers: the shared ones (each connection also has `started`, the STARTDT state, and `queued`), and `common_address`, `data_transfer_started`, `interrogations` ({general, counter}), `reads`, `spontaneous` ({asdus, objects, dropped}), `asdus` ({in, out}), `negative_confirmations`, `unknown_types`, `link_errors`.",
+        "description": "The IEC 104 server's live numbers: the shared ones (each connection also has `started`, the STARTDT state, and `queued`), and `common_address`, `data_transfer_started`, `interrogations` ({general, counter}), `reads`, `spontaneous` ({asdus, objects, dropped}), `asdus` ({in, out}), `negative_confirmations`, `unknown_types`, `link_errors`, and with `iec104_server.redundancy_groups` in the settings `redundancy_groups`: which connection of each group has data transfer, and how often it went to another one.",
         "allOf": [
           {
             "$ref": "#/components/schemas/NorthServerStatus"
@@ -8974,6 +9689,36 @@
               },
               "link_errors": {
                 "type": "integer"
+              },
+              "redundancy_groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "started",
+                    "switchovers"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "started": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "address and port of the client whose connection has data transfer"
+                    },
+                    "switchovers": {
+                      "type": "integer"
+                    }
+                  }
+                }
               }
             }
           }
@@ -9830,6 +10575,722 @@
             ]
           }
         }
+      },
+      "HostPort": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Port",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "title": "HostPort",
+        "type": "object"
+      },
+      "ChannelSerialization": {
+        "additionalProperties": true,
+        "description": "The turns of a channel with a `serialization_group`",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "owner": {
+            "description": "It is this channel's turn now",
+            "title": "Owner",
+            "type": "boolean"
+          },
+          "owned_seconds": {
+            "description": "Seconds its turns took (`serialization_owned_seconds_total`)",
+            "title": "Owned Seconds",
+            "type": "number"
+          },
+          "transactions_per_turn": {
+            "title": "Transactions Per Turn",
+            "type": "integer"
+          },
+          "turns": {
+            "description": "Turns it had since the engine started (`serialization_turns_total`)",
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "owner",
+          "owned_seconds",
+          "transactions_per_turn",
+          "turns"
+        ],
+        "title": "ChannelSerialization",
+        "type": "object"
+      },
+      "NodeSettingsWritten": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WriteResult"
+          },
+          {
+            "type": "object",
+            "required": [
+              "restart_needed"
+            ],
+            "properties": {
+              "restart_needed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "the blocks of the settings that are not in force until the engine is started again (`mqtt`, `api`, `runtime`, ...), as `GET /project/pending` says them; empty when a reload is enough"
+              }
+            }
+          }
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "description": "A long action (D-784). It is in memory: a restart of the engine forgets it.",
+        "required": [
+          "id",
+          "href",
+          "action",
+          "device",
+          "started_by",
+          "ttl_s",
+          "state",
+          "error",
+          "result"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string",
+            "description": "`/api/v1/jobs/{id}`"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "browse"
+            ]
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the device it is about; null: one that is not saved"
+          },
+          "started_by": {
+            "type": "string"
+          },
+          "ttl_s": {
+            "type": "integer",
+            "description": "seconds it is kept once it has ended"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why it failed"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowseResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what the request would have answered with, once it is `done`"
+          }
+        }
+      },
+      "ProtocolTraceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "duration_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 600
+          },
+          "max_entries_per_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 500,
+            "description": "Over this, entries are counted and reported as one `dropped` entry"
+          },
+          "max_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10,
+            "description": "Nodes named in one entry; `node_count` says how many there were"
+          },
+          "include_values": {
+            "type": "boolean",
+            "default": false,
+            "description": "Record the values of Read and Write. Passwords and tokens are never recorded."
+          }
+        },
+        "title": "ProtocolTraceRequest"
+      },
+      "ProtocolTraceEntry": {
+        "type": "object",
+        "title": "ProtocolTraceEntry",
+        "required": [
+          "seq",
+          "source",
+          "time",
+          "kind"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string",
+            "const": "north.opcua_server.trace"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "request",
+              "nodes",
+              "dropped"
+            ],
+            "description": "`nodes`: nodes that could not be given to one request with certainty; `dropped`: the rate limit"
+          },
+          "service": {
+            "type": "string",
+            "description": "For example `Read`, `Browse`, `CreateSession`, `Publish`"
+          },
+          "session": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_handle": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "node_count": {
+            "type": "integer"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "node"
+              ],
+              "properties": {
+                "node": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string",
+            "description": "Why something of the request is empty"
+          }
+        }
+      },
+      "ProtocolTrace": {
+        "type": "object",
+        "title": "ProtocolTrace",
+        "required": [
+          "running",
+          "source",
+          "entries",
+          "dropped",
+          "last_seq"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProtocolTraceRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "integer",
+            "description": "Entries held"
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProtocolTraceEntry"
+            },
+            "description": "Only of a read"
+          },
+          "next": {
+            "type": "integer",
+            "description": "Only of a read"
+          },
+          "warning": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckHintOwnChannel": {
+        "type": "object",
+        "title": "CheckHintOwnChannel",
+        "description": "A channel with an estimated load over 100 %.",
+        "required": [
+          "kind",
+          "channel",
+          "load",
+          "move",
+          "load_after",
+          "too_slow",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "own_channel"
+            ]
+          },
+          "channel": {
+            "type": "string"
+          },
+          "load": {
+            "type": "number",
+            "description": "1 is 100 %"
+          },
+          "move": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "what to move, each entry to a channel of its own; empty when moving does not help"
+          },
+          "load_after": {
+            "type": "number",
+            "description": "the load of the channel after the moves"
+          },
+          "too_slow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "devices",
+                "load"
+              ],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "one device, or all devices of a serial line"
+                },
+                "load": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "over 100 % on their own: only a slower scan or fewer tags help"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "CheckHintSharedMedium": {
+        "type": "object",
+        "title": "CheckHintSharedMedium",
+        "description": "A serialization group with an estimated load over 100 %. Moving a device to another channel does not help it.",
+        "required": [
+          "kind",
+          "group",
+          "channels",
+          "load",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shared_medium"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "description": "the `serialization_group`"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "its enabled channels"
+          },
+          "load": {
+            "type": "number",
+            "description": "of all of them together; 1 is 100 %"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "CheckHintSharedEndpoint": {
+        "type": "object",
+        "title": "CheckHintSharedEndpoint",
+        "description": "An endpoint that several channels poll, or that has more devices than it takes connections.",
+        "required": [
+          "kind",
+          "endpoint",
+          "channels",
+          "devices",
+          "connections",
+          "limit",
+          "limit_of",
+          "over_limit",
+          "one_line",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "shared_endpoint"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`host:port`, or `tcp host:port` and `serial port` for a serial line"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the channels that poll it"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the ids of their devices"
+          },
+          "connections": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many connections the engine opens to it at most; null for UDP"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many it takes, where the maker names a number"
+          },
+          "limit_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what has the limit"
+          },
+          "over_limit": {
+            "type": "boolean"
+          },
+          "one_line": {
+            "type": "boolean",
+            "description": "one serial line: the channels share the connection and wait for each other"
+          },
+          "text": {
+            "type": "string",
+            "description": "the hint in English, as `opentag-engine check` prints it"
+          }
+        }
+      },
+      "AddressForm": {
+        "type": "object",
+        "title": "AddressForm",
+        "description": "One way to write an address of a driver.",
+        "required": [
+          "area",
+          "form",
+          "example",
+          "dtype"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "what it addresses"
+          },
+          "form": {
+            "type": "string",
+            "description": "how it is written"
+          },
+          "example": {
+            "type": "string",
+            "description": "an address that the driver takes"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "the dtype to begin with"
+          }
+        }
+      },
+      "AddressHelp": {
+        "type": "object",
+        "title": "AddressHelp",
+        "required": [
+          "driver",
+          "forms",
+          "examples",
+          "dtypes"
+        ],
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "forms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressForm"
+            },
+            "description": "How an address is written, area by area (since 3.4.0)."
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dtypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the dtypes the driver reads"
+          }
+        }
+      },
+      "BrowseEntry": {
+        "type": "object",
+        "title": "BrowseEntry",
+        "required": [
+          "kind",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "channel",
+              "device",
+              "group",
+              "tag"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "what to ask for next, and for a tag its path as alarms, streams and log groups name it; that of a system tag has dots: `Channel.Device._System._Error`"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "not for a group; of a tag: whether it and everything above it is switched on"
+          },
+          "tags": {
+            "type": "integer",
+            "description": "how many tags are below it; not for a tag"
+          },
+          "devices": {
+            "type": "integer",
+            "description": "of a channel"
+          },
+          "driver": {
+            "type": "string",
+            "description": "of a device; `derived` for the derived tags"
+          },
+          "dtype": {
+            "type": "string",
+            "description": "of a tag"
+          },
+          "address": {
+            "type": "string",
+            "description": "of a tag of a device"
+          },
+          "description": {
+            "type": "string",
+            "description": "of a tag that has one"
+          },
+          "system": {
+            "type": "boolean",
+            "description": "a system tag, or a folder of them"
+          }
+        }
+      },
+      "BrowsePage": {
+        "type": "object",
+        "title": "BrowsePage",
+        "required": [
+          "path",
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "revision"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowseEntry"
+            },
+            "description": "groups before tags, otherwise in the order of the project"
+          },
+          "total": {
+            "type": "integer",
+            "description": "the entries of all pages"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "string"
+          }
+        }
       }
     },
     "responses": {
@@ -9869,7 +11330,7 @@
   "info": {
     "description": "Admin and configuration API of opentag (contract: api/README.md). Somebody who asks for more than the open routes signs in with a user account (RFC 0005): with a session of `POST /api/v1/login`, or with HTTP Basic. An account has a role for the whole node, or access to some stations (section 13): `x-permission` is what an operation takes of a role, `x-station` what it takes of the latter at one station; without `x-station` they are refused with 403. An operation about a device, a tag or a channel of a station that somebody does not see answers 404, and the lists leave it out.",
     "title": "opentag",
-    "version": "3.3.0"
+    "version": "3.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10669,6 +12130,17 @@
             }
           },
           {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -10816,7 +12288,8 @@
         ],
         "x-station": [
           "project.edit"
-        ]
+        ],
+        "description": "Needs `project.edit`; another `name` needs it for the whole node, not at the station only. With another name every path below the channel changes: alarms, derived tags, streams, log groups, the maps of the Modbus, IEC 104 and DNP3 servers, `sparkplug.devices` and the access of accounts to the station follow in the same change. 409 with the list when something cannot follow: a write grant, or a `select` whose pattern would no longer reach a tag."
       }
     },
     "/api/v1/channels/{channel}/devices": {
@@ -13122,7 +14595,7 @@
     },
     "/api/v1/devices/browse": {
       "post": {
-        "description": "Needs `devices.probe`. Lists the address space of a device config that is not saved (the new-device wizard), over one connection that is closed again. Read and list services only (ADR-0008). Body: `{\"device\": {...}, \"parent\"?, \"depth\"?, \"limit\"?}`.",
+        "description": "Needs `devices.probe`. Lists the address space of a device config that is not saved (the new-device wizard), over one connection that is closed again. Read and list services only (ADR-0008). Body: `{\"device\": {...}, \"parent\"?, \"depth\"?, \"limit\"?}`. With `Prefer: respond-async` it does not wait for the device: the answer is 202 with a job (`GET /api/v1/jobs/{id}`).",
         "operationId": "browse_unsaved_device_api_v1_devices_browse_post",
         "requestBody": {
           "content": {
@@ -13145,6 +14618,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 20000
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                    "description": "with `Prefer: respond-async`"
                   }
                 },
                 "required": [
@@ -13209,7 +14689,22 @@
             "description": "a parameter is out of range, or (unsaved device) the device config does not load"
           },
           "429": {
-            "$ref": "#/components/responses/TryLater"
+            "description": "as many browse jobs run as may (4)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "502": {
             "content": {
@@ -13220,6 +14715,29 @@
               }
             },
             "description": "the device could not be reached or did not answer"
+          },
+          "202": {
+            "description": "`Prefer: respond-async`: the browse runs as a job",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/jobs/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Preference-Applied": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
           }
         },
         "summary": "Browse a device that is not saved",
@@ -13228,6 +14746,17 @@
         ],
         "x-station": [
           "devices.probe"
+        ],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Prefer",
+            "required": false,
+            "description": "`respond-async`: do not wait, answer 202 with a job (D-784)",
+            "schema": {
+              "type": "string"
+            }
+          }
         ]
       }
     },
@@ -13363,7 +14892,7 @@
         ]
       },
       "post": {
-        "description": "Same as GET, with the numbers in a JSON body (`parent`, `depth`, `limit`) or the query.",
+        "description": "Same as GET, with the numbers in a JSON body (`parent`, `depth`, `limit`) or the query. With `Prefer: respond-async` it does not wait for the device: the answer is 202 with a job (`GET /api/v1/jobs/{id}`).",
         "operationId": "browse_device_api_v1_devices__device_id__browse_post",
         "parameters": [
           {
@@ -13407,6 +14936,27 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "in": "header",
+            "name": "Prefer",
+            "required": false,
+            "description": "`respond-async`: do not wait, answer 202 with a job (D-784)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ttl_s",
+            "required": false,
+            "description": "with `Prefer: respond-async`: how long the job is kept once it has ended",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300,
+              "default": 30
+            }
           }
         ],
         "requestBody": {
@@ -13426,6 +14976,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 20000
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                    "description": "with `Prefer: respond-async`"
                   }
                 },
                 "title": "BrowseRequest",
@@ -13497,7 +15054,22 @@
             "description": "a parameter is out of range, or (unsaved device) the device config does not load"
           },
           "429": {
-            "$ref": "#/components/responses/TryLater"
+            "description": "as many browse jobs run as may (4)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "seconds",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "502": {
             "content": {
@@ -13508,6 +15080,29 @@
               }
             },
             "description": "the device could not be reached or did not answer"
+          },
+          "202": {
+            "description": "`Prefer: respond-async`: the browse runs as a job",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/jobs/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Preference-Applied": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
           }
         },
         "summary": "Browse a device (POST)",
@@ -13666,6 +15261,143 @@
           }
         },
         "summary": "Generate tags (pattern or browse)",
+        "x-permission": [
+          "project.edit"
+        ],
+        "x-station": [
+          "project.edit"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/tags/validate": {
+      "post": {
+        "description": "Would the driver of the device read this tag (D-775)? The draft is planned as a tag of the device would be: nothing is written and the device is not asked. A draft without a `name` gets one. A tag that is called `validate` keeps its own GET, PUT, PATCH and DELETE at this path.",
+        "operationId": "validate_tag_api_v1_devices__device_id__tags_validate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "address",
+                  "dtype"
+                ],
+                "description": "a tag as in `POST /devices/{device_id}/tags`",
+                "example": {
+                  "address": "400001",
+                  "dtype": "int16"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`role`: this needs `project.edit`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site"
+          },
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "TagVerdict",
+                  "required": [
+                    "ok",
+                    "reason"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "why the driver would not read it"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`on_duplicate: fail` and the device has a tag of that name; or the project is a v2"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the template or the tags are not valid (the pydantic-style `detail` names the field)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory, or the audit log cannot be written"
+          }
+        },
+        "summary": "Validate Tag",
         "x-permission": [
           "project.edit"
         ],
@@ -13951,6 +15683,17 @@
             }
           },
           {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -14093,7 +15836,7 @@
           }
         },
         "summary": "Patch Device",
-        "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. The id (channel and name) cannot change.",
+        "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. Another `name` or `channel` in the body moves the device: what names its tags follows, as with the name of a channel, and a move to another channel needs `project.edit` at both.",
         "x-permission": [
           "project.edit"
         ],
@@ -14122,6 +15865,17 @@
               "default": false,
               "description": "reload right after the write",
               "title": "Apply",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "say what a change of the name (or of the channel of a device) would do, and change nothing: the answer has `dry_run`, with the `references_updated` and the `warnings` of the change. It needs `If-Match` as the change does, and is refused as the change would be",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dry Run",
               "type": "boolean"
             }
           },
@@ -14268,7 +16022,7 @@
           }
         },
         "summary": "Put Device",
-        "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. The id (channel and name) cannot change: that is a 409 too.",
+        "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. Another `name` or `channel` in the body moves the device: what names its tags follows, as with the name of a channel, and a move to another channel needs `project.edit` at both.",
         "x-permission": [
           "project.edit"
         ],
@@ -17845,6 +19599,238 @@
         ]
       }
     },
+    "/api/v1/drivers/{name}/address-help": {
+      "get": {
+        "description": "How an address of the driver is written: the forms with an example and the dtype to begin with. What the driver makes of an address says `POST /devices/{device_id}/tags/validate` (D-775).",
+        "operationId": "address_help_api_v1_drivers__name__address_help_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressHelp"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown channel, device, tag or entry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "summary": "Address Help",
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
+        ]
+      }
+    },
+    "/api/v1/browse": {
+      "get": {
+        "operationId": "browse_api_v1_browse_get",
+        "summary": "Browse",
+        "description": "The channels, devices, groups and tags of the project, one level at a time: what is directly at `path`. With `q` or `all` the answer is a list of the tags on all levels below it instead. An account with access by station sees its stations only; another one answers 404, as a path where nothing is (D-775).",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": ""
+            },
+            "description": "empty for the channels, `Channel`, `Channel/Device`, `Channel/Device/Group.Inner`, or a folder of system tags such as `Channel/Device/_System`: the `path` of an entry that is no tag"
+          },
+          {
+            "in": "query",
+            "name": "include_system",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "with the system tags of the running node"
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "part of a path or a description, whatever the case"
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "all tags below `path`"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 500
+            },
+            "description": "entries of a page"
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "entries to skip"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowsePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the project or node.yaml does not load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nothing is at the path"
+          }
+        },
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
+        ]
+      }
+    },
     "/api/v1/events": {
       "get": {
         "description": "Viewer. Each item is a log line's fields plus `seq`, `severity` and `source`. `next_before` is null on the last page.",
@@ -18960,7 +20946,7 @@
     },
     "/api/v1/project/validate": {
       "get": {
-        "description": "`opentag check` as JSON: validation, block plan and cycle estimates of the files.",
+        "description": "`opentag check` as JSON: validation, block plan and cycle estimates of the files, with the hints of the check (D-776).",
         "operationId": "project_validate_api_v1_project_validate_get",
         "parameters": [
           {
@@ -18997,7 +20983,34 @@
                 "schema": {
                   "additionalProperties": true,
                   "title": "Response Project Validate Api V1 Project Validate Get",
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "hints": {
+                      "type": "array",
+                      "description": "not there when the configuration does not load",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/CheckHintOwnChannel"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckHintSharedMedium"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckHintSharedEndpoint"
+                          }
+                        ]
+                      }
+                    },
+                    "outboxes": {
+                      "type": "array",
+                      "description": "for the MQTT agent and the Sparkplug node: the load, what an outage of `check.outage_hours` queues, and how long the outbox lasts (`covered_s`)",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -27618,7 +29631,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
+                  "$ref": "#/components/schemas/NodeSettingsWritten"
                 }
               }
             },
@@ -27749,7 +29762,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
+                  "$ref": "#/components/schemas/NodeSettingsWritten"
                 }
               }
             },
@@ -28400,6 +30413,341 @@
         ],
         "tags": [
           "writes"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "operationId": "job_api_v1_jobs__job_id__get",
+        "summary": "Job",
+        "description": "How a job went. A finished one is kept for its `ttl_s`, then 404. It is shown to whoever has the permission of its action (`devices.probe` for a browse) at the station of its device; a job about a device that is not saved only to whoever started it. Everybody else gets 404.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)"
+          },
+          "403": {
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such job (any more), or not one of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": [
+          "read"
+        ],
+        "x-station": [
+          "read"
+        ]
+      }
+    },
+    "/api/v1/diagnostics/north/{server}/trace": {
+      "get": {
+        "operationId": "read_north_trace_api_v1_diagnostics_north__server__trace_get",
+        "summary": "Read North Trace",
+        "description": "The state of the protocol trace and its entries after `after`, the oldest first. `next` is the `after` of the next read. The entries stay until another trace starts or the engine restarts. Needs `node.settings`: the trace shows what every client asks.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "description": "Number of the last entry already read",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "At most this many entries",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "default": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`after` or `limit` is out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "x-permission": [
+          "node.settings"
+        ]
+      },
+      "post": {
+        "operationId": "start_north_trace_api_v1_diagnostics_north__server__trace_post",
+        "summary": "Start North Trace",
+        "description": "Start a protocol trace of the OPC UA server on an empty buffer. It ends by itself after `duration_s` seconds and is gone after a restart. The body and each of its fields may be left out. Audited as `diagnostics.trace.start`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtocolTraceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a trace runs already, or the server is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "a field is unknown or out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "description": "the audit log cannot be written, nothing was started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": [
+          "node.settings"
+        ]
+      },
+      "delete": {
+        "operationId": "stop_north_trace_api_v1_diagnostics_north__server__trace_delete",
+        "summary": "Stop North Trace",
+        "description": "End the trace early; what was caught stays readable. Also answers 200 when none runs. Audited as `diagnostics.trace.stop`; when that cannot be written the trace is ended all the same and `warning` says so.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "description": "The north server; only `opcua` has a trace",
+            "schema": {
+              "type": "string",
+              "title": "Server"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolTrace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`role`: this needs `node.settings`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no trace for a server of this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          }
+        },
+        "x-permission": [
+          "node.settings"
         ]
       }
     }

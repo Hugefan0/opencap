@@ -128,7 +128,20 @@ pub fn validate(tag: &Tag, grant: &TagWrite, input: &Json) -> Result<Validated, 
                     bad(Code::Type, format!("{} takes a finite number (engineering units)", tag.name))
                 })?;
                 check_range(x)?;
-                let eng = Value::Float(x);
+                // D-780: a tag that reads as a whole number takes one, exactly: nothing is rounded on the way in
+                let eng = match scale.dtype.filter(|d| d.int_range().is_some()) {
+                    Some(d) => {
+                        let exact = json_integer(input).is_none_or(|n| n == x as i128);
+                        if x.fract() != 0.0 || !exact {
+                            return Err(bad(Code::Type, format!("{} takes an integer ({d})", tag.name)));
+                        }
+                        scale.typed(x).map_err(|e| bad(Code::Range, e))?
+                    }
+                    None => {
+                        scale.typed(x).map_err(|e| bad(Code::Range, e))?;
+                        Value::Float(x)
+                    }
+                };
                 check_allowed(&eng)?;
                 let raw = inverse_scale(scale, x).map_err(|e| bad(Code::Scale, e))?;
                 let (rlo, rhi) = if scale.raw_lo <= scale.raw_hi {
@@ -143,7 +156,16 @@ pub fn validate(tag: &Tag, grant: &TagWrite, input: &Json) -> Result<Validated, 
                         return Err(outside());
                     }
                     let raw = integer(r as i128, dtype).map_err(|_| outside())?;
-                    Ok(Validated { eng, raw, effective: scale.apply(r).ok() })
+                    let back = scale.apply(r).ok();
+                    let effective = match scale.dtype {
+                        None => back,
+                        // what it would read as must exist in the scale's type
+                        Some(_) => {
+                            let back = back.ok_or_else(outside)?;
+                            Some(scale.typed(back).map_err(|e| bad(Code::Range, e))?.as_f64().ok_or_else(outside)?)
+                        }
+                    };
+                    Ok(Validated { eng, raw, effective })
                 } else {
                     if raw < rlo - 1e-9 * rlo.abs() || raw > rhi + 1e-9 * rhi.abs() {
                         return Err(bad(Code::Scale, format!("the raw value {raw} is outside the tag's raw range")));
@@ -283,6 +305,7 @@ mod tests {
             clamp_hi: false,
             negate,
             units: None,
+            dtype: None,
         }));
         t
     }

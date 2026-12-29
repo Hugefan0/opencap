@@ -49,6 +49,7 @@ use tracing::{debug, warn};
 use opentag_alarms::{AlarmState, HistoryRow, Record};
 use opentag_core::config::alarms::split_tag_path;
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 
 /// How long a replay waits for a client to take what it was given before it gives up (a client that asked for a refresh and
 /// does not publish).
@@ -239,8 +240,7 @@ pub struct Conditions {
 }
 
 fn parse_time(text: &str) -> DateTime {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .map_or_else(|_| DateTime::now(), |t| DateTime::from(t.with_timezone(&chrono::Utc)))
+    Timestamp::parse(text).map_or_else(|_| DateTime::now(), |t| DateTime::from(t.filetime()))
 }
 
 fn severity(r: &Record) -> u16 {
@@ -254,7 +254,7 @@ fn retained(state: AlarmState) -> bool {
 
 impl Conditions {
     pub fn new() -> Arc<Conditions> {
-        let boot = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        let boot = u64::try_from(Timestamp::now().unix_millis()).unwrap_or(0);
         Arc::new(Conditions {
             inner: Mutex::new(Inner { entries: BTreeMap::new(), counter: 0, sources: Sources::default() }),
             boot,

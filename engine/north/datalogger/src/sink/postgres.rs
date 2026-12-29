@@ -16,6 +16,7 @@ use opentag_core::config::logger::{DestinationCfg, STATE_TABLE};
 
 use super::{create_table_sql, quoted, quoted_table, Entry, Env, Sink, SinkError};
 use crate::record::{ColType, Record};
+use opentag_core::time::days;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -138,7 +139,7 @@ impl PostgresSink {
         };
         let mut result = Ok(());
         'rules: for r in self.pruner.rules() {
-            let cutoff = opentag_core::value::iso_utc(now - chrono::Duration::days(i64::from(r.days)));
+            let cutoff = opentag_core::value::iso_utc(now - days(i64::from(r.days)));
             let (t, c) = (quoted_table(&r.table), quoted(&r.time_column));
             let sql = format!(
                 "DELETE FROM {t} WHERE ctid IN (SELECT ctid FROM {t} WHERE {c} < $1::text::timestamptz LIMIT {})",

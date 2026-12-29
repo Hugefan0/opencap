@@ -38,17 +38,19 @@ use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 use tokio::task::{spawn_blocking, JoinHandle};
 use tracing::{error, info, warn};
 
+use opentag_core::client_rates::ClientRates;
 use opentag_core::config::ui_env::load_ui_env;
 use opentag_core::config::{read_config, Device, LoadedConfig};
 use opentag_core::driver::DriverFactory;
 use opentag_core::dynamic::DynamicTags;
 use opentag_core::store::TagStore;
 use opentag_core::sync::{lock, rlock, wlock};
+use opentag_core::turn::TurnGroups;
 use opentag_core::worker::{open_fence, Fence};
 use opentag_core::FIRM_VERSION;
 
@@ -62,7 +64,7 @@ pub struct Poller {
     /// The channels the process was limited to (`--site`).
     only: Option<HashSet<String>>,
     factory: DriverFactory,
-    started_utc: DateTime<Utc>,
+    started_utc: Timestamp,
 
     /// The project and the node settings that run.
     loaded: RwLock<LoadedConfig>,
@@ -76,6 +78,10 @@ pub struct Poller {
     channels: RwLock<Channels>,
     /// Dynamic tags (TAG-13, D-650): what OPC UA clients hold, per device with the feature on. The workers poll them.
     dynamic: Arc<DynamicTags>,
+    /// The channels that share a medium (D-768).
+    turns: Arc<TurnGroups>,
+    /// How often the OPC UA clients want the tags of the devices with `scan_mode: client` (#111).
+    client_rates: Arc<ClientRates>,
     derived: derived::Derived,
     readiness: health::Readiness,
     /// System and diagnostic tags (#56): the only writer of the `_System` virtual devices.
@@ -120,7 +126,7 @@ impl Poller {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             only: only.map(|names| names.into_iter().collect()),
-            started_utc: Utc::now(),
+            started_utc: Timestamp::now(),
             loaded: RwLock::new(loaded),
             revision: Mutex::new(revision),
             config_dir,
@@ -131,6 +137,8 @@ impl Poller {
             store,
             channels: RwLock::new(Channels::none(&factory)),
             dynamic: DynamicTags::new(factory.clone()),
+            turns: Arc::default(),
+            client_rates: ClientRates::new(),
             factory,
             derived: Default::default(),
             readiness: health::Readiness::starting(),
@@ -192,8 +200,8 @@ impl Poller {
             task.abort();
         }
         self.derived.stop().await;
-        // the last totals of a clean stop are written before anything else goes (D-571)
-        self.derived.stop_writer().await;
+        // the last totals and windows of a clean stop are written before anything else goes (D-571, D-774)
+        self.derived.stop_writers().await;
         for agent in self.agents() {
             agent.stop().await;
         }

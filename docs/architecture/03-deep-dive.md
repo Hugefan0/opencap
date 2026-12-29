@@ -243,7 +243,7 @@ The contract is [`api/openapi.json`](../../api/openapi.json), edited by hand wit
 | Admin/config API | User accounts with the roles viewer / operator / admin, passwords as argon2id hashes in `users.json`, wrong passwords have to wait; without an account it answers this machine only and changes nothing but the first login; no HTTPS, by decision (D-744): a plant network or a VPN, or TLS by a reverse proxy |
 | OPC UA server | Security policies None (the default, on loopback only unless `allow_insecure_remote`), Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss; anonymous off by default; username/password and X.509 user tokens; trust list managed from the UI and the API |
 | MQTT/Sparkplug | TLS with CA file, username + password from env; no client certificates |
-| Modbus/DNP3/IEC 104 servers | Off by default, on loopback unless `allow_remote`, `allowed_clients` by IP address; no DNP3 Secure Authentication, no IEC 62351 |
+| Modbus/DNP3/IEC 104 servers | Off by default, on loopback unless `allow_remote`, `allowed_clients` by IP address; IEC 104 with TLS and certificates on both sides if wanted (IEC 62351-3); no DNP3 Secure Authentication |
 | Secrets | Env vars or files named in config; never logged, never answered by the API |
 | Audit | Every config change, first login, alarm acknowledgement, outbox, stream and certificate action, and every request for a PLC write; a hash chain shows an edited or removed line. A PLC write that the pipeline refuses is in the audit too; every sign-in and every change of an account too. Refused sign-ins, requests refused for the role, and refused configuration changes, are only in the log |
 | Supply chain | Licence and advisory gate (`cargo-deny`), pinned lockfiles, no telemetry |

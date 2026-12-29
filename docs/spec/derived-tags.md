@@ -1,6 +1,7 @@
 # Derived tags (the KEPServerEX Advanced Tags equivalent)
 
-Status: draft v1 (D-260), extended with the `window` kind (D-570), persisted totalizers (D-571) and the reset of a total (D-601). Engine:
+Status: draft v1 (D-260), extended with the `window` kind (D-570), persisted totalizers (D-571), the reset of a total (D-601), and windows that
+follow the clock or survive a restart (D-774). Engine:
 `opentag-streams::derived` (RFC 0006 §9.4). Vectors: `tests/conformance/derived/`.
 
 A **derived tag** is a tag whose value is computed from other tags of the same node. It exists in the tag store only: it is
@@ -35,7 +36,7 @@ values routes, the Quick Client, streams and other derived tags all see it.
 | `expression` (default) | one expression of the inputs | `expression` |
 | `script` | a JavaScript function body of the inputs, with `ctx.state` between calls | `script` |
 | `totalizer` | the integral of a rate input over time, with an optional reset input; kept across restarts | `rate`, `per`, optional `reset`, optional `persist` |
-| `window` | an aggregate (average, minimum, maximum, sum, count, rate of change) of one input over a time window | `aggregate`, `window_ms`, optional `window_mode`, `per` for a rate; exactly one input |
+| `window` | an aggregate (average, minimum, maximum, sum, count, rate of change) of one input over a time window | `aggregate`, `window_ms`, optional `window_mode`, `window_align` with `time_zone`, `persist`, `per` for a rate; exactly one input |
 
 ### 2.1 Expressions
 
@@ -183,7 +184,7 @@ any other, so another derived tag can use it (`max_5m - min_5m`), a stream can s
 - **`window_mode: "sliding"` (default).** The window at time `now` is `(now - window_ms, now]`: a sample exactly
   `window_ms` old has left, one a millisecond younger has not. Recomputed at every evaluation.
 - **`window_mode: "tumbling"`.** Consecutive windows `[start, start + window_ms)` from the **first evaluation of the tag**
-  (not aligned to the wall clock: the window of an hourly average starts when the engine does, not on the hour). The output
+  (the window of an hourly average starts when the engine does, not on the hour, unless `window_align` says `clock`: below). The output
   is the aggregate of the **last window that ended** and does not move until the next one ends; before the first
   one ends there is no value (`stale`). If the engine did not evaluate for whole windows, the ones nobody sampled are
   empty, so the answer is bad until the next window ends.
@@ -191,7 +192,20 @@ any other, so another derived tag can use it (`max_5m - min_5m`), a stream can s
   the window bad. A window with **no good sample** is bad, with the quality of the newest sample that was left out
   (`stale` if there was none). This replaces the rule of section 3 (the worst input quality): a window answers from the
   samples it has. `quality: "expression"` is refused for a window.
-- **The clock** is the **monotonic** clock of the engine (milliseconds from an arbitrary origin), so a step of the wall
+- **`window_align: "clock"` (D-774)**, for a tumbling window: the windows begin at round times of the clock in `time_zone` (an
+  IANA name, default `UTC`): on the hour, at midnight, on Monday at midnight. `window_ms` divides a day evenly (1, 5, 10, 15 or
+  30 minutes, 1, 2, 3, 4, 6, 8 or 12 hours, a day, and every other even part) or is 7 days; anything else is refused.
+  - **Which samples.** A sample belongs to the window the clock was in when it was taken. The result appears at the first
+    evaluation after the end, so with a trigger of a second at most a second late. The window that is open when the tag starts
+    has the samples from then on: its result covers less than a whole window, unless `persist` brings the earlier ones back.
+  - **Daylight saving.** The hour that is skipped has no window: the day has 23 hours, and a longer window with that hour in it is
+    shorter. The hour that comes twice is two windows when `window_ms` is no longer than the change (hours and
+    parts of an hour) and otherwise one longer window: four hours last five, the day has 25.
+  - **A clock that is set** (NTP, by hand). Forward: the open window ends early, and windows that were jumped over are empty, so the
+    answer is `stale` until the next one ends. Back by up to one window: no window is opened a second time; the samples
+    count for the one that is open, which lasts longer. Back by more: the clock was wrong before, and the
+    windows start over without a value. A `rate` is measured with the monotonic clock in every case.
+- **The clock** of all other windows, and of the trigger, is the **monotonic** clock of the engine (milliseconds from an arbitrary origin), so a step of the wall
   clock (NTP, a changed time zone, a VM resume) neither adds nor drops samples. The `source_ts` of the output is the
   evaluation time, as for an interval tag. The tests inject the clock (`DerivedState::mono`).
 - **Memory is bounded when the project loads.** A sliding window holds one 16-byte sample per evaluation, so
@@ -199,10 +213,26 @@ any other, so another derived tag can use it (`max_5m - min_5m`), a stream can s
   interval or a tumbling window) and **1 000 000 over the node** (16 MB). A tumbling window is one accumulator whatever
   its length. The ring also has a hard cap that drops the oldest sample and counts it, so a stuck clock cannot grow it.
 - **Reload and restart.** A reload that does not change the window's definition (`aggregate`, `window_ms`,
-  `window_mode`, input, interval, `per`) keeps its samples; changing one starts a new window. A **restart begins with an
-  empty window**: the output is computed from the samples since the start (a 60 s average is the average of what there is
-  after 10 s; `sum` and `count` are low until a whole window has passed). The samples are not persisted: a window is
-  cheap to refill, and a persisted history would need a place that is read on every start.
+  `window_mode`, `window_align`, `time_zone`, input, interval, `per`) keeps its samples; changing one starts a new window. A
+  **restart begins with an empty window** unless the tag has `"persist": true`: the output is computed from the samples since the
+  start (a 60 s average is the average of what there is after 10 s; `sum` and `count` are low until a whole window has passed).
+- **`persist: true` (D-774)** keeps the samples across a restart. The default is `false`, as it was before: a short window
+  is cheap to refill.
+  - **The time the engine was off is a gap, and nothing is made up for it.** The samples grow older meanwhile, and what is older than the
+    window has left it. `avg`, `min` and `max` are those of the samples there are, from before and after the gap; `sum`
+    and `count` are low by the samples that were never taken; a `rate` is measured across the gap, which is right for a
+    counter that went on counting in the PLC. A tumbling window goes on where it was: it ends when it would have ended, and
+    when whole windows went by, the last one is empty (`stale`). The value of the last window that ended is shown again at once.
+  - **The length of the gap** comes from the clock on the wall, the only one that runs while the engine is off. When that clock is more than 10 s
+    behind the time in the file (a computer without a battery for its clock), nobody can tell how old the samples are: the
+    windows start empty, and `GET /api/v1/derived/_state` and the event `derived.windows_unusable` say so.
+  - **The file** is beside the state file of the totalizers and named after it: `derived-state.windows.json`. It is written
+    every `derived.window_persist_interval_s` seconds (default 60, 10 to 3600) if a window changed, and at a clean stop. A crash loses the samples since the last write.
+  - **It is bounded.** The windows with `persist` hold at most **100 000 samples** together, or the project does not load. That is a file of
+    about 3 MB, and one that large is written less often than the interval: on average at most 16 KiB a second go to the
+    disk. Ten windows of a minute at one sample a second make a file of about 15 kB.
+  - A file or an entry that cannot be read costs the samples and not the start: a broken file is moved to `*.corrupt`.
+  - The two nodes of a redundant pair do not share it, as with the totals.
 - `dtype`: a number (an integer or a float type). An integer type rounds half away from zero. The input must be numeric
   (a text tag is refused when the tag is built).
 
@@ -268,6 +298,8 @@ of a project device (404), and no derived tag can be given a `write` grant.
 | derived tags per node | 10 000 | project validation |
 | window | 1 s to 7 days | project validation |
 | samples of a sliding window | 10 000 per tag, 1 000 000 per node | project validation |
+| samples of the windows with `persist` | 100 000 per node | project validation |
+| window file write | every 60 s (10 to 3600), at most 16 KiB/s on average, and at a clean stop | `derived.window_persist_interval_s` in the node file |
 | totalizer state file write | every 10 s (1 to 3600) and at a clean stop | `derived.persist_interval_s` in the node file |
 | script CPU budget per call | 1 000 000 ticks (one tick is one call of QuickJS's interrupt handler, every 10 000 operations) | `streams.script.call_budget` in the node file |
 | script wall time per call | 50 ms | `streams.script.wall_ms` |
@@ -298,8 +330,8 @@ importer (`import-kep`, see `docs/import/index.md`) and anything it does not rec
 | scaling | `scale()` | adopted |
 | Link Tag (copies a value to another tag, a PLC register included) | none | **out of scope**: it writes to devices (ADR-0008) |
 
-Deferred: a **history** of window samples that survives a restart (a window starts empty after a restart); the
-synchronisation of totals between the two nodes of a redundant pair; counting the increments of a counter. None of them blocks the use of a tag as an input of a stream or of an alarm.
+Deferred: the
+synchronisation of totals and windows between the two nodes of a redundant pair; counting the increments of a counter. None of them blocks the use of a tag as an input of a stream or of an alarm.
 
 ## 9. API and project file
 
@@ -318,7 +350,7 @@ The project's `derived` list (a node without derived tags has no `derived` key):
 routes (admin, `If-Match`: 428 and 412, one audited atomic write, 422 with a `loc`). `GET /api/v1/derived/_state` tells what the engine runs: for each tag the evaluation path (`plain`, `script` or
 `totalizer`), `evaluations`, `errors` and `last_error`, and the tags it could not build (`problems`). The readings are the
 values of the virtual device (`GET /api/v1/devices/Derived%2FCalc/values`). `GET /api/v1/derived/_state` also has a `persistence` block (`running`, `file`, `interval_s`, `restored` totals read at start,
-`last_saved`, `last_error`, `problem`). `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0 or to `{"value": n}` (admin, audited, no `If-Match`: section 2.4). `POST /api/v1/derived/_preview` evaluates a
+`last_saved`, `last_error`, `problem`), and in it `windows` with the same for the file of the windows. `POST /api/v1/derived/{id}/reset-total` puts a totalizer's total back to 0 or to `{"value": n}` (admin, audited, no `If-Match`: section 2.4). `POST /api/v1/derived/_preview` evaluates a
 draft against the live inputs and stores nothing (a window shows its first sample: it has no history yet); writes check that an expression compiles (a syntax error or an unknown
 name is a 422 with line and column). 
 
@@ -331,15 +363,17 @@ Examples of the new kinds:
  "inputs": {"c": "Plant A/PLC1/PULSES"}, "aggregate": "rate", "per": "minute", "window_ms": 60000,
  "trigger": {"kind": "interval", "every_ms": 5000}},
 {"id": "flow-hour", "path": "Derived/Calc/FLOW_HOUR", "dtype": "float64", "kind": "window",
- "inputs": {"f": "Plant A/PLC1/FLOW"}, "aggregate": "avg", "window_ms": 3600000, "window_mode": "tumbling"},
+ "inputs": {"f": "Plant A/PLC1/FLOW"}, "aggregate": "avg", "window_ms": 3600000, "window_mode": "tumbling",
+ "window_align": "clock", "time_zone": "Europe/Berlin", "persist": true},
 {"id": "volume", "path": "Derived/Calc/VOLUME", "dtype": "float64", "kind": "totalizer",
  "inputs": {"f": "Plant A/PLC1/FLOW"}, "rate": "f", "per": "hour"}
 ```
 
-and in `node.yaml` (both keys optional):
+and in the settings of the node (all keys optional):
 
 ```yaml
 derived:
   state_file: data/derived-state.json   # default: derived-state.json next to saf.path
   persist_interval_s: 10                # 1 to 3600; a crash loses at most this much counting
+  window_persist_interval_s: 60         # 10 to 3600; the samples of the windows with persist
 ```

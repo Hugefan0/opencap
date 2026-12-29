@@ -11,11 +11,50 @@
     "400001[8]",
     "400010.10H"
   ],
+  "address_help": [
+    {
+      "area": "Holding registers",
+      "form": "4xxxxx",
+      "example": "400001",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Input registers",
+      "form": "3xxxxx",
+      "example": "300010",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Coils",
+      "form": "0xxxxx",
+      "example": "000005",
+      "dtype": "bool"
+    },
+    {
+      "area": "Discrete inputs",
+      "form": "1xxxxx",
+      "example": "100002",
+      "dtype": "bool"
+    },
+    {
+      "area": "One bit of a register",
+      "form": "4xxxxx.bit",
+      "example": "400001.5",
+      "dtype": "bool"
+    },
+    {
+      "area": "Text in registers",
+      "form": "4xxxxx.lengthH",
+      "example": "400010.10H",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "byte_order_big": {
         "default": true,
         "description": "big-endian bytes in a register (the Modbus standard)",

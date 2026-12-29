@@ -1,0 +1,14 @@
+{
+  "document": "poller",
+  "semantic": true,
+  "expected_error": "tls needs private_key",
+  "data": {
+    "iec104_server": {
+      "tls": {
+        "enabled": true,
+        "ca_file": "ca.pem",
+        "certificate": "server.pem"
+      }
+    }
+  }
+}

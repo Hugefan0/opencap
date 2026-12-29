@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value as Json};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -44,7 +44,7 @@ pub struct PersistStatus {
     pub interval_s: u64,
     /// How many totals were read from the file at start.
     pub restored: usize,
-    pub last_saved: Option<DateTime<Utc>>,
+    pub last_saved: Option<Timestamp>,
     /// The last write that failed (cleared by the next that works).
     pub last_error: Option<String>,
     /// Why the file at start could not be used, when it could not.
@@ -216,7 +216,7 @@ impl Persister {
     }
 
     /// Write the file if the totals that persist differ from what was last written. `Ok(true)` when it wrote.
-    pub fn save(&self, now: DateTime<Utc>) -> std::io::Result<bool> {
+    pub fn save(&self, now: Timestamp) -> std::io::Result<bool> {
         let current = body(&self.totals);
         {
             let last = lock(&self.last);
@@ -256,11 +256,11 @@ impl Persister {
                 _ = tick.tick() => {
                     let me = self.clone();
                     // an fsync does not belong on an executor thread
-                    let _ = tokio::task::spawn_blocking(move || me.save(Utc::now())).await;
+                    let _ = tokio::task::spawn_blocking(move || me.save(Timestamp::now())).await;
                 }
             }
         }
         let me = self.clone();
-        let _ = tokio::task::spawn_blocking(move || me.save(Utc::now())).await;
+        let _ = tokio::task::spawn_blocking(move || me.save(Timestamp::now())).await;
     }
 }

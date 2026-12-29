@@ -1,4 +1,4 @@
-//! A DNP3 outstation over TCP for tests: points with flags and variations, class 1..3 event buffers, multi-fragment
+//! A DNP3 outstation over TCP, UDP or a serial line (D-773) for tests: points with flags and variations, class 1..3 event buffers, multi-fragment
 //! responses that wait for CONFIRM, unsolicited responses, link requests and fault switches.
 //!
 //! It frames and encodes with its own code (a bit-by-bit CRC, its own object layouts) and shares nothing with
@@ -6,13 +6,13 @@
 //! code it receives; **anything that writes or operates is refused and counted** ([`Seen::forbidden`]).
 //! Loopback only.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::OwnedWriteHalf;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -140,6 +140,12 @@ pub struct Behaviour {
     pub unsolicited_retry: Option<Duration>,
     /// Ignore this many CONFIRMs of unsolicited responses (as if they were lost on the way).
     pub drop_unsolicited_confirms: u32,
+    /// Do not hear this many CONFIRMED_USER_DATA frames of the master.
+    pub lose_confirmed_frames: u32,
+    /// Take this many CONFIRMED_USER_DATA frames in without acknowledging them (the acknowledgement was lost).
+    pub lose_link_acks: u32,
+    /// Answer the next CONFIRMED_USER_DATA with NACK: the link was not reset (the outstation has restarted).
+    pub forget_link: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -171,6 +177,13 @@ pub struct Seen {
     pub request_sequence_breaks: u64,
     /// The classes (1..3) of every ENABLE_UNSOLICITED, in order.
     pub enabled: Vec<Vec<u8>>,
+    /// RESET_LINK_STATES and CONFIRMED_USER_DATA frames of the master, and how many of these came with the frame count bit
+    /// of the one before (a repeat, which is acknowledged and not used again).
+    pub link_resets: u64,
+    pub confirmed_frames: u64,
+    pub repeated_frames: u64,
+    /// UDP: datagrams that did not hold whole frames.
+    pub broken_datagrams: u64,
 }
 
 struct State {
@@ -192,6 +205,26 @@ struct State {
     outbox: Option<mpsc::UnboundedSender<Push>>,
 }
 
+impl State {
+    fn new(address: u16, master: u16) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(State {
+            address,
+            master,
+            points: BTreeMap::new(),
+            events: VecDeque::new(),
+            event_limit: 100,
+            next_event: 0,
+            overflow: false,
+            restarted: true,
+            behaviour: Behaviour { fragment: 2048, ..Behaviour::default() },
+            seen: Seen::default(),
+            unsolicited_enabled: [false; 3],
+            in_flight: Vec::new(),
+            outbox: None,
+        }))
+    }
+}
+
 enum Push {
     /// An unsolicited response with every queued event, whether its class was enabled or not.
     Unsolicited,
@@ -203,8 +236,31 @@ enum Push {
     Close,
 }
 
+/// What the frames travel over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Tcp,
+    Udp,
+    Serial,
+}
+
+impl Transport {
+    /// The `params.transport` of a device that reaches it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Transport::Tcp => "tcp",
+            Transport::Udp => "udp",
+            Transport::Serial => "serial",
+        }
+    }
+}
+
 pub struct Dnp3Outstation {
+    transport: Transport,
+    host: String,
     port: u16,
+    #[cfg(unix)]
+    _bus: Option<crate::serial::SerialBus>,
     state: Arc<Mutex<State>>,
     accept: JoinHandle<()>,
 }
@@ -220,30 +276,93 @@ impl Dnp3Outstation {
     pub async fn start(address: u16, master: u16) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        let state = Arc::new(Mutex::new(State {
-            address,
-            master,
-            points: BTreeMap::new(),
-            events: VecDeque::new(),
-            event_limit: 100,
-            next_event: 0,
-            overflow: false,
-            restarted: true,
-            behaviour: Behaviour { fragment: 2048, ..Behaviour::default() },
-            seen: Seen::default(),
-            unsolicited_enabled: [false; 3],
-            in_flight: Vec::new(),
-            outbox: None,
-        }));
+        let state = State::new(address, master);
         let shared = state.clone();
         let accept = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
+                let _ = stream.set_nodelay(true);
                 lock(&shared).seen.connections += 1;
-                connections.spawn(serve(stream, shared.clone()));
+                let (read, write) = stream.into_split();
+                connections.spawn(serve(read, Output::Stream(Box::new(write)), shared.clone()));
             }
         });
-        Ok(Self { port, state, accept })
+        Ok(Self::new(Transport::Tcp, "127.0.0.1".into(), port, state, accept))
+    }
+
+    /// The same outstation on a free UDP port. Each address a master sends from counts as a connection.
+    pub async fn start_udp(address: u16, master: u16) -> std::io::Result<Self> {
+        let socket = Arc::new(UdpSocket::bind(("127.0.0.1", 0)).await?);
+        let port = socket.local_addr()?.port();
+        let state = State::new(address, master);
+        let shared = state.clone();
+        let accept = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            let mut masters: HashMap<SocketAddr, tokio::io::DuplexStream> = HashMap::new();
+            let mut buf = vec![0u8; 65_535];
+            loop {
+                let Ok((n, from)) = socket.recv_from(&mut buf).await else { continue };
+                let mut rest = buf[..n].to_vec();
+                while take_frame(&mut rest).is_some() {}
+                if !rest.is_empty() {
+                    lock(&shared).seen.broken_datagrams += 1;
+                }
+                if let Some(to) = masters.get_mut(&from) {
+                    if to.write_all(&buf[..n]).await.is_ok() {
+                        continue;
+                    }
+                }
+                let (mut to, read) = tokio::io::duplex(64 * 1024);
+                lock(&shared).seen.connections += 1;
+                connections.spawn(serve(read, Output::Datagrams(socket.clone(), from), shared.clone()));
+                let _ = to.write_all(&buf[..n]).await;
+                masters.insert(from, to);
+            }
+        });
+        Ok(Self::new(Transport::Udp, "127.0.0.1".into(), port, state, accept))
+    }
+
+    /// The same outstation alone on a serial line.
+    #[cfg(unix)]
+    pub async fn start_serial(address: u16, master: u16) -> std::io::Result<Self> {
+        let bus = crate::serial::SerialBus::open(false)?;
+        let mut outstation = Self::start_on(&bus, address, master).await;
+        outstation._bus = Some(bus);
+        Ok(outstation)
+    }
+
+    /// One of several outstations of a serial line.
+    #[cfg(unix)]
+    pub async fn start_on(bus: &crate::serial::SerialBus, address: u16, master: u16) -> Self {
+        let state = State::new(address, master);
+        let (mut read, write) = tokio::io::split(bus.attach().await);
+        let shared = state.clone();
+        lock(&shared).seen.connections += 1;
+        let accept = tokio::spawn(async move {
+            serve(&mut read, Output::Stream(Box::new(write)), shared).await;
+        });
+        Self::new(Transport::Serial, bus.path().display().to_string(), 0, state, accept)
+    }
+
+    fn new(transport: Transport, host: String, port: u16, state: Arc<Mutex<State>>, accept: JoinHandle<()>) -> Self {
+        Self {
+            transport,
+            host,
+            port,
+            #[cfg(unix)]
+            _bus: None,
+            state,
+            accept,
+        }
+    }
+
+    pub fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// The `host` of a device that reads this outstation: an IP address, or the path of the serial port.
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     pub fn port(&self) -> u16 {
@@ -416,12 +535,20 @@ fn take_frame(buf: &mut Vec<u8>) -> Option<(u8, u16, u16, Vec<u8>)> {
     None
 }
 
+enum Output {
+    Stream(Box<dyn AsyncWrite + Unpin + Send>),
+    /// To the address the master sends from.
+    Datagrams(Arc<UdpSocket>, SocketAddr),
+}
+
 struct Connection {
-    write: OwnedWriteHalf,
+    write: Output,
     state: Arc<Mutex<State>>,
     transport_seq: u8,
     fcb: bool,
     link_reset: bool,
+    /// The frame count bit the next CONFIRMED_USER_DATA of the master has; `None` until it resets the link.
+    master_fcb: Option<bool>,
     request: Vec<u8>,
     /// Fragments still to send, and the events of the one that waits for a CONFIRM.
     queue: VecDeque<(Vec<u8>, Vec<u64>)>,
@@ -519,16 +646,60 @@ impl Connection {
             let n = bytes.len() - 1;
             bytes[n] ^= 0xA5;
         }
-        if b.split {
-            for byte in bytes {
-                self.write.write_all(&[byte]).await?;
-                self.write.flush().await?;
-                tokio::task::yield_now().await;
+        match &mut self.write {
+            Output::Datagrams(socket, master) => socket.send_to(&bytes, *master).await.map(drop),
+            Output::Stream(stream) if b.split => {
+                for byte in bytes {
+                    stream.write_all(&[byte]).await?;
+                    stream.flush().await?;
+                    tokio::task::yield_now().await;
+                }
+                Ok(())
             }
-            Ok(())
-        } else {
-            self.write.write_all(&bytes).await
+            Output::Stream(stream) => stream.write_all(&bytes).await,
         }
+    }
+
+    /// RESET_LINK_STATES or CONFIRMED_USER_DATA of the master: answer it. `true` when its data is to be used.
+    async fn confirmed(&mut self, function: u8, fcb: bool) -> std::io::Result<bool> {
+        const ACK: u8 = 0;
+        const NACK: u8 = 1;
+        let (answer, fresh) = {
+            let mut st = lock(&self.state);
+            if function == 0 {
+                st.seen.link_resets += 1;
+                self.master_fcb = Some(true);
+                (Some(ACK), false)
+            } else {
+                st.seen.confirmed_frames += 1;
+                if st.behaviour.lose_confirmed_frames > 0 {
+                    st.behaviour.lose_confirmed_frames -= 1;
+                    return Ok(false);
+                }
+                if std::mem::take(&mut st.behaviour.forget_link) {
+                    self.master_fcb = None;
+                }
+                match self.master_fcb {
+                    None => (Some(NACK), false),
+                    Some(expected) => {
+                        let fresh = fcb == expected;
+                        if fresh {
+                            self.master_fcb = Some(!expected);
+                        } else {
+                            st.seen.repeated_frames += 1;
+                        }
+                        let lost = st.behaviour.lose_link_acks > 0;
+                        st.behaviour.lose_link_acks = st.behaviour.lose_link_acks.saturating_sub(1);
+                        ((!lost).then_some(ACK), fresh)
+                    }
+                }
+            }
+        };
+        if let Some(answer) = answer {
+            let (master, address) = self.addresses();
+            self.put(link_frame(answer, master, address, &[])).await?;
+        }
+        Ok(fresh)
     }
 
     fn addresses(&self) -> (u16, u16) {
@@ -683,9 +854,7 @@ impl Connection {
     }
 }
 
-async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
-    let _ = stream.set_nodelay(true);
-    let (mut read, write) = stream.into_split();
+async fn serve(mut read: impl AsyncRead + Unpin, write: Output, state: Arc<Mutex<State>>) {
     let (tx, mut pushes) = mpsc::unbounded_channel();
     {
         let mut st = lock(&state);
@@ -700,6 +869,7 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
         transport_seq: 0,
         fcb: true,
         link_reset: false,
+        master_fcb: None,
         request: Vec::new(),
         queue: VecDeque::new(),
         awaiting: None,
@@ -769,7 +939,15 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
                         }
                         continue;
                     }
-                    if control & 0x0F != 4 || data.is_empty() {
+                    let used = match control & 0x0F {
+                        f @ (0 | 3) => match c.confirmed(f, control & 0x20 != 0).await {
+                            Ok(used) => used,
+                            Err(_) => return,
+                        },
+                        4 => true,
+                        _ => false,
+                    };
+                    if !used || data.is_empty() {
                         continue;
                     }
                     let header = data[0];

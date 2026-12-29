@@ -4,14 +4,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use opentag_core::time::{Span, Timestamp};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use opentag_core::config::{Channel, DType, Device, OpcUaServerCfg, Tag};
 use opentag_core::driver::{Driver, DriverError, DriverFactory};
 use opentag_core::health::{HealthStatus, State};
+use opentag_core::net::hooks::resolve_to;
 use opentag_core::registry::plan_device;
 use opentag_core::store::{Change, TagStore};
 use opentag_core::value::{mono, now_utc, Quality, TagValue, Value};
@@ -19,13 +20,11 @@ use opentag_core::worker::{ChannelWorker, WorkerOptions};
 use opentag_driver_opcua_client::{plan_tags, OpcUaClientDriver, OpcUaParams};
 use opentag_north::plugin::{DeviceStatusReader, NorthContext, NorthPlugin};
 use opentag_north_opcua::OpcUaNorth;
+use opentag_testkit::relay::Relay;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uaclient-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d =
+        std::env::temp_dir().join(format!("opentag-uaclient-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -53,7 +52,7 @@ async fn start_changed_at(
     listener: tokio::net::TcpListener,
     edit: &dyn Fn(&mut OpcUaServerCfg),
     env: &dyn Fn(&str) -> Option<String>,
-    changed: DateTime<Utc>,
+    changed: Timestamp,
 ) -> Server {
     let port = listener.local_addr().unwrap().port();
     let tags = vec![
@@ -307,7 +306,7 @@ async fn a_lost_server_is_connection_lost_and_a_returning_one_reconnects() {
 /// "no good read within 3 x rate" is met, and the server's time is still what is published as `source_ts`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
-    let changed = now_utc() - chrono::Duration::hours(1);
+    let changed = now_utc() - Span::from_hours(1);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let s = start_changed_at(listener, &|_| {}, &|_| None, changed).await;
     let mut dev = client_device(s.port, vec![Tag::new("pv", "ns=2;s=SITE.PLC.Pv", DType::Float64)]);
@@ -315,7 +314,7 @@ async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
     dev.min_scan_ms = 1;
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(OpcUaClientDriver::new(d)?) as Box<dyn Driver>));
     let plans = IndexMap::from([(dev.id.clone(), Arc::new(plan_device(&dev, &factory)))]);
-    let channel = Channel { name: dev.channel.clone(), enabled: true, devices: vec![dev.clone()] };
+    let channel = Channel::new(dev.channel.clone(), vec![dev.clone()]);
     let store = Arc::new(TagStore::new());
     let mut events = store.subscribe("test");
     let opts = WorkerOptions { start_jitter: 0.0, stats_interval_s: 0.0, ..Default::default() };
@@ -344,7 +343,7 @@ async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
     assert_eq!(last.quality, Quality::Good);
     assert_eq!(last.value, Some(Value::Float(12.5)));
     let published = last.source_ts.unwrap();
-    assert!((published - changed).num_milliseconds().abs() < 1, "source_ts {published} is not the server's {changed}");
+    assert!((published - changed).as_millis().abs() < 1, "source_ts {published:?} is not the server's {changed:?}");
     // and it does not stay good once the reads stop
     s.stop().await;
     let deadline = mono() + 15.0;
@@ -429,5 +428,48 @@ async fn browses_the_servers_nodes_and_every_proposed_node_reads_back() {
     assert_eq!(got["Pv"].value, Some(Value::Float(12.5)));
     assert_eq!(got["Pv"].quality, Quality::Good);
     d.close().await;
+    s.stop().await;
+}
+
+/// D-781: discovery and session both go through the driver's own connect, which binds `bind_address` and looks the host
+/// name up each time. The relay sees where each connection comes from.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_leaves_from_the_bind_address_and_follows_a_name_that_moves() {
+    let (one, two) = (serve(&|_| {}, &|_| None).await, serve(&|_| {}, &|_| None).await);
+    let relay = |s: &Server| Relay::start(Some(std::net::SocketAddr::from(([127, 0, 0, 1], s.port))));
+    let (first, second) = (relay(&one).await.unwrap(), relay(&two).await.unwrap());
+    let name = "moving-opcua.server.invalid";
+    let t = tags();
+    let mut dev = client_device(first.addr().port(), t.clone());
+    dev.host = name.into();
+    dev.params.insert("endpoint".into(), json!(format!("opc.tcp://{name}:{}/opentag", first.addr().port())));
+    dev.params.insert("bind_address".into(), json!("127.0.0.2"));
+    let mut d = OpcUaClientDriver::new(&dev).unwrap();
+    for (relay, other_seen) in [(&first, 0), (&second, 2)] {
+        resolve_to(name, &[relay.addr()]);
+        d.connect().await.unwrap();
+        assert_eq!(d.peer_address(), Some(relay.addr()));
+        assert_eq!(read_all(&mut d, &t).await.unwrap()["count"].value, Some(Value::Int(7)));
+        let from = relay.peers();
+        assert_eq!(from.len(), 2, "discovery and session: {from:?}");
+        assert!(from.iter().all(|p| p.ip().to_string() == "127.0.0.2"), "{from:?}");
+        d.close().await;
+        assert_eq!(d.peer_address(), None);
+        assert_eq!(if relay.addr() == second.addr() { first.peers().len() } else { second.peers().len() }, other_seen);
+    }
+    one.stop().await;
+    two.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bind_address_this_computer_does_not_have_fails_before_the_server_is_reached() {
+    let s = serve(&|_| {}, &|_| None).await;
+    let relay = Relay::start(Some(std::net::SocketAddr::from(([127, 0, 0, 1], s.port)))).await.unwrap();
+    let mut dev = client_device(relay.addr().port(), tags());
+    dev.params.insert("bind_address".into(), json!("192.0.2.9"));
+    let e = OpcUaClientDriver::new(&dev).unwrap().connect().await.unwrap_err().to_string();
+    assert!(e.contains("192.0.2.9"), "{e}");
+    assert!(relay.peers().is_empty());
     s.stop().await;
 }

@@ -27,7 +27,7 @@ use std::sync::Mutex;
 
 use crate::sync::lock;
 use crate::text::hex;
-use chrono::{DateTime, Utc};
+use crate::time::{days, Digits, Timestamp};
 use serde_json::{json, Map, Value};
 use tracing::warn;
 
@@ -216,7 +216,7 @@ impl AuditLog {
     /// not report the change as done.
     pub fn record(&self, actor: &Actor, c: &Change) -> io::Result<Value> {
         let mut e = Map::new();
-        e.insert("ts".into(), Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string().into());
+        e.insert("ts".into(), Timestamp::now().rfc3339(Digits::Millis).into());
         e.insert("who".into(), actor.who.clone().into());
         e.insert("role".into(), actor.role.clone().into());
         e.insert("via".into(), actor.via.clone().into());
@@ -269,7 +269,8 @@ impl AuditLog {
     /// Move the current file aside under a name that does not exist yet, then prune.
     fn rotate(&self, path: &Path) -> io::Result<()> {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audit.jsonl");
-        let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
+        let now = Timestamp::now();
+        let stamp = format!("{}.{:03}Z", now.compact(), now.nanos() / 1_000_000);
         let mut target = path.with_file_name(format!("{name}.{stamp}"));
         let mut n = 1;
         while target.exists() {
@@ -277,25 +278,24 @@ impl AuditLog {
             n += 1;
         }
         fs::rename(path, &target)?;
-        self.prune_at(Utc::now());
+        self.prune_at(Timestamp::now());
         Ok(())
     }
 
     /// Delete the rotated files whose newest line is older than the retention. Returns how many.
     pub fn prune(&self) -> usize {
-        self.prune_at(Utc::now())
+        self.prune_at(Timestamp::now())
     }
 
-    fn prune_at(&self, now: DateTime<Utc>) -> usize {
-        let keep = chrono::Duration::days(i64::try_from(self.retention_days).unwrap_or(i64::MAX / 86_400_000));
+    fn prune_at(&self, now: Timestamp) -> usize {
+        let keep = days(i64::try_from(self.retention_days).unwrap_or(i64::MAX / 86_400_000));
         let mut deleted = 0;
         for file in self.rotated_files() {
             let newest = lines_reversed(&file)
                 .into_iter()
                 .next()
                 .and_then(|l| serde_json::from_str::<Value>(&l).ok())
-                .and_then(|v| v.get("ts").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok()))
-                .map(|t| t.with_timezone(&Utc));
+                .and_then(|v| v.get("ts").and_then(Value::as_str).and_then(|t| Timestamp::parse(t).ok()));
             if newest.is_some_and(|t| now - t > keep) && fs::remove_file(&file).is_ok() {
                 deleted += 1;
             }
@@ -690,7 +690,7 @@ mod tests {
         let line =
             |ts: &str, seq: u64| format!("{{\"ts\":\"{ts}\",\"action\":\"a\",\"seq\":{seq},\"prev\":\"{GENESIS}\"}}\n");
         fs::write(d.join("audit.jsonl.20240101T000000.000Z"), line("2024-01-01T00:00:00.000Z", 1)).unwrap();
-        let recent = (Utc::now() - chrono::Duration::days(10)).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let recent = (Timestamp::now() - days(10)).rfc3339(Digits::Millis);
         fs::write(d.join("audit.jsonl.20251101T000000.000Z"), line(&recent, 2)).unwrap();
         fs::write(d.join("audit.jsonl.20251201T000000.000Z"), "not a json line\n").unwrap();
         fs::write(&p, line("2020-01-01T00:00:00.000Z", 3)).unwrap();

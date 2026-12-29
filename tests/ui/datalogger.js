@@ -8,6 +8,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no Logix simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { pick } = require("./pick.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -143,11 +144,7 @@ async function main() {
         // ---- a new wide group: pick the tag, name its column
         await page.click("#dl-new");
         await page.waitForSelector("#dl-dlg", { state: "visible" });
-        await waitFor(async () => (await page.locator("#dl-dlg select[name=dl-device] option").count()) > 1, "the device list", 15000);
-        await page.selectOption("#dl-dlg select[name=dl-device]", "Plant A/PLC1");
-        await waitFor(async () => (await page.locator("#dl-dlg select[name=dl-tag] option").count()) > 1, "the tag list", 15000);
-        await page.selectOption("#dl-dlg select[name=dl-tag]", "COUNT");
-        await page.click("#dl-add-tag");
+        await pick(page, "#dl-pick", "Plant A/PLC1/COUNT");
         check((await page.inputValue("#dl-dlg textarea[name=dl-include]")) === "Plant A/PLC1/COUNT", "the picked tag is added to the items");
         await page.fill("#dl-dlg input[name=dl-id]", "counter");
         await page.selectOption("#dl-dlg select[name=dl-kind]", "on_change");

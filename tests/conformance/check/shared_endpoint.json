@@ -1,0 +1,221 @@
+{
+  "description": "Channels that poll one host and port, whatever the case of the name; a disabled device does not count",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "devices": [
+        {
+          "name": "G",
+          "driver": "modbus_tcp",
+          "host": "gateway.example",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B",
+      "devices": [
+        {
+          "name": "G",
+          "driver": "modbus_tcp",
+          "host": "Gateway.example",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "Off",
+          "driver": "modbus_tcp",
+          "host": "gateway.example",
+          "port": 502,
+          "enabled": false,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C",
+      "devices": [
+        {
+          "name": "G",
+          "driver": "modbus_tcp",
+          "host": "gateway.example",
+          "port": 503,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "L1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_rtu",
+          "host": "192.0.2.50",
+          "port": 4001,
+          "params": {
+            "unit_id": 1
+          },
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "L2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_rtu",
+          "host": "192.0.2.50",
+          "port": 4001,
+          "params": {
+            "unit_id": 2
+          },
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "U1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "snmp",
+          "host": "192.0.2.60",
+          "port": 161,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "Up",
+              "address": "1.3.6.1.2.1.1.3.0",
+              "dtype": "uint32"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "U2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "snmp",
+          "host": "192.0.2.60",
+          "port": 161,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "Up",
+              "address": "1.3.6.1.2.1.1.3.0",
+              "dtype": "uint32"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.60:161",
+      "channels": [
+        "U1",
+        "U2"
+      ],
+      "devices": [
+        "U1/D",
+        "U2/D"
+      ],
+      "connections": null,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (U1, U2) poll 192.0.2.60:161: 2 device(s)"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "gateway.example:502",
+      "channels": [
+        "A",
+        "B"
+      ],
+      "devices": [
+        "A/G",
+        "B/G"
+      ],
+      "connections": 2,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (A, B) poll gateway.example:502: 2 device(s), up to 2 connection(s)"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "tcp 192.0.2.50:4001",
+      "channels": [
+        "L1",
+        "L2"
+      ],
+      "devices": [
+        "L1/D",
+        "L2/D"
+      ],
+      "connections": 1,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": true,
+      "text": "2 channels (L1, L2) poll tcp 192.0.2.50:4001: 2 device(s) on one line, so the channels wait for each other"
+    }
+  ]
+}

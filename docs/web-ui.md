@@ -134,6 +134,12 @@ Right-click a group (as an admin):
 - **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
   it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
 
+**Channel properties…** (right-click a channel) has the settings of the channel: whether it is enabled, its description, the pause between two devices
+([Timing on the wire](configuration/timing.md)), and the group it [shares its medium](configuration/shared-medium.md) with. **Edit device** has the [other addresses](configuration/paths.md) of a device, one `host:port` for each line.
+
+**Rename channel…** and **Rename or move device…** (right-click one) first show what would change: what follows the new name, and what other
+programs will see. Then the same button does it ([details](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)).
+
 **Rename tag…** (right-click a tag) renames one tag. What names it (alarms, derived tags, log group columns, exact stream
 and log selections) follows in the same change and the dialog lists it; a selection pattern is not rewritten and a warning
 says when the new name enters or leaves one. A tag with a write grant, or one that an interlock reads, is not renamed: the
@@ -163,8 +169,12 @@ server's folders and variables. Tick what you want (a folder takes everything be
 names and the result and press **Add**. **Auto-generate tags…** reads the whole device and proposes every tag the project lacks.
 **Generate many tags…** builds tags from a pattern (`Reg{n}`, addresses 400001 to 400100) for devices with no tag list, such as
 Modbus and S7; **Preview** marks the addresses the driver cannot read. **Address help…** (also in the tag dialog) explains the
-driver's address syntax and checks one address. Browsing only reads and lists; nothing is written to the PLC, and nothing is saved
+driver's address syntax and checks one address; the tag dialog also says while you type whether the driver can read the address. Browsing only reads and lists; nothing is written to the PLC, and nothing is saved
 until you press **Add**. A reload starts polling the new tags.
+
+**Picking tags of the project.** Alarms, derived tags, streams, log groups and the Quick Client have a button **Pick tags…**, **Pick a tag…** or **Find a tag…**. It
+shows channels, devices, groups and tags as a tree, with a search over all of them. Ctrl-click picks one more, Shift-click all up to that row. A channel, device or
+group you pick stands for all tags below it.
 
 **Several tags at once.** In a device's tag table, Ctrl-click (Cmd on a Mac) adds or removes a row, Shift-click takes a range,
 Shift+Up/Down extends it and Ctrl+A takes all rows; Esc lets go. **Delete**, **Enable selected tags** and **Disable selected
@@ -331,6 +341,9 @@ carry the same numbers ([system tags](system-tags.md)).
 The Event Log pane lists the engine's recent events, newest first: device connect and state changes, MQTT, reloads and
 errors. Filter by severity. The same list is available from `GET /api/v1/events`.
 
+An admin has a second tab there, **Trace**: for a few minutes it records what OPC UA clients ask the node
+([protocol trace](northbound/opcua-server/index.md#protocol-trace)).
+
 ## North servers
 
 The **North servers** tab shows the servers that SCADA clients connect to, one card each: the
@@ -348,7 +361,7 @@ here as a line.
   listed; the count is always complete.
 - **Counters:** requests answered and refused, **commands refused** (every control, command and write a client sends is refused:
   these servers are read-only), connections accepted and turned away, bytes, and what the protocol counts (Modbus exceptions by
-  code, IEC 104 interrogations and spontaneous ASDUs, DNP3 events buffered, confirmed and lost, refusals by function code).
+  code, IEC 104 interrogations and spontaneous ASDUs, who has the data of an IEC 104 redundancy group, DNP3 events buffered, confirmed and lost, refusals by function code).
 
 The page is read-only for every role. The settings of these servers are on the page **Settings** and apply at the next reload; each card links
 to the documentation page of its server. The page reads `GET /api/v1/modbus-server/status`, `/api/v1/iec104-server/status` and

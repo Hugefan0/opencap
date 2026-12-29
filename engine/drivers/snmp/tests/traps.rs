@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::{Driver, SubscribeGroup, SubscribeRequest, Subscribed};
 use opentag_core::push::{PushQueue, PushUpdate};
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_driver_snmp::trap::{self, Event};
 use opentag_driver_snmp::{EnvFn, SnmpDriver};
@@ -129,7 +130,7 @@ async fn a_v2c_trap_gives_its_values_at_once_decoded_like_a_get_and_stamped_with
     let first = up.take(1).await;
     assert_eq!((first[0].tag.as_str(), first[0].value.value.clone()), ("Count", Some(Value::Int(0))));
     let agent = Sender::bind("127.0.0.1").await.unwrap();
-    let before = chrono::Utc::now();
+    let before = Timestamp::now();
     let t0 = Instant::now();
     let binds = [
         (&format!("{E}.1.0")[..], SimValue::Integer(99)),
@@ -150,7 +151,7 @@ async fn a_v2c_trap_gives_its_values_at_once_decoded_like_a_get_and_stamped_with
     assert_eq!(got["Last"].value, Some(Value::Str(TRAP_OID.into())));
     assert_eq!(got["Count"].value, Some(Value::Int(1)));
     let ts = got["Int"].source_ts.expect("the receive time");
-    assert!(ts >= before && ts <= chrono::Utc::now(), "stamped when it arrived, not with the agent's uptime");
+    assert!(ts >= before && ts <= Timestamp::now(), "stamped when it arrived, not with the agent's uptime");
     // sysUpTime, the object nobody reads, and the .77 binding: counted, not stored
     up.wait_stat(Event::VarbindUnmatched, 2).await;
     assert_eq!(up.stat(Event::Accepted), 1);
@@ -418,7 +419,7 @@ async fn under_the_worker_a_trap_reaches_the_store_long_before_the_next_scan() {
     let id = dev.id.clone();
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(SnmpDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(id.clone(), Arc::new(plan_device(&dev, &factory)))].into_iter().collect();
-    let channel = Channel { name: "NET".into(), enabled: true, devices: vec![dev] };
+    let channel = Channel::new("NET", vec![dev]);
     let store = Arc::new(TagStore::new());
     let opts = WorkerOptions { start_jitter: 0.0, stats_interval_s: 0.0, ..Default::default() };
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts);

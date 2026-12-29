@@ -1,0 +1,8 @@
+{
+  "document": "node",
+  "data": {
+    "runtime": {
+      "worker_threads": 4
+    }
+  }
+}

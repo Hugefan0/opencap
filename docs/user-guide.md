@@ -6,7 +6,7 @@ This page takes you from an unpacked download to live PLC data on an MQTT broker
 
 OpenTag is an open-source industrial data collector. It polls PLCs (programmable logic controllers) over their industrial protocols, publishes the values as JSON to an MQTT broker, and keeps them in a local SQLite outbox while the broker is unreachable, so nothing is lost in a short outage. OpenTag reads from PLCs. It can write to some of them too, which is off until you switch it on for the node, the device and the tag ([PLC writes](configuration/writes.md)).
 
-**Status: early release.** This is version 3.0.0. Try it on a test bench first: no driver, no PLC write and no secured OPC UA session has been checked against real equipment yet, only against simulators and other test programs.
+**Status: early release.** This is version 3.1.0. Try it on a test bench first: no driver, no PLC write and no secured OPC UA session has been checked against real equipment yet, only against simulators and other test programs.
 
 ## 2. Quick start with no PLC (simulator)
 
@@ -297,7 +297,7 @@ For the complete topic and quality rules, see the [payload spec](northbound/payl
 
 A derived tag is computed from other tags: a sum, an average, a bit of a status word, a scaled value, a totalizer. In the
 Configuration window it is the **Derived Tags** branch of the project tree; **New derived tag** opens a dialog with the
-inputs (pick a device and a tag, give the input a name), an editor for the expression, and a live preview that shows the
+inputs (**Pick tags…** shows the project as a tree; each input gets a name you can change), an editor for the expression, and a live preview that shows the
 result on the real input values and which engine runs it. A derived tag lives on a virtual device (for example
 `Derived/Calc`) and is published like any other tag, to MQTT, to the OPC UA server and to the API. It is read-only and never
 reaches a PLC. If an input is bad the derived tag is bad. The full rules are in the [spec](spec/derived-tags.md); saving
@@ -307,9 +307,11 @@ Two kinds of derived tag keep state over time:
 
 - **Time window** (kind *Time window*): the average, minimum, maximum, sum, count or rate of change of **one** tag over the
   last N seconds (a *sliding* window) or over consecutive N-second windows (a *tumbling* one, which gives the last window
-  that ended, for example an hourly average). Samples that are not good are left out, and a window with no good sample is
+  that ended, for example an hourly average). Consecutive windows can begin at round times of the clock in a time zone: every
+  hour on the hour, a day at midnight, a week on Monday. Samples that are not good are left out, and a window with no good sample is
   bad. A restart begins with an empty window, so a 60-second average is only the average of what there is for the first
-  minute. A sliding window holds at most 10 000 samples (the window divided by the interval); for a day use a tumbling
+  minute. Tick *Keep the samples across restarts* for a long window: it goes on with the samples it had, and the time the
+  engine was off is a gap without samples ([what that means for each result](spec/derived-tags.md#25-time-windows)). A sliding window holds at most 10 000 samples (the window divided by the interval); for a day use a tumbling
   window or a longer interval.
 - **Totalizer**: the integral of a rate tag (a flow in m3/h becomes a volume in m3). The total **survives a restart**: it
   is written to `derived-state.json` (next to the outbox) every 10 seconds and when the engine stops cleanly. After a
@@ -378,7 +380,7 @@ Read the output before you post it anywhere public.
 
 ## 9. Limits of this version
 
-- **Early release (3.0.0).** No driver has been validated on field equipment yet, so check yours on a bench first; the [roadmap](roadmap.md) lists what each one was tested against.
+- **Early release (3.1.0).** No driver has been validated on field equipment yet, so check yours on a bench first; the [roadmap](roadmap.md) lists what each one was tested against.
 - **PLC writes are built in and off.** Modbus TCP, Modbus RTU, MELSEC MC, Siemens S7 and Logix tags can be written once the node, the device and the tag are switched on for it, and every write is recorded in an audit log. They were tested against simulators only: [PLC writes](configuration/writes.md).
 - **OPC UA client:** polled reads by default; subscriptions with `update_mode: subscribe`, tested against OpenTag's own server (policy `None`, and `Basic256Sha256` and the Aes policies with a user name) and against open62541, an independent server. Nothing is tested against a real PLC or a commercial server; secured sessions to your PLC are yours to try first on a test device.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).

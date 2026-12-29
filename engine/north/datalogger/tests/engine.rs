@@ -21,7 +21,7 @@ fn device() -> Device {
 }
 
 fn channels() -> Vec<Channel> {
-    vec![Channel { name: "P".into(), enabled: true, devices: vec![device()] }]
+    vec![Channel::new("P", vec![device()])]
 }
 
 struct Rig {
@@ -120,7 +120,8 @@ async fn nothing_is_lost_while_the_destination_is_unusable_or_the_logger_stopped
     want.push(150);
     want.extend(151..=160);
     assert_eq!(column(&rig.database(), "SELECT n FROM n ORDER BY rowid"), want, "all of them, in order, once");
-    assert_eq!(db.status()["written_firings"], 161);
+    // counted right after the rows have left the outbox
+    eventually("the count of the written rows", 20, || db.status()["written_firings"] == 161).await;
     task.stop(Duration::from_secs(5)).await;
 }
 

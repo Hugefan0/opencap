@@ -1,0 +1,36 @@
+{
+  "document": "project",
+  "expected_error": "hosts[0]: 192.0.2.10:502 is there already",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Line 1",
+        "devices": [
+          {
+            "id": "Line 1/PLC1",
+            "channel": "Line 1",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ],
+            "hosts": [
+              {
+                "host": "192.0.2.10",
+                "port": 502
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

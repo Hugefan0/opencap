@@ -10,7 +10,7 @@
 //!   a number as its decimal digits;
 //! - a REAL that is not a number (NaN, infinity) is `bad_decode`.
 
-use chrono::DateTime;
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::arrays::element_count;
 use opentag_core::config::DType;
@@ -105,7 +105,7 @@ pub fn date_of(bytes: &[u8], zone: &DeviceZone) -> Result<Value, DecodeError> {
         8 => ((n / 1_000_000_000) as i64, (n % 1_000_000_000) as u32),
         len => return Err(format!("a date is 4 or 8 bytes, the device sent {len}").into()),
     };
-    let local = DateTime::from_timestamp(secs, nanos).ok_or("the date is outside the calendar")?.naive_utc();
+    let local = Timestamp::from_unix(secs, nanos).ok_or("the date is outside the calendar")?.civil();
     Ok(date_value(zone.local_to_utc(local).0))
 }
 

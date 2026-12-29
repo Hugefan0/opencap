@@ -141,7 +141,7 @@ impl HistoryTags {
 }
 
 /// Whether the tag, its device and the groups above it are switched on.
-fn is_read(device: &Device, tag: &Tag) -> bool {
+pub(super) fn is_read(device: &Device, tag: &Tag) -> bool {
     device.enabled
         && tag.enabled
         && !device.groups.iter().any(|group| !group.enabled && is_under(&tag.name, &group.path))

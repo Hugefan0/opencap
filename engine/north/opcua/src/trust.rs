@@ -12,6 +12,7 @@ use opcua::crypto::{CertificateStore, X509};
 use serde_json::{json, Value as Json};
 
 use opentag_core::config::OpcUaServerCfg;
+use opentag_core::time::{Digits, Timestamp};
 
 /// Where the server keeps its PKI: `pki_dir`, else a folder of the temporary directory (a server with no
 /// `pki_dir` generates nothing worth keeping, and `trusted_certs_dir` is mirrored into it, see [`mirror_trusted`]).
@@ -87,14 +88,16 @@ fn describe(f: &Found, state: &str) -> Json {
     let file = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match &f.cert {
         Some(c) => {
-            let now = chrono::Utc::now();
-            let (nb, na) = (c.not_before().ok(), c.not_after().ok());
+            let now = Timestamp::now();
+            // the certificate gives chrono's type; its seconds are taken without naming it (D-785)
+            let nb = c.not_before().ok().and_then(|t| Timestamp::from_unix(t.timestamp(), 0));
+            let na = c.not_after().ok().and_then(|t| Timestamp::from_unix(t.timestamp(), 0));
             json!({
                 "thumbprint": thumbprint(c),
                 "subject": c.subject_name(),
                 "common_name": common_name(c),
-                "not_before": nb.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-                "not_after": na.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                "not_before": nb.map(|t| t.rfc3339(Digits::Secs)),
+                "not_after": na.map(|t| t.rfc3339(Digits::Secs)),
                 "expired": na.is_some_and(|t| t < now),
                 "not_yet_valid": nb.is_some_and(|t| t > now),
                 "file": file,

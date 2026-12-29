@@ -1,0 +1,53 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Radio A",
+        "serialization_group": "Radio 1",
+        "transactions_per_turn": 99,
+        "devices": [
+          {
+            "id": "Radio A/PLC1",
+            "channel": "Radio A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Radio B",
+        "serialization_group": "Radio 1",
+        "transactions_per_turn": 99,
+        "devices": [
+          {
+            "id": "Radio B/PLC1",
+            "channel": "Radio B",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.11",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

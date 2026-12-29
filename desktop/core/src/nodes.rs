@@ -243,6 +243,12 @@ fn new_id(list: &[Node]) -> String {
     (now..).map(|n| format!("p{n:x}")).find(|id| list.iter().all(|n| n.id != *id)).expect("some number is free")
 }
 
+/// Whether Tauri may take the page for one of the app's own, which may ask for its commands: on Windows it gives its
+/// protocols names such as `ipc.localhost` and does not look at the port (D-786).
+pub fn is_inside_app(url: &Url) -> bool {
+    matches!(url.host(), Some(Host::Domain(name)) if name.trim_end_matches('.').ends_with(".localhost"))
+}
+
 /// The address of an engine out of what was typed or copied, such as `http://192.0.2.10:8080/ui/#/tree` or `192.0.2.10:8080`.
 fn address(typed: &str) -> Result<String, String> {
     let typed = typed.trim();
@@ -251,6 +257,9 @@ fn address(typed: &str) -> Result<String, String> {
     let url = Url::parse(&whole).map_err(|e| format!("This is not an address ({e}). One looks like {LOCAL}."))?;
     if !["http", "https"].contains(&url.scheme()) {
         return Err(format!("The address begins with http:// or https://, not with {}:", url.scheme()));
+    }
+    if is_inside_app(&url) {
+        return Err("An address that ends in .localhost is one of the app itself. Use localhost or 127.0.0.1.".into());
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("The user name and the password go into their own fields, not into the address.".into());
@@ -264,6 +273,17 @@ fn address(typed: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_that_the_app_has_for_itself_is_refused() {
+        for typed in ["http://ipc.localhost:8080", "https://Tauri.LOCALHOST", "tauri.localhost.:8080/ui/"] {
+            assert!(address(typed).is_err_and(|e| e.contains(".localhost")), "{typed}");
+        }
+        for typed in ["localhost:8080", "http://127.0.0.1:8080", "https://localhost.example.com"] {
+            assert!(address(typed).is_ok(), "{typed}");
+        }
+    }
+
     use crate::secrets::Memory;
     use std::fs;
     use std::path::Path;

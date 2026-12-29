@@ -1,0 +1,33 @@
+{
+  "document": "devices",
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "SITE_A",
+        "devices": [
+          {
+            "id": "SITE_A/PLC1",
+            "channel": "SITE_A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "plc1.example.invalid",
+            "port": 502,
+            "params": {"bind_address": "192.0.2.20"},
+            "tags": [{"name": "T", "address": "400001", "dtype": "int16"}]
+          },
+          {
+            "id": "SITE_A/PLC2",
+            "channel": "SITE_A",
+            "name": "PLC2",
+            "driver": "s7",
+            "host": "2001:db8::10",
+            "port": 102,
+            "params": {"bind_address": "2001:db8::20"},
+            "tags": [{"name": "T", "address": "DB1.DBW0", "dtype": "int16"}]
+          }
+        ]
+      }
+    ]
+  }
+}

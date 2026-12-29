@@ -19,7 +19,7 @@ JSON from the KEPServerEX Configuration) into an **empty** config directory and 
 It refuses a directory that already holds a project; `--into` merges a new export into one (below).
 
 Mapped drivers: Modbus TCP/IP Ethernet, Allen-Bradley ControlLogix (symbolic and data-table) and Micro800, Siemens
-TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial: skipped until you add the device with
+TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial: behind a terminal server it imports as `tcp`, else skipped until you give the device
 the transport, host and port that reach its COM port) and Omron FINS Ethernet, and the drivers listed in the
 [driver pages](../drivers/index.md). Simulator, MQTT Client and U-CON devices, devices with
 data collection off and devices without a usable host are listed as excluded. **An import never creates a write
@@ -110,6 +110,7 @@ The review is the same report as the command's (counts, drivers, excluded device
 |---|---|
 | Channel | channel (`project.json`); one request on the wire at a time per channel |
 | Device | device, id `<channel>/<device>` |
+| Channel and device description | `description` of the channel and the device |
 | Tag group path | dot-joined tag name (`Group.Sub.TAG`) |
 | Tag group (its description, and a group with no tags) | a group object of the device, `groups: [{path, description}]` ([tag groups](../configuration/index.md#tag-groups)); a group whose name cannot be kept (an empty name, a level starting with `_`, a name that is also a tag) is listed in the report and is not made a group object (its tags are imported as before) |
 | Tag address / data type | `address` / `dtype` (native address syntax kept) |
@@ -117,16 +118,33 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Tag scan rate | `scan_ms` per tag; tags with the same rate are read together |
 | Scan mode "Request data no faster than" | device `min_scan_ms` |
 | Scan mode "Request all data at scan rate" | device `scan_ms`, tag rates not set |
+| Scan mode "Respect client-specified scan rate" (KEPServerEX's default) | device `scan_mode: client`; the tags **keep their scan rates**, and a tag with a rate is read at it. To let a tag follow its OPC UA clients, clear its scan rate ([scan mode](../configuration/index.md#scan-mode)) |
+| Scan mode "Do not scan, demand poll only" | device `scan_mode: demand`: nothing is read until somebody asks (said in the report) |
+| Scan mode "Respect tag-specified scan rate" | `scan_ms` per tag, `scan_mode: periodic` |
 | Request timeout | `timeout_ms` |
+| Connect timeout (s) | `connect_timeout_ms`, unless it is 3 s, which every device of an export has ([timing](../configuration/timing.md)); reported |
+| Inter-request delay (ms) | `inter_request_delay_ms` |
+| Virtual network, transactions per cycle | [`serialization_group`](../configuration/shared-medium.md) `Network <number>` and `transactions_per_turn`; reported. The mode of the networks is not imported: set `serialization_mode` in the node settings |
+| Media-level redundancy (alternate addresses) | not imported: no export we have seen has it. Add them as the device's [`hosts`](../configuration/paths.md) by hand |
+| Inter-device delay | not imported: no export we have seen names the property. Set the channel's `inter_device_delay_ms` by hand |
 | Retry attempts | `retries` = attempts − 1 (KEPServerEX counts the first request) |
 | Auto-demotion | `demote_after` (failed cycles), `demote_for_ms` |
 | Tag scaling (linear, square root, clamps, negate) | `scale` |
+| Scaled data type | `scale.dtype`; Double, the default, is left out. A type that is not a number is reported and Double used. The tag CSV carries it too |
 | Driver-specific device properties | `params` ([drivers](../drivers/index.md)) |
+| Physical medium **COM port** (DF1) | `params.transport: unmapped` with the COM port and the line settings: the device is skipped until you say how to reach the port |
+| Physical medium **Ethernet encapsulation**, TCP/IP (DF1) | `params.transport: tcp`, `host` and `port` of the terminal server; the device's address wins over the channel's. A port the export does not have is 2101, KEPServerEX's default (said in the report) |
+| Physical medium **Ethernet encapsulation** over UDP | reported; the device stays skipped until you set a TCP transport |
+| Physical medium **Modem** | reported; the device is written with `enabled: false`, the line settings kept. opentag dials no modem |
+| No physical medium, or a code that is not known | reported; the device stays skipped |
 | IoT Gateway MQTT agent | `node.yaml` `mqtt` and each device's `publish`; payloads: [MQTT and payload](../northbound/index.md) |
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
 Not carried over (this is the list of what is **not imported**): array tags of BACnet/IP, SNMP, DNP3 and IEC 104 and any
-array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, IoT Gateway REST agents and the user manager. The Data Logger's log groups are imported ([below](#data-logger-log-groups)); what of them is not carried over is in their own report. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; OpenTag serves the tag under its own `<channel>.<device>.<tag>` id).
+array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, IoT Gateway REST agents and the user manager. The Data Logger's log groups are imported ([below](#data-logger-log-groups)); what of them is not carried over is in their own report. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed, and in `not_imported.aliases.entries` each with the path it points to, so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; OpenTag serves the tag under its own `<channel>.<device>.<tag>` id).
+
+The medium and the terminal server properties are read as public clients of the KEPServerEX Configuration API name them; **no real export of an
+encapsulated channel was seen**, so check host and port after the first import. The report names the devices of each kind in `serial_media`, in the dry run of the web UI too.
 
 ### Array tags
 
@@ -230,10 +248,10 @@ opentag-engine tags export "Plant A/PLC1" plc1.csv [-c config]
 opentag-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--default-type int16]
 ```
 
-`export` writes the device's tags (UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
+`export` writes the device's tags with the words KEPServerEX uses (`RO`, an empty `Scaling`; UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
 before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `project.json`: nothing is
 written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
-driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
+driver's planner (a bad address is a warning). `R/W` tags are imported as read-only: an import never creates a
 [write grant](../rfc/0002-write-safety.md). Char, Byte, BCD, LBCD and Date become `int8`, `uint8`, `bcd16`, `bcd32` and `date` when the
 device's driver reads the type (D-470; the table is on the [drivers page](../drivers/index.md)); where it does not, Char and
 Byte become `int16`/`uint16` and BCD, LBCD and Date are imported disabled, with a warning either way. `Default` needs

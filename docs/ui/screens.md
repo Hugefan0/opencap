@@ -171,11 +171,12 @@ the selected row, not a right-click menu (keyboard and touch).
 - ✓ `GET /api/v1/channels`, `GET /api/v1/channels/{c}/devices`, `GET /api/v1/devices/{id}/tags`,
   `GET /api/v1/status` (states), `GET /api/v1/project/status` (counts).
 - ✓ `POST/PATCH/DELETE` on channels and devices.
-- ✗ `GET /api/v1/browse?path=&depth=1&include_system=` (one level at a time, for 250k-tag projects;
-  UI-08, #139). Until it exists, the tree loads the device's tags only when the device is opened.
+- ✓ `GET /api/v1/browse?path=&include_system=` (one level at a time, for 250k-tag projects; UI-08, D-775). The [tag picker](#tag-picker)
+  uses it. The project tree itself loads the device's tags when the device is opened.
 - ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
   menu uses them (New Tag, New Tag Group, Rename or move, Properties with the group's Enabled switch and scan rate, Delete; D-486,
   D-511, D-512). A tag's menu has Rename tag…, and a tag delete lists what refuses it (D-513); a device or channel delete lists what refuses it the same way (D-515).
+  A channel and a device have Rename channel… and Rename or move device…, with a preview of what follows (D-765).
 - ✗ `tags` and `tags_enabled` on channels, `description` and `drivers` on channels (#103).
 
 **Roles.** viewer (browse); admin (add, rename, delete).
@@ -325,8 +326,7 @@ sync) is out of scope.
 4. **Timing:** `scan_ms`, `min_scan_ms`, `timeout_ms`, `retries` (shown as "attempts = retries +
    1"), `connect_timeout_ms`, inter-request delay, `demote_after`, `demote_for_ms`. Each shows its
    default and a **reset to default** link.
-5. **Scan mode** (#111): all tags at their own rates, demand only (tags stay `stale` between
-   reads), client-driven (later).
+5. **Scan mode** (#111, in the Timing tab): all tags at their own rates, demand only, or as the OPC UA clients ask.
 6. **Publishing:** `sub_device_id`, `topic`, `env`, `mode` (the device's `publish` block).
 7. **Tags:** the tag table (screen 4).
 
@@ -404,7 +404,8 @@ are paged (100 rows) with a filter and sortable columns.
   the tags the project lacks and waits for **Add**. Both only read the device (ADR-0008).
 - **Address help** (UI-07; done, D-241): per driver, the address syntax in words, examples that fill the tag
   dialog's address when clicked, the data types the driver offers, and **Check address**, which asks the driver's
-  own planner (the dry run of `tags:generate`) without saving anything.
+  own planner (`tags/validate`) without saving anything. The tag dialog itself has the examples under the address and says
+  a moment after the last key whether the driver can read what is there (D-775).
 
 **API.**
 - ✓ `GET/POST /api/v1/devices/{id}/tags` (POST takes a list), `GET/PUT/PATCH/DELETE …/tags/{tag}`.
@@ -412,10 +413,8 @@ are paged (100 rows) with a filter and sortable columns.
   and `DELETE /api/v1/devices/{id}/tags?names=…`, each one audited change: unfiled.
 - ✓ `q`, `sort`, `order`, `limit`, `offset` on the tag list (API-17/18, #129).
 - ✓ `GET|POST /api/v1/devices/{id}/browse`, `POST /api/v1/devices/browse` (an unsaved device), `POST …/tags:generate`
-  (dry run by default; D-240). The address help uses the drivers catalogue (`address_examples`, `dtypes`) and the
-  dry run of `tags:generate` as its check.
-- ✗ `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate`: not built; the two calls
-  above cover the dialog.
+  (dry run by default; D-240). The address help uses the drivers catalogue (`address_help`, `dtypes`).
+- ✓ `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate` (D-775).
 - ✗ `GET …/tags?format=csv`, `POST …/tags:import?dry_run=` (#10).
 
 ![Browse tags: a controller's tree with a program and two array elements ticked](screenshots/browse/03-browse-tree-selected.png)
@@ -440,6 +439,18 @@ Tags (2,431)   [Filter…        ] [+ Add] [Import CSV] [Export CSV] [Generate�
  [ ] LEVEL_1                    400063     uint16   1000    ✓                    bad_config: …
  2 selected: [Set scan rate…] [Enable] [Disable] [Move to group…] [Delete]
 ```
+
+### Tag picker
+
+UI-08, D-775 (`engine/ui/picker.js`, `tests/ui/picker.js`). One dialog for every page that names tags: streams (tags to send and exceptions), derived tags
+(inputs), alarms (the tag), the Data Logger (items) and the Quick Client (**Find a tag…**).
+
+- A tree, one level and 200 entries at a time, and a search over paths and descriptions on all levels.
+- Where several entries are wanted: click, Ctrl+click, Shift+click, or the arrow keys, Shift and the space bar. A channel, device or tag group is an entry too.
+  A stream and a log group get it as a pattern (`Line 1/**`, `group:Line 1/PLC/Pumps`); derived tags and a log group with a column for each tag get the
+  tags below it, and a branch with too many is refused with their number.
+- **Include system tags** is offered where a system tag can be used: today the Quick Client, which opens it in the project tree.
+- The browser fetches the script when the dialog is opened for the first time.
 
 ## 5. Quick Client
 
@@ -960,8 +971,8 @@ an open issue covers it; the unfiled rows are for the lead to file (#26 asks for
 | `description`, `drivers`, `tags`, `tags_enabled` on channels; `description` on devices | 1, 2, 3 | CH-02/03, DEV-02 | #103 |
 | Channel and device timing fields (inter-device delay, connect timeout, inter-request delay) | 2, 3 | CH-05, DEV-16/17 | #105 |
 | Serialization fields on channels | 2 | CH-14 | #104 |
-| `GET /api/v1/browse?path=&depth=&include_system=` | 1, 4, 5 | UI-08 | #139 |
-| `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate` | 4 | UI-07 | #139 |
+| `GET /api/v1/browse?path=&include_system=` | 4, 5 | UI-08 | done (#139) |
+| `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate` | 4 | UI-07 | done (#139) |
 | Group routes `GET /devices/{id}/groups`, `PATCH/DELETE …/groups/{path}`; `POST …/tags:generate` | 1, 4 | API-24, TAG-09 | #117 |
 | `GET …/tags?format=csv`, `POST …/tags:import?dry_run=` | 4 | SYS-01/02 | #10 |
 | `POST /api/v1/devices/{id}/browse` | 3 | API-29 | #11 |

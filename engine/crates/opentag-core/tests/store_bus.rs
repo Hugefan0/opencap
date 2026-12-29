@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use tokio::sync::watch;
 
 use opentag_core::metrics::METRICS;
@@ -86,7 +86,7 @@ async fn slow_subscriber_lags_resyncs_and_converges() {
     for (i, w) in writers.into_iter().enumerate() {
         per_thread[i % WRITERS].push(w);
     }
-    let ts = Utc.with_ymd_and_hms(2026, 11, 16, 10, 0, 0).unwrap();
+    let ts = Timestamp::utc(2026, 11, 16, 10, 0, 0).unwrap();
     let threads: Vec<_> = per_thread
         .into_iter()
         .enumerate()
@@ -99,7 +99,7 @@ async fn slow_subscriber_lags_resyncs_and_converges() {
                         let quality = if round % 7 == 3 { Quality::BadComm } else { Quality::Good };
                         let values = (0..TAGS as u32).map(|tag| {
                             let v = Value::Int((round * 1000 + tag as usize + n) as i64);
-                            let at = ts + chrono::Duration::milliseconds(round as i64);
+                            let at = ts + Span::from_millis(round as i64);
                             (tag, TagValue::new(Some(v), quality, Some(at)))
                         });
                         assert!(w.update_indexed(values));

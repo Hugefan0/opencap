@@ -10,9 +10,9 @@
 //! - `noSuchObject`, `noSuchInstance` and `endOfMibView` are `bad_config` (the agent does not have the object);
 //! - an Opaque that holds a float or a double (net-snmp's `9f78` and `9f79` forms) is that number.
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::DType;
 use opentag_core::decode::{float, integer, whole, DecodeError};
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, TagValue, Value};
 
 use crate::names;
@@ -148,11 +148,11 @@ pub fn no_snmp_form(dtype: DType) -> Option<&'static str> {
 
 /// The tag value a GET reply and a notification both give for `raw` read as `dtype`, stamped `ts`: good, or the quality
 /// [`decode`] gives it (D-362, D-500).
-pub fn to_tag_value(raw: &Raw, dtype: DType, ts: DateTime<Utc>) -> TagValue {
+pub fn to_tag_value(raw: &Raw, dtype: DType, ts: Timestamp) -> TagValue {
     match decode(raw, dtype) {
         Ok(v) => TagValue::good(v, ts),
         Err(e) => {
-            tracing::debug!(reason = %e, quality = e.quality.as_str(), "snmp decode");
+            tracing::debug!(reason = %e, quality = e.quality.as_str(), "snmp.decode");
             TagValue::bad(e.quality, Some(ts))
         }
     }

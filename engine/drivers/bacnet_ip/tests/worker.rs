@@ -24,7 +24,7 @@ async fn a_quiet_cov_value_is_not_stale() {
     (device.scan_ms, device.min_scan_ms, device.timeout_ms) = (100, 100, 400);
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-    let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+    let channel = Channel::new("S", vec![device]);
     let store = Arc::new(TagStore::new());
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, WorkerOptions::default());
     let mut events = store.subscribe("test");

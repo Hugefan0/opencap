@@ -1,4 +1,4 @@
-opentag quick start (Linux x86_64, version 3.0.0)
+opentag quick start (Linux x86_64, version 3.1.0)
 
 WHAT THIS IS
 The opentag engine. It reads PLCs and publishes JSON to an MQTT broker.

@@ -85,6 +85,13 @@ becomes writable through the write path of RFC 0002 (a tag's `write` grant), not
 does not serve OPC UA yet; until it does, no setting can make a tag writable from an OPC UA client (D-401). A refused login
 is counted and logged as `opcua_server.login_refused` with the user name's source, never a password.
 
+## Sampling and the scan of the device
+
+A client gets values from the tag store, so its sampling interval does not reach the PLC. The exception is a device with
+[`scan_mode: client`](../../configuration/index.md#scan-mode): its tags without a rate of their own are read at the fastest
+sampling interval any client asks for, never faster than the device's `min_scan_ms`, and at `scan_ms` again when the item, its
+subscription, its session or its connection is gone.
+
 ## Dynamic tags
 
 A device with `dynamic_tags.enabled` (an Edit device checkbox, **Dynamic tags (OPC UA)**; [off by default](../../configuration/index.md))
@@ -140,6 +147,39 @@ KEPServerEX (D-652).
 `EURange` (a `Range` of `eng_lo` and `eng_hi`) and `EngineeringUnits` (an `EUInformation` with the UNECE Recommendation 20
 code of `units` where the unit is known, the text always) are properties of a scaled tag, and a percent deadband filter works
 on a tag that has a range (without one the stack answers `BadDeadbandFilterInvalid`). No address hint nodes are offered.
+
+## Protocol trace
+
+When a client does not see what you expect, record what it asks. An admin (`node.settings`) opens the **Event Log** in the
+tree, the **Trace** tab, and presses *Start trace*; or `POST /api/v1/diagnostics/north/opcua/trace`. A trace ends by itself
+(10 minutes by default, at most 60), lives in memory only, and is gone after a restart. Start and stop are in the audit log.
+
+| Setting of the start | Default | Meaning |
+| --- | --- | --- |
+| `duration_s` | 600 | up to 3600 |
+| `max_entries_per_s` | 500 | more are counted and shown as one *N entries dropped* entry |
+| `max_nodes` | 10 | nodes named in one entry, up to 100; the rest are counted |
+| `include_values` | `false` | the values of Read and Write. Passwords and tokens are never recorded |
+
+Each entry has the time, the service, the session, the user, the status of the answer, the duration and the nodes with their
+status. The last 10,000 entries (about 8 MiB) are kept. The tab reads them while the trace runs; *Pause* holds the view
+while the node goes on recording. The shown entries can be exported as JSONL and opened again in the tab (read in the browser,
+nothing is uploaded), filtered by service (the sets of services are kept in the browser and can be exported), and searched.
+
+**What a trace cannot show.** The OPC UA stack offers no hook for requests, so the node records what it can see and says in
+the entry what it cannot:
+
+- **The answers to `Publish`,** and with them the data changes and events sent to a client. A `Publish` is shown when it
+  arrives, without status and duration.
+- **The status of some answers:** `OpenSecureChannel` and `CloseSecureChannel`, a `CreateSession` or `CloseSession` that
+  failed, and a request refused before its service ran (no or an ended session).
+- **Nodes the stack answers itself** (namespace 0, such as the server's status): they are not named. Nor are the nodes of
+  `HistoryRead` and of the node management services, which this server refuses anyway, or of `BrowseNext` beyond what the
+  stack asks of the tag nodes.
+- **Which of two requests a node belongs to,** when one session has two of the same service in flight. The nodes then have
+  entries of their own.
+- **Status of nodes of a `Browse`,** and values of monitored items.
+- **The user's name** of a session that was activated before the trace began: the server's own id of the user is shown.
 
 ## Enabling it
 

@@ -10,6 +10,7 @@ use opentag_core::config::{Channel, DType, Device, Tag};
 use opentag_core::driver::{Driver, DriverFactory};
 use opentag_core::registry::plan_device;
 use opentag_core::store::TagStore;
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_core::worker::{ChannelWorker, WorkerOptions};
 use opentag_driver_bacnet_ip::BacnetDriver;
@@ -86,7 +87,7 @@ async fn start(tags: &[(&str, &str, DType)], params: Json, scan_ms: i64, prepare
     device.params = params.as_object().unwrap().clone();
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-    let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+    let channel = Channel::new("S", vec![device]);
     let store = Arc::new(TagStore::new());
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
     worker.start();
@@ -118,7 +119,7 @@ async fn a_change_is_in_the_store_long_before_the_next_scan() {
     assert!(took < Duration::from_millis(500), "took {took:?}");
     let v = rig.get("t");
     let arrived = v.source_ts.expect("the arrival time");
-    assert!((chrono::Utc::now() - arrived).num_milliseconds().abs() < 2000);
+    assert!((Timestamp::now() - arrived).as_millis().abs() < 2000);
     // several changes in a row each arrive, in order, the store ends at the newest
     for n in 0..5u8 {
         rig.sim.present_value(ai(1), BacValue::Real(30.0 + f32::from(n)));
@@ -360,7 +361,7 @@ async fn an_array_tag_stays_polled_next_to_a_cov_tag() {
         device.demote_after = 1000;
         let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
         let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-        let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+        let channel = Channel::new("S", vec![device]);
         let store = Arc::new(TagStore::new());
         let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
         worker.start();

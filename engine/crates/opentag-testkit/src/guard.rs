@@ -120,14 +120,10 @@ const WRITES: &str = "#[cfg(feature = \"writes\")]";
 
 /// The Rust files below `src`, without what is behind one of `gates`; a module in a file of its own can be, too.
 fn compiled(src: &Path, gates: &[&str]) -> Vec<Source> {
-    let mut paths = Vec::new();
-    rust_files(src, &mut paths);
-    assert!(!paths.is_empty(), "{} has no Rust file", src.display());
-    paths.sort();
+    let paths = all_rust_files(src);
     let (mut found, mut left_out) = (Vec::new(), Vec::new());
     for path in paths {
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let text = text.replace("\r\n", "\n");
+        let text = read(&path);
         let mut code = without_prose(&text);
         assert_brackets(&code, &path);
         // the modules of a file are beside `lib.rs`, `main.rs` and `mod.rs`, and in a folder of its name for every other one
@@ -144,8 +140,26 @@ fn compiled(src: &Path, gates: &[&str]) -> Vec<Source> {
         found.push((path, text, code));
     }
     found.retain(|(path, ..)| !left_out.iter().any(|l| path.starts_with(l)));
-    let name = |path: &Path| path.strip_prefix(src).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    found.into_iter().map(|(path, text, code)| Source { name: name(&path), text, code }).collect()
+    found.into_iter().map(|(path, text, code)| Source { name: name_below(src, &path), text, code }).collect()
+}
+
+/// The path of a file below `dir`, with `/`.
+pub(crate) fn name_below(dir: &Path, path: &Path) -> String {
+    path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// A source file, with `\n` at the end of a line.
+pub(crate) fn read(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.replace("\r\n", "\n")
+}
+
+pub(crate) fn all_rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    rust_files(dir, &mut paths);
+    assert!(!paths.is_empty(), "{} has no Rust file", dir.display());
+    paths.sort();
+    paths
 }
 
 fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -180,25 +194,52 @@ fn assert_brackets(code: &str, path: &Path) {
     assert!(open.is_empty(), "{}: the guard does not find the end of {open:?}", path.display());
 }
 
+/// The code of `text` with a number in the place of what is inside each string, and what is inside them, by that number. For a
+/// guard that has to know what a string says; brackets and commas in it are still out of the way.
+pub(crate) fn numbered(text: &str) -> (String, Vec<String>) {
+    let mut strings = Vec::new();
+    let code = without_comments(text, &mut |inside| {
+        strings.push(inside);
+        (strings.len() - 1).to_string()
+    });
+    (code, strings)
+}
+
+/// `code` without what is compiled for tests only.
+pub(crate) fn without_tests(code: &str) -> String {
+    without(code, TESTS).0
+}
+
 /// `text` without comments and without what is inside strings and character literals; the name of a feature stays. So do the line
 /// breaks in all of them.
 fn without_prose(text: &str) -> String {
+    without_comments(text, &mut |_| String::new())
+}
+
+/// The same, with what `string` makes of the inside of each string.
+fn without_comments(text: &str, string: &mut dyn FnMut(String) -> String) -> String {
     let c: Vec<char> = text.chars().collect();
     let mut code = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
         let after_a_name = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_');
         let (end, stays) = match (c[i], c.get(i + 1)) {
-            ('/', Some('/')) => (line_end(&c, i), ""),
-            ('/', Some('*')) => (comment_end(&c, i), " "),
-            ('"', _) if !code.ends_with("feature = ") => (string_end(&c, i), "\"\""),
+            ('/', Some('/')) => (line_end(&c, i), String::new()),
+            ('/', Some('*')) => (comment_end(&c, i), " ".into()),
+            ('"', _) if !code.ends_with("feature = ") => {
+                let end = string_end(&c, i);
+                (end, format!("\"{}\"", string(unescaped(&c[i + 1..end - 1]))))
+            }
             ('r', Some('"' | '#')) if !after_a_name || matches!(c[i - 1], 'b' | 'c') => match raw_string_end(&c, i) {
-                Some(end) => (end, "r\"\""),
-                None => (i + 1, "r"),
+                Some(end) => {
+                    let raw: String = c[i + 1..end].iter().collect();
+                    (end, format!("r\"{}\"", string(raw.trim_matches('#').trim_matches('"').into())))
+                }
+                None => (i + 1, "r".into()),
             },
             ('\'', _) => match char_end(&c, i) {
-                Some(end) => (end, "''"),
-                None => (i + 1, "'"),
+                Some(end) => (end, "''".into()),
+                None => (i + 1, "'".into()),
             },
             ('"', _) => {
                 let end = string_end(&c, i);
@@ -212,7 +253,7 @@ fn without_prose(text: &str) -> String {
                 continue;
             }
         };
-        code.push_str(stays);
+        code.push_str(&stays);
         code.extend(c[i..end].iter().filter(|c| **c == '\n'));
         i = end;
     }
@@ -254,6 +295,30 @@ fn string_end(c: &[char], start: usize) -> usize {
         }
     }
     c.len()
+}
+
+/// What a string says whose text in the source is `c`. Only the escapes a sentence can have; another one loses its backslash.
+fn unescaped(c: &[char]) -> String {
+    let (mut says, mut i) = (String::new(), 0);
+    while i < c.len() {
+        match (c[i], c.get(i + 1)) {
+            ('\\', Some('\n')) => {
+                i += 1;
+                while c.get(i).is_some_and(|c| c.is_whitespace()) {
+                    i += 1;
+                }
+                continue;
+            }
+            ('\\', Some(escaped)) => {
+                says.push(if *escaped == 'n' { '\n' } else { *escaped });
+                i += 2;
+                continue;
+            }
+            (other, _) => says.push(other),
+        }
+        i += 1;
+    }
+    says
 }
 
 /// After the raw string whose `r` is at `start`; `None` when it starts something else (`r#type`).
@@ -346,7 +411,7 @@ fn after_visibility(item: &str) -> &str {
 }
 
 /// After the bracket that closes the one `code` starts with ([`assert_brackets`] saw that there is one).
-fn closing(code: &str) -> usize {
+pub(crate) fn closing(code: &str) -> usize {
     let mut depth = 0;
     for (i, c) in code.char_indices() {
         match c {
@@ -395,6 +460,17 @@ impl Packages {
         self.all().iter().filter(here).filter_map(|p| p["name"].as_str()).collect()
     }
 
+    /// Every crate of the workspace, wherever it is, with its folder; not what others wrote (`vendor`).
+    pub fn crates(&self) -> Vec<(&str, PathBuf)> {
+        let folder = |p: &Value| Path::new(p["manifest_path"].as_str().unwrap_or("")).parent().map(Path::to_path_buf);
+        let ours = |p: &&Value| p["source"].is_null();
+        let mut found: Vec<(&str, PathBuf)> =
+            self.all().iter().filter(ours).filter_map(|p| Some((p["name"].as_str()?, folder(p)?))).collect();
+        found.retain(|(_, dir)| !dir.components().any(|c| c.as_os_str() == "vendor"));
+        found.sort();
+        found
+    }
+
     /// Everything the crate `name` is built from, directly or not. A dev-dependency is not among it: no release has it.
     pub fn built_from(&self, name: &str) -> BTreeSet<&str> {
         let nodes = self.0["resolve"]["nodes"].as_array().expect("nodes");
@@ -411,6 +487,15 @@ impl Packages {
         }
         let part = |p: &&Value| p["id"].as_str().is_some_and(|id| seen.contains(id));
         self.all().iter().filter(part).filter_map(|p| p["name"].as_str()).filter(|n| *n != name).collect()
+    }
+
+    /// The crates of the workspace that name `dependency` in their `Cargo.toml`, for tests and for one platform included.
+    pub fn that_name(&self, dependency: &str) -> Vec<&str> {
+        let names = |krate: &str| {
+            let dependencies = self.package(krate)["dependencies"].as_array().expect("dependencies");
+            dependencies.iter().any(|d| d["name"] == dependency)
+        };
+        self.crates().into_iter().map(|(krate, _)| krate).filter(|krate| names(krate)).collect()
     }
 
     /// The features the crate `name` has, each with what it switches on.

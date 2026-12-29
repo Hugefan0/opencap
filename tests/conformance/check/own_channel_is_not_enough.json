@@ -1,0 +1,299 @@
+{
+  "description": "A device that has more to do than time on its own needs a slower scan, wherever it is",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "devices": [
+        {
+          "name": "Big",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.10",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T6",
+              "address": "401201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T7",
+              "address": "401401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T8",
+              "address": "401601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T9",
+              "address": "401801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T10",
+              "address": "402001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T11",
+              "address": "402201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T12",
+              "address": "402401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T13",
+              "address": "402601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T14",
+              "address": "402801",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "B",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.11",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            }
+          ]
+        },
+        {
+          "name": "C",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.12",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Alone",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.13",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T3",
+              "address": "400601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T4",
+              "address": "400801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T5",
+              "address": "401001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T6",
+              "address": "401201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T7",
+              "address": "401401",
+              "dtype": "int16"
+            },
+            {
+              "name": "T8",
+              "address": "401601",
+              "dtype": "int16"
+            },
+            {
+              "name": "T9",
+              "address": "401801",
+              "dtype": "int16"
+            },
+            {
+              "name": "T10",
+              "address": "402001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T11",
+              "address": "402201",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "own_channel",
+      "channel": "A",
+      "load": 2.7,
+      "move": [
+        {
+          "devices": [
+            "A/Big"
+          ],
+          "load": 1.5
+        },
+        {
+          "devices": [
+            "A/B"
+          ],
+          "load": 0.6
+        }
+      ],
+      "load_after": 0.6,
+      "too_slow": [
+        {
+          "devices": [
+            "A/Big"
+          ],
+          "load": 1.5
+        }
+      ],
+      "text": "channel A has an estimated load of 270%; move each of A/Big, A/B to a channel of its own, which leaves 60%; over 100% alone, so a channel of its own is not enough: A/Big (scan slower or read less)"
+    },
+    {
+      "kind": "own_channel",
+      "channel": "Alone",
+      "load": 1.2,
+      "move": [],
+      "load_after": 1.2,
+      "too_slow": [
+        {
+          "devices": [
+            "Alone/D"
+          ],
+          "load": 1.2
+        }
+      ],
+      "text": "channel Alone has an estimated load of 120%; over 100% alone, so a channel of its own is not enough: Alone/D (scan slower or read less)"
+    }
+  ]
+}

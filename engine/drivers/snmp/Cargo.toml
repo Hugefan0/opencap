@@ -14,7 +14,6 @@ opentag-core.workspace = true
 # MIT OR Apache-2.0, pure Rust crypto (no OpenSSL, ADR-0018); heap_buffers keeps its 64 KiB receive buffer off the stack
 snmp2 = { version = "0.5.3", default-features = false, features = ["tokio", "crypto-rust", "heap_buffers"] }
 async-trait.workspace = true
-chrono.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

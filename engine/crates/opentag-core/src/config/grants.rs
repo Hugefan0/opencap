@@ -10,7 +10,7 @@
 //! the interfaces of a grant against the node's `writes.interfaces`.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use super::models::{Channel, DType, Device, ScaleType, Tag};
 
@@ -501,6 +501,12 @@ fn labels_problem(tag: &Tag, w: &TagWrite) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the identity a device reports has against the one it is pinned to.
+pub fn pin_fault(pin: &Map<String, Json>, seen: &Map<String, Json>) -> Option<String> {
+    let (key, value) = pin.iter().find(|(k, v)| seen.get(*k) != Some(*v))?;
+    Some(format!("identity {key}: the device reports {:?}, the pin says {value}", seen.get(key)))
 }
 
 fn device_problem(dev: &Device, writes: &DeviceWrites) -> Result<(), String> {

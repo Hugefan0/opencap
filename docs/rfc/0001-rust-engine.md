@@ -211,7 +211,7 @@ engines report identical `last_good` and `source_ts` strings.
   `{:.n}` formatting has the same semantics, including negative `n`), `float.__repr__`
   (shortest round-trip digits, exponent form outside `1e-4 ≤ |x| < 1e16`, two-digit
   exponents), and `json.dumps(..., ensure_ascii=False)` string escaping. `DateTime` uses
-  chrono-tz (IANA database compiled in, so no host tz data is needed).
+  `opentag_core::time` on jiff (IANA database compiled in, so no host tz data is needed; D-785).
 - **Outbox** (`saf`): same SQLite schema (`outbox(id AUTOINCREMENT, topic, payload, qos,
   retain, size, created)`), WAL, `synchronous=NORMAL`, oldest-first trim at `max_bytes`,
   delete after acknowledgement. A file written by one engine is drained by the other
@@ -286,7 +286,7 @@ oss-reuse.md.
 | HTTP API | axum 0.8 (hyper, tower) | MIT (lock) | tokio project | Adopt |
 | Metrics | prometheus 0.14 | Apache-2.0 (lock) | mature (TiKV); classic 0.0.4 text format, same exposition as Python | Adopt (oss-reuse lists prometheus-client; either works, this one matches Python's format) |
 | Config | serde, serde_json, serde_yaml_ng 0.10 | MIT OR Apache-2.0; MIT (lock) | serde_yaml_ng is the maintained fork of the archived serde_yaml | Adopt |
-| Time zones | chrono 0.4 + chrono-tz 0.10 | MIT OR Apache-2.0 (lock) | IANA database compiled in | Adopt |
+| Calendar and time zones | jiff 1.1, only in `opentag_core::time` | Unlicense OR MIT ([Cargo.toml](https://docs.rs/crate/jiff/1.1.1/source/Cargo.toml)) | IANA database compiled in; replaced chrono 0.4 and chrono-tz 0.10, which are unmaintained (D-785) | Adopt |
 | CLI | clap 4 | MIT OR Apache-2.0 (lock) | standard | Adopt |
 | Logging | tracing, tracing-subscriber (JSON) | MIT (lock) | standard | Adopt |
 | Slug (topic levels) | unicode-normalization | MIT OR Apache-2.0 (lock) | standard | Adopt |

@@ -158,7 +158,7 @@ fn marked(plain: &Image<'_>, mark: Mark) -> Image<'static> {
     let half = width.min(height) as f32 / 4.0;
     let (cx, cy) = (width as f32 - half, height as f32 - half);
     if mark != Mark::None {
-        for (n, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        for (n, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (column, row) = (n as u32 % width, n as u32 / width);
             let (x, y) = ((column as f32 + 0.5 - cx) / half, (row as f32 + 0.5 - cy) / half);
             if mark.covers(x, y) {
@@ -181,7 +181,7 @@ mod tests {
         let shape = |mark: Mark| -> Vec<bool> {
             let image = marked(&plain, mark);
             assert_eq!((image.width(), image.height(), image.rgba().len()), (32, 32, 32 * 32 * 4));
-            image.rgba().chunks_exact(4).map(|pixel| *pixel == mark.colour()).collect()
+            image.rgba().as_chunks::<4>().0.iter().map(|pixel| *pixel == mark.colour()).collect()
         };
         let shapes = [Mark::Disc, Mark::Ring, Mark::Triangle].map(shape);
         for (n, one) in shapes.iter().enumerate() {

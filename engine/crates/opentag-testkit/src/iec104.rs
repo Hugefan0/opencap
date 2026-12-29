@@ -5,15 +5,21 @@
 //! It frames and encodes with its own code (nothing is shared with `opentag-iec104`, so that a mistake in the codec
 //! cannot cancel itself out). It counts every ASDU it receives by type: **anything that is not an interrogation or a
 //! read command is refused with a negative confirmation and counted** ([`Seen::forbidden`]). Loopback only.
+//!
+//! [`Iec104Sim::start_redundant`] is one station with several ports, as a station with two network cards: data goes over the
+//! one connection that was started last, and every port has faults and counts of its own. With TLS settings
+//! ([`crate::pki::Authority::server`]) the ports speak TLS and want a certificate of the client.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use rustls::ServerConfig;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
+use tokio_rustls::TlsAcceptor;
 
 use crate::lock;
 
@@ -196,13 +202,29 @@ pub struct Seen {
     pub reads: Vec<(u16, u32)>,
     /// An I frame whose N(S) was not the one expected.
     pub bad_client_sequence: u64,
+    /// I frames on a connection of a redundant station that was not the one with data transfer.
+    pub not_started: u64,
+    /// Why TLS connections were refused.
+    pub tls_refused: Vec<String>,
     /// The originator addresses seen in the interrogations.
     pub originators: Vec<u8>,
 }
 
-struct State {
+/// What the ports of a station have in common.
+#[derive(Default)]
+struct Points {
     points: BTreeMap<(u16, u32), Point>,
     stations: Vec<u16>,
+    /// The number of connections there were, which is the name of the newest.
+    connections: u64,
+    /// The connection that was started last, and may send data when the station is redundant.
+    started: u64,
+}
+
+struct State {
+    station: Arc<Mutex<Points>>,
+    /// One connection at a time has data transfer.
+    redundant: bool,
     behaviour: Behaviour,
     seen: Seen,
     outboxes: Vec<mpsc::UnboundedSender<Push>>,
@@ -215,16 +237,50 @@ enum Push {
     Close,
 }
 
-pub struct Iec104Sim {
+struct Front {
     port: u16,
     state: Arc<Mutex<State>>,
-    accept: JoinHandle<()>,
+    accept: Option<JoinHandle<()>>,
+    tls: Option<Arc<ServerConfig>>,
 }
 
-impl Drop for Iec104Sim {
-    fn drop(&mut self) {
-        self.accept.abort();
+impl Front {
+    async fn listen(&mut self) -> std::io::Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", self.port)).await?;
+        self.port = listener.local_addr()?.port();
+        let (shared, tls) = (self.state.clone(), self.tls.clone().map(TlsAcceptor::from));
+        self.accept = Some(tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                lock(&shared).seen.connections += 1;
+                let _ = stream.set_nodelay(true);
+                let (shared, tls) = (shared.clone(), tls.clone());
+                connections.spawn(async move {
+                    match tls {
+                        None => serve(stream, shared).await,
+                        Some(tls) => match tls.accept(stream).await {
+                            Ok(stream) => serve(stream, shared).await,
+                            Err(e) => lock(&shared).seen.tls_refused.push(e.to_string()),
+                        },
+                    }
+                });
+            }
+        }));
+        Ok(())
     }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        if let Some(accept) = &self.accept {
+            accept.abort();
+        }
+    }
+}
+
+pub struct Iec104Sim {
+    station: Arc<Mutex<Points>>,
+    fronts: Vec<Front>,
 }
 
 fn asdu(type_id: u8, sq: bool, count: usize, cause: u8, ca: u16, objects: &[u8]) -> Vec<u8> {
@@ -240,41 +296,87 @@ fn ioa(a: u32) -> [u8; 3] {
 
 impl Iec104Sim {
     pub async fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let port = listener.local_addr()?.port();
-        let state = Arc::new(Mutex::new(State {
-            points: BTreeMap::new(),
-            stations: Vec::new(),
-            behaviour: Behaviour::default(),
-            seen: Seen::default(),
-            outboxes: Vec::new(),
-        }));
-        let shared = state.clone();
-        let accept = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                lock(&shared).seen.connections += 1;
-                connections.spawn(serve(stream, shared.clone()));
-            }
-        });
-        Ok(Self { port, state, accept })
+        Self::start_on(1, false, None).await
     }
 
+    /// The same station behind TLS.
+    pub async fn start_tls(tls: Arc<ServerConfig>) -> std::io::Result<Self> {
+        Self::start_on(1, false, Some(tls)).await
+    }
+
+    /// One station with `ports` ports, of whose connections one at a time has data transfer: the one started last.
+    pub async fn start_redundant(ports: usize, tls: Option<Arc<ServerConfig>>) -> std::io::Result<Self> {
+        Self::start_on(ports, true, tls).await
+    }
+
+    async fn start_on(ports: usize, redundant: bool, tls: Option<Arc<ServerConfig>>) -> std::io::Result<Self> {
+        let station = Arc::new(Mutex::new(Points::default()));
+        let mut fronts = Vec::new();
+        for _ in 0..ports {
+            let state = State {
+                station: station.clone(),
+                redundant,
+                behaviour: Behaviour::default(),
+                seen: Seen::default(),
+                outboxes: Vec::new(),
+            };
+            let mut front = Front { port: 0, state: Arc::new(Mutex::new(state)), accept: None, tls: tls.clone() };
+            front.listen().await?;
+            fronts.push(front);
+        }
+        Ok(Self { station, fronts })
+    }
+
+    /// The first port.
     pub fn port(&self) -> u16 {
-        self.port
+        self.port_of(0)
     }
 
+    pub fn port_of(&self, front: usize) -> u16 {
+        self.fronts[front].port
+    }
+
+    /// The faults of the first port.
     pub fn set_behaviour(&self, change: impl FnOnce(&mut Behaviour)) {
-        change(&mut lock(&self.state).behaviour);
+        self.set_behaviour_of(0, change);
     }
 
+    pub fn set_behaviour_of(&self, front: usize, change: impl FnOnce(&mut Behaviour)) {
+        change(&mut lock(&self.fronts[front].state).behaviour);
+    }
+
+    /// What the first port saw.
     pub fn seen(&self) -> Seen {
-        lock(&self.state).seen.clone()
+        self.seen_of(0)
+    }
+
+    pub fn seen_of(&self, front: usize) -> Seen {
+        lock(&self.fronts[front].state).seen.clone()
+    }
+
+    /// Nobody can connect to this port any more, and its connections end.
+    pub fn unplug(&mut self, front: usize) {
+        if let Some(accept) = self.fronts[front].accept.take() {
+            accept.abort();
+        }
+    }
+
+    /// The port is there again.
+    pub async fn plug_in(&mut self, front: usize) -> std::io::Result<()> {
+        self.unplug(front);
+        // the port comes free when the task that listened has ended
+        for _ in 0..200 {
+            if self.fronts[front].listen().await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.fronts[front].listen().await
     }
 
     /// Add or change a point without sending anything.
     pub fn set(&self, ca: u16, address: u32, point: Point) {
-        let mut st = lock(&self.state);
+        let mut st = lock(&self.station);
         if !st.stations.contains(&ca) {
             st.stations.push(ca);
         }
@@ -282,8 +384,10 @@ impl Iec104Sim {
     }
 
     fn push(&self, p: impl Fn() -> Push) {
-        for o in &lock(&self.state).outboxes {
-            let _ = o.send(p());
+        for front in &self.fronts {
+            for o in &lock(&front.state).outboxes {
+                let _ = o.send(p());
+            }
         }
     }
 
@@ -323,9 +427,12 @@ impl Iec104Sim {
     }
 }
 
-struct Conn {
+struct Conn<S> {
     shared: Arc<Mutex<State>>,
-    write: tokio::net::tcp::OwnedWriteHalf,
+    station: Arc<Mutex<Points>>,
+    write: WriteHalf<S>,
+    /// Its name among the connections of the station.
+    id: u64,
     vs: u16,
     vr: u16,
     active: bool,
@@ -335,7 +442,12 @@ fn seq_add(a: u16, n: u16) -> u16 {
     ((u32::from(a) + u32::from(n)) % 32768) as u16
 }
 
-impl Conn {
+impl<S: AsyncRead + AsyncWrite> Conn<S> {
+    /// Whether it may send data now.
+    fn has_transfer(&self) -> bool {
+        self.active && (!lock(&self.shared).redundant || lock(&self.station).started == self.id)
+    }
+
     async fn out(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if lock(&self.shared).behaviour.split {
             for b in bytes {
@@ -345,7 +457,8 @@ impl Conn {
             }
             Ok(())
         } else {
-            self.write.write_all(bytes).await
+            self.write.write_all(bytes).await?;
+            self.write.flush().await
         }
     }
 
@@ -379,8 +492,9 @@ impl Conn {
     /// The data of an interrogation: points of `ca` for which `wanted` holds, grouped by type.
     async fn data(&mut self, ca: u16, cause: u8, wanted: impl Fn(&Point) -> bool) -> std::io::Result<()> {
         let (points, per, sequence): (Vec<(u32, Point)>, usize, bool) = {
-            let st = lock(&self.shared);
-            let n = if st.behaviour.objects_per_asdu == 0 { 8 } else { st.behaviour.objects_per_asdu };
+            let Behaviour { objects_per_asdu, sequence, .. } = lock(&self.shared).behaviour.clone();
+            let n = if objects_per_asdu == 0 { 8 } else { objects_per_asdu };
+            let st = lock(&self.station);
             (
                 st.points
                     .range((ca, 0)..=(ca, u32::MAX))
@@ -388,7 +502,7 @@ impl Conn {
                     .map(|((_, a), p)| (*a, *p))
                     .collect(),
                 n,
-                st.behaviour.sequence,
+                sequence,
             )
         };
         let mut by_type: BTreeMap<u8, Vec<(u32, Point)>> = BTreeMap::new();
@@ -430,10 +544,8 @@ impl Conn {
     }
 
     async fn interrogation(&mut self, type_id: u8, ca: u16, body: u8) -> std::io::Result<()> {
-        let (known, behaviour) = {
-            let st = lock(&self.shared);
-            (st.stations.contains(&ca), st.behaviour.clone())
-        };
+        let known = lock(&self.station).stations.contains(&ca);
+        let behaviour = lock(&self.shared).behaviour.clone();
         if !known {
             // unknown common address: the command comes back with cause 46
             return self.confirmation(type_id, ca, 46, body).await;
@@ -507,7 +619,7 @@ impl Conn {
             102 => {
                 let address = u32::from_le_bytes([a[6], a[7], a[8], 0]);
                 lock(&self.shared).seen.reads.push((ca, address));
-                let point = lock(&self.shared).points.get(&(ca, address)).copied();
+                let point = lock(&self.station).points.get(&(ca, address)).copied();
                 match point {
                     Some(p) => {
                         let mut o = ioa(address).to_vec();
@@ -531,12 +643,20 @@ impl Conn {
     }
 }
 
-async fn serve(stream: TcpStream, shared: Arc<Mutex<State>>) {
-    let _ = stream.set_nodelay(true);
-    let (mut read, write) = stream.into_split();
+async fn serve<S: AsyncRead + AsyncWrite>(stream: S, shared: Arc<Mutex<State>>) {
+    let (mut read, write) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    lock(&shared).outboxes.push(tx);
-    let mut conn = Conn { shared: shared.clone(), write, vs: 0, vr: 0, active: false };
+    let station = {
+        let mut st = lock(&shared);
+        st.outboxes.push(tx);
+        st.station.clone()
+    };
+    let id = {
+        let mut st = lock(&station);
+        st.connections += 1;
+        st.connections
+    };
+    let mut conn = Conn { shared: shared.clone(), station, write, id, vs: 0, vr: 0, active: false };
     let mut buf = vec![0u8; 4096];
     let mut held: VecDeque<u8> = VecDeque::new();
     let _ = async {
@@ -554,6 +674,10 @@ async fn serve(stream: TcpStream, shared: Arc<Mutex<State>>) {
                         let c = [frame[2], frame[3], frame[4], frame[5]];
                         if c[0] & 1 == 0 {
                             lock(&shared).seen.i_frames += 1;
+                            if lock(&shared).redundant && !conn.has_transfer() {
+                                lock(&shared).seen.not_started += 1;
+                                return Ok(()); // an I frame on a stopped connection ends it
+                            }
                             if lock(&shared).behaviour.hang_up { return Ok(()); }
                             let ns = u16::from_le_bytes([c[0], c[1]]) >> 1;
                             if ns != conn.vr { lock(&shared).seen.bad_client_sequence += 1; }
@@ -568,7 +692,11 @@ async fn serve(stream: TcpStream, shared: Arc<Mutex<State>>) {
                             match c[0] {
                                 0x07 => {
                                     lock(&shared).seen.startdt += 1;
-                                    if !lock(&shared).behaviour.no_startdt_con { conn.active = true; conn.u(0x0B).await?; }
+                                    if !lock(&shared).behaviour.no_startdt_con {
+                                        conn.active = true;
+                                        lock(&conn.station).started = conn.id;
+                                        conn.u(0x0B).await?;
+                                    }
                                 }
                                 0x13 => { lock(&shared).seen.stopdt += 1; conn.active = false; conn.u(0x23).await?; }
                                 0x43 => {
@@ -584,7 +712,7 @@ async fn serve(stream: TcpStream, shared: Arc<Mutex<State>>) {
                 push = rx.recv() => {
                     match push {
                         None | Some(Push::Close) => return Ok(()),
-                        Some(Push::Asdu(a)) => if conn.active { conn.i(&a).await?; },
+                        Some(Push::Asdu(a)) => if conn.has_transfer() { conn.i(&a).await?; },
                         Some(Push::Raw(b)) => conn.out(&b).await?,
                         Some(Push::TestFr) => conn.u(0x43).await?,
                     }

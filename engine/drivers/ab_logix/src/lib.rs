@@ -34,6 +34,7 @@ use tracing::{debug, info, warn};
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opentag_core::net;
 use opentag_core::pyfmt::py_repr_str;
 use opentag_core::value::{now_utc, Quality, TagValue, Value};
 
@@ -371,17 +372,22 @@ impl Driver for AbLogixDriver {
         })
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.session.as_ref().map(|s| s.conn.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let started = Instant::now();
         let lost = |this: &Self, reason: String| {
             DriverError::ConnectionLost(format!("{}: connect failed: {reason}", this.where_()))
         };
-        let conn = match Conn::open(&self.params.host, self.params.port, self.timeout()).await {
+        let bind = net::bind_address(&self.device.params).map_err(|e| lost(self, e))?;
+        let conn = match Conn::open(&self.params.host, self.params.port, bind, self.timeout()).await {
             Ok(c) => c,
             Err(e) => {
                 let err = lost(self, e.to_string());
-                debug!(device = %self.device.id, reason = %e, "ab_logix connect failed");
+                debug!(device = %self.device.id, reason = %e, "ab_logix.connect_failed");
                 return Err(err);
             }
         };
@@ -389,7 +395,7 @@ impl Driver for AbLogixDriver {
             Ok(session) => {
                 debug!(
                     device = %self.device.id, micro800 = session.micro800, batching = session.batching,
-                    ms = started.elapsed().as_millis() as u64, "ab_logix connect ok"
+                    ms = started.elapsed().as_millis() as u64, "ab_logix.connect_ok"
                 );
                 self.session = Some(session);
                 Ok(())
@@ -439,7 +445,7 @@ impl Driver for AbLogixDriver {
                 Ok(replies) => {
                     debug!(
                         device = %self.device.id, names = wire.len(), batching = session.batching,
-                        failed = replies.iter().filter(|r| !r.ok()).count(), ms = started.elapsed().as_millis() as u64, "ab_logix read"
+                        failed = replies.iter().filter(|r| !r.ok()).count(), ms = started.elapsed().as_millis() as u64, "ab_logix.read"
                     );
                     for n in block.names() {
                         if let Some(r) = found.get(n) {
@@ -534,7 +540,7 @@ impl AbLogixDriver {
                 Some(q) => {
                     failed.insert(name, q);
                     values.push(None);
-                    debug!(device = %self.device.id, name, quality = %q, status = ?res.status, ext_status = ?res.ext_status, error = ?res.error, "ab_logix tag error");
+                    debug!(device = %self.device.id, name, quality = %q, status = ?res.status, ext_status = ?res.ext_status, error = ?res.error, "ab_logix.tag_error");
                 }
             }
         }
@@ -548,7 +554,7 @@ impl AbLogixDriver {
             }
         }
         out.extend(tag_values(decoded, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "ab_logix decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_logix.decode_error");
         }));
         out
     }

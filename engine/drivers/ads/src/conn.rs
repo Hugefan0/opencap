@@ -13,6 +13,9 @@
 //! A request without an answer in time closes the connection: the worker reconnects, which also finds a half-open
 //! connection (a pulled cable) that TCP alone would not.
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +23,6 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 use crate::codec::{self, AmsAddr, Answer, Frame, NetId, Refusal, Request, Stamp, TCP_HEADER};
@@ -89,6 +91,8 @@ impl Shared {
 
 pub struct Conn {
     write: OwnedWriteHalf,
+    /// The address the connection went to (D-781).
+    pub peer: SocketAddr,
     target: AmsAddr,
     source: AmsAddr,
     invoke: u32,
@@ -163,16 +167,18 @@ async fn receive(mut read: OwnedReadHalf, shared: Arc<Shared>, frame_limit: usiz
 
 impl Conn {
     /// Connect to the router at `host:port`. `source_net_id` `None` = the local IPv4 address and `.1.1`.
+    #[allow(clippy::too_many_arguments)] // what one connection is made of
     pub async fn open(
         host: &str,
         port: u16,
+        bind: Option<IpAddr>,
         target: AmsAddr,
         source_net_id: Option<NetId>,
         source_port: u16,
         timeout: Duration,
         frame_limit: usize,
     ) -> Result<Conn, ConnError> {
-        let stream = match tokio::time::timeout(timeout, TcpStream::connect((host, port))).await {
+        let (stream, peer) = match tokio::time::timeout(timeout, net::connect_tcp(host, port, bind)).await {
             Err(_) => return Err(ConnError::Timeout),
             Ok(Err(e)) => return Err(ConnError::Lost(format!("connect: {e}"))),
             Ok(Ok(s)) => s,
@@ -201,6 +207,7 @@ impl Conn {
         let reader = tokio::spawn(receive(read, shared.clone(), frame_limit));
         Ok(Conn {
             write,
+            peer,
             target,
             source: AmsAddr { net_id, port: source_port },
             invoke: 0,

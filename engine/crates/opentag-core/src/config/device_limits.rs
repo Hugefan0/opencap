@@ -7,6 +7,7 @@ use serde_json::Value as Json;
 
 use super::drivers::driver_info;
 use super::models::API_DEVICE_NAMES;
+use super::{paths, timing};
 
 const PORT_MAX: i64 = 65_535;
 
@@ -29,9 +30,11 @@ fn changed(new: &Json, old: Option<&Json>, key: &str) -> bool {
 pub fn setting_faults(new: &Json, old: Option<&Json>) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let driver = new["driver"].as_str().unwrap_or_default();
-    if changed(new, old, "port") || changed(new, old, "driver") {
+    let transport = |device: &Json| device["params"]["transport"].as_str().map(str::to_string);
+    let is_reached_otherwise = old.is_some_and(|o| transport(o) != transport(new));
+    if changed(new, old, "port") || changed(new, old, "driver") || is_reached_otherwise {
         if let Some(port) = new["port"].as_i64() {
-            let least = i64::from(driver_info(driver).is_some_and(|d| d.needs_port()));
+            let least = i64::from(driver_info(driver).is_some_and(|d| d.needs_port(transport(new).as_deref())));
             if !(least..=PORT_MAX).contains(&port) {
                 out.push(("port", format!("the port must be from {least} to {PORT_MAX} for {driver} (got {port})")));
             }
@@ -46,6 +49,8 @@ pub fn setting_faults(new: &Json, old: Option<&Json>) -> Vec<(&'static str, Stri
             }
         }
     }
+    out.extend(timing::faults(&timing::DEVICE_RANGES, new, old));
+    out.extend(paths::edit_fault(new, old).map(|why| ("hosts", why)));
     out
 }
 
@@ -95,6 +100,19 @@ mod tests {
             assert_eq!(zero.is_empty(), no_port.contains(&driver), "{driver}: {zero:?}");
             assert_eq!(fields(&json!({"driver": driver, "port": -1}), None), ["port"], "{driver}");
         }
+    }
+
+    #[test]
+    fn a_dnp3_outstation_has_a_port_unless_it_is_on_a_serial_line() {
+        let dnp3 = |transport: Json| json!({"driver": "dnp3", "port": 0, "params": {"transport": transport}});
+        for (transport, faults) in [("serial", 0), ("unmapped", 0), ("tcp", 1), ("udp", 1)] {
+            assert_eq!(fields(&dnp3(json!(transport)), None).len(), faults, "{transport}");
+        }
+        assert_eq!(
+            fields(&dnp3(json!("udp")), Some(&dnp3(json!("serial")))),
+            ["port"],
+            "off the line, on to the network"
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use opentag_testkit::wait::eventually;
 use opentag_testkit::{CountingProxy, ModbusSlave, SlaveBehaviour};
 use serde_json::{json, Value};
 
@@ -437,4 +438,42 @@ async fn the_full_v2_path_two_person_maintenance_kill_switch_and_audit() {
     assert!(lines
         .iter()
         .any(|l| l["action"] == "write.done" && l["who"] == "olga" && l["detail"]["approver"] == "omar"));
+}
+
+/// The device goes on over its alternate (DEV-18, D-767). While another PLC answers there no write frame goes out; when it is
+/// the pinned one, reached another way, the write does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_path_switch_only_the_pinned_plc_is_written() {
+    let (first, second) = (ModbusSlave::start().await.unwrap(), ModbusSlave::start().await.unwrap());
+    for (slave, value) in [(&first, 100), (&second, 200)] {
+        slave.set_holding(0, value);
+        slave.set_holding(39, 1);
+    }
+    first.set_identity(&[(0, "ACME"), (1, "PLC-A")]);
+    second.set_identity(&[(0, "ACME"), (1, "PLC-B")]);
+    let proxy = CountingProxy::start(second.addr()).await.unwrap();
+    let mut project = project(first.addr().port(), &Setup::all_on());
+    let device = &mut project["channels"][0]["devices"][0];
+    device["hosts"] = json!([{"host": "127.0.0.1", "port": proxy.addr().port()}]);
+    device["writes"]["identity"] = json!({"vendor": "ACME", "product_code": "PLC-A"});
+    let mut node = Node::prepare("mb-paths", project, true);
+    node.start();
+    eventually("the first PLC is read", 20, || node.value(DEV, "SP_INT") == json!(100)).await;
+    let (code, body) = node.request("olga", "p1", DEV, "SP_INT", json!(500));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(first.holding(0), 500);
+
+    first.hold();
+    drop(first);
+    eventually("the second PLC is read", 20, || node.value(DEV, "SP_INT") == json!(200)).await;
+    let (code, body) = node.request("olga", "p2", DEV, "SP_INT", json!(501));
+    assert_ne!(code, 200, "{body}");
+    assert_eq!(body["reason"], "write.identity", "{body}");
+    let writes = || proxy.non_read_frames().into_iter().filter(|code| [5, 6, 15, 16, 22].contains(code)).count();
+    assert_eq!((writes(), second.holding(0)), (0, 200));
+
+    second.set_identity(&[(0, "ACME"), (1, "PLC-A")]);
+    let (code, body) = node.request("olga", "p3", DEV, "SP_INT", json!(501));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!((writes(), second.holding(0)), (1, 501));
 }

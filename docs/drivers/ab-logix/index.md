@@ -12,6 +12,7 @@
 | `max_batch` | int | 40 | — (tags per `plc.read(*tags)` call) |
 | `batching` | "auto" \| "on" \| "off" | "auto" | — (Micro800 Multiple Service Packet: auto = probe on connect) |
 | `connection_size` | int \| null | null | `controllogix_ethernet.DEVICE_CONNECTION_SIZE_BYTES` (wire estimate; also the Forward Open size: above 511 B a Large Forward Open is tried first) |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 **Browse and tag generation.** The driver uploads the controller's tag list when it connects (read services only). The web UI
 (device > **Browse tags**), `opentag-engine browse "<channel>/<device>"` and `GET /api/v1/devices/{id}/browse` list it as

@@ -12,6 +12,7 @@
 //! `OPENTAG_REQUIRE_IEC104_PEER` is set: `.github/workflows/iec104-peer.yml` builds the peer and sets both, so a
 //! missing peer fails there instead of skipping.
 
+use opentag_core::time::{Digits, Timestamp};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -21,7 +22,9 @@ use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::Driver;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_driver_iec104::Iec104Driver;
+use opentag_testkit::pki::Authority;
 use serde_json::json;
+use tokio::net::{TcpListener, TcpStream};
 
 struct Peer {
     child: Child,
@@ -66,6 +69,10 @@ fn free_port() -> u16 {
 }
 
 fn start() -> Option<Peer> {
+    start_with(&[])
+}
+
+fn start_with(options: &[&str]) -> Option<Peer> {
     let Some(exe) = std::env::var_os("OPENTAG_IEC104_PEER").filter(|p| std::path::Path::new(p).is_file()) else {
         assert!(!required(), "OPENTAG_REQUIRE_IEC104_PEER is set but OPENTAG_IEC104_PEER names no executable");
         eprintln!("skipped: no lib60870 peer (tests/lib60870_peer/build.sh <dir>, then OPENTAG_IEC104_PEER=<dir>/iec104-peer)");
@@ -77,6 +84,7 @@ fn start() -> Option<Peer> {
     // CP56Time2a of the peer is local time: the vectors are UTC
     let child = Command::new(exe)
         .arg(port.to_string())
+        .args(options)
         .env("TZ", "UTC")
         .stdout(Stdio::from(out))
         .stderr(Stdio::inherit())
@@ -164,16 +172,13 @@ async fn values_qualities_and_times_come_from_a_foreign_station() {
     assert_eq!(v["nt_bit"].value, Some(Value::Bool(true)));
     // CP56Time2a, as lib60870 encoded 2026-06-15 12:30:01.500 UTC
     assert_eq!(float(&v["f56"]), 3.25);
-    assert_eq!(v["f56"].source_ts.unwrap().to_rfc3339(), "2026-06-15T12:30:01.500+00:00");
+    assert_eq!(v["f56"].source_ts.unwrap().rfc3339(Digits::Millis), "2026-06-15T12:30:01.500Z");
     assert_eq!(v["f56_time"].value, Some(Value::Str("2026-06-15T12:30:01.500Z".into())));
     // CP24Time2a: minute 30, 1.500 s, in the hour nearest now
     assert_eq!(float(&v["f24"]), 4.5);
     let t = v["f24"].source_ts.unwrap();
-    assert_eq!(
-        (t - chrono::DurationRound::duration_trunc(t, chrono::Duration::hours(1)).unwrap()).num_milliseconds(),
-        30 * 60_000 + 1500
-    );
-    assert!((chrono::Utc::now() - t).num_minutes().abs() <= 31);
+    assert_eq!(t.unix_millis().rem_euclid(3_600_000), 30 * 60_000 + 1500);
+    assert!((Timestamp::now() - t).as_mins().abs() <= 31);
 
     assert_eq!(v["dp"].value, Some(Value::Bool(true)));
     assert_eq!(v["st"].value, Some(Value::Int(-5)));
@@ -235,4 +240,71 @@ async fn a_station_that_is_not_there_is_a_connection_error() {
     let tags = vec![tag("f", "1.100", DType::Float32)];
     let mut d = Iec104Driver::new(&device(port, &[1], tags)).unwrap();
     assert!(d.connect().await.is_err());
+}
+
+#[tokio::test]
+async fn a_foreign_station_is_read_over_tls_1_2_and_1_3_and_wants_a_certificate() {
+    let (ca, other) = (Authority::new(), Authority::new());
+    let (station, client, stranger) = (ca.sign("station"), ca.sign("client"), other.sign("stranger"));
+    for version in ["12", "13"] {
+        let options = ["tls", &ca.ca_file, &station.certificate, &station.private_key, version];
+        let Some(peer) = start_with(&options) else { return };
+        let tags = vec![tag("ca2", "2.1", DType::Float32)];
+        let over_tls = |trusted: &Authority, own: &opentag_testkit::pki::Signed| {
+            let mut d = device(peer.port, &[2], tags.clone());
+            for (key, value) in [
+                ("tls", json!(true)),
+                ("ca_file", json!(trusted.ca_file)),
+                ("certificate", json!(own.certificate)),
+                ("private_key", json!(own.private_key)),
+            ] {
+                d.params.insert(key.into(), value);
+            }
+            Iec104Driver::new(&d).unwrap()
+        };
+        let mut d = over_tls(&ca, &client);
+        d.connect().await.unwrap_or_else(|e| panic!("TLS {version}: {e}"));
+        assert_eq!(float(&read(&mut d, &tags).await["ca2"]), 7.0, "TLS {version}");
+        d.close().await;
+        assert!(over_tls(&ca, &stranger).connect().await.is_err(), "TLS {version}: a client of another authority");
+        assert!(over_tls(&other, &client).connect().await.is_err(), "TLS {version}: a station of another authority");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_station_gives_its_data_to_the_standby_connection_when_the_first_breaks() {
+    let Some(peer) = start() else { return };
+    // the first connection goes through a relay, which breaks
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (first, port) = (relay.local_addr().unwrap().port(), peer.port);
+    let path = tokio::spawn(async move {
+        let (mut near, _) = relay.accept().await.unwrap();
+        let mut far = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+    });
+    let tags = vec![tag("f", "1.100", DType::Float32)];
+    let mut device = device(first, &[1], tags.clone());
+    device.params.insert("standby_connections".into(), json!([format!("127.0.0.1:{port}")]));
+    let mut d = Iec104Driver::new(&device).unwrap();
+    d.connect().await.expect("connect");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let wait_for = async |states: [&str; 2], d: &mut Iec104Driver| loop {
+        assert_eq!(read(d, &tags).await["f"].quality, Quality::Good);
+        let connections = d.identity().await["connections"].clone();
+        if [0, 1].map(|i| connections[i]["state"].clone()) == states {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not {states:?}: {connections}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    wait_for(["active", "standby"], &mut d).await;
+    path.abort();
+    wait_for(["down", "active"], &mut d).await;
+    let interrogations = || peer.asdu_types().iter().filter(|t| **t == 100).count();
+    let interrogated = Instant::now() + Duration::from_secs(10);
+    while interrogations() < 2 {
+        assert!(Instant::now() < interrogated, "the station is interrogated again after the switch-over");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    d.close().await;
 }

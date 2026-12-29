@@ -612,7 +612,8 @@ validators, not the schema, can reject it) so the Rust engine can load them with
   FC04. `tests/modbus_read_only.rs` scans the driver sources for write APIs and checks planned FCs.
 - **Advisories:** `cargo deny check advisories` runs in CI. Vulnerabilities fail; yanked releases warn; "unmaintained"
   notices do not fail (`unmaintained = "none"`). First CI run showed why: `chrono` and `chrono-tz`, both direct dependencies,
-  are flagged unmaintained (RUSTSEC-2026-0543/0555, no fix). Follow-up: evaluate `jiff` or `time` for time zones.
+  are flagged unmaintained (RUSTSEC-2026-0543/0555, no fix). Follow-up: evaluate `jiff` or `time` for time zones. **Done with D-785:** jiff, and
+  an unmaintained direct dependency now fails.
 - **rusqlite 0.37 -> 0.41** (libsqlite3-sys 0.35 -> 0.39.1, bundled SQLite 3.54): the new advisories check flagged the
   bundled SQLite of 0.35 (CVE-2026-119375, fixed in libsqlite3-sys 0.39). No code changes were needed. It adds two
   wasm-only crates (`rsqlite-vfs`, `sqlite-wasm-rs`) to the lock file; the licence gate covers them in CI.
@@ -1558,13 +1559,22 @@ reader of the KEPServerEX manual would expect:
 `src/opentag/config/kep_csv.py` reads and writes a device's tags as KEPServerEX's tag CSV. Header, in this order:
 `Tag Name,Address,Data Type,Respect Data Type,Client Access,Scan Rate,Scaling,Raw Low,Raw High,Scaled Low,Scaled High,
 Scaled Data Type,Clamp Low,Clamp High,Eng Units,Description,Negate Value` (written on one line, CRLF, UTF-8 without a
-BOM; read tolerates a BOM, any column order and case, extra and missing optional columns). The spelling is from the
-public KEPServerEX manual's CSV import/export description; no real export was used. Data type names map with
+BOM; read tolerates a BOM, any column order and case, extra and missing optional columns). The header was taken from
+the public KEPServerEX manual and has since been compared with real exports (#168, below). Data type names map with
 `kep_import.py`'s tables (Char/Byte widened with a warning, BCD/LBCD/Date imported disabled). Where it differs from what a
 reader would expect:
 - **`Default` data type** needs the device's default, which a CSV does not carry: `read_kep_csv(..., default_dtype=)` /
   `--default-type`; without one the row fails (kep_import skips such a tag too).
-- **`Read/Write` access** is imported as read-only with a warning (ADR-0008); the export always writes `Read Only`.
+- **`R/W` access** is imported as read-only with a warning (ADR-0008); the export always writes `RO`.
+- **Compared with exports in public repositories (#168).** PTC's own
+  [example file](https://github.com/PTCInc/universal-device-driver-examples/blob/main/File%20Access/FileReader_TagImport.csv), a
+  [file named as an export](https://github.com/zhouston86/industrial_iot_demo/blob/main/kepware/export-sample.csv) and eleven others have exactly
+  this header. They write `RO` and `R/W`, not `Read Only` and `Read/Write`; nothing in `Scaling` and the columns after it for
+  a tag without scaling, not `None`; `1` or `0` in `Respect Data Type`; mostly a byte order mark, and quotes around name, address and
+  description. OpenTag took `R/W` for an unknown word until then. It writes the short forms now and still reads the long ones. None of the files has a tag
+  with scaling or an array: the words `Linear`, `Square Root` and `Word Array` are from Kepware's
+  [export script](https://github.com/Velotic-Field/kepware-example-scripts/blob/main/Config%20API/Convert%20Tags%20to%20Kepware%20CSV/tag_export.py),
+  and `1` or `0` for the clamps and the negation from the [help page](https://support.ptc.com/help/kepware/kepware_server/en/kepware/server/csv-import-export.html).
 - **A failing row fails the import.** Every bad row is reported with its physical line number (`KepCsvError.errors`), the
   CLI exits 1 and writes no JSON, so a half-converted tag list is never used by accident.
 - **Address check is a warning, not an error:** each tag is planned alone with the driver's default parameters; a
@@ -6629,6 +6639,8 @@ Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
   (`Outgoing::Publish`), as the contiguous written prefix. What a QoS 0 write cannot tell (the broker read it or not) stays lost; it is far fewer
   rows than before (the window, 256, at most, instead of the whole outbox).
 - `TCP_NODELAY` is set on the Sparkplug connection through `opentag_north::mqtt::set_nodelay`, the helper the main link now uses too.
+- **Corrected 2026-12-28:** the window bounds what is not yet written. Written rows that the broker did not read are in the buffers of the two sockets, which can hold
+  more than 256 small rows (386 were seen on a busy machine). The bound is those buffers; the loss is still one run of rows at the break.
 
 ### D-641 The replay: the outbox is handed over incrementally and deleted as it is written
 Status: Sparkplug replay (D-640 to D-649); owner to confirm at merge.
@@ -8145,3 +8157,342 @@ RFC 0005 section 13. The owner asked for "an admin which can create users and gi
 - **The rules that make a tag writable stay with `writes.grant`,** so Edit at a station does not open a way to write there.
 - **A writer at a station is an `operator` for the grant of a tag,** so the grants that are there need no change, and one for `admin` only stays closed to them.
 - **The names of other stations are kept back** in every answer, except in `/metrics` and `/health`, which are open to everybody as before.
+
+### D-765 Another name for a channel or a device
+This replaces the refusal of D-515. A path is `Channel/Device/Tag`, so another name changes every path below it.
+
+- **All of it or nothing,** in one version of the configuration with the settings of the node: what names a path literally is rewritten, and a `select` up to the name. A pattern
+  that would lose a tag, or stop keeping one out, refuses. One that newly reaches a tag is told, as when a tag is made there.
+- **A write grant never follows** (RFC 0002 section 14.2). It stands for a decision about one tag of one PLC, and a rename must not be a way to carry it to another.
+- **The access to a station does follow.** Otherwise a rename would lock people out, and a new channel with the old name would let them in there. Nobody gets more by it: a name
+  that accounts have access to already, without a channel, is refused. It also holds with `api.manage_users: command_line`, because nobody is given anything.
+  The audit log has it as `station.rename`. Whoever renames a channel needs `project.edit` for the whole node.
+- **No alias of the old name.** Two names for one tag would be in every client and log for good. The preview (`dry_run`) says which clients have to be changed.
+- **History is not rewritten:** it says what the tag was called at the time.
+
+### D-766 Delays between requests, and a connect timeout
+Issue #105 (CH-05, DEV-16, DEV-17). [Timing on the wire](configuration/timing.md).
+
+- **The wire lock waits, not the device.** The request that has the wire waits out `inter_device_delay_ms` and `inter_request_delay_ms` while it holds it, so nothing gets
+  between the pause and the request and the one-request rule (D-015) stays. The later of the two counts. A close neither waits nor counts.
+- **Writes wait like reads,** and their last look (D-753) comes after the wait. A stopping channel does not wait: the write is refused.
+- **A node that loses its lease while a request waits keeps the request back.** The fence was asked before a cycle only, and a delay can be longer than a lease.
+- **`connect_timeout_ms` can only shorten.** Drivers stop by themselves after `timeout_ms` for each step and issue #105 leaves them alone. The API shows the limit in force.
+- **KEPServerEX:** a connect timeout of 3 s is in every device of the exports we have, so nobody chose it and it is left out: here it would also cut off the tag list of a
+  Logix controller. The name of the inter-device delay is in no export we have, so it is not mapped.
+### D-767 Other addresses of a device
+Issue #113 (DEV-18). [Other addresses of a device](configuration/paths.md).
+
+- **The next address after a failed connect or a demotion** is the rule. Plan 05 asked whether it is the right one: it needs no setting and no second connection, which a PLC
+  with few connections could not give. OpenTag does not go back by itself, because that would cut a connection that works. No site has asked for more yet.
+- **Every address gets one attempt before a pause applies.** With the backoff and the demotion as they were, a device scanned fast was demoted before its second address was
+  tried, and was away for `demote_for_ms` with a working path.
+- **Not together with the `standby_connections` of IEC 60870-5-104.** Those are connections to the one station at `host`; with an alternate in its place the group would reach two stations.
+- **A device read on demand** (D-769) is never demoted, so a read that fails is what ends a path there, and a read-once tries every address once before it gives up.
+- **A switch builds a new driver** with the other address, so no driver changed and there is no second connection.
+- **Writes: the identity is tied to the connection.** A device with `hosts` is written only when its pinned identity was read on the connection the frame goes out on. The
+  check is in the channel worker, under the lock that also keeps the path. A pin of `"none"` cannot tell two PLCs apart, so such a device is written over its first address only.
+- **Values of the other path are not current** for a write (as after a reload, D-754), and a read-back counts only if the path is still that of the write.
+- **Drivers that connect to `host:port` only.** Two serial gateways to one line would be two masters on it.
+- **KEPServerEX:** no export we have has media-level redundancy, so its property names are not known and nothing is imported.
+
+### D-768 Channels that share a medium take turns
+Issue #104 (CH-14, SYS-13). [Channels that share a medium](configuration/shared-medium.md).
+
+- **The group is a second lock behind the wire of the channel.** A channel asks for its turn while it holds its own wire, never the other way round, so there is no deadlock and at
+  most one request waits for each channel. Its delays (D-766) come first, and it gives its turn away for them.
+- **Serialization and concurrency both belong to the channel** (the open question of plan 04). There is no `max_inflight` today: a channel has one request in flight (D-015). If it
+  ever gets one, a channel in a group stays at one request over the whole group.
+- **A turn ends early when nothing more is announced.** The worker says that a cycle has more to read; without that every turn would be one request long, because the next one is only
+  asked for after the last was answered.
+- **`priority` counts PLC writes too,** not only read-once: writes came after the issue was written, and they are first in KEPServerEX. It gives the *next* turn, not all of them, so a large
+  read-once does not shut the others out.
+- **A write's last look (D-753) comes after the turn,** directly before the frame. A write that still waits when the channel stops is not sent.
+- **A close waits for its turn no longer than one request may take,** and not at all when the channel stops. A connection must come to its end also behind a device that does not answer.
+- **`serialization_mode` is a node setting,** as the issue says, and one for all groups.
+- **The numbers count since the engine started,** as the metrics do, and there is no tag to reset them. `_VirtualNetwork` and `_RegisteredTo` are names here, not numbers.
+- **KEPServerEX:** network 0 is no network in the export we have, and the mode is always 0 there, so another mode is reported and not guessed.
+- **The scripts of the Channel properties dialog (`line.js`) and of the rename and move dialog (`move.js`) are loaded when the dialog is first opened,** like that of the Trace tab, so what the web UI loads at first stays below 300 kB.
+
+### D-769 Scan modes: on demand, and as the clients ask
+#111. `Device.scan_mode` is `periodic` (default, left out of the file), `demand` or `client`.
+
+- **`demand` has no poll loop.** So nothing waits for its first cycle, nothing demotes it, and its state is `ok` or `offline` from the last read, with `scan_mode` next to it instead of a fourth state, which every consumer would have to learn.
+- **Its values become stale like any other,** at three times the rate, and a write rests on the same fresh values as before (D-754). A read-once just before is enough.
+- **`client` moves blocks, it plans nothing.** The device is planned once at its own rates; a block goes to the schedule slot of the fastest rate one of its tags needs. The blocks are sorted at most once a second, off the async threads, and slowed down only after five seconds. More than 16 rates are rounded down to steps of two.
+- **A tag with a rate of its own keeps it,** also one that a tag group gives.
+- **The clients may ask for less than `scan_ms`,** as in KEPServerEX and as #111 says. That slows down an alarm on the same tag, so the engine warns at load where that can be, and a tag rate is the way out.
+- **The OPC UA server only leaves numbers** in a registry of the core (`client_rates.rs`), by item; it cannot reach a worker or a driver.
+- **The import keeps the tag rates** of a device that respects its clients (KEPServerEX's default mode, so nearly every device). Dropping them would change what an imported node reads whenever nobody watches. A tag follows its clients once its rate is cleared.
+- **A client that vanishes is noticed by the server itself** (`lost.rs`). The stack does not report the items of a subscription whose lifetime ran out, so these items kept counting against `max_monitored_items` and kept their dynamic tags until a restart; that is mended too.
+
+### D-770 One catalogue of the events of the log
+Issue #134. `schema/events.json` says of every event at INFO or above why it is logged and what to do; the page *Event log messages* is made from it.
+
+- **The sources are read, not the running engine.** A test compares the catalogue with every `info!`, `warn!` and `error!`, so an event no test ever causes is in it, too.
+  Any other way to write a line fails the test.
+- **The names that are there stay,** also those that break the rule `<source>.<what>` (`legacy`): people filter by them. New ones follow it.
+- **Events without a test are on a list that only gets shorter.** To test all of them first would have kept the catalogue back.
+- **The DEBUG lines of the drivers have such names too now** (`modbus_tcp.connect` for `modbus connect`); nothing depended on the old ones. They are not in the catalogue.
+
+### D-771 Two lines of the log that hid something
+- `bacnet_ip.identity` gave the number of the BACnet device as `instance`, in the place of the name of the node that every line has. It is `device_instance` now, as in the
+  identity itself. The catalogue test refuses `instance` as a field of an event; `poller_started` has it with the name of the node.
+- Flood control counted repeats by the message. The SNMP notifications that are dropped share one and differ in the field `event`, so one reason hid the others. It counts by both now:
+  by the name only, two different faults of the audit log of writes (`write.audit_failed`) would hide each other.
+
+### D-772 IEC 60870-5-104: redundancy groups and TLS
+Issue #214, for the driver and the server.
+
+- **The driver keeps every connection open** and has data transfer on one. After a loss or t1 it starts the next that is open and interrogates. A read in between answers with
+  the values that are there: the group is connected as long as one connection is. It does not go back by itself, because each change costs an interrogation.
+- **`standby_connections` is a setting of this driver** and has nothing to do with other addresses of a device: here one station knows all connections and has the same data on
+  each. An address to try after a failure is another thing, and every driver can have it.
+- **The server goes by the address of the client.** The STARTDT that came last wins, as in lib60870; the one before is stopped without a frame, since the standard has none for it.
+- **No shared buffer of events in the server.** What waited for the old connection is dropped at a switch-over. The interrogation that follows brings the values as they are;
+  a change in between can be missed. A buffer would need to know what the other connection had acknowledged.
+- **TLS is always mutual, and there is no switch that skips a check.** `opentag-tls` has rustls with ring, TLS 1.2 and 1.3. rustls has no renegotiation and no suites without
+  forward secrecy; IEC 62351-3 still lists some of these, so an old station may not connect.
+- **One frame is one TLS record** in the server. The master on lib60870-C reads one frame per record and leaves the rest until more arrives; the test with it found that.
+- **The files are read for each connection,** so a renewed certificate needs no restart. The server also reads them at the start, to say at once what is wrong.
+- **The paths in `params` are locked over the API,** as D-762 does it for the settings: the engine would read any file somebody names. A table in the code says which parameters
+  these are (`file_params`). A path that the project has already may move, be copied or go. The same holds for an older version that is brought back, and for trying out a device that is
+  not saved. `pki_dir` of the OPC UA client is older and stays open.
+
+### D-773 DNP3 over serial lines and UDP
+Issue #183. The master has `transport: tcp | serial | udp`, on the same serial layer as Modbus RTU, and the simulated outstation answers on all three.
+
+- **One file has the sockets** (`wire.rs`) and sends in one place, whatever the transport. `tests/read_only.rs` holds that, and that what is sent is made of the codec's closed `Request`.
+- **A port is shared, its reader is not.** Several outstations on one line, or behind one local UDP port, are several devices. One reader per port cuts the
+  frames and hands each to the device with these link addresses, over UDP also with this IP address. So an outstation that reports without being asked is heard at any time.
+- **On a serial line a request holds the line** until its answer is complete. Over UDP nothing waits: there is no line to share.
+- **`link_confirm` is off by default,** also on a serial line. IEEE 1815 leaves it to the installation, and it costs a round trip per frame.
+- **Over UDP a link frame is a datagram,** and what is left of a datagram never goes together with the next one.
+- **The outstation of the engine (north) serves UDP, not a serial line.** The server crates may not be built with the serial ports (`no_write_path.rs`): a program that
+  only answers SCADA has no business on a line that PLCs hang on. That rule stays until somebody decides otherwise.
+- **UDP has no connections,** so `max_connections` counts sender addresses, only a frame of a listed master takes a place, and a master that starts again takes the place
+  of its own host that has been silent for longest.
+
+### D-774 Windows of derived tags that survive a restart, and windows on the clock
+#439, items 3 and 4. The totalizer reset and its browser test (items 1 and 2) were there: D-601.
+
+- **`persist: true` keeps the samples of a window; the default stays `false`.** For a window of a minute the file is not worth its writes.
+- **The gap is a gap.** Samples age by the time the engine was off, and nothing is filled in. To hold the last value over it would make an average look measured that was not.
+- **The age comes from the wall clock,** because the monotonic one ends with the process. If it is behind the file, the samples are thrown away: an unknown age is worse than an empty window.
+- **A file of its own,** not `derived-state.json`: the totals are small and a figure of record, so they are written every 10 s; the samples are neither. It is JSON and is
+  replaced as a whole. An append-only log would write less, but needs compaction and recovery; a limit of 100 000 samples and of 16 KiB/s on average bounds the cost instead.
+- **`window_align: clock` is an option of a tumbling window, with the zone in the tag.** Not the zone of the computer: moving a project to another server must not move its days.
+- **A window follows local time,** so a day has 23 or 25 hours twice a year. The hour that comes twice is two windows of an hour, because one of two hours would show twice the count under one
+  name; for a longer window the second pass belongs to the same stretch.
+- **A clock set back never opens a window again,** as its result was already given out. Set back by more than a window, it starts over; otherwise the value would stand still until the
+  clock has caught up, which can be years.
+- **Found on the way:** tags on a timer were due by the wall clock, so a clock set back an hour stopped them for an hour. They are due by the monotonic clock now.
+- **Left as it is:** a totalizer integrates over the wall time between two evaluations, so a step of the clock of less than ten periods is counted as time that passed.
+
+### D-775 Browsing the project, checking a draft tag, and one tag picker
+#139. The help for an address was there as a dialog (D-241).
+
+- **`GET /browse` gives one level at a time,** in pages. There is no `depth`: two levels of a device with 20 000 tags are the whole tree again. `all=true` and `q` give a flat list of tags
+  below a path instead, also in pages. It reads the project and not the engine, so it works for a device that is switched off; system tags come from the running node.
+- **Stations (D-764):** another station is 404 here, as a path where nothing is, and is in no list, search or count. The system tags of the node are of no station and are not shown.
+- **The bound is a test:** with 250 000 tags a level under 100 ms and a search under 2 s, in a build without optimisation (measured: 5 ms and 66 ms).
+- **`tags/validate` looks at the one tag alone.** The dry run of `tags:generate` plans the whole device, which is too much for every pause in the typing. A name that is taken is no fault
+  there, because it may be the tag that is edited. A tag called `validate` keeps its other methods at this path.
+- **The forms of an address are in the driver's `catalogue.json`,** and a test plans every example with its dtype. It found that the OPC UA client's documentation offered `nsu=` and `b=`,
+  which the driver refuses; both are gone from the texts.
+- **One picker for all pages,** in place of the lists of devices and tags that three pages had, one of which showed only the first 2 000 tags. It draws itself without Alpine and is fetched when it is
+  opened first, so it is not in the size of the first load.
+- **A branch is a pattern where patterns are understood** and its tags elsewhere, never cut short without a word.
+
+### D-776 `check` advises
+#121. `opentag-engine init` and the estimate of the outboxes were there (D-418, D-406); `init` still has no `--force`, because it would delete a configuration.
+
+- **Which devices to move:** the largest first, until the rest of the channel is at 100 % or below. That takes the fewest moves. A device that is over 100 % alone is named as such,
+  because a channel of its own does not help it. The devices of one serial line move together: a line carries one request at a time.
+- **A shared endpoint is a hint and not an error.** Several channels on one gateway are often meant.
+- **A limit on connections is said only where the maker names one,** as a column of the driver table: 16 for a Micro800, and 1 for each client address of a TwinCAT router. For a limit that is known
+  to be there but depends on the product (Modbus gateways, S7 CPUs) no number is given. The Micro800 number is from Rockwell's help on the L50E and is used for all of them; it is not
+  tested on a device.
+- **The hints are data:** the validate route has the numbers and names, and the web UI makes its own sentences, so they can be translated. `text` is the sentence of the command line.
+- **The check of one channel** still names the other channels of an endpoint, which are what the hint is about.
+- **The estimate is the one of the table** (`estimate.rs`), with the pauses (D-766). For the channels of a serialization group (D-768) there is no advice to move a device, but one
+  hint for the group: what one channel gives away, another has to do on the same medium. An address in `hosts` (D-767) counts as an endpoint of the device.
+- **Whether a driver speaks UDP is said once,** in the column `udp`, which knows the parameter that decides it.
+### D-777 What the import takes from an IEC 60870-5-104 Client channel, and the BACnet device ID
+Issue #215. It replaces the last sentence of D-350: k, w, the timers and the periods are imported now.
+
+- **The property keys start with `iec_60870_5_104_master.`,** the name the driver had before. They are in two public clients of the Configuration API:
+  [atc-kepware](https://github.com/atc-net/atc-kepware/tree/main/src/Atc.Kepware.Configuration/KepwareContracts/Connectivity/Iec608705104Client) has the properties with their ranges, and
+  the [driver list](https://github.com/rlabbevelotic/kepware-configapi-sdk-dotnet/blob/main/Kepware.Api.Test/_data/doc_drivers.json) in the test data of a .NET SDK has the namespace. No real export was seen, so
+  the keys are still read by their ending and the report still asks to check host, port and common address.
+- **The tag addresses are converted** (`kep_iec104.rs`) with the tables of PTC's
+  [IEC 60870-5-104 Client manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/iec-60870-5-104-client-manual.pdf) (2025, pages 18 to 23), both in the project import and in
+  the tag CSV. A tag with the type "Default" gets the type of the table. The common address is the device's, so the result has none.
+- **The "Current" sub-types read the same as the others.** They bypass KEPServerEX's buffer of events; OpenTag keeps the newest value and has no such buffer.
+- **What has no counterpart is imported disabled, with its address and the reason:** commands, set points and `Command.*`, a bit of a bit string, the cause of transmission, the transient
+  bit, and the sequence number and quality octet of a counter. The manual does not say whether that octet holds the sequence number in KEPServerEX, so it is not guessed.
+- **An address that is not in the manual's form stays as it is,** because it may be OpenTag's own. The report names such tags.
+- **A setting that sends more than a question stays in the report:** the clock synchronisation and the test command. OpenTag has nothing that could send them (D-341).
+- **What the driver would refuse is not written:** a W above K or a T2 not below T1 leaves both at the standard values, with a line in the report.
+- **The time zone is not read,** because its key is in none of the sources. The report says so for every device.
+- **A BACnet device ID is `<network>.<instance>`,** `1.100` for example, says PTC's [BACnet/IP manual](https://downloads.softwaretoolbox.com/demodnld/prod_docs/topserver_help_pdf/common/bacnet-ip-manual.pdf)
+  (2025). The import wanted the instance alone and left out every device with a network. A network other than the channel's own becomes `params.network`.
+
+### D-778 Descriptions of channels and devices, and what a channel tells of its size
+Issue #103. `description` is optional text on a channel and on a device; a file without it is as before. Nothing reads it but the API, the UI, `_System._Description` and the import.
+
+- **A channel has no driver.** `drivers` is the sorted list of those of its devices.
+- **`tags` counts what is configured; `tags_enabled` those whose own switch and tag groups are on.** Whether the channel or the device is enabled does not count: both are shown beside it,
+  and a disabled channel would otherwise read as empty. The counts are made from the parsed project on each request, one walk over flags.
+- **They are numbers of one channel,** so station access (D-764) holds as for the channel itself. The status of a channel has `tags` for the dashboard.
+- **An edited description restarts its channel,** like every other change of a channel.
+
+### D-779 The physical medium of a KEPServerEX serial channel
+Issue #108. Encapsulation over TCP/IP becomes `transport: tcp`; UDP, modems, no medium and unknown codes stay `unmapped` and are reported.
+
+- **Codes and keys** are those of [atc-kepware](https://github.com/atc-net/atc-kepware), a public client of the Configuration API (`Bulletin900SerialPhysicalMediumType`: none 0, COM 1,
+  modem 2, encapsulation 3; `DEVICE_ETHERNET_COMMUNICATIONS_IP`, `_PORT`, `_PROTOCOL` with UDP 0, TCP/IP 1). One real export has code 1; none has an encapsulated channel. A channel that
+  does not name a medium is a COM port, as before. Properties are read by their ending; a channel-level address is taken when the device has none.
+- **A modem device is written disabled,** the others stay enabled and are skipped by the load for `unmapped`: to set a transport is then enough for them.
+- **Only DF1 is a serial driver the import maps.** A modem or unknown medium is reported for a channel of any driver.
+- **The aliases were listed by name already;** the report now has the path of each too. They are not adopted.
+
+### D-780 The scaled data type
+Issue #115 (TAG-11; the types of TAG-04 are D-470). `scale.dtype` is any number type, on a number tag; absent is `float64`, as before.
+
+- **Rounding** is half to even, the range check is that of the type (BCD: its digits), and what fails is `bad_decode`; an array fails whole.
+- **Consumers** see the named type: payloads, OPC UA, Sparkplug, the Modbus and DNP3 servers, the logger's columns, the stream catalogue. The
+  `dtype` of a tag in the REST API stays the one of the device.
+- **Writes** to a tag with a whole-number scaled type take a whole number inside the type, exactly: nothing is rounded on the way in, and only
+  the same number read back confirms (the half raw step of a float-valued scale does not apply). `max_step` and interlocks compare the value
+  the tag has, which is the rounded one, so a step can be up to half a unit larger than `max_step` against the unrounded value.
+- **Import.** KEPServerEX's codes are those of its data types; Double stays unnamed. A project that was imported before keeps what it has.
+
+### D-781 A local address per device, and host names looked up at every connect (#106)
+
+**Decision.** `params.bind_address` is per device, not per channel (the open question of plan 04): a channel is a unit of polling,
+and its devices may stand in different networks. It is a parameter of the drivers, so no schema of a device changes.
+`opentag_core::net` resolves the host on each call, binds, connects and gives back the address reached
+(`Driver::peer_address`, logged by `device.connected`); no driver keeps a resolved address over a reconnect.
+
+- **Only a literal address,** of the family of the target. An adapter name is not accepted: it means something else on every computer.
+- **Never another route.** The worker asks before each connect whether this computer has the address. If not, the driver is not
+  called, the failure takes the normal backoff (an adapter can come back), and `channel.bind_failed` is logged at ERROR once per
+  outage, not at each attempt. `check` reports the same as an error.
+- **Refused where the library opens the socket itself:** `ab_pccc` (libplctag), `snmp` (snmp2), and serial ports. `opcua_client`
+  can: async-opcua takes a connector of our own, for discovery and for the session.
+- **`bacnet_ip`** had no local interface setting, only `local_port`, so `bind_address` is that setting. IPv4 only; not with
+  `discover` without a `bbmd`, since a socket bound to one address does not hear broadcasts. Devices share a UDP socket per
+  address and port; DNP3 lines are shared per endpoint and address.
+- **With other addresses (D-767)** the one in use has to fit, and `check` looks at all of them.
+- It sets the source address. Which adapter sends is the routing table's choice; binding to an interface would need privileges.
+- The SNMP trap listener keeps its own `trap_bind`.
+- The KEPServerEX import lists a channel's network adapter and does not copy it.
+
+### D-782 Priority, CPUs and worker threads
+#144. The engine calls no OS priority or affinity API: the service manager does that, and [deployment.md](deployment.md#priority-and-cpu-pinning) says how.
+
+- **Nothing was built to count CPUs.** The runtime takes its default from `std::thread::available_parallelism`, which on Linux follows the affinity and the cgroup
+  quota (v1 and v2). A test holds it under `taskset`. On Windows it does not look at the affinity mask; to read it would take another crate for a case the service cannot
+  even be started in (Windows sets affinity on a running process), so the docs say to set the number.
+- **`runtime.worker_threads`** (1 to 1024) is read once, before the runtime is made, and applies after a restart (`restart_needed`). It wins over `TOKIO_WORKER_THREADS`.
+- **`engine_worker_threads`** is what the runtime says it has, not what was asked for.
+
+### D-783 The protocol trace of the OPC UA server and the Trace tab (#137)
+An admin records for a few minutes what OPC UA clients ask and what they get (`/api/v1/diagnostics/north/opcua/trace`, the *Trace* tab of the event log).
+
+- **A runtime action that ends by itself, not a config key** (the open question of plan 12): 10 minutes by default, at most 60, `node.settings` for the read too (it shows the
+  nodes of every station), audited, in memory, gone after a restart. The same model is meant for comm capture.
+- **Two sources, joined only when certain.** `async-opcua-server` 0.19 has no hook for a request and it is not forked. A layer on `tracing` reads the span the stack opens for each
+  message (service, session, status, duration); the node manager around the tags gives the nodes. The service runs in a task outside the span, so nodes are joined to a request
+  only when one request of its session and service was in flight; else they are an entry of their own. What is not seen is empty, with a note, never guessed.
+- **Not visible:** the answers to `Publish` (and so no notifications, the "callbacks" of #137), the status of some session and channel answers and of requests refused before their
+  service, nodes of other namespaces than the tags', and the statuses of browsed nodes. The list is in the OPC UA server page.
+- **A buffer of its own, not the event log of D-116.** 500 entries a second would push every other event out of the ring of 5,000 and fill the log files. Entries have
+  `source: north.opcua_server.trace`; 10,000 of them, about 8 MiB, the oldest go first. Over `max_entries_per_s` they are counted in one *N entries dropped* entry a second.
+- **Off costs one relaxed load** where a request reaches the tags; the callsites of the stack are switched off through the interest cache of `tracing`.
+- **Never a password or a token:** only the parsed fields of an event are kept, never its message. Values of Read and Write only with `include_values`.
+- **Overhead when on,** measured ad hoc (no benchmark in the repository times a request to the OPC UA server): `cargo test --release -p opentag-north-opcua --test trace read_overhead -- --ignored
+  --nocapture`, one client reading in a loop on loopback, 4 shared cores under load, best of 7 rounds. Read of 1 node 21.2 → 27.6 µs (+6 µs, +30 %), of 100 nodes 73 → 82 µs
+  (+12 %; with values 85 µs, +16 %), of 1,000 nodes 615 → 655 µs (+7 %). An earlier run of 3 rounds gave +2.6 µs, +37 % (100 nodes) and -12 % (1,000 nodes): on this machine the
+  numbers scatter by some 30 %, so read them as "a few microseconds a request".
+
+### D-784 What the configuration API has of #132, and jobs
+#132 asked for node settings, north agents and jobs under names of its own. Much of it was built as D-761 to D-763, and nothing is built a second time.
+
+- **Node settings are `/api/v1/node/settings`,** not `/api/v1/node`: `node.settings` and not every viewer may read them, a `PATCH` names settings by their path (`null` for the
+  default), and which of them are locked is D-762. `api.bind` and `api.port` are not locked: the settings page is how a node is put on the network. They apply at a restart.
+  New is `restart_needed` in the answer of a change.
+- **The north agents have no routes of their own.** There is one of each kind, a block of the settings: `mqtt`, `sparkplug`, `opcua_server`, `modbus_server`, `iec104_server`,
+  `dnp3_server`, with the revision, the check, the audit entry and the refusal of a secret that is written out. Routes by `{kind}/{name}` would be a second way to say it.
+- **A job is asked for with `Prefer: respond-async`** (RFC 7240), so that the browse answers as before without it. The permission is the action's, at the station of the
+  device (D-764), looked at again at each read; 404 for everybody else. A job changes no configuration today; one that does goes through the writer, which audits it.
+- **The search for devices keeps its own start and `GET`** (D-755): one for the whole engine, with progress and a way to end it.
+
+### D-785 Time: jiff instead of chrono and chrono-tz (#80)
+`chrono` and `chrono-tz` are unmaintained (RUSTSEC-2026-0543 and -0555, no fix) and were direct dependencies of 22 crates. This is the follow-up of D-061.
+
+- **Decision.** One module, `opentag_core::time`, has the engine's timestamp, the texts it is read from and written as, and the zones. Behind it is `jiff` 1.1 (Unlicense
+  OR MIT) with the IANA database compiled in. No other crate names jiff, and a test holds both (`opentag-core/tests/time_library.rs`).
+- **Why jiff and not `time`.** Both are maintained, and the advisory names both. `time` 0.3 has no time zones except the offset of the computer; they come from a second crate, `time-tz`, and
+  would again be a separate thing to watch. jiff has the zones, the gap and the overlap of the clock and the database in one crate, and with
+  `default-features = false` and `tzdb-bundle-always` it never looks at the computer: a zone that is valid on one node is valid on all, Windows included.
+- **Why a timestamp of our own around it.** `jiff::Timestamp` ends at 9999-12-30T22:00:00Z and has no leap second. OPC UA says "no end" with 9999-12-31T23:59:59Z, a DNP3 time reaches the year
+  10889, an S7 `DTL` the year 65535, and `:60` in a text is written as `:60` today. The type has the range of the old one (the years -262143 to 262142). Reading and
+  writing are ours too, because jiff reads more than the engine accepted (`CET` as UTC, a time without colons) and its `strftime` differs in several signs. The formats of the
+  `date` filter are part of a node's configuration and stay as they were.
+- **How "no change" was shown.** The texts of every helper were pinned with chrono in place and did not change (`time_pins` in ten crates). Outside the
+  repository the module was compared with chrono 0.4.45: 6 million damaged or odd texts (same answer, same error), 3 million times in every format and with sums, and all 597 zones.
+- **What does change: the zone data are newer.** chrono-tz had the IANA release 2025b, jiff has 2026f. The clocks differ from now on in
+  `America/Vancouver`, `America/Edmonton` and `America/Winnipeg` with their other names (no more change to winter time from 2026-11-01), in `Africa/Casablanca` and `Africa/El_Aaiun` (from
+  2026-09-20), and in `America/Havana` (winter 2026/27). In `Europe/Chisinau` one hour at each change differs, and some zones differ in the past (Tehran 1979, Bogota 1992, Tijuana 1953 to 1975, Brazil
+  1965, Dublin 1925, `EST5EDT` and its like before 1967). The old data are wrong there, so this is taken as a correction. New data now come with an update of `jiff-tzdb`.
+- **The summer-time bit of IEC 104** (SU) was the wrong way round in `Europe/Dublin`, `Africa/Casablanca` and `Africa/El_Aaiun`: the database describes their winter as a negative summer time. Now
+  it is set in summer. Hours and minutes were right.
+- **Kept on purpose:** from 2100 on a zone keeps the offset of the end of 2099, as chrono-tz did.
+- **Small print.** A sum that would leave the calendar stops at its end; it was a panic. The length of time between two moments counts a leap second linearly (up to one second of
+  difference, and only for a time written as `:60`). The name of a finished CSV file of the data logger is read only with digits; blanks inside the stamp passed before, and the engine never wrote them.
+- **chrono is still in `Cargo.lock`,** below `async-opcua` 0.19 and `rskafka` 0.6, whose public types use it. It cannot go before they do. At these edges the engine converts by ticks of 100 ns,
+  by seconds or by `SystemTime` and does not name chrono.
+- **`unmaintained = "workspace"`** in `engine/deny.toml`: an unmaintained crate that one of ours names fails the build. `transitive` and `all` cannot pass today because of chrono,
+  `rustls-pemfile`, `atomic-polyfill` and `unsafe-libyaml`, which other libraries bring.
+- **Cost,** release build, best of 25 rounds on a shared machine, before → after: `now_utc` 62 → 27 ns, `iso_utc` 44 → 24 ns, `py_isoformat` 248 → 36 ns, `DateTime` of the payload 250 → 73 to 96 ns,
+  reading an RFC 3339 time 20 to 34 → 38 ns. The release binary is 91.3 MB, it was 92.8 MB.
+
+### D-786 Desktop: Tauri 2.13.1, Rust 1.92, and no advisory is ignored
+
+**Decision.** The desktop app moves from Tauri 2.12.6 to 2.13.1. Its Linux stack is gtk-rs 0.19 with glib 0.22, which no longer brings in
+the unmaintained `proc-macro-error`, so the ignore of RUSTSEC-2024-0370 is gone from `desktop/deny.toml` (#102). The desktop workspace
+asks for Rust 1.92, as Tauri does; the engine stays at 1.85. The system packages are the same (webkit2gtk 4.1, GTK 3).
+
+**Review.** That a page of an engine gets no IPC was read again in the sources of 2.13.1 and compared with 2.12.6. The ACL (`ipc/authority.rs`)
+and the IPC protocols (`ipc/protocol.rs`) are unchanged, and so is the check in `Webview::on_message`: a request from a remote origin
+needs an ACL entry for every command, and our one capability names the launcher and no remote address. What counts as the app's own page
+(`is_local_url`) got narrower on Windows. `--self-test` now proves it in the real webview: the window of the web UI asks for `state` and
+has to be refused.
+
+**An engine at `*.localhost` is refused.** On Windows Tauri takes `ipc.localhost` or `tauri.localhost`, at any port, for the app's own page.
+
+### D-787 Redundancy: a lease counts from the call, and a standby keeps the epoch it has seen
+Two faults of the pair, found when `r10` failed once with "an epoch went back from 2 to 1".
+
+- **A lease counts from the moment a node asked for it,** not from when it read the answer. A node that was frozen between the two (SIGSTOP, a paused machine) read a grant
+  that had run out, took it for a new one, and could poll beside its successor until the next answer of the witness. A claim whose answer is older than the time after which a node
+  fences itself is dropped now and asked again.
+- **A standby saves the epoch of the active node** as an active one does. After a restart it began at the last epoch in which it was active itself; in a pair without a witness
+  it could then take an epoch that the other node has had, and a consumer that goes by the epoch (RFC 0003 §9) could not tell the two apart.
+- Both have a unit test that fails without the change. `r10` ran with seven seeds afterwards.
+
+### D-788 System tags in streams and log groups: known from the configuration, read from their own place
+`select.system` and patterns with a literal `_` (RFC 0006 §3) were accepted and selected nothing: the catalog the selectors go through held only the tags of the configuration, and the tag
+store keeps system tags in virtual devices with other names (`Plant A.PLC1._System`).
+
+- **A catalog entry can say where the store has it** (`CatalogTag::stored`). Values, change notices and the preview go by that place; patterns, frames and rows go by the path
+  `Plant A/PLC1/_System._Error`.
+- **The system tags of a device are worked out from its configuration,** by the function that also writes them, so there is no second list to keep. They are known before a device runs, and a reload
+  does not depend on the order in which the parts start. `_RxBytes` and `_TxBytes` are left out: whether a device counts bytes is known only at run time.
+- **Of the node, `_System/_North` and `_System/_Streams`** can be selected by streams, as RFC 0006 says. Log groups take system tags of devices only. Channel folders and the tags directly below
+  `_System` have no path of the form `Channel/Device/Tag` and stay out.
+- **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
+- **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
+- **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.

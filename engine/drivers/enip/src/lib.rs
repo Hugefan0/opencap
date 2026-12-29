@@ -21,6 +21,8 @@ pub mod params;
 pub mod plan;
 pub mod value;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -195,18 +197,25 @@ impl Driver for EnipDriver {
         Some(self.timeout() * 2 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let w = self.where_();
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
         let port = u16::try_from(self.device.port).unwrap_or(DEFAULT_PORT);
-        let conn =
-            Conn::open(&self.device.host, port, self.timeout(), self.params.max_reply_bytes).await.map_err(|e| {
+        let conn = Conn::open(&self.device.host, port, bind, self.timeout(), self.params.max_reply_bytes)
+            .await
+            .map_err(|e| {
                 DriverError::ConnectionLost(match e {
                     ConnError::Timeout => format!("{w} connect: no answer within {} ms", self.device.timeout_ms),
                     ConnError::Lost(e) | ConnError::Bad(e) => format!("{w} connect: {e}"),
                 })
             })?;
-        debug!(device = %self.device.id, "enip connect");
+        debug!(device = %self.device.id, "enip.connect");
         self.conn = Some(conn);
         Ok(())
     }
@@ -214,7 +223,7 @@ impl Driver for EnipDriver {
     async fn close(&mut self) {
         if let Some(conn) = self.conn.take() {
             conn.close().await;
-            debug!(device = %self.device.id, "enip close");
+            debug!(device = %self.device.id, "enip.close");
         }
     }
 
@@ -239,7 +248,7 @@ impl Driver for EnipDriver {
             (s.tag.clone(), value)
         });
         Ok(tag_values(decoded, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "enip read");
+            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "enip.read");
         }))
     }
 

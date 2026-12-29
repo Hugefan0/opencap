@@ -21,7 +21,7 @@ syntax. `opentag-engine drivers` prints the drivers your build includes.
 | `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | [Siemens S7](s7/index.md) |
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | [Mitsubishi MC](melsec-mc/index.md) |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | [Omron FINS](omron-fins/index.md) |
-| `dnp3` | DNP3 (IEEE 1815) master over TCP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
+| `dnp3` | DNP3 (IEEE 1815) master over TCP, serial lines and UDP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
 | `bacnet_ip` | BACnet/IP: reads and COV | building controllers, BACnet gateways and routers | [BACnet/IP](bacnet-ip/index.md) |
 | `snmp` | SNMP v1, v2c and v3: GET, GETNEXT, walk (read-only) | switches, UPSs, power meters, PDUs, anything with an SNMP agent | [SNMP](snmp/index.md) |
 | `iec104` | IEC 60870-5-104 controlling station over TCP: interrogation, spontaneous values, quality and time tags (read-only) | RTUs, substation gateways, protection relays | [IEC 60870-5-104](iec104/index.md) |
@@ -41,6 +41,7 @@ Every device has these fields regardless of driver (see [Configuration](../confi
 | `host`, `port` | where the PLC (or gateway) is |
 | `params` | the driver's own keys, described on each driver page |
 | `scan_ms`, `min_scan_ms` | how often to read; a tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)` |
+| `scan_mode` | who decides when to read: `periodic` (default), `demand` or `client` ([scan mode](../configuration/index.md#scan-mode)) |
 | `timeout_ms`, `retries` | how long to wait for a reply and how many times to retry before the read is `bad_comm` |
 | `demote_after`, `demote_for_ms` | after this many failed cycles the device is read only every `demote_for_ms` until it answers |
 

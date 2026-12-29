@@ -79,7 +79,11 @@ async fn a_cut_connection_resumes_at_the_first_row_not_written_with_the_next_bds
     assert_strictly_increasing(&ids);
     let lost = 3000 - ids.len();
     eprintln!("cut test: lost {lost} rows");
-    assert!(lost <= 256, "lost {lost} rows, more than the window of 256");
+    // a row written to the socket that the broker did not read is lost: how many, the buffers of the sockets decide (D-640).
+    // It is one run of rows, at the break, and not the outbox
+    let gaps: Vec<_> = ids.windows(2).filter(|w| w[1] != w[0] + 1).collect();
+    assert!(ids[0] == 0 && gaps.len() <= 1, "{gaps:?}");
+    assert!(lost < 1500, "lost {lost} rows");
     let wire = rig.wire();
     let births: Vec<&Msg> = wire.iter().filter(|m| m.kind == MessageType::NBirth).collect();
     let bd = |m: &Msg| {
@@ -95,6 +99,7 @@ async fn a_cut_connection_resumes_at_the_first_row_not_written_with_the_next_bds
     let second: Vec<&Msg> = wire.iter().filter(|m| m.connection == 1).collect();
     assert_eq!(second[0].kind, MessageType::NBirth);
     assert_eq!(second[1].kind, MessageType::DBirth);
+    assert!(gaps.iter().all(|gap| Some(&gap[0]) == first_conn.last()), "{gaps:?}");
     assert!(second.iter().filter(|m| m.historical()).filter_map(|m| m.id()).all(|i| i > *first_conn.last().unwrap()));
     assert_seq_contiguous(&wire);
     eventually("the outbox to be deleted", 20, || rig.outbox_count() == 0).await;

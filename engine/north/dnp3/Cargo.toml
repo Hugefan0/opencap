@@ -25,7 +25,6 @@ tracing.workspace = true
 [dev-dependencies]
 opentag-driver-dnp3 = { path = "../../drivers/dnp3" }
 opentag-testkit = { path = "../../crates/opentag-testkit" }
-chrono.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 
 [lints]

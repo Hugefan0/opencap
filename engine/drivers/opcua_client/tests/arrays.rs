@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -24,11 +24,7 @@ use opentag_north_opcua::OpcUaNorth;
 use opentag_testkit::wait::eventually;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uaarr-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d = std::env::temp_dir().join(format!("opentag-uaarr-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -90,7 +86,7 @@ impl Server {
         Self { port, shutdown, task, writer }
     }
 
-    fn set(&self, tag: &str, v: Value, ts: DateTime<Utc>) {
+    fn set(&self, tag: &str, v: Value, ts: Timestamp) {
         self.writer.update([(tag, &TagValue::new(Some(v), Quality::Good, Some(ts)))]);
     }
 
@@ -133,7 +129,7 @@ fn device(port: u16, name: &str, subscribe: bool) -> Device {
 }
 
 /// What matters of a tag value for "the same": the store's own time of arrival is not part of it.
-fn seen(tv: &TagValue) -> (Option<Value>, Quality, Option<DateTime<Utc>>) {
+fn seen(tv: &TagValue) -> (Option<Value>, Quality, Option<Timestamp>) {
     (tv.value.clone(), tv.quality, tv.source_ts)
 }
 
@@ -222,8 +218,8 @@ async fn a_monitored_item_delivers_an_array_or_a_date_exactly_as_a_read_does() {
     }
     // a change that comes inside the sampling interval (100 ms) of the value before it is reported as the sample at the
     // end of that interval, so its time is the change's own or up to one interval later (D-490)
-    let at = pushed["Levels"].source_ts.unwrap().timestamp_millis() - t1.timestamp_millis();
-    assert!((0..=100).contains(&at), "the change at {t1} was reported {at} ms later");
+    let at = pushed["Levels"].source_ts.unwrap().unix_millis() - t1.unix_millis();
+    assert!((0..=100).contains(&at), "the change at {t1:?} was reported {at} ms later");
     assert_eq!(queue.lost(), None);
 
     subscribed.close().await;

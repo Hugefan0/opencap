@@ -1,16 +1,17 @@
-//! One TCP connection to an outstation, run by its own task, so that link requests and unsolicited responses are
-//! answered between two scans.
+//! One connection to an outstation, run by its own task, so that link requests and unsolicited responses are
+//! answered between two scans. [`wire`](crate::wire) carries its frames: TCP, a serial line or UDP.
 //!
-//! Everything that goes out is either a link-layer reply (ACK, LINK_STATUS, NOT_SUPPORTED) or an application
+//! Everything that goes out is a link-layer reply (ACK, LINK_STATUS, NOT_SUPPORTED), RESET_LINK_STATES or an application
 //! fragment built from [`Request`], which has no way to express a write or a control (ADR-0008).
+//!
+//! With `link_confirm` (D-773) the user data goes out as CONFIRMED_USER_DATA, one frame at a time: the next one leaves when
+//! the outstation has acknowledged the one before, and one without an answer is sent again, twice at most.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -19,15 +20,19 @@ use opentag_core::push::PushSink;
 use opentag_core::sync::lock;
 use opentag_core::value::now_utc;
 use opentag_dnp3::app::Request;
-use opentag_dnp3::link::{self, primary, secondary, Decoder, Frame};
+use opentag_dnp3::link::{self, primary, secondary, Frame};
 use opentag_dnp3::response::{parse_response, Iin, Response};
 use opentag_dnp3::transport::{segment, Reassembler};
 
 use crate::params::DeviceTime;
 use crate::station::{Notice, Station};
+use crate::wire::{self, Addresses, Held, Target, Wire};
 
 /// Largest application fragment accepted. DNP3 outstations default to 2048 bytes.
 const MAX_FRAGMENT: usize = 64 * 1024;
+
+/// How often a confirmed frame is sent before the outstation counts as silent. The tries together take less than one request may.
+const LINK_TRIES: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -37,6 +42,10 @@ pub struct Settings {
     pub device_time: DeviceTime,
     /// One request: each fragment of its response must arrive within this time of the one before.
     pub timeout: Duration,
+    /// Send user data with link-layer confirmation.
+    pub link_confirm: bool,
+    /// A slow line: a part of a fragment that arrives gives the rest of it `timeout` again.
+    pub slow_line: bool,
 }
 
 /// How a request ended.
@@ -61,12 +70,15 @@ struct Command {
     reply: oneshot::Sender<Answer>,
 }
 
-#[derive(Debug)]
 pub struct Session {
     commands: mpsc::Sender<Command>,
     alive: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
     on_end: EndSlot,
+    /// `None` once the port was left.
+    held: Option<Held>,
+    /// The network address the frames go to (D-781).
+    pub reached: Option<std::net::SocketAddr>,
 }
 
 type EndSlot = Arc<Mutex<Option<PushSink>>>;
@@ -78,15 +90,11 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// One TCP connect attempt.
-    pub async fn open(host: &str, port: u16, settings: Settings, station: Arc<Mutex<Station>>) -> Result<Self, String> {
-        let stream = match tokio::time::timeout(settings.timeout, TcpStream::connect((host, port))).await {
-            Err(_) => return Err(format!("no TCP connection within {} ms", settings.timeout.as_millis())),
-            Ok(Err(e)) => return Err(e.to_string()),
-            Ok(Ok(s)) => s,
-        };
-        let _ = stream.set_nodelay(true);
-        let (read, write) = stream.into_split();
+    /// One attempt to open the port, or to join the devices that share it. Over UDP and on a serial line that says nothing
+    /// about the outstation yet: its answer to the first request does.
+    pub async fn open(target: &Target, settings: Settings, station: Arc<Mutex<Station>>) -> Result<Self, String> {
+        let addresses = Addresses { master: settings.master, outstation: settings.outstation };
+        let (held, wire) = wire::open(target, addresses, settings.timeout).await?;
         let (tx, rx) = mpsc::channel(4);
         let alive = Arc::new(AtomicBool::new(true));
         let on_end = Arc::new(Mutex::new(None));
@@ -94,12 +102,12 @@ impl Session {
             on_end: on_end.clone(),
             settings,
             station,
-            write,
-            decoder: Decoder::new(),
+            wire,
             reassembler: Reassembler::new(MAX_FRAGMENT),
             transport_seq: 0,
             app_seq: 0,
             expected_fcb: None,
+            confirmed: Confirmed::default(),
             last_unsolicited: None,
             pending: None,
             stray_logged: false,
@@ -107,10 +115,19 @@ impl Session {
         };
         let flag = alive.clone();
         let task = tokio::spawn(async move {
-            link.run(read, rx).await;
+            link.run(rx).await;
             flag.store(false, Ordering::SeqCst);
         });
-        Ok(Self { commands: tx, alive, task, on_end })
+        let reached = held.reached;
+        Ok(Self { commands: tx, alive, task, on_end, held: Some(held), reached })
+    }
+
+    /// End the connection and leave the port, which can be opened again when this returns.
+    pub async fn close(mut self) {
+        self.task.abort();
+        if let Some(held) = self.held.take() {
+            held.leave().await;
+        }
     }
 
     /// Tell `sink` when this connection ends (a closed sink of an older connection ignores it).
@@ -132,6 +149,7 @@ impl Session {
     pub async fn exchange(&self, request: Request) -> Answer {
         let (reply, answer) = oneshot::channel();
         let gone = || ExchangeError::Lost("the connection is closed".into());
+        let _turn = self.held.as_ref().ok_or_else(gone)?.turn().await.map_err(ExchangeError::Lost)?;
         self.commands.send(Command { request, reply }).await.map_err(|_| gone())?;
         answer.await.map_err(|_| gone())?
     }
@@ -146,17 +164,35 @@ struct Pending {
     deadline: Instant,
 }
 
+/// The confirmed user data on its way to the outstation.
+#[derive(Default)]
+struct Confirmed {
+    /// Transport segments that wait for their turn.
+    queue: VecDeque<Vec<u8>>,
+    /// The frame that waits for its acknowledgement.
+    sent: Option<Unacknowledged>,
+    /// The frame count bit of the next frame; `None` until the outstation has acknowledged RESET_LINK_STATES.
+    fcb: Option<bool>,
+}
+
+struct Unacknowledged {
+    control: u8,
+    data: Vec<u8>,
+    tries: u32,
+    deadline: Instant,
+}
+
 struct Link {
     on_end: EndSlot,
     settings: Settings,
     station: Arc<Mutex<Station>>,
-    write: OwnedWriteHalf,
-    decoder: Decoder,
+    wire: Wire,
     reassembler: Reassembler,
     transport_seq: u8,
     app_seq: u8,
     /// Frame count bit the next confirmed user data frame must carry (`None`: take whatever comes).
     expected_fcb: Option<bool>,
+    confirmed: Confirmed,
     last_unsolicited: Option<Vec<u8>>,
     pending: Option<Pending>,
     stray_logged: bool,
@@ -164,10 +200,10 @@ struct Link {
 }
 
 impl Link {
-    async fn run(mut self, mut read: OwnedReadHalf, mut commands: mpsc::Receiver<Command>) {
-        let mut buf = vec![0u8; 4096];
+    async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         let why = loop {
             let deadline = self.pending.as_ref().map(|p| p.deadline);
+            let resend = self.confirmed.sent.as_ref().map(|s| s.deadline);
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { return };
@@ -175,16 +211,18 @@ impl Link {
                         break e;
                     }
                 }
-                got = read.read(&mut buf) => {
-                    match got {
-                        Ok(0) => break "closed by peer".to_string(),
-                        Err(e) => break e.to_string(),
-                        Ok(n) => {
-                            self.decoder.push(&buf[..n]);
-                            if let Err(e) = self.frames().await {
-                                break e;
-                            }
-                        }
+                got = self.wire.recv() => {
+                    let handled = match got {
+                        Ok(frame) => self.frame(frame).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = handled {
+                        break e;
+                    }
+                }
+                () = tokio::time::sleep_until(resend.unwrap_or_else(Instant::now)), if resend.is_some() => {
+                    if let Err(e) = self.not_acknowledged().await {
+                        break e;
                     }
                 }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
@@ -211,28 +249,78 @@ impl Link {
         }
     }
 
-    async fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        match tokio::time::timeout(self.settings.timeout, self.write.write_all(bytes)).await {
-            Err(_) => Err("the outstation takes no data".into()),
-            Ok(r) => r.map_err(|e| e.to_string()),
-        }
-    }
-
     async fn send_link(&mut self, control: u8, data: Vec<u8>) -> Result<(), String> {
         let frame =
             Frame { control: link::DIR | control, dest: self.settings.outstation, src: self.settings.master, data };
         let bytes = link::encode(&frame).map_err(|e| e.to_string())?;
-        self.send(&bytes).await
+        self.wire.send(&bytes, self.settings.timeout).await
     }
 
     async fn send_fragment(&mut self, request: &Request, seq: u8) -> Result<(), String> {
         let mut transport = self.transport_seq;
         let segments = segment(&request.encode(seq), &mut transport);
         self.transport_seq = transport;
+        if self.settings.link_confirm {
+            self.confirmed.queue.extend(segments);
+            return self.next_confirmed().await;
+        }
         for s in segments {
             self.send_link(link::PRM | primary::UNCONFIRMED_USER_DATA, s).await?;
         }
         Ok(())
+    }
+
+    /// Send the next frame that wants an acknowledgement, unless one is still waiting for its own.
+    async fn next_confirmed(&mut self) -> Result<(), String> {
+        if self.confirmed.sent.is_some() || self.confirmed.queue.is_empty() {
+            return Ok(());
+        }
+        match self.confirmed.fcb {
+            None => self.send_confirmed(link::PRM | primary::RESET_LINK_STATES, Vec::new(), 1).await,
+            Some(fcb) => {
+                let data = self.confirmed.queue.pop_front().unwrap_or_default();
+                let bits = link::PRM | link::FCV | if fcb { link::FCB } else { 0 };
+                self.send_confirmed(bits | primary::CONFIRMED_USER_DATA, data, 1).await
+            }
+        }
+    }
+
+    async fn send_confirmed(&mut self, control: u8, data: Vec<u8>, tries: u32) -> Result<(), String> {
+        let deadline = Instant::now() + self.settings.timeout / (LINK_TRIES + 1);
+        self.confirmed.sent = Some(Unacknowledged { control, data: data.clone(), tries, deadline });
+        self.send_link(control, data).await
+    }
+
+    /// The outstation did not acknowledge in time: send the frame again, and in the end let the request fail.
+    async fn not_acknowledged(&mut self) -> Result<(), String> {
+        let Some(sent) = self.confirmed.sent.take() else { return Ok(()) };
+        if sent.tries < LINK_TRIES {
+            return self.send_confirmed(sent.control, sent.data, sent.tries + 1).await;
+        }
+        self.confirmed = Confirmed::default();
+        self.finish(Err(ExchangeError::Timeout));
+        Ok(())
+    }
+
+    /// The outstation's answer to a frame of ours.
+    async fn link_answer(&mut self, function: u8) -> Result<(), String> {
+        let Some(sent) = self.confirmed.sent.take() else { return Ok(()) };
+        match function {
+            secondary::ACK => {
+                // after a reset the first frame has the bit set, then it alternates
+                self.confirmed.fcb = Some(self.confirmed.fcb.is_none_or(|fcb| !fcb));
+            }
+            // it has forgotten the link: reset it, then send the frame again
+            secondary::NACK if self.confirmed.fcb.is_some() => {
+                self.confirmed.fcb = None;
+                self.confirmed.queue.push_front(sent.data);
+            }
+            _ => {
+                self.confirmed.sent = Some(sent); // no answer to this frame, or a refused reset: the deadline decides
+                return Ok(());
+            }
+        }
+        self.next_confirmed().await
     }
 
     async fn send_request(&mut self, command: Command) -> Result<(), String> {
@@ -250,39 +338,37 @@ impl Link {
         self.send_fragment(&command.request, seq).await
     }
 
-    async fn frames(&mut self) -> Result<(), String> {
-        while let Some(frame) = self.decoder.next_frame() {
-            if frame.dest != self.settings.master || frame.src != self.settings.outstation || frame.from_master() {
-                if !self.address_logged {
-                    self.address_logged = true;
-                    warn!(device = %self.settings.device, reason = "protocol_error", source = frame.src, destination = frame.dest,
-                          error = %format!("a frame from station {} to {} is not from outstation {} to master {}: check the addresses",
-                                  frame.src, frame.dest, self.settings.outstation, self.settings.master),
-                          "dnp3.unexpected_address");
-                }
-                continue;
+    async fn frame(&mut self, frame: Frame) -> Result<(), String> {
+        if frame.dest != self.settings.master || frame.src != self.settings.outstation || frame.from_master() {
+            if !self.address_logged {
+                self.address_logged = true;
+                warn!(device = %self.settings.device, reason = "protocol_error", source = frame.src, destination = frame.dest,
+                      error = %format!("a frame from station {} to {} is not from outstation {} to master {}: check the addresses",
+                              frame.src, frame.dest, self.settings.outstation, self.settings.master),
+                      "dnp3.unexpected_address");
             }
-            if !frame.is_primary() {
-                continue; // replies to link requests: the master sends none that it waits for
-            }
-            let fcb = frame.control & link::FCB != 0;
-            match frame.function() {
-                primary::UNCONFIRMED_USER_DATA => self.segment(&frame.data).await?,
-                primary::CONFIRMED_USER_DATA => {
-                    self.send_link(secondary::ACK, Vec::new()).await?;
-                    if self.expected_fcb.is_none_or(|want| want == fcb) {
-                        self.expected_fcb = Some(!fcb);
-                        self.segment(&frame.data).await?;
-                    }
+            return Ok(());
+        }
+        if !frame.is_primary() {
+            return self.link_answer(frame.function()).await;
+        }
+        let fcb = frame.control & link::FCB != 0;
+        match frame.function() {
+            primary::UNCONFIRMED_USER_DATA => self.segment(&frame.data).await?,
+            primary::CONFIRMED_USER_DATA => {
+                self.send_link(secondary::ACK, Vec::new()).await?;
+                if self.expected_fcb.is_none_or(|want| want == fcb) {
+                    self.expected_fcb = Some(!fcb);
+                    self.segment(&frame.data).await?;
                 }
-                primary::RESET_LINK_STATES => {
-                    self.expected_fcb = Some(true);
-                    self.send_link(secondary::ACK, Vec::new()).await?;
-                }
-                primary::TEST_LINK_STATES => self.send_link(secondary::ACK, Vec::new()).await?,
-                primary::REQUEST_LINK_STATUS => self.send_link(secondary::LINK_STATUS, Vec::new()).await?,
-                _ => self.send_link(secondary::NOT_SUPPORTED, Vec::new()).await?,
             }
+            primary::RESET_LINK_STATES => {
+                self.expected_fcb = Some(true);
+                self.send_link(secondary::ACK, Vec::new()).await?;
+            }
+            primary::TEST_LINK_STATES => self.send_link(secondary::ACK, Vec::new()).await?,
+            primary::REQUEST_LINK_STATUS => self.send_link(secondary::LINK_STATUS, Vec::new()).await?,
+            _ => self.send_link(secondary::NOT_SUPPORTED, Vec::new()).await?,
         }
         Ok(())
     }
@@ -290,7 +376,12 @@ impl Link {
     async fn segment(&mut self, segment: &[u8]) -> Result<(), String> {
         match self.reassembler.push(segment) {
             Ok(Some(fragment)) => self.fragment(fragment).await,
-            Ok(None) => Ok(()),
+            Ok(None) => {
+                if let Some(p) = self.pending.as_mut().filter(|_| self.settings.slow_line) {
+                    p.deadline = Instant::now() + self.settings.timeout;
+                }
+                Ok(())
+            }
             Err(e) => {
                 debug!(device = %self.settings.device, error = %e, "dnp3.transport_error");
                 Ok(())

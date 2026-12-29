@@ -10,11 +10,44 @@
     "attr:0x0F/7/2",
     "all:0x01/1+14:short"
   ],
+  "address_help": [
+    {
+      "area": "Assembly, from a byte",
+      "form": "asm:instance+byte",
+      "example": "asm:100+2",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Assembly, one bit",
+      "form": "asm:instance+byte.bit",
+      "example": "asm:100+12.3",
+      "dtype": "bool"
+    },
+    {
+      "area": "Attribute",
+      "form": "attr:class/instance/attribute",
+      "example": "attr:0x0F/7/2",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Text attribute",
+      "form": "attr:class/instance/attribute:short",
+      "example": "attr:0x01/1/7:short",
+      "dtype": "string"
+    },
+    {
+      "area": "Get_Attributes_All, from a byte",
+      "form": "all:class/instance+byte",
+      "example": "all:0x01/1+14:short",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. EtherNet/IP explicit messaging has no password: access control is the device's. See docs/drivers/enip/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "max_reply_bytes": {
         "default": 4096,
         "description": "the most data bytes one reply may hold: a tag that reaches past it is refused when it is planned, a longer frame is not read",

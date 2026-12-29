@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::DType;
 use opentag_core::decode::{float, instant, integer, whole};
@@ -23,9 +23,9 @@ pub struct Point {
     pub value: PointValue,
     pub flags: Option<u8>,
     /// What the value is stamped with: the outstation's event time or the arrival of the report.
-    pub source_ts: DateTime<Utc>,
+    pub source_ts: Timestamp,
     /// The time of the last report that carried one, whatever `device_time` says.
-    pub event_time: Option<DateTime<Utc>>,
+    pub event_time: Option<Timestamp>,
     /// `source_ts` came from the outstation.
     pub device_stamped: bool,
     pub group: u8,
@@ -82,8 +82,8 @@ pub struct Station {
     pub listener: Option<Listener>,
 }
 
-fn utc(ms: u64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
+fn utc(ms: u64) -> Option<Timestamp> {
+    Timestamp::from_unix_millis(i64::try_from(ms).ok()?)
 }
 
 impl Station {
@@ -122,7 +122,7 @@ impl Station {
     /// Take in one response or unsolicited response that arrived at `now`. With a listener installed the
     /// measurements are delivered to it in order, under the same lock as the update, so a reader of the station and
     /// the push sink never disagree about which is newer.
-    pub fn apply(&mut self, response: &Response, now: DateTime<Utc>, policy: DeviceTime) -> Vec<Notice> {
+    pub fn apply(&mut self, response: &Response, now: Timestamp, policy: DeviceTime) -> Vec<Notice> {
         let mut notices = self.indications(response.iin);
         if response.uns {
             self.counters.unsolicited_responses += 1;
@@ -167,7 +167,7 @@ impl Station {
         out
     }
 
-    fn measurement(&mut self, m: &Measurement, iin: Iin, now: DateTime<Utc>, policy: DeviceTime) -> Option<Change> {
+    fn measurement(&mut self, m: &Measurement, iin: Iin, now: Timestamp, policy: DeviceTime) -> Option<Change> {
         let index = u16::try_from(m.index).ok()?;
         if m.event {
             self.counters.events += 1;

@@ -48,13 +48,13 @@ An id (group, edge node, device, host) is a non-empty UTF-8 string without `+`, 
 | `float32` | Float (9) | `float_value` | FloatArray (30) |
 | `float64` | Double (10) | `double_value` | DoubleArray (31) |
 | `string` | String (12) | `string_value` | StringArray (33): each UTF-8 string followed by NUL; an element containing NUL is an error |
-| any scaled tag | Double (10) | `double_value` | DoubleArray (31) |
+| a scaled tag without `scale.dtype` | Double (10) | `double_value` | DoubleArray (31) |
 
 - **Array tags (D-471).** A tag that is an array (its `array` field, or the shape its address ends in) is born with
   the array datatype of its dtype (a scaled one with `DoubleArray`). A Sparkplug array has one dimension: a
   two-dimensional tag is sent row by row, and the shape stays in the project.
-- **Scaled tags are Double.** A scaled value is always a float, as in the Python engine. A `bool` or
-  `string` tag cannot be scaled.
+- **Scaled tags are Double,** unless `scale.dtype` names another number type (D-780): then they are born as a tag of that type.
+  A `bool` or `string` tag cannot be scaled.
 - **Negative Int8/Int16/Int32.** The spec stores these in `uint32` without saying how a negative value
   is written, and the two Eclipse Tahu libraries differ:
   - Tahu Java sign-extends to 32 bits.
@@ -249,8 +249,9 @@ integration test checks that every value changed while the host was offline arri
 
 Limits:
 - **Delivery.** DDATA is QoS 0 per the spec, so the broker never acknowledges it. A row is deleted once the connection has
-  written it to the socket, not once the broker has read it: a connection lost in that instant can still drop the rows
-  written and not read (at most the 256 of the window), and a broker that cannot queue a message drops it. Rows not yet written
+  written it to the socket, not once the broker has read it: a connection that breaks can still drop the rows
+  written and not read: one run of rows at the break, at most what the send and receive buffers of the two computers hold. A lower
+  `replay_rate` makes it shorter. And a broker that cannot queue a message drops it. Rows not yet written
   stay in the outbox: a lost connection, a stop and a primary host going offline do not delete them.
 - **Size.** The outbox keeps at most `outbox_max_bytes`, dropping the oldest rows first, like
   the SubDevice outbox.

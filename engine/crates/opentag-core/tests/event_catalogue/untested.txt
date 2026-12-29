@@ -1,0 +1,264 @@
+# Events of schema/events.json that no test expects. Take a name off when a test looks for its line, and lower UNTESTED in
+# event_catalogue.rs. The list never gets longer.
+ab_df1.block_rejected
+ab_logix.batching
+ab_logix.batching_demoted
+ab_logix.batching_probe_given_up
+ab_logix.batching_probe_no_answer: connect fails; the next connect probes again
+ab_logix.identity_changed: re-uploading the tag list
+ab_logix.kind_mismatch: the controller's own kind is followed; check params.micro800
+ab_logix.not_an_array
+ab_logix.tag_list
+ab_logix.tags_missing
+ab_logix.tags_recased: address spelling differs from the controller's; read with the controller's
+accounts.refresh_failed
+accounts.start_failed
+ads.identity
+ads.notification_missing
+ads.notifications
+ads.symbols
+ads.symbols_changed; the symbol table is read again
+ads.types
+ads: a Read found the symbol table out of date; it is read again
+alarm.acknowledged
+alarm.acknowledged_all
+alarm.cleared
+alarm.disabled
+alarm.persist_failed
+alarm.publish_failed
+alarm.removed
+alarm.store_failed
+alarm.store_opened
+api.accept_failed
+api.account_changed_outside
+api.bind_failed
+api.sign_in_not_recorded
+bacnet_ip.cov_missed; subscribing again
+bacnet_ip.cov_refused; polling
+bacnet_ip.identity
+bacnet_ip.no_read_property_multiple; reading one property at a time
+bacnet_ip.registration_renewal_failed
+bacnet_ip: the acknowledgement of a notification was refused
+bad_community
+channel.closed
+channel.on_cycle_error
+channel.started
+config.change_not_marked
+config.change_not_recorded
+config.file_not_set_aside
+config.moved_in
+config.not_moved_in
+config_reloaded
+config_reloaded_standby
+connection.test_failed
+connection.test_requested
+derived.build_failed
+derived.eval_failed
+derived.state_corrupt
+derived.state_partly_unreadable
+derived.state_restored
+derived.state_unreadable
+derived.state_write_failed
+derived.total_dropped
+derived.total_reset
+device.block_rejected
+device.browse_requested
+device.field_check_requested
+device.idle
+device.invalid_tags
+device.loop_error
+device.not_polled
+device.push_error
+device.push_overflow
+device.resumed
+device.stats
+device.subscribe_refused; polling these tags
+device.subscribed
+device.subscription_lost
+device.test_requested
+device.unsupported
+df1 reply from another station
+dnp3.device_restart
+dnp3.need_time: the outstation's clock is not set; opentag does not set it
+dnp3.outstation_startup: unsolicited reporting is asked for again
+dnp3.service_request_failed
+dnp3.undecodable_report
+dnp3.unexpected_address
+dnp3.unsolicited_enabled
+dnp3.unsolicited_refused
+dnp3.variation_refused
+dnp3_server_request_refused
+dnp3_server_started
+dnp3_server_stopped
+enip.identity
+iec104.connected
+iec104.end_of_initialisation
+iec104.interrogation_refused
+iec104.no_termination: no ACT_TERM within the time allowed; the values received are used
+iec104.undecodable_asdu: {notice:?}
+iec104.unknown_type
+iec104_server_command_refused
+iec104_server_connection_lagged
+iec104_server_data_transfer
+iec104_server_disconnected
+iec104_server_events_dropped
+iec104_server_link_error
+iec104_server_started
+iec104_server_stopped
+iec104_server_unknown_type
+live_client_resync
+logger.config_failed
+logger.connected
+logger.disconnected
+logger.outbox_failed
+logger.prune_clock_accepted
+logger.prune_failed
+logger.prune_skipped
+logger.prune_unreadable
+logger.pruned
+logger.reject_file_failed
+logger.rotated
+logger.rows_rejected
+malformed
+melsec.block_rejected
+modbus_server_started
+modbus_server_stopped
+mqtt_connect_failed
+mqtt_credentials_missing: a user name is set but its password is not; nothing is queued for MQTT until it is (set the variable and restart)
+mqtt_message_rejected
+mqtt_settings_changed
+node_active
+node_standby
+north.lagged
+north.plugin_failed
+north.plugin_restarted
+north.plugin_stop_timeout
+not_a_notification
+omron_fins.block_rejected
+omron_fins.cpu_error
+omron_fins.identity
+omron_fins.multi_read_unsupported; reading with 0101
+opcua: address space
+opcua_client subscribed
+opcua_server.alarm_rows_lagged
+opcua_server.condition_refresh_abandoned
+opcua_server.dynamic_tag_added
+opcua_server.dynamic_tag_cap_reached
+opcua_server.dynamic_tag_refused
+opcua_server.dynamic_tag_removed
+opcua_server.login_refused
+opcua_server.rejected_certificates_pruned
+opcua_server.service_level
+opcua_server.tag_skipped
+opcua_server.trusted_certificates_renamed
+opcua_server.trusted_certs_dir
+opcua_server.trusted_certs_dir_synced
+opcua_server.x509_user_unreadable
+opcua_server.x509_users
+opcua_server_start_failed
+outbox.not_locked
+outbox.shared
+oversize
+pair.accept_failed
+pair.alarm_sync_failed
+pair.bad_mac
+pair.demoted
+pair.epoch_not_saved
+pair.isolated
+pair.no_witness: a cut between the nodes can leave both of them polling until it heals
+pair.project_request_refused
+pair.project_served
+pair.project_sync_failed
+pair.receive_failed
+pair.send_failed
+pair.standby
+pair.started
+pair.switchover
+pair.switchover_asked
+pair.switchover_requested
+pair.takeover
+pair.version_mismatch
+pair.witness_unreachable
+poller_started
+publish_failed
+publisher_loop_ended
+rate_limited
+reload_failed
+s7.block_rejected
+s7.pdu_negotiated: blocks above {} bytes are read in several requests; set params.max_pdu={pdu} to plan blocks that fit
+saf.adopt_failed
+saf.adopted
+saf.corrupt
+saf.disk_ok
+saf.location_invalid
+saf.location_warning
+saf.memory_full
+saf.paused
+saf.purged
+saf.resumed
+saf.write_failed
+saf_dropped_oldest
+saf_not_wal
+saf_reopened
+sd_notify failed
+setup_first_login
+snmp.identity
+snmp.notifications
+snmp.too_big; asking for fewer objects per request
+snmp.trap_listener opened
+snmp.trap_listener_failed; the device is polled only, trying again in {} s
+sparkplug.birth_failed
+sparkplug.born
+sparkplug.command_invalid
+sparkplug.command_rejected
+sparkplug.connect_failed
+sparkplug.host_offline
+sparkplug.incoming_dropped
+sparkplug.rebirth
+sparkplug.session_lost
+sparkplug.session_started
+sparkplug.state_invalid
+sparkplug_start_failed
+status_publish_failed
+stream.connection_down
+stream.connection_up
+stream.dead_letter
+stream.dead_letter_not_kept
+stream.dead_letters_in_memory
+stream.field_misfit
+stream.field_tag_unknown
+stream.message_refused
+stream.no_system_roots
+stream.not_running
+stream.outbox_failed
+stream.outbox_row_unreadable
+stream.script_log
+stream.shape_failed
+stream.state_corrupt
+stream.state_removed
+stream.state_restored
+stream.state_too_large
+stream.state_unreadable
+stream.state_write_failed
+system_tags_failed
+too_many_varbinds
+unknown_source
+unsupported_version
+version3_not_supported
+watchdog.no_answer
+watchdog_started
+witness.bad_mac
+witness.epoch_not_saved
+witness.lease_changed
+witness.other_pair
+witness.receive_failed
+witness.started
+write.audit_failed
+write.client_suspended
+write.killswitch_failed
+write.read_back_mismatch
+writes.built
+{kind}_server_accept_failed
+{kind}_server_start_failed
+{kind}_server_tag_not_in_project
+{kind}_server_too_many_connections

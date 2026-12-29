@@ -26,9 +26,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::streams::{kafka_topic_ok, KafkaConnection, KafkaSasl, SinkSpec};
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 use opentag_datalogger::sink::ca_file;
 use rskafka::client::error::{Error as KafkaError, ProtocolError};
 use rskafka::client::partition::{Compression, PartitionClient, UnknownTopicHandling};
@@ -288,7 +288,8 @@ fn record_of(item: &Item, key: Option<&str>) -> Record {
         key: key.map(|k| k.as_bytes().to_vec()),
         value: Some(item.payload.clone()),
         headers,
-        timestamp: DateTime::parse_from_rfc3339(&item.env.at).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc)),
+        timestamp: std::time::SystemTime::from(Timestamp::parse(&item.env.at).unwrap_or_else(|_| Timestamp::now()))
+            .into(),
     }
 }
 
@@ -383,7 +384,7 @@ mod tests {
         // no key, no time that parses: the record has none, and the time is now
         item.env.at = "yesterday".into();
         let r = record_of(&item, None);
-        assert!(r.key.is_none() && (Utc::now() - r.timestamp).num_seconds().abs() < 5);
+        assert!(r.key.is_none() && (Timestamp::now().unix_secs() - r.timestamp.timestamp()).abs() < 5);
     }
 
     #[test]

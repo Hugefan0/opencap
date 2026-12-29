@@ -33,6 +33,7 @@ use super::audit::Actor;
 use super::loader::{NODE_FILE, PROJECT_FILE};
 use super::project_doc;
 use crate::text::hex;
+use crate::time::{Digits, Timestamp};
 
 pub const DB_FILE: &str = "opentag.db";
 /// What the name of a document gets when it was taken into the database.
@@ -504,7 +505,7 @@ pub fn save(dir: &Path, documents: Vec<Document<'_>>, on: Option<&Version>, note
 }
 
 fn add_version(db: &Connection, root: &str, note: &Note<'_>) -> Result<i64> {
-    let time = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let time = Timestamp::now().rfc3339(Digits::Secs);
     let Actor { who, role, via } = note.actor;
     db.execute(
         "INSERT INTO version (time, who, role, via, action, target, root) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

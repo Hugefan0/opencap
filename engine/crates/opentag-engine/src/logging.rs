@@ -6,7 +6,7 @@
 //! - **Reason codes.** A `warning` or `error` carries `reason` from the closed lists of
 //!   `opentag_core::reasons`. A call site that names none gets the default for its event; one that
 //!   wrote free text under `reason` has it moved to `detail`.
-//! - **Flood control.** Repeats of the same event, device and reason at `warning` or `error` are
+//! - **Flood control.** Repeats of the same event (its message, and its name in the field `event` if it has one), device and reason at `warning` or `error` are
 //!   written the first time; the next line after a minute carries `suppressed=N` (the repeats in
 //!   between). State-change events are never suppressed.
 
@@ -16,13 +16,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use chrono::Utc;
+use opentag_core::time::{Digits, Timestamp};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::EnvFilter;
 
 use opentag_core::reasons;
@@ -78,18 +80,32 @@ pub fn configure(level: &str, instance: Option<&str>, to: To) {
     if let Some(name) = instance {
         let _ = INSTANCE.set(name.to_string());
     }
-    let lines = tracing_subscriber::fmt().event_format(LineFormat::new()).with_env_filter(EnvFilter::new(filter));
     let _ = match to {
-        To::Stdout => lines.with_writer(std::io::stdout).try_init(),
-        To::Stderr => lines.with_writer(std::io::stderr).try_init(),
+        To::Stdout => install(filter, std::io::stdout),
+        To::Stderr => install(filter, std::io::stderr),
         To::File(path) => match Rotating::open(path, LIMIT) {
-            Ok(file) => lines.with_writer(Mutex::new(file)).try_init(),
+            Ok(file) => install(filter, Mutex::new(file)),
             Err(e) => {
                 eprintln!("cannot write the log to {}: {e}", path.display());
-                lines.with_writer(std::io::stderr).try_init()
+                install(filter, std::io::stderr)
             }
         },
     };
+}
+
+/// The log, filtered by `filter`, and beside it the protocol trace of the OPC UA server (D-783), which has a filter of
+/// its own: it takes the stack's debug events while a trace runs, and nothing of them reaches the log.
+fn install<W>(filter: String, to: W) -> Result<(), tracing_subscriber::util::TryInitError>
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    let lines = tracing_subscriber::fmt::layer()
+        .event_format(LineFormat::new())
+        .with_writer(to)
+        .with_filter(EnvFilter::new(filter));
+    let registry = tracing_subscriber::registry().with(lines);
+    let registry = registry.with(opentag_north_opcua::trace::layer());
+    registry.try_init()
 }
 
 /// A panic is a line of the log too: nobody reads the standard error of a service, and the engine goes on after most of them.
@@ -106,7 +122,7 @@ pub fn log_panics() {
 
 type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
-/// (event, device, reason) -> (time of the last line written, repeats dropped since).
+/// (event and its name, device, reason) -> (time of the last line written, repeats dropped since).
 type Seen = HashMap<(String, String, String), (f64, u64)>;
 
 /// Decides which repeats are written. Pure apart from its clock.
@@ -211,11 +227,15 @@ pub fn render(
         };
         // an outbox event names its agent: two agents' identical events are two problems
         let device = ["device", "agent"].iter().find_map(|k| fields.get(*k).and_then(Value::as_str)).unwrap_or("");
-        suppressed = flood.admit(&event, device, &code)?;
+        // one message can stand for several events that the field `event` tells apart (D-771)
+        suppressed = match fields.get("event").and_then(Value::as_str) {
+            Some(name) => flood.admit(&format!("{name}: {event}"), device, &code)?,
+            None => flood.admit(&event, device, &code)?,
+        };
         fields.insert("reason".into(), code.into());
     }
     let mut out = Map::new();
-    out.insert("timestamp".into(), Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string().into());
+    out.insert("timestamp".into(), Timestamp::now().rfc3339(Digits::Micros).into());
     out.insert("level".into(), level_name(level).into());
     out.insert("event".into(), event.into());
     if let Some(i) = instance {
@@ -410,6 +430,23 @@ pub(crate) mod tests {
             (Some("S/OTHER"), Some("refused")),
             "own budgets"
         );
+    }
+
+    #[test]
+    fn events_that_share_a_message_do_not_hide_each_other() {
+        let (now, flood) = fake_clock();
+        let sink = with_subscriber(flood, || {
+            for _ in 0..3 {
+                tracing::warn!(event = "bad_community", "snmp.notification_dropped");
+                tracing::warn!(event = "unknown_source", "snmp.notification_dropped");
+            }
+            *now.lock().unwrap() = 61.0;
+            tracing::warn!(event = "bad_community", "snmp.notification_dropped");
+        });
+        let l = lines(&sink);
+        let names: Vec<_> = l.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(names, ["bad_community", "unknown_source", "bad_community"]);
+        assert_eq!(l[2]["suppressed"], 2, "only its own repeats");
     }
 
     #[test]

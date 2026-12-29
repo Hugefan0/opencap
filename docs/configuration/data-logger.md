@@ -75,6 +75,13 @@ Example query on a narrow table:
 SELECT time, value FROM tanks WHERE tag = 'Plant A/PLC1/LEVEL' AND quality = 'good' ORDER BY time;
 ```
 
+### System tags in a log group
+
+`"system": true` in `select` also logs the `_System` and `_Statistics` tags of the devices whose tags are selected, and a path such as `Plant A/PLC1/_System._Error`
+logs one of them, also in a wide table. A condition can look at one: `{"tag": "Plant A/PLC1/_System._Error", "op": "==", "value": true}`. The switch is not for
+wide tables, which need a column per tag. The statistics change with every poll, so with `on_change` they write a row each time; `"exclude": ["**/_Statistics.*"]`
+keeps them out. The other patterns are those of the [streams](streams.md#system-tags), but a log group cannot take the tags of north agents and streams.
+
 ### Triggers: when a group logs
 
 | `trigger` | Logs |

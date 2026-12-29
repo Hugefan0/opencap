@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use opentag_core::time::{Span, Timestamp};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -25,11 +25,7 @@ use opentag_north_opcua::OpcUaNorth;
 use opentag_testkit::wait::eventually;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uasub-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d = std::env::temp_dir().join(format!("opentag-uasub-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -56,7 +52,7 @@ async fn start(
     listener: tokio::net::TcpListener,
     names: &[String],
     edit: &dyn Fn(&mut OpcUaServerCfg),
-    t0: DateTime<Utc>,
+    t0: Timestamp,
 ) -> Server {
     let port = listener.local_addr().unwrap().port();
     let tags: Vec<Tag> =
@@ -93,7 +89,7 @@ async fn serve(names: &[&str], edit: &dyn Fn(&mut OpcUaServerCfg)) -> Server {
 }
 
 /// A server whose values last changed at `t0`.
-async fn serve_since(names: &[&str], edit: &dyn Fn(&mut OpcUaServerCfg), t0: DateTime<Utc>) -> Server {
+async fn serve_since(names: &[&str], edit: &dyn Fn(&mut OpcUaServerCfg), t0: Timestamp) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     start(listener, &names, edit, t0).await
@@ -115,7 +111,7 @@ async fn serve_again(port: u16, names: &[&str]) -> Server {
 
 impl Server {
     /// The value changes at its source at `ts`.
-    fn set(&self, tag: &str, v: i64, ts: DateTime<Utc>) {
+    fn set(&self, tag: &str, v: i64, ts: Timestamp) {
         self.writer.update([(tag, &TagValue::new(Some(Value::Int(v)), Quality::Good, Some(ts)))]);
     }
 
@@ -158,7 +154,7 @@ impl Client {
     fn start(dev: Device) -> Self {
         let factory: DriverFactory = Arc::new(|d| Ok(Box::new(OpcUaClientDriver::new(d)?) as Box<dyn Driver>));
         let plans = IndexMap::from([(dev.id.clone(), Arc::new(plan_device(&dev, &factory)))]);
-        let channel = Channel { name: dev.channel.clone(), enabled: true, devices: vec![dev.clone()] };
+        let channel = Channel::new(dev.channel.clone(), vec![dev.clone()]);
         let store = Arc::new(TagStore::new());
         let opts = WorkerOptions {
             start_jitter: 0.0,
@@ -227,8 +223,8 @@ async fn a_change_arrives_well_inside_one_scan_period_with_the_servers_timestamp
     // the server's time for the change: its own, or, when it came inside the 100 ms sampling interval of the
     // value before, the end of that interval
     let pv = c.get("Pv");
-    let late = (pv.source_ts.unwrap() - changed).num_milliseconds();
-    assert!((0..=100).contains(&late), "source_ts {:?} is {late} ms after the change ({changed})", pv.source_ts);
+    let late = (pv.source_ts.unwrap() - changed).as_millis();
+    assert!((0..=100).contains(&late), "source_ts {:?} is {late} ms after the change ({changed:?})", pv.source_ts);
     assert!(c.push().updates >= 3, "two initial values and the change came by push");
     c.worker.stop().await;
     s.stop().await;
@@ -270,7 +266,7 @@ async fn a_change_inside_the_sampling_interval_of_the_last_one_still_arrives() {
 /// changed inside the 60 s would wait for the next sample, which is what the client asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_defaults_a_change_of_a_slow_tag_arrives_within_the_publishing_interval() {
-    let s = serve_since(&["Pv"], &|_| {}, now_utc() - chrono::Duration::hours(1)).await;
+    let s = serve_since(&["Pv"], &|_| {}, now_utc() - Span::from_hours(1)).await;
     let c = Client::start(device(s.port, &["Pv"], 60_000, json!({})));
     c.subscribed().await;
     eventually("the initial value", 20.0, || c.int("Pv") == Some(0)).await;
@@ -297,7 +293,7 @@ async fn several_changes_between_two_scans_are_all_seen_in_order() {
     eventually("the initial value", 20.0, || c.int("Pv") == Some(0)).await;
     let mut rx = c.store.subscribe("test");
     let t0 = now_utc();
-    let at = |i: i64| t0 + chrono::Duration::milliseconds(i);
+    let at = |i: i64| t0 + Span::from_millis(i);
     for i in 1..=5 {
         s.set("Pv", 100 + i, at(i));
         // the server takes its values every 10 ms: give it each one (pacing of the stimulus, not a wait for
@@ -307,9 +303,8 @@ async fn several_changes_between_two_scans_are_all_seen_in_order() {
     eventually("the last change", 20.0, || c.int("Pv") == Some(105)).await;
     let mut seen = Vec::new();
     changes_of(&mut rx, "Pv", &mut seen);
-    let got: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
-        seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
-    let want: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
+    let got: Vec<(Option<Value>, Option<Timestamp>)> = seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
+    let want: Vec<(Option<Value>, Option<Timestamp>)> =
         (1..=5).map(|i| (Some(Value::Int(100 + i)), Some(at(i)))).collect();
     assert_eq!(got, want, "every change, in order, each with its own source time");
     assert_eq!(c.push().overflow, 0);

@@ -22,7 +22,7 @@ mod registry;
 mod start;
 pub mod tokens_left;
 
-pub use edit::{By, NewAccount, Patch};
+pub use edit::{By, NewAccount, Patch, STATION_RENAME};
 pub use file::{Account, OwnRole};
 pub use note::Note;
 pub use password::Cost;

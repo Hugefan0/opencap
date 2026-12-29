@@ -4,10 +4,10 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use chrono::{DateTime, SecondsFormat, Timelike, Utc};
 use serde_json::Value as Json;
 
 use crate::pyfmt::{py_float_repr, py_repr_str};
+use crate::time::{Digits, Timestamp};
 
 /// A decoded tag value. A whole number that fits `i64` is always `Int`; `UInt` is only used above `i64::MAX` (uint64
 /// registers). A whole number so has one form, and equal ones are `==` ([`Value::from_u64`] keeps the rule).
@@ -134,13 +134,13 @@ pub struct TagValue {
     pub value: Option<Value>,
     pub quality: Quality,
     /// Time the reply arrived (UTC); `None` = never read.
-    pub source_ts: Option<DateTime<Utc>>,
+    pub source_ts: Option<Timestamp>,
     /// Time the tag store accepted the last write (UTC); `None` = never written.
-    pub server_ts: Option<DateTime<Utc>>,
+    pub server_ts: Option<Timestamp>,
 }
 
 impl TagValue {
-    pub fn new(value: Option<Value>, quality: Quality, source_ts: Option<DateTime<Utc>>) -> Self {
+    pub fn new(value: Option<Value>, quality: Quality, source_ts: Option<Timestamp>) -> Self {
         Self { value, quality, source_ts, server_ts: None }
     }
 
@@ -150,11 +150,11 @@ impl TagValue {
         self.quality == other.quality && self.source_ts == other.source_ts && self.value == other.value
     }
 
-    pub fn good(value: Value, ts: DateTime<Utc>) -> Self {
+    pub fn good(value: Value, ts: Timestamp) -> Self {
         Self::new(Some(value), Quality::Good, Some(ts))
     }
 
-    pub fn bad(quality: Quality, ts: Option<DateTime<Utc>>) -> Self {
+    pub fn bad(quality: Quality, ts: Option<Timestamp>) -> Self {
         Self::new(None, quality, ts)
     }
 
@@ -169,14 +169,12 @@ impl TagValue {
 }
 
 /// Source of "now" for timestamps (tests inject a fixed clock).
-pub type Clock = std::sync::Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type Clock = std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// Current UTC time truncated to microseconds, the precision of [`py_isoformat`]: a time and the text the API shows for
 /// it are the same instant.
-pub fn now_utc() -> DateTime<Utc> {
-    let now = Utc::now();
-    let micros = now.nanosecond() / 1_000 * 1_000;
-    now.with_nanosecond(micros).unwrap_or(now)
+pub fn now_utc() -> Timestamp {
+    Timestamp::now().to_micros()
 }
 
 /// Monotonic seconds since the first call; only differences matter.
@@ -186,32 +184,27 @@ pub fn mono() -> f64 {
 }
 
 /// ISO-8601 UTC with milliseconds (truncated, not rounded) and `Z`, e.g. `2026-11-16T10:15:00.123Z`.
-pub fn iso_utc(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(SecondsFormat::Millis, true)
+pub fn iso_utc(ts: Timestamp) -> String {
+    ts.rfc3339(Digits::Millis)
 }
 
 /// ISO-8601 UTC as Python's `datetime.isoformat()` writes it: microseconds only when non-zero, `+00:00` and not `Z`. It
 /// is the form of `source_ts` in the admin API ([`TagValue::to_api_json`]), so clients depend on it.
-pub fn py_isoformat(ts: DateTime<Utc>) -> String {
-    let micros = ts.nanosecond() / 1_000;
-    if micros == 0 {
-        ts.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
-    } else {
-        format!("{}.{:06}+00:00", ts.format("%Y-%m-%dT%H:%M:%S"), micros)
-    }
+pub fn py_isoformat(ts: Timestamp) -> String {
+    ts.isoformat()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::time::Span;
 
     #[test]
     fn iso_formats_match_python() {
-        let t = Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let t = Timestamp::utc(2026, 11, 16, 10, 15, 0).unwrap();
         assert_eq!(iso_utc(t), "2026-11-16T10:15:00.000Z");
         assert_eq!(py_isoformat(t), "2026-11-16T10:15:00+00:00");
-        let t2 = t.with_nanosecond(123_456_789).unwrap();
+        let t2 = t + Span::from_nanos(123_456_789);
         assert_eq!(iso_utc(t2), "2026-11-16T10:15:00.123Z"); // truncated, not rounded
         assert_eq!(py_isoformat(t2), "2026-11-16T10:15:00.123456+00:00");
     }

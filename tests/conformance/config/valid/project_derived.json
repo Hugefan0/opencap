@@ -148,6 +148,21 @@
         "rate": "f",
         "per": "hour",
         "persist": false
+      },
+      {
+        "id": "flow-shift",
+        "path": "Derived/Calc/FLOW_SHIFT",
+        "dtype": "float64",
+        "kind": "window",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "aggregate": "avg",
+        "window_ms": 28800000,
+        "window_mode": "tumbling",
+        "window_align": "clock",
+        "time_zone": "Asia/Kolkata",
+        "persist": true
       }
     ]
   }

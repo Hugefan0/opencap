@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -152,7 +152,7 @@ async fn start(
 }
 
 impl Server {
-    fn set(&self, tag: &str, v: i64, ts: DateTime<Utc>) {
+    fn set(&self, tag: &str, v: i64, ts: Timestamp) {
         self.writer.update([(tag, &TagValue::new(Some(Value::Int(v)), Quality::Good, Some(ts)))]);
     }
 
@@ -242,17 +242,16 @@ async fn five_changes_in_order(s: &Server, c: &Client, first: i64) {
     let mut rx = c.store.subscribe("order");
     let t0 = now_utc();
     for i in 1..=5i64 {
-        s.set("Pv", first + i, t0 + chrono::Duration::milliseconds(i));
+        s.set("Pv", first + i, t0 + Span::from_millis(i));
         // pacing of the stimulus: the server takes its values every 10 ms
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
     eventually("the last change", 30.0, || c.int("Pv") == Some(first + 5)).await;
     let mut seen = Vec::new();
     changes_of(&mut rx, "Pv", &mut seen);
-    let got: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
-        seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
-    let want: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
-        (1..=5).map(|i| (Some(Value::Int(first + i)), Some(t0 + chrono::Duration::milliseconds(i)))).collect();
+    let got: Vec<(Option<Value>, Option<Timestamp>)> = seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
+    let want: Vec<(Option<Value>, Option<Timestamp>)> =
+        (1..=5).map(|i| (Some(Value::Int(first + i)), Some(t0 + Span::from_millis(i)))).collect();
     assert_eq!(got, want, "every change once, in order, each with its own source time");
 }
 

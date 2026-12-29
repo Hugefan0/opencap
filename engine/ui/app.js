@@ -362,6 +362,7 @@
       if (!sc || typeof sc !== "object") return "";
       var n = function (v, d) { v = v === undefined || v === null ? d : Number(v); return String(Math.round(v * 1e6) / 1e6); };
       var out = tr("tree.scale_summary", { type: sc.type || "linear", raw_lo: n(sc.raw_lo, 0), raw_hi: n(sc.raw_hi, 1000), eng_lo: n(sc.eng_lo, 0), eng_hi: n(sc.eng_hi, 1000) });
+      if (sc.dtype) out += " " + tr("tree.scale_as", { dtype: sc.dtype });
       if (sc.units) out += " " + sc.units;
       var flags = [];
       if (sc.clamp_lo || sc.clamp_hi) flags.push(tr("tree.scale_clamped"));
@@ -441,6 +442,12 @@
   var SCRIPT_TEMPLATE = "/** @type {typeof import(\"opentag-script\").default} */\nexport default function shape(frame, ctx) {\n  const out = {};\n  for (const s of frame.samples) out[s.path] = s.value;\n  return { payload: out, key: frame.stream };\n}\n";
   var STREAM_ID = /^[a-z0-9][a-z0-9-]*$/;
   function lines(text) { return String(text || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean); }
+  // what the picker gave, as lines of a selection, each once
+  function addPatterns(text, list) {
+    var have = lines(text);
+    list.forEach(function (i) { if (have.indexOf(i.pattern) === -1) have.push(i.pattern); });
+    return have.join("\n");
+  }
   function period(ms) { return ms % 1000 === 0 ? (ms / 1000) + " s" : ms + " ms"; }
   function triggerSummary(t) {
     if (!t) return "";
@@ -597,7 +604,7 @@
     else if (s.id.length > 40 || !STREAM_ID.test(s.id)) errs.id = tr("streams.bad_id");
     if (f.name.trim()) s.name = f.name.trim();
     s.select = { include: lines(f.include), exclude: lines(f.exclude), quality: f.quality, system: !!f.system };
-    if (!s.select.include.length && !f.system) errs["select.include"] = tr("streams.need_select");
+    if (!s.select.include.length) errs["select.include"] = tr("streams.need_select");
     var t;
     if (keep.trigger) t = keep.trigger;
     else if (f.tkind === "on_change") {
@@ -812,10 +819,28 @@
     var top = coverOnTop();
     if (top && !top.contains(ev.target)) { ev.stopImmediatePropagation(); if (ev.key !== "Tab") focusDialog(top.id); }
   }, true);
+  // a script of the bundle that the page does not load by itself; one request, also when asked twice
+  var scripts = {};
+  function loadScript(src) {
+    if (!scripts[src]) {
+      scripts[src] = new Promise(function (done, fail) {
+        var el = document.createElement("script");
+        el.src = src; el.onload = done;
+        el.onerror = function () { delete scripts[src]; el.remove(); fail(new Error(src)); };
+        document.head.appendChild(el);
+      });
+    }
+    return scripts[src];
+  }
+  // The tag picker (D-775). `o` is described in picker.js.
+  function pickTags(o) {
+    loadScript("picker.js").then(function () { window.opentagPicker({ call: call, tr: tr, enc: enc, cover: cover, uncover: uncover }, o); })
+      .catch(function () { Alpine.store("app").flash = { message: tr("pick.not_loaded"), level: "error" }; });
+  }
   function mixin(name, more) {
     var make = window.opentagMixins && window.opentagMixins[name];
     return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
-                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, cover: cover, uncover: uncover,
+                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, focusDialog: focusDialog, focusWhenShown: focusWhenShown, splitErrors: splitErrors, pickTags: pickTags, addPatterns: addPatterns, cover: cover, uncover: uncover,
                                        may: may, mayAll: mayAll, maySomewhere: maySomewhere, isLimited: isLimited, accessText: accessText }, more)) : {};
   }
 
@@ -1005,6 +1030,9 @@
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
+    Alpine.data("moveDialog", function () { return Object.assign({}, helpers, mixin("move")); });
+    Alpine.data("channelDialog", function () { return Object.assign({}, helpers, mixin("line")); });
+    Alpine.data("traceView", function () { return Object.assign({}, helpers, mixin("trace", {})); });
     Alpine.data("writesView", function () { return Object.assign({}, helpers, mixin("writes", { shellFlash: shellFlash, routed: routed, unrouted: unrouted, loadWritesInfo: loadWritesInfo })); });
     Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
 
@@ -1037,7 +1065,7 @@
             var devices = ch.devices.filter(function (d) {
               return !q || (d.id + " " + d.driver + " " + (d.state || "offline")).toLowerCase().indexOf(q) !== -1;
             });
-            if (devices.length) out.push({ name: ch.name, devices: devices });
+            if (devices.length) out.push({ name: ch.name, tags: ch.tags, devices: devices });
           });
           return out;
         },
@@ -1153,6 +1181,16 @@
           var self = this;
           call("GET", "/api/v1/status").then(function (d) { self.channels = d.channels || []; self.devError = ""; })
             .catch(function (e) { self.devError = e.message; });
+        },
+        // a tag of any device: its device opens with the table on that tag; a system tag is shown in the project tree
+        pickTag: function () {
+          var self = this;
+          pickTags({ title: tr("quick.pick"), system: true, done: function (l) {
+            var tag = l[0], parts = tag.path.split("/");
+            if (tag.system) { go("tree", "sys/" + tag.path); return; }
+            self.tq = parts.slice(2).join("/");
+            go("quick", parts.slice(0, 2).join("/"));
+          } });
         },
         tree: function () {
           var q = this.q.trim().toLowerCase(), out = [];
@@ -1359,6 +1397,8 @@
     }
     function csvCell(v) { v = v === undefined || v === null ? "" : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
+    // a device that is read on demand and was not asked yet, or answered: that is no fault, so not "offline"
+    function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.errors && !d.last_error ? "demand" : d.state; }
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_DEVICE_ROWS = 300;        // device rows drawn per channel (the selected one always); the filter narrows the rest (D-660)
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
@@ -1370,7 +1410,7 @@
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, cfgKnown: false, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
-        events: [], eventsState: "loading", evMin: "info", hint: "",
+        events: [], eventsState: "loading", evMin: "info", evTab: "events", traceReady: false, hint: "",
         wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", errors: [], fieldError: "", info: "" },
         gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", enabled: true, scan: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
@@ -1668,7 +1708,7 @@
             if (self.cfgKnown && !self.cfgChannels[c.name]) return;                // deleted from the configuration, still polled until Reload
             var devices = c.devices.filter(function (d) { return !self.cfgKnown || self.cfgDevices[d.id]; }).map(function (d) {
               var cd = self.cfgDevices[d.id];
-              return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : d;      // configured off: not "offline"
+              return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : Object.assign({}, d, { state: devState(d) });      // configured off: not "offline"
             });
             devices.forEach(function (d) { polled[d.id] = true; });
             (byChannel[c.name] || []).forEach(function (cd) { if (!polled[cd.id]) devices.push(notPolled(cd)); });
@@ -2175,9 +2215,35 @@
             if (e.status === 412 || e.status === 428) self.refreshAll();
           });
         },
+        // ---- another name or place (D-765): the script of the dialog is fetched when it is first opened, and the dialog stands while `mvKind` is set
+        mvKind: "",
+        mvOf: function () { return this.sel.kind === "channel" ? "channel" : "device"; },
+        mvCan: function (kind) { return kind === "channel" ? this.canEditAll() && this.sel.kind === "channel" : this.canEdit() && !!this.selDeviceId(); },
+        mvBlocked: function (kind) {
+          if (this.mvCan(kind)) return "";
+          return kind === "device" && this.canEdit() ? tr("ws.pick_device") : this.editBlockedText();
+        },
+        mvItem: function (kind) {
+          return { key: "move_" + kind, label: tr("move.menu_" + kind), disabled: !this.mvCan(kind), title: this.mvBlocked(kind) };
+        },
+        openMove: function (kind) {
+          var self = this;
+          if (!this.mvCan(kind)) return;
+          loadScript("move.js").then(function () { self.mvKind = kind; }).catch(function (e) { self.say(self.failText(e)); });
+        },
+        // ---- Channel properties: the script of the dialog is fetched when it is first opened, and the dialog stands while `cpName` is set
+        cpName: "",
+        cpItem: function () {
+          return { key: "edit_channel", label: tr("chan.menu"), disabled: !this.canEdit() || this.sel.kind !== "channel", title: this.editBlockedText() };
+        },
+        openChannel: function () {
+          var self = this, name = this.sel.id;
+          if (!this.canEdit() || this.sel.kind !== "channel") return;
+          loadScript("line.js").then(function () { self.cpName = name; }).catch(function (e) { self.say(self.failText(e)); });
+        },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
-        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"]; },
-        blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "scan_mode", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled", "dynamic_tags", "publish"].concat(this.lnKeys()); },
+        blankDevice: function () { return this.pbBlank({ name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", scan_mode: "periodic", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "", dynamic: false, dynamic_max: "", dynamic_idle_s: "" }); },
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
           if (!this.canEdit() || !ch) return;
@@ -2193,6 +2259,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
           this.pbFill(f, d.publish);
+          this.lnFill(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver };
           this.loadDrivers(); this.ensureDriverInfo(d.driver);
@@ -2299,6 +2366,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dvDynamicFields(f, d);
           this.pbFill(f, d.publish);
+          this.lnFill(f, d);
           this.dlg = { open: false, tab: "general", kind: "" };
           this.devDlg = { open: true, mode: "new", dup: id, channel: d.channel, id: "", orig: null, f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver,
                           copyTags: JSON.parse(JSON.stringify(d.tags || [])) };
@@ -2306,8 +2374,9 @@
           this.focusDv();
         },
         dvIsDup: function () { return !!this.devDlg.dup; },
-        // dynamic tags (TAG-13): the device's `dynamic_tags` block as the dialog's three fields
+        // the scan mode (left out of the file while it is periodic), and dynamic tags (TAG-13) as the dialog's three fields
         dvDynamicFields: function (f, d) {
+          f.scan_mode = d.scan_mode || "periodic";
           var dt = d.dynamic_tags || {};
           f.dynamic = dt.enabled === true;
           f.dynamic_max = dt.max === undefined || dt.max === null ? "" : String(dt.max);
@@ -2337,6 +2406,7 @@
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
           var perr = {}, params = parseJsonField(f.params, "params", perr);
           if (params === undefined) errs.params = perr.params; else out.params = params || {};
+          if (f.scan_mode !== "periodic" || (this.devDlg.orig && this.devDlg.orig.scan_mode)) out.scan_mode = f.scan_mode;
           // dynamic tags: a device that never had them and has them off keeps the block out of its file
           var orig = this.devDlg.orig, had = !!(orig && orig.dynamic_tags);
           if (f.dynamic || had) {
@@ -2352,6 +2422,7 @@
           // how the device is published (publish.js): only what the fields set
           var pub = this.pbValues(f, errs);
           if (Object.keys(pub).length) out.publish = pub;
+          Object.assign(out, this.lnValues(f, errs));      // timing.js
           return out;
         },
         // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
@@ -2360,12 +2431,14 @@
           ["driver", "host", "enabled", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) {
             if (vals[k] !== undefined && vals[k] !== o[k]) patch[k] = vals[k];
           });
+          if (vals.scan_mode && vals.scan_mode !== (o.scan_mode || "periodic")) patch.scan_mode = vals.scan_mode;
           var oldP = o.params || {}, newP = vals.params || {}, pp = {}, any = false;
           Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
           Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
           if (any) patch.params = pp;
           var pubp = this.pbPatch(vals.publish || {}, o.publish);
           if (Object.keys(pubp).length) patch.publish = pubp;
+          Object.assign(patch, this.lnPatch(vals, o));
           // dynamic tags: only the keys that changed (a merge patch merges the block)
           if (vals.dynamic_tags) {
             var od = o.dynamic_tags || {}, dp = {};
@@ -2443,7 +2516,7 @@
         tagFieldKeys: function () { return ["name", "address", "dtype", "array", "scan_ms", "description", "enabled", "scale"]; },
         blankTag: function (prefix) {
           return { name: prefix || "", address: "", dtype: "float32", array: "", scan_ms: "", description: "", enabled: true,
-                   scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false };
+                   scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false, sdtype: "" };
         },
         openNewTag: function (bulk) {
           var dev = this.selDeviceId();
@@ -2464,7 +2537,7 @@
           if (sc) {
             f.scaled = true; f.stype = sc.type || "linear";
             ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) { if (sc[k] !== undefined && sc[k] !== null) f[k] = String(sc[k]); });
-            f.units = sc.units || ""; f.clamp_lo = !!sc.clamp_lo; f.clamp_hi = !!sc.clamp_hi; f.negate = !!sc.negate;
+            f.units = sc.units || ""; f.sdtype = sc.dtype || ""; f.clamp_lo = !!sc.clamp_lo; f.clamp_hi = !!sc.clamp_hi; f.negate = !!sc.negate;
           }
           this.dlg = { open: false, tab: "general", kind: "" };
           this.tagDlg = { open: true, mode: "edit", device: dev, name: t.name, orig: JSON.parse(JSON.stringify(t)), f: f, bulk: "", errors: {}, error: "", busy: false };
@@ -2474,9 +2547,8 @@
         // the driver of the device the tag dialog is for, with its address examples and data types
         tgDriverName: function () { var c = this.cfg[this.tagDlg.device]; return c && c.driver ? c.driver : ""; },
         tgInfo: function () { return this.drvInfo[this.tgDriverName()] || null; },
-        tgExamples: function () { var i = this.tgInfo(); return i && i.address_examples ? i.address_examples : []; },
+        tgExamples: function () { return this.tgForms().map(function (a) { return a.example; }); },
         tgDtypes: function () { var i = this.tgInfo(); return i && i.dtypes && i.dtypes.length ? i.dtypes : DTYPES; },
-        tgPickExample: function (a) { this.tagDlg.f.address = a; },
         // the Array field (D-471) is offered for a driver that reads arrays (the catalogue's `arrays`), and for a tag that has one
         tgArrays: function () { var i = this.tgInfo(); return !!(i && i.arrays) || !!String(this.tagDlg.f.array || "").trim(); },
         // ---- tag CSV: export the selected device's tags; import a file (KEPServerEX column and data type names too) into the bulk box
@@ -2541,6 +2613,7 @@
         tgOk: function () { return tr(this.tagDlg.mode === "edit" ? "ws.save" : "ws.create"); },
         tgErr: function (k) { return this.tagDlg.errors[k] || ""; },
         tgScaled: function () { return !!this.tagDlg.f.scaled; },
+        tgScaleDtypes: function () { return DTYPES.filter(function (d) { return ["bool", "string", "date"].indexOf(d) < 0; }); },
         tgCanSubmit: function () {
           var d = this.tagDlg;
           if (d.busy) return false;
@@ -2582,6 +2655,7 @@
             });
             if (f.units && String(f.units).trim()) scale.units = String(f.units).trim();
             scale.clamp_lo = !!f.clamp_lo; scale.clamp_hi = !!f.clamp_hi; scale.negate = !!f.negate;
+            if (f.sdtype) scale.dtype = f.sdtype;
             if (ok) out.scale = scale;
           }
           return out;
@@ -2729,6 +2803,8 @@
           if (node) {
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             if (kind === "device" || kind === "tag") out.push(this.duplicateDeviceItem());
+            if (kind === "channel") out.push(this.cpItem());
+            if (kind === "channel" || kind === "device") out.push(this.mvItem(kind));
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
             if (kind === "tag" && mayAll("writes.grant") && this.writeOffered() && window.opentagWrites.managed()) out.push(this.grantItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
@@ -2749,7 +2825,7 @@
         },
         menus: function () {
           var self = this;
-          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(),
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(), this.duplicateDeviceItem(), this.mvItem(this.mvOf()), this.cpItem(),
             { key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag)), title: this.writeBlocked("edit_tag") }].concat(this.tagsEnabledItems()));
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
@@ -2836,6 +2912,9 @@
           else if (kind === "new_device") this.openWizard("device");
           else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "duplicate_device") this.openDuplicateDevice();
+          else if (kind === "edit_channel") this.openChannel();
+          else if (kind === "move_channel") this.openMove("channel");
+          else if (kind === "move_device") this.openMove("device");
           else if (kind === "enable_tags") this.setTagsEnabled(true);
           else if (kind === "disable_tags") this.setTagsEnabled(false);
           else if (kind === "new_tag") this.openNewTag(false);
@@ -2927,12 +3006,13 @@
           var s = this.sel, t = this.dlg.tab, self = this, rows = [];
           function add(label, value) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: "" }); }
           var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
-          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); }
+          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); if (cc.inter_device_delay_ms) add(tr("line.device_delay"), this.ms(cc.inter_device_delay_ms)); if (cc.serialization_group) { add(tr("line.group"), cc.serialization_group); add(tr("line.per_turn"), cc.transactions_per_turn || 1); } }
           else if (t === "scan_mode" && cd) {
+            add(tr("tree.scan_mode"), tr("scanmode." + (cd.scan_mode || "periodic")));
             add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
             var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
             add(tr("ws.tag_scan_overrides"), own);
-          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); }
+          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); if (cd.connect_timeout_ms) add(tr("line.connect_timeout"), this.ms(cd.connect_timeout_ms)); if (cd.inter_request_delay_ms) add(tr("line.request_delay"), this.ms(cd.inter_request_delay_ms)); }
           else if (t === "demotion" && cd) { add(tr("ws.demote_after"), cd.demote_after); add(tr("ws.demote_for"), cd.demote_for_ms ? this.ms(cd.demote_for_ms) : null); }
           else if (t === "tag_gen" && cd) { add(tr("common.tags"), cd.tags && cd.tags.length !== undefined ? cd.tags.length : cd.tags); }
           else if (t === "redundancy" && cd) { add(tr("common.subdeviceid"), cd.sub_device_id || tr("common.none")); add(tr("tree.topic"), cd.topic); }
@@ -2977,6 +3057,17 @@
             self.eventsState = "ok";
           }).catch(function (e) { self.events = []; self.eventsState = e.status === 404 ? "missing" : "error"; });
         },
+        // the Trace tab (#137): its script is fetched when the tab is first opened, and the tab is shown when it is there
+        showEvents: function () { this.evTab = "events"; },
+        showTrace: function () {
+          var self = this;
+          this.evTab = "trace";
+          loadScript("trace.js").then(function () { self.traceReady = true; });
+        },
+        evTabClass: function (name) { return this.evTab === name ? "tab on" : "tab"; },
+        evTabAria: function (name) { return this.evTab === name ? "true" : "false"; },
+        isEvents: function () { return this.isPane("events") && this.evTab === "events"; },
+        isTrace: function () { return this.isPane("events") && this.evTab === "trace" && this.traceReady && mayAll("node.settings"); },
         // the rows the panes show: at or above the chosen severity
         shownEvents: function () {
           var rank = { info: 0, warning: 1, error: 2 }, min = rank[this.evMin] || 0;
@@ -3024,7 +3115,7 @@
             c.devices.forEach(function (d) { drivers[d.driver] = true; n += (self.cfgDevices[d.id] ? self.cfgDevices[d.id].tags : 0); if (d.state && d.state !== "ok" && d.state !== "disabled" && d.state !== "not_polled") bad += 1; });
             var cc = self.cfgChannels[c.name];
             return { name: c.name, href: "#/tree/ch/" + encId(c.name), drivers: Object.keys(drivers).sort().join(", ") || "—", devices: c.devices.length, tags: n,
-                     enabled: cc ? self.yesNo(cc.enabled) : "—", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
+                     enabled: cc ? self.yesNo(cc.enabled) : "—", description: (cc && cc.description) || "", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
           });
         },
         deviceRows: function () {
@@ -3033,7 +3124,7 @@
           return this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }).map(function (d) {
             var cd = self.cfgDevices[d.id] || {};
             return { name: self.deviceLabel(d), href: self.devTreeHref(d), driver: d.driver || cd.driver || "—", host: cd.host || "—", scan: cd.scan_ms ? self.ms(cd.scan_ms) : "—",
-                     tags: cd.tags === undefined ? "—" : cd.tags, state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
+                     tags: cd.tags === undefined ? "—" : cd.tags, description: cd.description || "", state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
           });
         },
         sysRows: function () {
@@ -3241,6 +3332,7 @@
                 var tagsN = 0, enabledDevs = 0;
                 ch.devices.forEach(function (d) { var cd = self.cfgDevices[d.id]; if (cd) { tagsN += cd.tags; if (cd.enabled) enabledDevs += 1; } });
                 add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.tags"), tagsN);
+                add(tr("tree.description"), cc.description);
                 add(tr("tree.devices_enabled"), enabledDevs + " / " + ch.devices.length);
               }
             }
@@ -3253,7 +3345,7 @@
             }
             if (d) {
               add(tr("common.channel"), d.channel); add(tr("common.driver"), d.driver); add(tr("common.host"), d.host); add(tr("common.port"), d.port);
-              var st = d.enabled === false ? "disabled" : d.state;
+              var st = d.enabled === false ? "disabled" : devState(d);
               add(tr("common.enabled"), this.yesNo(d.enabled)); add(tr("common.state"), this.stateText(st), "state-" + (st || "offline"));
               add(tr("tree.connection"), tr(d.connected ? "device.connected" : "device.not_connected"));
               add(tr("common.tags"), d.tags); add(tr("tree.blocks"), d.blocks);
@@ -3264,9 +3356,12 @@
               if (d.plan_error) add(tr("tree.plan_error"), d.plan_error, "bad");
               if (d.bad_config && d.bad_config.length) add(tr("common.bad_config_tags"), d.bad_config.join(", "), "warn");
             }
+            if (cd || cs) add(tr("tree.description"), (cd || cs).description);
             if (cd) {
+              if (cd.scan_mode) add(tr("tree.scan_mode"), tr("scanmode." + cd.scan_mode));
               add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
               add(tr("tree.timeout"), this.ms(cd.timeout_ms)); add(tr("tree.retries"), cd.retries);
+              if (cd.hosts && cd.hosts.length) add(tr("line.active_path"), (d && d.active_path) || null);
               add(tr("tree.demotion"), tr("tree.demotion_text", { n: cd.demote_after, time: this.ms(cd.demote_for_ms) }));
               if (cd.publish) add(tr("tree.publish"), tr("tree.publish_text", { mode: cd.publish.mode, ms: this.ms(cd.publish.interval_ms), format: cd.publish.format }));
               if (cd.params && Object.keys(cd.params).length) add(tr("tree.params"), this.short(cd.params, 300));
@@ -3359,7 +3454,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("fieldcheck"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
+      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("timing"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
     });
 
     // ------------------------------------------------------------ the dialog of a connection (connections.js)
@@ -3447,7 +3542,7 @@
     // ------------------------------------------------------------ channel page
     Alpine.data("channelView", function () {
       return Object.assign({}, helpers, {
-        name: "", channel: null, rev: "", form: { name: "", enabled: true }, errors: {}, general: [], note: "",
+        name: "", channel: null, rev: "", form: { name: "", enabled: true, description: "" }, errors: {}, general: [], note: "",
         drivers: [], dev: { name: "", driver: "modbus_tcp", host: "", port: "502", params: "" }, devErrors: {}, devGeneral: [], loadError: "",
         init: function () { routed(this, this.load); this.load(); },
         destroy: function () { unrouted(this); },
@@ -3458,20 +3553,20 @@
           return Promise.all([call("GET", "/api/v1/channels/" + enc(this.name)), call("GET", "/api/v1/project/status")]).then(function (res) {
             var c = res[0];
             self.channel = c; self.rev = c.revision; self.drivers = res[1].drivers;
-            self.form = { name: c.name, enabled: c.enabled };
+            self.form = { name: c.name, enabled: c.enabled, description: c.description || "" };
           }).catch(function (e) { self.loadError = e.message; });
         },
         save: function () {
           var self = this;
           this.errors = {}; this.general = []; this.note = "";
-          call("PATCH", "/api/v1/channels/" + enc(this.name), { body: { enabled: this.form.enabled }, rev: this.rev }).then(function (r) {
+          call("PATCH", "/api/v1/channels/" + enc(this.name), { body: { enabled: this.form.enabled, description: this.form.description.trim() || null }, rev: this.rev }).then(function (r) {
             self.rev = r.revision;
             return r;
           }).then(function (r) {
             changed();
             self.note = savedNote(r);
             self.load().then(function () { self.note = savedNote(r); });
-          }).catch(function (e) { var s = splitErrors(e, ["name", "enabled"]); self.errors = s.fields; self.general = s.general; });
+          }).catch(function (e) { var s = splitErrors(e, ["name", "enabled", "description"]); self.errors = s.fields; self.general = s.general; });
         },
         remove: function () {
           var self = this, n = (this.channel && this.channel.devices.length) || 0;
@@ -3495,11 +3590,16 @@
           });
         },
         devices: function () { return (this.channel && this.channel.devices) || []; },
+        // its drivers and how many tags are configured below it (D-778)
+        sizeText: function () {
+          var c = this.channel;
+          return c ? tr("channel.size", { drivers: (c.drivers || []).join(", ") || "—", tags: c.tags, on: c.tags_enabled }) : "";
+        },
       });
     });
 
     // ------------------------------------------------------------ device editor
-    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "params", "publish"].concat(DEVICE_INTS);
+    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "description", "params", "publish"].concat(DEVICE_INTS);
     var TAG_FIELDS = ["name", "address", "dtype", "scan_ms", "enabled", "description", "scale"];
 
     function tagForm(t) {
@@ -3559,6 +3659,7 @@
           DEVICE_INTS.forEach(function (k) { f[k] = d[k] === undefined ? "" : String(d[k]); });
           f.enabled = d.enabled !== false;
           f.params = pretty(d.params);
+          f.description = d.description || "";
           this.form = f;
           this.tags = d.tags;
           // how the device is published: SubDeviceId, topic, env and mode are fields of the device (its `publish` block)
@@ -3580,6 +3681,7 @@
           ["driver", "host"].forEach(function (k) { body[k] = String(self.form[k]).trim(); });
           DEVICE_INTS.forEach(function (k) { body[k] = typedNumber(self.form[k]); });
           body.enabled = !!this.form.enabled;
+          body.description = this.form.description.trim() || null;
           var dp = mergeDiff(this.dev.params || {}, params || {});
           if (Object.keys(dp).length) body.params = dp;
           // how the device is published: SubDeviceId, topic, env and mode; the rest of the block (interval, heartbeat, deadband, format) stays
@@ -3939,6 +4041,11 @@
         pvSkipped: function () { var d = this.pv.data; return d && d.skipped ? tr("streams.preview_skipped") : ""; },
         pvWarnings: function () { var d = this.pv.data; return (d && d.warnings) || []; },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+        // tags, or whole channels, devices and groups, as lines of the selection
+        pickFor: function (key) {
+          var f = this.form;
+          pickTags({ title: tr(key === "include" ? "pick.open" : "streams.pick_not"), multi: true, branches: true, done: function (l) { f[key] = addPatterns(f[key], l); } });
+        },
         err: function (k) { return this.errors[k] || ""; },
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
@@ -4094,8 +4201,8 @@
 
     Alpine.data("checkView", function () {
       return Object.assign({}, helpers, {
-        site: "", report: null, error: "",
-        init: function () { this.load(); },
+        site: "", report: null, error: "", advice: false,
+        init: function () { var self = this; this.load(); loadScript("check.js").then(function () { self.advice = true; }, function () {}); },
         load: function () {
           var self = this;
           this.error = "";
@@ -4114,6 +4221,8 @@
         rates: function (d) { var self = this; return (d.rates_ms || []).map(function (r) { return self.rateText(r); }).join(","); },
       });
     });
+    // what the page advises, a part of it: its script is loaded when the page is opened
+    Alpine.data("checkAdvice", function () { return mixin("check"); });
 
     // ------------------------------------------------------------ import wizard (upload -> review -> apply, #33)
     Alpine.data("importView", function () {

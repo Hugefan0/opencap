@@ -33,6 +33,8 @@ pub enum Refused {
     RoleInUse(Vec<String>),
     /// Nobody changes the role they have themselves.
     OwnRole,
+    /// Accounts have access at a station of this name already, which the project does not have yet.
+    StationTaken(String),
     BadRole(String),
     BadName(String),
     BadPassword(String),
@@ -64,6 +66,7 @@ impl Refused {
             Self::BuiltIn(_) => "built_in",
             Self::RoleInUse(_) => "role_in_use",
             Self::OwnRole => "own_role",
+            Self::StationTaken(_) => "station_taken",
             Self::Unreadable(_) => "accounts_unreadable",
             Self::ReadOnly(_) | Self::Busy(_) => "accounts_read_only",
             Self::NotRecorded(_) => "not_recorded",
@@ -100,6 +103,10 @@ impl fmt::Display for Refused {
             Self::BuiltIn(name) => write!(f, "{name} is built in and stays as it is: make another role"),
             Self::RoleInUse(who) => write!(f, "accounts have this role: {}. Give them another one first", who.join(", ")),
             Self::OwnRole => f.write_str("nobody can change the role they have themselves: somebody else has to"),
+            Self::StationTaken(name) => write!(
+                f,
+                "accounts have access to a station {name:?} already, though there is none: take that away first, or choose another name"
+            ),
             Self::BadRole(why) => f.write_str(why),
             Self::BadName(why) | Self::BadPassword(why) => f.write_str(why),
             Self::Unreadable(why) | Self::ReadOnly(why) => f.write_str(why),

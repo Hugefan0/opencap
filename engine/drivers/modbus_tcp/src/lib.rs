@@ -17,6 +17,7 @@ pub mod plan;
 pub mod write;
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -29,6 +30,7 @@ use tracing::debug;
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opentag_core::net;
 use opentag_core::value::{now_utc, TagValue};
 
 pub use address::{parse_address, ModbusAddress};
@@ -102,7 +104,7 @@ pub fn values_from_reply(
     device_id: &str,
 ) -> HashMap<String, TagValue> {
     tag_values(decode_block(block, reply, params), now_utc(), |tag, e| {
-        debug!(device = %device_id, %tag, reason = %e, "modbus decode error");
+        debug!(device = %device_id, %tag, reason = %e, "modbus_tcp.decode_error");
     })
 }
 
@@ -124,6 +126,7 @@ pub struct ModbusTcpDriver {
     device: Device,
     pub params: ModbusParams,
     ctx: Option<Context>,
+    peer: Option<SocketAddr>,
 }
 
 enum Data {
@@ -134,7 +137,7 @@ enum Data {
 impl ModbusTcpDriver {
     /// Refuses bad params; the conformance vectors `modbus/plan` pin the texts.
     pub fn new(device: &Device) -> Result<Self, String> {
-        Ok(Self { params: ModbusParams::from_map(&device.params)?, device: device.clone(), ctx: None })
+        Ok(Self { params: ModbusParams::from_map(&device.params)?, device: device.clone(), ctx: None, peer: None })
     }
 
     fn timeout(&self) -> Duration {
@@ -182,7 +185,7 @@ impl ModbusTcpDriver {
         match res {
             Err(_) => {
                 let close = self.params.close_on_timeout;
-                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus_tcp.request");
                 if close {
                     self.ctx = None;
                 }
@@ -192,17 +195,17 @@ impl ModbusTcpDriver {
                 )))
             }
             Ok(Err(tokio_modbus::Error::Transport(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus_tcp.request");
                 self.ctx = None;
                 Err(DriverError::ConnectionLost(format!("{where_} {what}: connection closed ({e})")))
             }
             Ok(Err(tokio_modbus::Error::Protocol(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "error", error = %e, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "error", error = %e, ms, "modbus_tcp.request");
                 Err(DriverError::Comm(format!("{where_} {what}: {e}")))
             }
             Ok(Ok(Err(exc))) => {
                 let code: u8 = exc.into();
-                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus_tcp.request");
                 let msg = format!("{where_} {what}: {}", exception_text(code));
                 if CONFIG_EXCEPTIONS.contains(&code) {
                     Err(DriverError::BlockConfig(msg))
@@ -211,7 +214,7 @@ impl ModbusTcpDriver {
                 }
             }
             Ok(Ok(Ok(data))) => {
-                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus request");
+                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus_tcp.request");
                 Ok(data)
             }
         }
@@ -240,30 +243,37 @@ impl Driver for ModbusTcpDriver {
         true
     }
 
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer.filter(|_| self.ctx.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let started = Instant::now();
-        let target = (self.device.host.clone(), u16::try_from(self.device.port).unwrap_or(0));
-        let res = tokio::time::timeout(self.timeout(), tokio::net::TcpStream::connect(target)).await;
+        let port = u16::try_from(self.device.port).unwrap_or(0);
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
+        let res = tokio::time::timeout(self.timeout(), net::connect_tcp(&self.device.host, port, bind)).await;
         let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         let reason = match res {
             Err(_) => format!("no answer within {} ms", self.device.timeout_ms),
             Ok(Err(e)) => format!("refused or unreachable ({e})"),
-            Ok(Ok(stream)) => {
+            Ok(Ok((stream, peer))) => {
+                self.peer = Some(peer);
                 let _ = stream.set_nodelay(true);
                 let unit = Slave(self.params.unit_id as u8);
                 self.ctx = Some(tokio_modbus::client::tcp::attach_slave(stream, unit));
-                debug!(device = %self.device.id, result = "ok", ms, "modbus connect");
+                debug!(device = %self.device.id, result = "ok", ms, "modbus_tcp.connect");
                 return Ok(());
             }
         };
-        debug!(device = %self.device.id, result = "failed", reason = %reason, ms, "modbus connect");
+        debug!(device = %self.device.id, result = "failed", reason = %reason, ms, "modbus_tcp.connect");
         Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
     }
 
     async fn close(&mut self) {
         if self.ctx.take().is_some() {
-            debug!(device = %self.device.id, "modbus close");
+            debug!(device = %self.device.id, "modbus_tcp.close");
         }
     }
 

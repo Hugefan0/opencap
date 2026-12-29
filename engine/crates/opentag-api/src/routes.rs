@@ -14,15 +14,18 @@ use crate::ui;
 
 mod alarms;
 mod audit;
+mod browse;
 mod channels;
 mod config;
 mod connections;
 mod derived;
 pub(crate) mod devices;
+mod diagnostics;
 mod drivers;
 mod health;
 mod history;
 mod import;
+mod jobs;
 mod legacy;
 mod lists;
 pub(crate) mod live;
@@ -52,18 +55,21 @@ pub(crate) fn all(app: &AppState) -> Router<App> {
         .merge(node::routes())
         .merge(live::routes())
         .merge(drivers::routes())
+        .merge(browse::routes())
         .merge(project::routes())
         .merge(import::routes())
         .merge(audit::routes())
         .merge(channels::routes())
         .merge(devices::routes())
         .merge(derived::routes())
+        .merge(diagnostics::routes())
         .merge(streams::routes())
         .merge(connections::routes())
         .merge(config::routes())
         .merge(alarms::routes())
         .merge(logger::routes())
         .merge(history::routes())
+        .merge(jobs::routes())
         .merge(outboxes::routes())
         .merge(north::routes())
         .merge(opcua::routes());

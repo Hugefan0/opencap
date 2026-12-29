@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use serde_json::{json, Map, Value as Json};
 
@@ -36,10 +35,11 @@ use super::limits::Limiter;
 use super::validate::{validate, Validated};
 use super::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 use crate::config::audit::{Actor, AuditFilter, AuditLog, Change};
-use crate::config::grants::{Confirm, TagWrite, WritesCfg};
+use crate::config::grants::{pin_fault, Confirm, TagWrite, WritesCfg};
 use crate::config::{station_of, Device, Permission, Permissions, Role, Tag};
 use crate::files::sync_dir;
 use crate::sync::{lock, rlock, wlock};
+use crate::time::{Digits, Span, Timestamp};
 use crate::value::{now_utc, Clock, Quality, TagValue, Value};
 
 /// How far a request's own time may be from the node's (RFC 0002 §9, replay).
@@ -82,7 +82,7 @@ pub struct NewRequest {
     pub value: Json,
     pub idempotency_key: String,
     /// The request's own time (the `Date` header): within [`CLOCK_SKEW_S`] of the node's.
-    pub client_time: DateTime<Utc>,
+    pub client_time: Timestamp,
 }
 
 /// Several values that are asked for and confirmed together, and written one after the other in this order (D-759).
@@ -91,7 +91,7 @@ pub struct NewBatch {
     pub items: Vec<BatchItem>,
     /// Of the batch, as [`NewRequest::idempotency_key`] is of a request.
     pub idempotency_key: String,
-    pub client_time: DateTime<Utc>,
+    pub client_time: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -162,8 +162,8 @@ struct Record {
     value: Json,
     token: Option<String>,
     state: State,
-    created: DateTime<Utc>,
-    expires: Option<DateTime<Utc>>,
+    created: Timestamp,
+    expires: Option<Timestamp>,
     approver: Option<String>,
     revision: String,
     pin: Option<Json>,
@@ -179,12 +179,12 @@ struct Asked<'a> {
     key: &'a str,
     token: Option<String>,
     state: State,
-    now: DateTime<Utc>,
-    expires: Option<DateTime<Utc>>,
+    now: Timestamp,
+    expires: Option<Timestamp>,
 }
 
 struct Window {
-    until: DateTime<Utc>,
+    until: Timestamp,
     reason: String,
     opened_by: String,
 }
@@ -208,7 +208,7 @@ struct Inner {
     stopped: Option<(u64, Stop)>,
     limiter: Limiter,
     windows: HashMap<String, Window>,
-    idem: HashMap<String, DateTime<Utc>>,
+    idem: HashMap<String, Timestamp>,
     counters: Counters,
 }
 
@@ -277,8 +277,8 @@ fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn iso(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+fn iso(t: Timestamp) -> String {
+    t.rfc3339(Digits::Millis)
 }
 
 fn refuse<T>(code: Code, msg: impl Into<String>) -> Result<T, Refusal> {
@@ -373,7 +373,7 @@ impl WriteService {
         svc
     }
 
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         (self.clock)()
     }
 
@@ -409,15 +409,11 @@ impl WriteService {
     /// file are read back, so a restart does not reopen a replay window (design note §6).
     fn rebuild_idempotency(&self) {
         let hours = self.cfg().idempotency_hours;
-        let since = self.now() - Duration::hours(hours);
+        let since = self.now() - Span::from_hours(hours);
         let filter = AuditFilter { action: Some("write.request".into()), ..Default::default() };
         let mut inner = lock(&self.inner);
         for line in self.audit.tail(100_000, 0, &filter) {
-            let ts = line
-                .get("ts")
-                .and_then(Json::as_str)
-                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.with_timezone(&Utc));
+            let ts = line.get("ts").and_then(Json::as_str).and_then(|t| Timestamp::parse(t).ok());
             let key = line.pointer("/detail/idempotency_key").and_then(Json::as_str);
             if let (Some(ts), Some(key)) = (ts, key) {
                 if ts >= since {
@@ -518,7 +514,7 @@ impl WriteService {
     }
 
     /// The principal is not suspended, and the node can write and record it.
-    fn may_ask(&self, who: &str, now: DateTime<Utc>) -> Result<(), Refusal> {
+    fn may_ask(&self, who: &str, now: Timestamp) -> Result<(), Refusal> {
         if let Some(until) = lock(&self.inner).limiter.suspended(who, now) {
             return refuse(Code::Suspended, format!("{who} is suspended until {} after repeated refusals", iso(until)));
         }
@@ -533,7 +529,7 @@ impl WriteService {
     }
 
     /// The current value: good and fresh, or no write (RFC 0002 §14.8).
-    fn current(&self, device: &Device, tag: &Tag, now: DateTime<Utc>) -> Result<TagValue, Refusal> {
+    fn current(&self, device: &Device, tag: &Tag, now: Timestamp) -> Result<TagValue, Refusal> {
         let (name, age) = (&tag.name, max_age_s(device, tag));
         match self.host.tag_value(&device.id, name) {
             Some(tv) if fresh_good(&tv, now, age) => Ok(tv),
@@ -554,7 +550,7 @@ impl WriteService {
         device: &Device,
         tag_name: &str,
         grant: &TagWrite,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<String>, Refusal> {
         let (host, id) = (self.host.clone(), device.id.clone());
         let lookup = move |name: &str| host.tag_value(&id, name);
@@ -646,13 +642,8 @@ impl WriteService {
                         "the device's identity could not be read, so it cannot be checked against its pin",
                     );
                 };
-                for (k, v) in pin {
-                    if seen.get(k) != Some(v) {
-                        return refuse(
-                            Code::Identity,
-                            format!("identity {k}: the device reports {:?}, the pin says {v}", seen.get(k)),
-                        );
-                    }
+                if let Some(why) = pin_fault(pin, seen) {
+                    return refuse(Code::Identity, why);
                 }
             }
             _ => return refuse(Code::Identity, "the device has no pinned identity"),
@@ -662,15 +653,8 @@ impl WriteService {
 
     // --- shaping ----------------------------------------------------------------
 
-    fn preview(
-        &self,
-        id: &str,
-        c: &Checked,
-        confirm: Confirm,
-        expires: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
-    ) -> Json {
-        let age = c.current.source_ts.map(|t| (now - t).num_milliseconds() as f64 / 1000.0);
+    fn preview(&self, id: &str, c: &Checked, confirm: Confirm, expires: Option<Timestamp>, now: Timestamp) -> Json {
+        let age = c.current.source_ts.map(|t| (now - t).as_millis() as f64 / 1000.0);
         json!({
             "request_id": id,
             "device": {"id": c.device.id, "name": c.device.name, "site": c.device.channel,
@@ -689,8 +673,8 @@ impl WriteService {
         })
     }
 
-    fn detail_of(&self, c: &Checked, idem: &str, approver: Option<&str>, now: DateTime<Utc>) -> Map<String, Json> {
-        let age = c.current.source_ts.map(|t| (now - t).num_milliseconds() as f64 / 1000.0);
+    fn detail_of(&self, c: &Checked, idem: &str, approver: Option<&str>, now: Timestamp) -> Map<String, Json> {
+        let age = c.current.source_ts.map(|t| (now - t).as_millis() as f64 / 1000.0);
         let mut m = Map::new();
         m.insert("interface".into(), json!("rest"));
         m.insert(
@@ -813,7 +797,7 @@ impl WriteService {
             token: (confirm == Confirm::Single).then(|| random_hex(32)),
             state,
             now,
-            expires: ttl_s.map(|s| now + Duration::seconds(s)),
+            expires: ttl_s.map(|s| now + Span::from_secs(s)),
         };
         let rec = self.record(who, c, &req.value, &asked).inspect_err(|_| self.free(&req.idempotency_key))?;
         let id = rec.id.clone();
@@ -826,12 +810,7 @@ impl WriteService {
     }
 
     /// The checks of who asks and when, before those of a value. The time that they are made at.
-    fn admit(
-        &self,
-        who: &Principal,
-        idempotency_key: &str,
-        client_time: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, Refusal> {
+    fn admit(&self, who: &Principal, idempotency_key: &str, client_time: Timestamp) -> Result<Timestamp, Refusal> {
         let now = self.now();
         // where, is looked at with the grant of the tag
         if !who.role.somewhere().has(Permission::WritePlc) {
@@ -840,7 +819,7 @@ impl WriteService {
         if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
             return refuse(Code::BadRequest, "the Idempotency-Key header is required (1 to 200 characters)");
         }
-        let skew = (now - client_time).num_seconds().abs();
+        let skew = (now - client_time).as_secs().abs();
         if skew > CLOCK_SKEW_S {
             return refuse(
                 Code::Replay,
@@ -851,8 +830,8 @@ impl WriteService {
     }
 
     /// Check and reserve the key in one step: two requests with one key at the same moment cannot both pass.
-    fn reserve(&self, key: &str, now: DateTime<Utc>) -> Result<(), Refusal> {
-        let keep = now - Duration::hours(self.cfg().idempotency_hours);
+    fn reserve(&self, key: &str, now: Timestamp) -> Result<(), Refusal> {
+        let keep = now - Span::from_hours(self.cfg().idempotency_hours);
         let mut inner = lock(&self.inner);
         inner.idem.retain(|_, t| *t >= keep);
         if inner.idem.contains_key(key) {
@@ -955,7 +934,7 @@ impl WriteService {
             token: confirms.then(|| random_hex(32)),
             state: if confirms { State::Previewed } else { State::Sending },
             now,
-            expires: confirms.then(|| now + Duration::seconds(self.cfg().confirm_ttl_s)),
+            expires: confirms.then(|| now + Span::from_secs(self.cfg().confirm_ttl_s)),
         };
         let mut recs: Vec<Record> = Vec::new();
         for (c, item) in checked.into_iter().zip(&batch.items) {
@@ -981,7 +960,7 @@ impl WriteService {
     }
 
     /// What is checked once for the batch.
-    fn admit_batch(&self, who: &Principal, batch: &NewBatch) -> Result<DateTime<Utc>, Refusal> {
+    fn admit_batch(&self, who: &Principal, batch: &NewBatch) -> Result<Timestamp, Refusal> {
         let now = self.admit(who, &batch.idempotency_key, batch.client_time)?;
         if batch.items.is_empty() || batch.items.len() > MAX_BATCH {
             return refuse(Code::BadRequest, format!("a batch has 1 to {MAX_BATCH} items (got {})", batch.items.len()));
@@ -1155,7 +1134,7 @@ impl WriteService {
     }
 
     /// Expire a waiting request whose time is up; true if it was.
-    fn expire_if_due(&self, id: &str, now: DateTime<Utc>) -> bool {
+    fn expire_if_due(&self, id: &str, now: Timestamp) -> bool {
         let expired = self
             .with_record(id, |r, _| {
                 if r.state.waiting() && r.expires.is_some_and(|e| now > e) {
@@ -1489,6 +1468,10 @@ impl WriteService {
                 else {
                     return false;
                 };
+                // D-780: both sides are whole numbers rounded the same way, so only the same one confirms
+                if c.tag.scale_dtype().is_some_and(|d| d.int_range().is_some()) {
+                    return want == g;
+                }
                 let quantum = match (&c.tag.scale, c.tag.dtype) {
                     (Some(s), d) if !matches!(d, crate::config::DType::Float32 | crate::config::DType::Float64) => {
                         let span = (s.raw_hi - s.raw_lo).abs();
@@ -1759,7 +1742,7 @@ impl WriteService {
         if let Err(e) = r {
             return Err(self.refused_by(who, device, "-", e));
         }
-        let until = now + Duration::milliseconds((hours * 3_600_000.0) as i64);
+        let until = now + Span::from_millis((hours * 3_600_000.0) as i64);
         let mut d = Map::new();
         d.insert("reason".into(), json!(reason));
         d.insert("until".into(), json!(iso(until)));

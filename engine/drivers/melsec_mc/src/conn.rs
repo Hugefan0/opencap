@@ -6,10 +6,13 @@
 //! 3E replies carry no sequence number, so after a timeout the socket is dropped: a late reply
 //! must never be taken as the answer to the next request.
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{lookup_host, TcpStream, UdpSocket};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
 use opentag_core::driver::io_error_text;
@@ -47,33 +50,35 @@ enum Transport {
 pub struct Conn {
     transport: Transport,
     timeout: Duration,
+    /// The address the frames go to (D-781).
+    pub peer: SocketAddr,
 }
 
 impl Conn {
     /// Open the socket: a TCP connect, or a connected UDP socket (no traffic). One attempt,
     /// bounded by `timeout`. The error is the reason text.
-    pub async fn open(host: &str, port: u16, udp: bool, timeout_d: Duration) -> Result<Self, String> {
+    pub async fn open(
+        host: &str,
+        port: u16,
+        bind: Option<IpAddr>,
+        udp: bool,
+        timeout_d: Duration,
+    ) -> Result<Self, String> {
         let attempt = async {
             if udp {
-                let addr = lookup_host((host, port))
-                    .await
-                    .map_err(|e| io_error_text(&e))?
-                    .next()
-                    .ok_or_else(|| format!("no address for {host}"))?;
-                let bind = if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-                let sock = UdpSocket::bind(bind).await.map_err(|e| io_error_text(&e))?;
-                sock.connect(addr).await.map_err(|e| io_error_text(&e))?; // fixes the peer: ICMP errors come back
-                Ok(Transport::Udp(sock))
+                // connecting fixes the peer: ICMP errors come back
+                let (sock, peer) = net::connect_udp(host, port, bind, 0).await.map_err(|e| io_error_text(&e))?;
+                Ok((Transport::Udp(sock), peer))
             } else {
-                let s = TcpStream::connect((host, port)).await.map_err(|e| io_error_text(&e))?;
+                let (s, peer) = net::connect_tcp(host, port, bind).await.map_err(|e| io_error_text(&e))?;
                 let _ = s.set_nodelay(true);
-                Ok(Transport::Tcp(s))
+                Ok((Transport::Tcp(s), peer))
             }
         };
         match timeout(timeout_d, attempt).await {
             Err(_) => Err(format!("no answer within {} ms", timeout_d.as_millis())),
             Ok(Err(reason)) => Err(reason),
-            Ok(Ok(transport)) => Ok(Self { transport, timeout: timeout_d }),
+            Ok(Ok((transport, peer))) => Ok(Self { transport, timeout: timeout_d, peer }),
         }
     }
 

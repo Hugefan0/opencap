@@ -66,6 +66,8 @@ pub enum LinkError {
 pub struct Df1Link {
     stream: Box<dyn ByteStream>,
     pub check: Check,
+    /// the address the line's connection went to (D-781)
+    pub peer: Option<std::net::SocketAddr>,
     decoder: FrameDecoder,
     duplicate_detect: bool,
     pub stats: LinkStats,
@@ -82,6 +84,7 @@ impl Df1Link {
         Self {
             stream,
             check,
+            peer: None,
             decoder: FrameDecoder::new(check),
             duplicate_detect,
             stats: LinkStats::default(),
@@ -139,7 +142,7 @@ impl Df1Link {
         let dropped = before - self.backlog.len();
         if dropped > 0 {
             self.stats.stale_dropped += dropped as u64;
-            debug!(count = dropped, "df1 stale ACK/NAK dropped");
+            debug!(count = dropped, "ab_df1.stale_answer_dropped");
         }
         Ok(())
     }
@@ -232,7 +235,7 @@ impl Df1Link {
                 }
                 EventKind::Bad => {
                     self.stats.bad_frames += 1;
-                    debug!(reason = %ev.reason, "df1 bad frame");
+                    debug!(reason = %ev.reason, "ab_df1.bad_frame");
                     self.respond(DLE_NAK).await?;
                 }
                 EventKind::Frame => {
@@ -259,7 +262,7 @@ impl Df1Link {
                         return Ok(msg); // a reply implies the request was received
                     }
                     self.stats.unmatched += 1;
-                    debug!(src = msg.src, dst = msg.dst, cmd = msg.cmd, tns = msg.tns, "df1 unmatched frame");
+                    debug!(src = msg.src, dst = msg.dst, cmd = msg.cmd, tns = msg.tns, "ab_df1.unmatched_frame");
                 }
             }
         }

@@ -86,7 +86,7 @@ impl ModbusRtuDriver {
         let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         match res {
             Err(_) => {
-                debug!(device = %dev, fc, unit, result = "timeout", ms, "modbus_rtu write");
+                debug!(device = %dev, fc, unit, result = "timeout", ms, "modbus_rtu.write");
                 io.drop_line();
                 WriteOutcome::Unknown {
                     reason: format!(
@@ -95,12 +95,12 @@ impl ModbusRtuDriver {
                 }
             }
             Ok(Err(tokio_modbus::Error::Transport(e))) => {
-                debug!(device = %dev, fc, unit, result = "conn_lost", error = %e, ms, "modbus_rtu write");
+                debug!(device = %dev, fc, unit, result = "conn_lost", error = %e, ms, "modbus_rtu.write");
                 io.drop_line();
                 WriteOutcome::Unknown { reason: format!("{where_} FC{fc:02}: connection closed after sending ({e})") }
             }
             Ok(Err(tokio_modbus::Error::Protocol(e))) => {
-                debug!(device = %dev, fc, unit, result = "protocol", error = %e, ms, "modbus_rtu write");
+                debug!(device = %dev, fc, unit, result = "protocol", error = %e, ms, "modbus_rtu.write");
                 io.drop_line();
                 WriteOutcome::Unknown {
                     reason: format!("{where_} FC{fc:02}: unusable reply ({e}); the line was closed"),
@@ -108,11 +108,11 @@ impl ModbusRtuDriver {
             }
             Ok(Ok(Err(exc))) => {
                 let code: u8 = exc.into();
-                debug!(device = %dev, fc, unit, result = "exception", code, ms, "modbus_rtu write");
+                debug!(device = %dev, fc, unit, result = "exception", code, ms, "modbus_rtu.write");
                 exception_outcome(fc, code)
             }
             Ok(Ok(Ok(()))) => {
-                debug!(device = %dev, fc, unit, result = "ok", ms, "modbus_rtu write");
+                debug!(device = %dev, fc, unit, result = "ok", ms, "modbus_rtu.write");
                 WriteOutcome::Written { wire: format!("FC{fc:02} ok") }
             }
         }

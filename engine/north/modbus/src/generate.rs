@@ -76,12 +76,15 @@ pub fn type_for(tag: &Tag, driver: &str) -> Result<ModbusType, String> {
         Ok(Some(_)) => return Err("array tag (the map holds single values)".into()),
         Err(_) => return Err("array tag (the map holds single values)".into()),
     }
-    let kind = match tag.dtype {
+    // D-780: a scale that names its type gives that type, else a float
+    let scaled = tag.scale.is_some() && tag.scale_dtype().is_none();
+    let dtype = tag.scale_dtype().unwrap_or(tag.dtype);
+    let kind = match dtype {
         DType::String => return Err("text tag (a register holds a number)".into()),
         DType::Date => return Err("date tag (a register holds a number)".into()),
         DType::Bool => return Ok(ModbusType::Bool),
-        _ if tag.scale.is_some() => {
-            if tag.dtype == DType::Float64 {
+        _ if scaled => {
+            if dtype == DType::Float64 {
                 ModbusType::Float64
             } else {
                 ModbusType::Float32
@@ -292,7 +295,7 @@ mod tests {
         Device::new(&format!("{channel}/{name}"), channel, name, "modbus_tcp", "192.0.2.1", 502, tags)
     }
     fn ch(name: &str, devices: Vec<Device>) -> Channel {
-        Channel { name: name.into(), enabled: true, devices }
+        Channel::new(name, devices)
     }
     fn t(name: &str, dt: DType) -> Tag {
         Tag::new(name, "40001", dt)
@@ -398,6 +401,11 @@ mod tests {
             serde_json::from_value(serde_json::json!({"raw_lo": 0, "raw_hi": 1000, "eng_lo": 0, "eng_hi": 10}))
                 .unwrap(),
         ));
+        // D-780
+        let mut counts = scaled.clone();
+        counts.name = "Counts".into();
+        counts.scale.as_mut().unwrap().dtype = Some(DType::Uint32);
+        assert_eq!(type_for(&counts, "modbus_tcp"), Ok(ModbusType::Uint32));
         let mut off = t("Off", DType::Int16);
         off.enabled = false;
         let mut arr = t("Arr", DType::Int16);

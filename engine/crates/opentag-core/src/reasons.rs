@@ -91,7 +91,7 @@ pub fn classify_comm(text: &str) -> &'static str {
         "refused"
     } else if has(&["reset", "broken pipe", "closed by peer", "connection closed", "aborted", "unexpected eof"]) {
         "reset"
-    } else if has(&["unreachable", "no route", "host is down", "network is down"]) {
+    } else if has(&["unreachable", "no route", "host is down", "network is down", "cannot bind to the local address"]) {
         "unreachable"
     } else if has(&[
         "timed out",

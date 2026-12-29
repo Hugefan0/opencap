@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value as Json};
 
 use opentag_core::config::{Channel, DType, Device, Tag};
@@ -27,8 +27,8 @@ const T0_MS: u64 = 1_767_323_045_678;
 const LONG_SCAN_MS: i64 = 60_000;
 const DEV: &str = "PLC/P1";
 
-fn t(ms: u64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms as i64).unwrap()
+fn t(ms: u64) -> Timestamp {
+    Timestamp::from_unix_millis(ms as i64).unwrap()
 }
 
 /// MAIN with a counter, a real, a pump structure, an array, a global string, a flag and a big number, and memory areas.
@@ -165,7 +165,7 @@ async fn start_with(
     let device = device(sim.port(), tags, params, scan_ms, timeout_ms);
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(AdsDriver::new(d)?) as Box<dyn Driver>));
     let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
-    let channel = Channel { name: "PLC".into(), enabled: true, devices: vec![device] };
+    let channel = Channel::new("PLC", vec![device]);
     let store = Arc::new(TagStore::new());
     let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, options);
     worker.start();

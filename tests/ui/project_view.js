@@ -9,6 +9,7 @@
 // live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
 process.argv.splice(3, 0, "unused");
 const w = require("./live_world.js");
+const { pick } = require("./pick.js");
 const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, problems } = w;
 const engine = path.resolve(process.argv[2]);
 
@@ -20,7 +21,7 @@ function project() {
       { name: "S", address: "CONST(5)", dtype: "float32", scale: { type: "sqrt", raw_lo: 0, raw_hi: 100, eng_lo: 0, eng_hi: 50, clamp_lo: true, clamp_hi: true, negate: true } },
       { name: "P", address: "CONST(5)", dtype: "float32" },
     ] });
-  return { version: 2, revision: 1, name: "project-view", channels: [{ name: "Water Plant", devices: [dev("Pump1"), dev("Pump2")] }] };
+  return { version: 2, revision: 1, name: "project-view", channels: [{ name: "Water Plant", description: "Intake, building 1", devices: [dev("Pump1"), dev("Pump2")] }] };
 }
 
 async function main() {
@@ -72,10 +73,7 @@ async function main() {
     await page.goto(base + "/ui/#/alarms");
     await page.waitForSelector("#al-new");
     await page.click("#al-new");
-    await waitFor(async () => (await page.locator("#al-dlg select[name=al-device] option").count()) > 1, "the device list", 15000);
-    await page.selectOption("#al-dlg select[name=al-device]", "Water Plant/Pump1");
-    await waitFor(async () => (await page.locator("#al-dlg select[name=al-tag] option").count()) > 1, "the tag list", 15000);
-    await page.selectOption("#al-dlg select[name=al-tag]", "K");
+    await pick(page, "#al-pick", "Water Plant/Pump1/K");
     await page.check("#al-dlg input[name=al-on-hi]");
     await page.fill("#al-dlg input[name=al-value-hi]", "50");
     await page.click("#al-save");
@@ -96,6 +94,33 @@ async function main() {
     const scanCells = () => page.evaluate(() => [...document.querySelectorAll("#ws-devices tbody tr")].map((r) => r.children[4].innerText.trim()));
     await waitFor(async () => { const cells = await scanCells(); return cells.length > 0 && cells.every((c) => /200/.test(c)); }, "the scan rates", 15000);
     check(true, "the channel pane shows each device's scan rate, not a dash: " + JSON.stringify((await scanCells()).slice(0, 3)));
+
+    // ---- descriptions of a channel and a device are shown and edited, and a channel says how many tags it has (D-778)
+    const api1 = async () => api("GET", "/api/v1/channels/" + encodeURIComponent("Water Plant"));
+    await page.goto(base + "/ui/#/channel/Water%20Plant");
+    await page.waitForSelector("#channel-form input[name=description]");
+    await waitFor(async () => (await page.inputValue("#channel-form input[name=description]")) === "Intake, building 1", "the channel's description", 15000);
+    const size = await page.locator("#channel-size").innerText();
+    check(size === "Drivers: simulator. Tags configured: 6, switched on: 6.", "the channel page says its drivers and tag counts: " + size);
+    await page.fill("#channel-form input[name=description]", "Outfall");
+    await page.click("#channel-form button[type=submit]");
+    await waitFor(async () => (await api1()).description === "Outfall", "the channel's new description to be saved", 15000);
+    check(true, "the channel's description is saved from its page");
+    await page.goto(base + "/ui/#/edit/Water%20Plant/Pump2");
+    await page.waitForSelector("#device-form input[name=description]");
+    await waitFor(async () => (await page.inputValue("#device-form input[name=host]")) === "sim", "the device form", 15000);
+    await page.fill("#device-form input[name=description]", "Booster pump");
+    await page.locator("#device-form button[type=submit]").first().click();
+    const pump2 = async () => (await api("GET", "/api/v1/devices/Water%20Plant/Pump2")).device.description;
+    await waitFor(async () => (await pump2()) === "Booster pump", "the device's description to be saved", 15000);
+    check(true, "the device's description is saved from its editor");
+    await page.goto(base + "/ui/#/tree/ch/Water%20Plant");
+    await waitFor(async () => /Booster pump/.test(await page.locator("#ws-devices").innerText()), "the description in the device table", 15000);
+    check(true, "the channel pane shows the device's description");
+    await page.goto(base + "/ui/#/dashboard");
+    await waitFor(async () => /6 tag\(s\)/.test(await page.locator("#view-dashboard .dash-grid tr.group").first().innerText()), "the tag count of the channel", 15000);
+    check(true, "the dashboard says how many tags the channel has");
+
     await page.goto(base + "/ui/#/tree/dev/Water%20Plant/Pump1");
     await page.waitForSelector("#ws-tags tbody tr");
     await hasSettings();

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
@@ -101,7 +101,7 @@ pub struct Peer {
 pub struct Notice {
     pub values: Vec<(PropertyRef, Vec<BacValue>)>,
     /// arrival time (ADR-0006: BACnet present values carry no time)
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub heard: Instant,
     /// counts the notices of this device: a newer one has a larger number
     pub number: u64,
@@ -138,7 +138,7 @@ impl Slot {
 
     fn push(&self, heard: Heard) {
         if self.queue.try_send(heard).is_err() {
-            debug!("bacnet_ip: a device's receive queue is full; datagram dropped");
+            debug!("bacnet_ip.receive_queue_full");
         }
     }
 
@@ -179,11 +179,14 @@ impl Drop for Hub {
     }
 }
 
-/// Hubs of a fixed local port, so devices that name it share it.
-static SHARED: LazyLock<Mutex<HashMap<u16, Weak<Hub>>>> = LazyLock::new(Default::default);
+/// A local address and port.
+type Local = (Ipv4Addr, u16);
 
-fn bind(port: u16) -> std::io::Result<Arc<Hub>> {
-    let socket = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
+/// Hubs of a fixed local port, so devices that name it share it.
+static SHARED: LazyLock<Mutex<HashMap<Local, Weak<Hub>>>> = LazyLock::new(Default::default);
+
+fn bind((ip, port): Local) -> std::io::Result<Arc<Hub>> {
+    let socket = std::net::UdpSocket::bind(SocketAddrV4::new(ip, port))?;
     socket.set_broadcast(true)?;
     socket.set_nonblocking(true)?;
     let socket = Arc::new(UdpSocket::from_std(socket)?);
@@ -192,31 +195,32 @@ fn bind(port: u16) -> std::io::Result<Arc<Hub>> {
     Ok(Arc::new(Hub { socket, slots, task }))
 }
 
-fn try_hub(port: u16) -> std::io::Result<Arc<Hub>> {
-    if port == 0 {
-        return bind(0);
+fn try_hub(local: Local) -> std::io::Result<Arc<Hub>> {
+    if local.1 == 0 {
+        return bind(local);
     }
     let mut shared = lock(&SHARED);
     // a hub whose runtime is gone is of no use to this one
-    if let Some(hub) = shared.get(&port).and_then(Weak::upgrade).filter(|h| !h.task.is_finished()) {
+    if let Some(hub) = shared.get(&local).and_then(Weak::upgrade).filter(|h| !h.task.is_finished()) {
         return Ok(hub);
     }
-    let hub = bind(port)?;
-    shared.insert(port, Arc::downgrade(&hub));
+    let hub = bind(local)?;
+    shared.insert(local, Arc::downgrade(&hub));
     Ok(hub)
 }
 
-async fn open_hub(port: u16) -> Result<Arc<Hub>, String> {
+async fn open_hub(local: Local) -> Result<Arc<Hub>, String> {
+    let (ip, port) = local;
     let mut tries = 0;
     loop {
-        match try_hub(port) {
+        match try_hub(local) {
             Ok(h) => return Ok(h),
             // a hub just dropped may not have closed its socket yet
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 10 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            Err(e) => return Err(format!("cannot bind UDP port {port}: {e}")),
+            Err(e) => return Err(format!("cannot bind UDP {ip}:{port}: {e}")),
         }
     }
 }
@@ -229,7 +233,7 @@ async fn receive(socket: Arc<UdpSocket>, slots: Slots) {
             Ok(_) => {}
             // Windows reports an unreachable peer here; the socket stays usable
             Err(e) => {
-                debug!(error = %e, "bacnet_ip: receive error");
+                debug!(error = %e, "bacnet_ip.receive_error");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -316,7 +320,7 @@ fn acknowledge_notification(socket: &UdpSocket, to: SocketAddrV4, source: Option
         return;
     }
     if let Err(e) = socket.try_send_to(&datagram, SocketAddr::V4(to)) {
-        debug!(error = %e, "bacnet_ip: could not acknowledge a notification");
+        debug!(error = %e, "bacnet_ip.acknowledge_failed");
     }
 }
 
@@ -361,8 +365,8 @@ async fn send_checked(socket: &UdpSocket, datagram: &[u8], to: SocketAddrV4) -> 
 }
 
 impl Link {
-    pub async fn open(local_port: u16, process: u32, bbmd: Option<SocketAddrV4>) -> Result<Link, String> {
-        let hub = open_hub(local_port).await?;
+    pub async fn open(local: Local, process: u32, bbmd: Option<SocketAddrV4>) -> Result<Link, String> {
+        let hub = open_hub(local).await?;
         let (queue, heard) = mpsc::channel(QUEUE);
         let slot = Arc::new(Slot {
             peer: Mutex::new(None),
@@ -377,7 +381,7 @@ impl Link {
         });
         lock(&hub.slots).push(Arc::downgrade(&slot));
         // not from 0 every time: a late reply of an earlier connection should not match
-        let invoke = (now_utc().timestamp_subsec_micros() % 251) as u8;
+        let invoke = (now_utc().nanos() / 1000 % 251) as u8;
         Ok(Link { hub, slot, heard, invoke, renewal: None })
     }
 
@@ -516,7 +520,7 @@ impl Link {
         let invoke = self.next_invoke();
         let datagram = Self::datagram(&peer, true, &request.apdu(invoke, max_apdu, false));
         if let Err(e) = send_checked(&self.hub.socket, &datagram, peer.addr).await {
-            debug!(error = ?e, "bacnet_ip: could not send");
+            debug!(error = ?e, "bacnet_ip.send_failed");
         }
     }
 

@@ -4,40 +4,12 @@
 //! The path comes from whoever writes the settings, and an error is shown to them: it says what is wrong with the file and
 //! never what is in it, as the messages of the PEM parser do.
 
-use std::fs::File;
-use std::io::Read;
-
-use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls::pki_types::CertificateDer;
 use rustls::RootCertStore;
-
-/// Larger than the authorities of the whole world, and small enough to read.
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Every certificate of a PEM file, or the one of a DER file.
 pub fn certificates(path: &str) -> Result<Vec<CertificateDer<'static>>, String> {
-    let bad = |why: &str| format!("ca_file {path}: {why}");
-    // before it is opened: a pipe would wait for somebody to write into it
-    let about = std::fs::metadata(path).map_err(|e| bad(&e.to_string()))?;
-    if !about.is_file() || about.len() > MAX_BYTES {
-        return Err(bad("not a file of certificates"));
-    }
-    let mut bytes = Vec::new();
-    File::open(path).and_then(|f| f.take(MAX_BYTES).read_to_end(&mut bytes)).map_err(|e| bad(&e.to_string()))?;
-    let certs: Vec<CertificateDer<'static>> = if bytes.windows(10).any(|w| w == b"-----BEGIN") {
-        CertificateDer::pem_slice_iter(&bytes).collect::<Result<_, _>>().map_err(|_| bad("not a valid PEM file"))?
-    } else if bytes.is_empty() {
-        Vec::new()
-    } else {
-        vec![CertificateDer::from(bytes)]
-    };
-    // a file that is not a certificate is an error here, not a refused handshake later
-    if certs.iter().any(|c| RootCertStore::empty().add(c.clone()).is_err()) {
-        return Err(bad("not a certificate"));
-    }
-    if certs.is_empty() {
-        return Err(bad("no certificate in the file"));
-    }
-    Ok(certs)
+    opentag_tls::certificates("ca_file", path)
 }
 
 /// What a server is verified with: the authorities in `ca_file` alone, or without it those of the operating system.

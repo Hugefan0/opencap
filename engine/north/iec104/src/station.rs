@@ -13,8 +13,7 @@
 
 use std::collections::VecDeque;
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use opentag_core::time::{Timestamp, Zone};
 
 use opentag_core::value::{Quality, TagValue};
 use opentag_iec104::asdu::{cot, parse_header, type_id, Element, Header, Object, Time, TimeTag};
@@ -85,7 +84,7 @@ impl Outcome {
 #[derive(Debug, Clone)]
 pub struct Station {
     pub points: Points,
-    pub zone: Tz,
+    pub zone: Zone,
     /// Send a spontaneous change with CP56Time2a.
     pub time_tags: bool,
 }
@@ -100,7 +99,7 @@ struct Key {
 }
 
 impl Station {
-    pub fn new(points: Points, zone: Tz, time_tags: bool) -> Self {
+    pub fn new(points: Points, zone: Zone, time_tags: bool) -> Self {
         Self { points, zone, time_tags }
     }
 
@@ -125,7 +124,7 @@ impl Station {
     /// A spontaneous message for point `i` whose tag is now `tv` (`None`: not in the store). The time tag is the
     /// source time of a good value, and the time the store noticed the change for a quality that is not good; with
     /// none to be had it is `now` with the IV bit.
-    pub fn spontaneous(&self, i: usize, tv: Option<&TagValue>, now: DateTime<Utc>) -> Option<PointMsg> {
+    pub fn spontaneous(&self, i: usize, tv: Option<&TagValue>, now: Timestamp) -> Option<PointMsg> {
         let p = self.points.get(i)?;
         let element = element(p.kind, tv);
         let time = self.time_tags.then(|| {
@@ -303,6 +302,7 @@ mod tests {
     use opentag_iec104::asdu::{parse_asdu, Body};
 
     use super::*;
+    use opentag_core::time::Span;
 
     /// A tag source that counts every read, to show that a request does not touch the store at all.
     #[derive(Default)]
@@ -350,7 +350,7 @@ mod tests {
             &[device],
         );
         assert!(skipped.is_empty());
-        Station::new(points, Tz::UTC, true)
+        Station::new(points, Zone::UTC, true)
     }
 
     fn source() -> Fake {
@@ -565,7 +565,7 @@ mod tests {
         let entries: Vec<Iec104MapEntry> =
             (0..100).map(|i| entry(&format!("T{i}"), None, 100 + i, Iec104Type::Float, None)).collect();
         let (points, _) = Points::build(&entries, 1, &[device]);
-        let st = Station::new(points, Tz::UTC, true);
+        let st = Station::new(points, Zone::UTC, true);
         let src = Fake::default();
         let out = st.handle(&gi(20, 1), &src);
         let mut q: VecDeque<Item> = out.items.into_iter().collect();
@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn a_spontaneous_message_has_the_source_time_and_cp56() {
         let st = station();
-        let at = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 15, 12, 30, 1).unwrap();
+        let at = Timestamp::utc(2026, 6, 15, 12, 30, 1).unwrap();
         let tv = TagValue::new(Some(Value::Float(1.5)), Quality::Good, Some(at));
         let m = st.spontaneous(0, Some(&tv), now_utc()).unwrap();
         assert_eq!((m.cause, m.originator), (3, 0));
@@ -597,12 +597,12 @@ mod tests {
         assert_eq!((r[0].0, r[0].1), (36, 3), "M_ME_TF_1, spontaneous");
         // a quality that is not good is stamped with the time the store noticed, and nothing at all is `now` with IV
         let mut bad = TagValue::new(Some(Value::Float(1.5)), Quality::BadComm, Some(at));
-        bad.server_ts = Some(at + chrono::Duration::seconds(5));
+        bad.server_ts = Some(at + Span::from_secs(5));
         assert_eq!(st.spontaneous(0, Some(&bad), now_utc()).unwrap().time.unwrap().millis, 6000);
         let none = st.spontaneous(0, None, now_utc()).unwrap();
         assert!(none.time.unwrap().invalid);
         // no time tags: an M_ME_NC_1
-        let plain = Station::new(st.points.clone(), Tz::UTC, false);
+        let plain = Station::new(st.points.clone(), Zone::UTC, false);
         let m = plain.spontaneous(0, Some(&tv), now_utc()).unwrap();
         assert!(m.time.is_none());
         assert_eq!(read_back(&[Item::Point(m)])[0].0, 13);

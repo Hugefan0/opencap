@@ -34,7 +34,8 @@ fn check_shared_lines(devices: &[&Device]) -> Result<(), String> {
     let mut lines: HashMap<LineKey, Vec<(&Device, Endpoint)>> = HashMap::new();
     for device in devices {
         let Ok(endpoint) = endpoint_for(device) else { continue };
-        let key = endpoint.key();
+        // one line behind a gateway whichever local address a device reaches it from (D-781)
+        let key = Endpoint { bind: None, ..endpoint.clone() }.key();
         if !lines.contains_key(&key) {
             order.push(key.clone());
         }
@@ -154,9 +155,9 @@ mod tests {
         let mut off = dev("C/B", "modbus_rtu", "192.0.2.50", 4001, json!({"baudrate": 19200}));
         off.enabled = false;
         let on = dev("C/A", "modbus_rtu", "192.0.2.50", 4001, json!({"baudrate": 9600}));
-        let channels = vec![Channel { name: "C".into(), enabled: true, devices: vec![on, off] }];
+        let channels = vec![Channel::new("C", vec![on, off])];
         assert_eq!(running_serial_devices(&channels).len(), 1);
-        let off_channel = vec![Channel { name: "C".into(), enabled: false, devices: channels[0].devices.clone() }];
+        let off_channel = vec![Channel { enabled: false, ..channels[0].clone() }];
         assert!(running_serial_devices(&off_channel).is_empty());
     }
 }

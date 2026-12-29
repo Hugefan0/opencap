@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use opentag_core::time::{Digits, Timestamp};
 
 use opentag_core::config::logger::{CmpOp, CondMode, CondTerm, CondValue, Condition, Layout, LogGroup, LogTrigger};
 use opentag_core::config::streams::QualityFilter;
 use opentag_core::config::{Channel, DType};
+use opentag_core::system_tags;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_streams::catalog::{Catalog, Selector};
 
@@ -177,6 +178,28 @@ fn read_item(item: &Item, values: &impl Readings) -> Option<TagValue> {
     values.read(&item.device, &item.tag)
 }
 
+/// The tags the conditions of a group look at.
+fn condition_tags(spec: &LogGroup) -> Vec<&str> {
+    let trigger = match &spec.trigger {
+        LogTrigger::Condition { when, .. } => Some(when),
+        _ => None,
+    };
+    let run = spec.run.iter().flat_map(|run| [Some(&run.start), run.stop.as_ref()]);
+    let mut out = Vec::new();
+    for condition in std::iter::once(trigger).chain(run).flatten() {
+        match condition {
+            Condition::Term(t) => out.push(t.tag.as_str()),
+            Condition::And(a, b) | Condition::Or(a, b) => out.extend([a.tag.as_str(), b.tag.as_str()]),
+        }
+    }
+    out
+}
+
+/// Is `path` that of a system tag of the device `id`?
+fn names_system_tag(path: &str, id: &str) -> bool {
+    path.strip_prefix(id).and_then(|rest| rest.strip_prefix('/')).is_some_and(|tag| tag.starts_with('_'))
+}
+
 /// The wide column type of a tag: a scaled number is a float whatever it was on the wire. A `date` tag is a timestamp
 /// column (D-470); the 8-bit and BCD dtypes are integers.
 fn column_type(dtype: DType, scaled: bool) -> ColType {
@@ -191,8 +214,8 @@ fn column_type(dtype: DType, scaled: bool) -> ColType {
     }
 }
 
-pub fn time_cell(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+pub fn time_cell(t: Timestamp) -> String {
+    t.rfc3339(Digits::Micros)
 }
 
 /// Never read since the start: there is nothing to say yet.
@@ -268,15 +291,32 @@ fn wide_value(kind: ColType, v: &Value) -> Cell {
 impl Group {
     /// Resolve the group's tags in the running channels (derived tags' virtual channels included).
     pub fn new(spec: LogGroup, channels: &[Channel]) -> Result<Group, String> {
+        // path -> the device and the name in the tag store, and the column
         let mut types: HashMap<String, (String, String, ColType)> = HashMap::new();
+        let system = spec.select.wants_system();
+        let named = condition_tags(&spec);
         for ch in channels.iter().filter(|c| c.enabled) {
             for d in ch.devices.iter().filter(|d| d.enabled) {
                 for t in d.tags.iter().filter(|t| t.enabled) {
                     // an array tag is one text column holding the JSON list (D-471): a column per element would
                     // change the table when the array's length does
                     let array = opentag_core::config::arrays::tag_dims(&d.driver, t).ok().flatten().is_some();
-                    let column = if array { ColType::Text } else { column_type(t.dtype, t.scale.is_some()) };
+                    let column = if array {
+                        ColType::Text
+                    } else {
+                        match t.scale_dtype() {
+                            Some(d) => column_type(d, false),
+                            None => column_type(t.dtype, t.scale.is_some()),
+                        }
+                    };
                     types.insert(format!("{}/{}", d.id, t.name), (d.id.clone(), t.name.clone(), column));
+                }
+                // most projects log none, and a device has some forty
+                if system || named.iter().any(|tag| names_system_tag(tag, &d.id)) {
+                    for t in system_tags::of_device(&ch.name, d) {
+                        let column = column_type(t.dtype, false);
+                        types.entry(format!("{}/{}", d.id, t.name)).or_insert((t.slot, t.slot_tag, column));
+                    }
                 }
             }
         }
@@ -305,7 +345,10 @@ impl Group {
                 })
                 .collect(),
             Layout::Narrow => {
-                let catalog = Catalog::from_channels(channels);
+                let mut catalog = Catalog::from_channels(channels);
+                if system {
+                    catalog = catalog.with_system_tags(channels);
+                }
                 selector.resolve(&catalog).into_iter().filter_map(|i| item(&catalog.get(i)?.path)).collect()
             }
         };
@@ -485,7 +528,7 @@ impl Group {
     }
 
     /// Every tag of the group (an interval firing or a heartbeat). `None` while none of them has ever been read.
-    pub fn fire(&mut self, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn fire(&mut self, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         let read: Vec<Option<TagValue>> = self.items.iter().map(|it| read_item(it, values)).collect();
         if !read.iter().flatten().any(|v| !never_read(v)) {
             return None;
@@ -495,23 +538,17 @@ impl Group {
     }
 
     /// Time has passed: the group's timers (an interval, a `while_true` period, a heartbeat) are looked at.
-    pub fn tick(&mut self, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn tick(&mut self, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         self.step(None, values, now_ms, now)
     }
 
     /// Readings of `device` changed: an on_change group logs what moved, a condition is looked at again, and the window of
     /// the group may open or close.
-    pub fn changed(&mut self, device: &str, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn changed(&mut self, device: &str, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         self.step(Some(device), values, now_ms, now)
     }
 
-    fn step(
-        &mut self,
-        device: Option<&str>,
-        values: &impl Readings,
-        now_ms: i64,
-        now: DateTime<Utc>,
-    ) -> Option<Record> {
+    fn step(&mut self, device: Option<&str>, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         let gate = self.look_at_window(values, now_ms);
         let open = gate != Gate::Closed;
         match self.kind {
@@ -567,7 +604,7 @@ impl Group {
         deadband: f64,
         values: &impl Readings,
         now_ms: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Option<Record> {
         let mine: Vec<usize> = match device {
             Some(d) => self.by_device.get(d)?.clone(),
@@ -594,13 +631,7 @@ impl Group {
         self.record(&logged, &read, now_ms, now)
     }
 
-    fn record(
-        &mut self,
-        logged: &[usize],
-        read: &[Option<TagValue>],
-        now_ms: i64,
-        now: DateTime<Utc>,
-    ) -> Option<Record> {
+    fn record(&mut self, logged: &[usize], read: &[Option<TagValue>], now_ms: i64, now: Timestamp) -> Option<Record> {
         let time = Some(time_cell(now));
         let (columns, rows) = match self.spec.layout {
             Layout::Narrow => {
@@ -665,7 +696,6 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use opentag_core::config::{Device, Scale, Tag};
     use serde_json::json;
     use std::cell::RefCell;
@@ -680,7 +710,7 @@ mod tests {
             scaled,
         ];
         let d = Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags);
-        vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }]
+        vec![Channel::new("P", vec![d])]
     }
 
     fn spec(extra: serde_json::Value) -> LogGroup {
@@ -713,8 +743,8 @@ mod tests {
         }
     }
 
-    fn at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap()
+    fn at() -> Timestamp {
+        Timestamp::utc(2026, 12, 3, 10, 0, 0).unwrap()
     }
 
     fn row(cells: &[Option<&str>]) -> Vec<Cell> {
@@ -722,6 +752,45 @@ mod tests {
     }
 
     const T: &str = "2026-12-03T10:00:00.000000Z";
+
+    /// `select.system`, a pattern or a condition that names a system tag: it is read where the tag store has it.
+    #[test]
+    fn system_tags_are_logged_and_looked_at() {
+        let slots = |g: &Group| -> Vec<(String, String, String)> {
+            g.items().iter().map(|i| (i.path.clone(), i.device.clone(), i.tag.clone())).collect()
+        };
+        let error = ("P/D/_System._Error".to_string(), "P.D._System".to_string(), "_Error".to_string());
+        let of = |select: serde_json::Value| Group::new(spec(json!({"select": select})), &channels()).unwrap();
+
+        let with = slots(&of(json!({"include": ["P/D/LEVEL"], "system": true})));
+        assert_eq!(with[0].0, "P/D/LEVEL");
+        assert!(with.contains(&error) && with.iter().any(|i| i.0 == "P/D/_Statistics._RequestsOk"), "{with:?}");
+        assert_eq!(slots(&of(json!({"include": ["P/D/LEVEL"]}))).len(), 1);
+        assert_eq!(slots(&of(json!({"include": ["P/*/_System._Error"]}))), std::slice::from_ref(&error));
+        let less = of(json!({"include": ["P/D/LEVEL"], "exclude": ["**/_Statistics.*"], "system": true}));
+        assert!(less.items().iter().all(|i| !i.path.contains("_Statistics")));
+
+        let wide = Group::new(
+            spec(json!({"layout": "wide", "select": {"include": ["P/D/_System._LastGood", "P/D/_System._Error"]}})),
+            &channels(),
+        )
+        .unwrap();
+        let columns: Vec<_> = wide.items().iter().map(|i| (i.column, i.device.as_str())).collect();
+        assert_eq!(columns, [(ColType::Time, "P.D._System"), (ColType::Bool, "P.D._System")]);
+
+        let when = json!({"tag": "P/D/_System._Error", "op": "==", "value": true});
+        let mut g = Group::new(spec(json!({"trigger": {"kind": "condition", "when": when}})), &channels()).unwrap();
+        assert!(g.watched_devices().contains(&"P.D._System"));
+        let failing = std::cell::Cell::new(false);
+        let read = |device: &str, tag: &str| {
+            let system = (device, tag) == ("P.D._System", "_Error");
+            Some(TagValue::good(if system { Value::Bool(failing.get()) } else { Value::Int(1) }, at()))
+        };
+        g.start(&read, 0);
+        assert!(g.changed("P.D._System", &read, 10, at()).is_none());
+        failing.set(true);
+        assert!(g.changed("P.D._System", &read, 20, at()).is_some(), "the device began to fail");
+    }
 
     #[test]
     fn narrow_rows_of_an_interval_group() {
@@ -823,7 +892,7 @@ mod tests {
             Tag { array: Some(vec![2, 2]), ..Tag::new("GRID", "40010", DType::Float32) },
         ];
         let d = Device::new("P/D", "P", "D", "modbus_tcp", "192.0.2.1", 502, tags);
-        let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }];
+        let channels = vec![Channel::new("P", vec![d])];
         let mut g = Group::new(
             spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
                         "select": {"include": ["P/D/ROW", "P/D/GRID"]}})),
@@ -848,7 +917,7 @@ mod tests {
             Tag::new("BYTE", "h", DType::Int8),
         ];
         let d = Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags);
-        let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }];
+        let channels = vec![Channel::new("P", vec![d])];
         let mut g = Group::new(
             spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
                         "select": {"include": ["P/D/WHEN", "P/D/BCD", "P/D/BYTE"]}})),

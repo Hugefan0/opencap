@@ -22,6 +22,7 @@ use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
 
 use crate::address::{plan_device, DevicePlan, VarPlan};
 use crate::auth::Authenticator;
+use crate::client_rates::ItemRates;
 use crate::conditions::{self, Conditions, Sources, WithConditionsBuilder};
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
@@ -66,6 +67,8 @@ pub struct OpcUaNorth {
     dynamic: Option<std::sync::Arc<opentag_core::dynamic::DynamicTags>>,
     /// Is a device worth waiting for (not demoted, not fenced)? A Read of a new dynamic tag waits only when it is.
     dynamic_gate: Option<crate::dynamic::Gate>,
+    /// The intervals the clients ask for, for the devices with `scan_mode: client` (#111). `None`: they are told to nobody.
+    client_rates: Option<std::sync::Arc<ItemRates>>,
 }
 
 impl OpcUaNorth {
@@ -90,7 +93,15 @@ impl OpcUaNorth {
             path_index: true,
             dynamic: None,
             dynamic_gate: None,
+            client_rates: None,
         })
+    }
+
+    /// Tell `registry` how often the clients want the tags of the devices with `scan_mode: client` (#111, D-769). What this
+    /// server asked for is gone when it stops.
+    pub fn with_client_rates(mut self, registry: &std::sync::Arc<opentag_core::client_rates::ClientRates>) -> Self {
+        self.client_rates = self.devices.iter().any(|d| d.client_tags() > 0).then(|| ItemRates::new(registry));
+        self
     }
 
     /// Serve dynamic tags (TAG-13, D-650): a NodeId `Channel.Device.<address>[@type]` that is not in the address space makes a
@@ -212,6 +223,7 @@ impl OpcUaNorth {
                         status: self.status.clone(),
                     }
                 }),
+                self.client_rates.clone(),
             ))
             .token(token);
         {
@@ -281,6 +293,24 @@ impl OpcUaNorth {
         }
         b.build()
     }
+}
+
+/// The variables of the tags that are read as often as the clients ask (`scan_mode: client`).
+fn following(
+    devices: &[Device],
+    vars: &HashMap<String, HashMap<String, Var>>,
+) -> HashMap<NodeId, crate::client_rates::Watched> {
+    let mut out = HashMap::new();
+    for device in devices {
+        let Some(vars) = vars.get(&device.id).filter(|_| device.client_tags() > 0) else { continue };
+        let id: std::sync::Arc<str> = device.id.as_str().into();
+        for tag in device.tags.iter().filter(|t| device.follows_clients(t)) {
+            if let Some(var) = vars.get(&tag.name) {
+                out.insert(var.node.clone(), (id.clone(), tag.name.as_str().into()));
+            }
+        }
+    }
+    out
 }
 
 fn add_device(
@@ -415,6 +445,9 @@ impl NorthPlugin for OpcUaNorth {
             // the sessions that held the dynamic tags are gone with the server
             registry.clear();
         }
+        if let Some(rates) = &self.client_rates {
+            rates.close();
+        }
         if let Err(e) = &result {
             status.set_error(e.to_string());
         }
@@ -470,6 +503,10 @@ impl OpcUaNorth {
         self.conditions.set_sources(sources);
         // the tree is built: what the path index may hold of it (nothing yet, nobody is connected) is forgotten all the same
         tags.invalidate();
+
+        if let Some(rates) = &self.client_rates {
+            rates.bind(following(&self.devices, &map));
+        }
 
         let given = lock(&self.listener).take();
         status.set_running(true);
@@ -630,6 +667,12 @@ impl OpcUaNorth {
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSessionCount),
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSubscriptionCount),
                     );
+                    // a client that went away without a word: its items, and what they hold, go here
+                    let sessions = n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CumulatedSessionCount);
+                    let lost = nm.inner().forget_lost(&subs, sessions);
+                    if let Some(d) = &dyn_nodes {
+                        d.items_removed(lost);
+                    }
                     status.set_rejected(
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_RejectedRequestsCount),
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_SecurityRejectedRequestsCount),

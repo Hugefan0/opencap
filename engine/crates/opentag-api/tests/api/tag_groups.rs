@@ -506,9 +506,6 @@ async fn a_device_or_channel_that_something_names_is_not_deleted_and_a_put_canno
     assert_eq!(places(&r), named);
     a.edit("PATCH", DEV, json!({"tags": body["tags"]})).await.expect(409);
     assert_eq!(files(), before, "a refusal writes neither the project nor the audit log");
-    // the id cannot move, so no tag path changes under a device write
-    let r = a.edit("PATCH", DEV, json!({"name": "PLC9"})).await.expect(409);
-    assert!(r["detail"].to_string().contains("not implemented"), "{r}");
     // a PUT that keeps every tag goes through, with whatever else it changes
     let mut keep = d.project()["channels"][0]["devices"][0].clone();
     keep["host"] = json!("192.0.2.77");

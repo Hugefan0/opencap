@@ -178,6 +178,12 @@
           self.refreshAll();
           if (self.ds !== b) self.say((n ? tr("disc.added", { n: n }) + " " : "") + why);
         }
+        // The reason stands below the field, and x-show shows it in a timer of its own: before that there is nothing to scroll to.
+        function toTheReason(tries) {
+          var field = self.ds === b && document.querySelector("#ds-list [aria-invalid=true]"), line = field && field.closest("tr");
+          if (line && line.querySelector(".field-error").getClientRects().length) { field.focus(); line.scrollIntoView({ block: "nearest" }); }
+          else if (tries) setTimeout(function () { toTheReason(tries - 1); }, 20);
+        }
         (function next() {
           var row = rows[n];
           if (!row) { end(""); return; }
@@ -187,11 +193,7 @@
           }, function (e) {
             row.error = self.dsRefusal(e); row.bad = e.status === 409 || e.status === 422;
             end(row.error);
-            self.$nextTick(function () {
-              var field = document.querySelector("#ds-list [aria-invalid=true]");
-              // the reason stands below the field
-              if (field) { field.focus(); field.closest("tr").scrollIntoView({ block: "nearest" }); }
-            });
+            if (row.bad) toTheReason(50);
           });
         })();
       }

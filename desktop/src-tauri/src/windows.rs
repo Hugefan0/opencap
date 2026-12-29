@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use opentag_desktop_core::Page;
+use opentag_desktop_core::{is_inside_app, Page};
 use serde_json::Value;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -123,6 +123,10 @@ impl Windows {
 
     fn make(&self, page: Page, url: &str, more: bool) -> Result<(), String> {
         let url: Url = url.parse().map_err(|e| format!("{url}: {e}"))?;
+        // an entry of an older version, or of a list that somebody edited
+        if is_inside_app(&url) {
+            return Err(format!("{url}: this address belongs to the app itself"));
+        }
         // a label can be used again only when its window is gone, so each window has one of its own
         let label = format!("engine-{}", self.made.fetch_add(1, Ordering::Relaxed));
         self.engines().push(EngineWindow { label: label.clone(), page: page.clone(), more });

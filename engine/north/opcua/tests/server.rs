@@ -242,11 +242,7 @@ async fn a_server_that_cannot_bind_ends_the_plugin_with_the_reason() {
 }
 
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-opcua-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d = std::env::temp_dir().join(format!("opentag-opcua-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

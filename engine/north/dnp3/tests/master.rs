@@ -8,16 +8,18 @@ use std::time::Duration;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use opentag_core::config::dnp3_server::Dnp3ServerCfg;
+use opentag_core::config::dnp3_server::{Dnp3ServerCfg, Dnp3ServerTransport};
 use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::{BlockRef, BrowseRequest, Driver};
 use opentag_core::health::{HealthStatus, State};
 use opentag_core::store::{DeviceWriter, TagStore};
+use opentag_core::time::Span;
 use opentag_core::value::{now_utc, Quality, TagValue, Value};
 use opentag_driver_dnp3::DnpDriver;
 use opentag_north::plugin::{DeviceStatusReader, NorthContext, NorthPlugin};
 use opentag_north::server::{Server, ServerReport};
 use opentag_north_dnp3::{Dnp3North, Dnp3Status};
+use opentag_testkit::wait::eventually;
 
 const DEVICE: &str = "SITE/PLC";
 
@@ -68,11 +70,22 @@ async fn rig_with(extra: serde_json::Value) -> Rig {
     });
     settings.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let cfg: Dnp3ServerCfg = serde_json::from_value(settings).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let transport = cfg.transport;
     let store = Arc::new(TagStore::with_options(64, None));
     let writer = store.register(&dev);
-    let north = Dnp3North::new(cfg, &[dev]).unwrap().with_listener(listener);
+    let north = Dnp3North::new(cfg, &[dev]).unwrap();
+    let (north, port) = match transport {
+        Dnp3ServerTransport::Tcp => {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            (north.with_listener(listener), port)
+        }
+        Dnp3ServerTransport::Udp => {
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            (north.with_socket(socket), port)
+        }
+    };
     let status = north.status();
     let st = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
     let mut ctx = NorthContext::new("dnp3", store.reader(), st);
@@ -166,10 +179,7 @@ async fn changes_reach_the_master_as_events_with_the_time_of_the_value() {
     assert_eq!(v["count"].value, Some(Value::Int(4_000_000_001)));
     for name in ["run", "level", "temp", "count"] {
         let t = v[name].source_ts.unwrap();
-        assert!(
-            t >= before - chrono::Duration::milliseconds(5) && t <= now_utc(),
-            "{name}: the time of the event: {t}"
-        );
+        assert!(t >= before - Span::from_millis(5) && t <= now_utc(), "{name}: the time of the event: {t:?}");
     }
     // the master confirmed: nothing is offered twice (the counters of the outstation say how many requests were READs)
     let again = read(&mut d, &block).await;
@@ -277,5 +287,64 @@ async fn a_master_with_another_link_address_gets_no_answer() {
     d.params = json!({"master_address": 99, "outstation_address": 10}).as_object().unwrap().clone();
     let mut stranger = DnpDriver::new(&d).unwrap();
     assert!(stranger.connect().await.is_err(), "an unlisted master is not answered, so it does not count as connected");
+    r.stop().await;
+}
+
+/// D-773: the same outstation over UDP, for a master that asks for link confirmation and for one that does not.
+#[tokio::test]
+async fn over_udp_masters_read_take_events_and_are_sent_reports() {
+    let r = rig_with(json!({"transport": "udp", "unsolicited": true})).await;
+    let mut polls = master(r.port, json!({"transport": "udp", "link_confirm": true}));
+    let mut listens = master(r.port, json!({"transport": "udp", "unsolicited": true}));
+    for d in [&mut polls, &mut listens] {
+        d.connect().await.unwrap();
+    }
+    assert_eq!(r.status.core().connections(), 2, "each address is a master of its own");
+    let block = plan(&polls, TAGS);
+    for d in [&mut polls, &mut listens] {
+        let v = read(d, &block).await;
+        assert_eq!(v["level"].value, Some(Value::Float(12.5)));
+        assert_eq!(v["count"].value, Some(Value::Int(4_000_000_000)));
+    }
+    r.set("Alarm", Value::Bool(true));
+    let confirmed = &r.status.counters.unsolicited_confirmed;
+    eventually("the report is confirmed", 5, || confirmed.load(std::sync::atomic::Ordering::Relaxed) == 1).await;
+    for d in [&mut polls, &mut listens] {
+        assert_eq!(read(d, &block).await["alarm"].value, Some(Value::Bool(true)));
+    }
+    r.stop().await;
+}
+
+/// A response of many frames is many datagrams; a request that is not for this outstation opens nothing.
+#[tokio::test]
+async fn over_udp_a_frame_is_a_datagram_and_only_a_listed_master_gets_a_place() {
+    use opentag_dnp3::link::{encode, Decoder, Frame};
+    let r = rig_with(json!({"transport": "udp", "max_fragment_size": 249})).await;
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket.connect(("127.0.0.1", r.port)).await.unwrap();
+    let read = |src: u16, dest: u16| {
+        let fragment = vec![0xC0, 0xC0, 0x01, 60, 1, 6]; // transport octet, READ of class 0
+        encode(&Frame { control: 0xC4, dest, src, data: fragment }).unwrap()
+    };
+    for refused in [read(99, 10), read(3, 11), b"\x05\x64 noise".to_vec()] {
+        socket.send(&refused).await.unwrap();
+    }
+    let dropped = &r.status.counters.frames_dropped;
+    eventually("they are dropped", 5, || dropped.load(std::sync::atomic::Ordering::Relaxed) == 3).await;
+    assert_eq!(r.status.core().connections_total(), 0);
+    // half a frame does not spoil the next datagram
+    socket.send(&read(3, 10)).await.unwrap();
+    let mut buf = [0u8; 2048];
+    let mut answer = async || {
+        let n = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buf)).await.expect("an answer").unwrap();
+        let mut decoder = Decoder::new();
+        decoder.push(&buf[..n]);
+        assert!(decoder.next_frame().is_some_and(|f| f.src == 10 && f.dest == 3), "a whole frame");
+        assert!(decoder.next_frame().is_none(), "and one only");
+    };
+    answer().await;
+    socket.send(&read(3, 10)[..12]).await.unwrap();
+    socket.send(&read(3, 10)).await.unwrap();
+    answer().await;
     r.stop().await;
 }

@@ -11,6 +11,7 @@ members = [
     "crates/opentag-bacnet",          # BACnet/IP codec, no I/O, read services only (ADR-0016)
     "crates/opentag-dnp3",            # DNP3 codec, no I/O (ADR-0015)
     "crates/opentag-iec104",          # IEC 60870-5-104 codec, no I/O, for the client and the read-only server (ADR-0017)
+    "crates/opentag-tls",             # certificate files and rustls settings where both sides show a certificate (D-772)
     "crates/opentag-plctag-sys",      # vendored libplctag, read-only FFI (ADR-0018)
     "crates/opentag-ab-server",       # libplctag ab_server simulator, test tool only
     "crates/opentag-conformance",     # shared conformance-vector harness (#40, ADR-0014)
@@ -21,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "3.0.0"          # FirmVersion in the payload is "opentag-<version>"
+version = "3.1.0"          # FirmVersion in the payload is "opentag-<version>"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -42,6 +43,7 @@ opentag-serial = { path = "crates/opentag-serial" }
 opentag-bacnet = { path = "crates/opentag-bacnet" }
 opentag-dnp3 = { path = "crates/opentag-dnp3" }
 opentag-iec104 = { path = "crates/opentag-iec104" }
+opentag-tls = { path = "crates/opentag-tls" }
 opentag-driver-modbus-tcp = { path = "drivers/modbus_tcp" }
 opentag-driver-melsec-mc = { path = "drivers/melsec_mc" }
 opentag-driver-s7 = { path = "drivers/s7" }
@@ -56,14 +58,13 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "pass
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-chrono-tz = "0.10"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }   # MIT, and the two below (MIT OR Apache-2.0): the API's accept loop (D-728); axum brings all three
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }   # Unlicense OR MIT: the calendar and the IANA zones, compiled in (D-785); used only by opentag-core (`time`)
 prometheus = { version = "0.14", default-features = false }
 odbc-api = { version = "30", default-features = false, features = ["odbc_version_3_80"] }   # data logger ODBC destination (feature `odbc`); links libodbc
 rand = "0.9"
@@ -84,6 +85,7 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp"] }
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }   # MIT OR Apache-2.0, by the authors of rustls: rustls over a tokio stream; already in the tree via rumqttc
 tokio-serial = { version = "5.4", default-features = false }   # MIT; serialport is MPL-2.0 (unmodified, ADR-0007), no libudev
 windows-service = "0.8"   # MIT OR Apache-2.0: the native Windows service (#57)
 tower = { version = "0.5", features = ["util"] }

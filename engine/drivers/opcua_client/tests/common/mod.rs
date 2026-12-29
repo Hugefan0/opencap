@@ -21,11 +21,7 @@ use opentag_core::worker::{ChannelWorker, PushStatus, WorkerOptions};
 use opentag_driver_opcua_client::{EnvFn, OpcUaClientDriver};
 
 pub fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uatest-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d = std::env::temp_dir().join(format!("opentag-uatest-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -47,7 +43,7 @@ impl Client {
         let factory: DriverFactory =
             Arc::new(move |d| Ok(Box::new(OpcUaClientDriver::with_env(d, env.clone())?) as Box<dyn Driver>));
         let plans = IndexMap::from([(dev.id.clone(), Arc::new(plan_device(&dev, &factory)))]);
-        let channel = Channel { name: dev.channel.clone(), enabled: true, devices: vec![dev.clone()] };
+        let channel = Channel::new(dev.channel.clone(), vec![dev.clone()]);
         let store = Arc::new(TagStore::new());
         let opts = WorkerOptions {
             start_jitter: 0.0,

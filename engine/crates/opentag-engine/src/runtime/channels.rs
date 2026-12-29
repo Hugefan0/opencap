@@ -106,6 +106,7 @@ impl Poller {
             wanted.iter().map(|(name, c)| (name.clone(), channel_digest(c))).collect();
         let mut changes = Changes::default();
         let stats_interval_s = rlock(&self.loaded).poller.stats_interval_s;
+        self.turns.set_mode(rlock(&self.loaded).poller.serialization_mode); // also for the workers that go on
         let registry = Registry::build(wanted.values(), &self.factory);
         let mut running = wlock(&self.channels);
         running.registry = registry;
@@ -181,6 +182,8 @@ impl Poller {
             on_cycle: Some(on_cycle),
             fence: Some(self.fence.clone()),
             dynamic: Some(self.dynamic.clone()),
+            turns: self.turns.clone(),
+            client_rates: Some(self.client_rates.clone()),
             ..Default::default()
         };
         let worker = ChannelWorker::new(channel, &plans, self.store.clone(), self.factory.clone(), options);
@@ -243,11 +246,23 @@ impl Poller {
         let channels = self.each_channel(|(channel, worker)| {
             let device = |device: &Device| {
                 let status = worker.map_or_else(|| json!({"state": "offline"}), |w| device_status_json(w, &device.id));
-                json!({"id": device.id, "driver": device.driver, "state": status["state"],
-                       "last_good": status.get("last_good"), "errors": status.get("errors"),
-                       "cycle_ms": status.get("cycle_ms")})
+                let mut out = json!({"id": device.id, "driver": device.driver, "state": status["state"],
+                                     "last_good": status.get("last_good"), "errors": status.get("errors"),
+                                     "cycle_ms": status.get("cycle_ms")});
+                if let Some(mode) = status.get("scan_mode") {
+                    out["scan_mode"] = mode.clone();
+                }
+                out
             };
-            json!({"name": channel.name, "devices": channel.devices.iter().map(device).collect::<Vec<Value>>()})
+            // configured tags, as `tags` of the channel routes (D-778)
+            let tags: usize = channel.devices.iter().map(|d| d.tags.len()).sum();
+            let mut out =
+                json!({"name": channel.name, "tags": tags, "devices": channel.devices.iter().map(device).collect::<Vec<Value>>()});
+            if let Some(t) = worker.and_then(|w| w.turns()) {
+                out["serialization"] = json!({"group": t.group, "owner": t.owner, "turns": t.turns,
+                    "owned_seconds": t.owned_seconds, "transactions_per_turn": t.transactions_per_turn});
+            }
+            out
         });
         Value::Array(channels)
     }
@@ -261,6 +276,16 @@ pub(super) fn device_status_json(worker: &ChannelWorker, id: &str) -> Value {
         "cycle_ms": s.cycle_ms, "last_error": s.last_error, "last_reason": s.last_reason,
         "connected": s.connected,
     });
+    // only for a device with alternates (DEV-18)
+    if let Some(p) = &s.path {
+        out["active_path"] = json!(p.active);
+        out["path_switches"] = json!(p.switches);
+    }
+    // only for a device that is not periodic (#111): one that is read on demand is not offline because of a fault
+    let mode = worker.scan_mode(id);
+    if !mode.is_periodic() {
+        out["scan_mode"] = json!(mode.as_str());
+    }
     // only for a device with subscribed tags (D-460): a polled device's status is as it was
     if let Some(p) = &s.push {
         out["push"] = json!({

@@ -127,13 +127,20 @@ refused when the tags are planned: the values of IEC 104 are binary.
 | `gi_timeout_s` | seconds | 30 | an interrogation must be confirmed and terminated within this time |
 | `time_zone` | IANA name | `UTC` | the zone of the station's time tags |
 | `use_device_time` | bool | true | use the station's time tags as `source_ts` |
+| `standby_connections` | list of str | `[]` | more connections to the **same station**, `host` or `host:port` each (IPv6 as `[2001:db8::7]:2404`), at most 7: a [redundancy group](#redundancy-group) |
+| `standby_retry_s` | seconds | 10 | how long after it failed a connection that is not in use is opened again |
+| `tls` | bool | false | speak [TLS](#tls) with a certificate on both sides (IEC 62351-3; the usual port is 19998) |
+| `tls_server_name` | str \| null | null | the name or address in the station's certificate; null: the host of the connection |
+| `ca_file` | str \| null | null | path of the certificates of the authorities that sign the station's certificate; needed with `tls` |
+| `certificate`, `private_key` | str \| null | null | paths of OpenTag's certificate (with its chain) and key; needed with `tls` |
+| `bind_address` | str \| null | null | local IP address to connect from (all connections of a group) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 The timers have the names and the defaults of IEC 60870-5-104 (k, w, t0 to t3). Fractions of a second down to 0.05 are
 accepted for tests. The device's `timeout_ms` is not used by the link: t1 is.
 
 ## How it reads
 
-- One connection per device. After TCP connects the driver sends STARTDT act and waits for the confirmation (t1), then
+- One connection, or several with a [redundancy group](#redundancy-group). After TCP connects the driver sends STARTDT act and waits for the confirmation (t1), then
   sends a general interrogation (QOI 20) for each common address, one at a time. The station answers with ACT_CON, the
   objects (cause 20) and ACT_TERM; a missing ACT_TERM is accepted once `gi_timeout_s` has passed with the objects in.
 - The station's values are kept as they arrive: spontaneous (3), periodic (1), background (2) and interrogation (20 to 36,
@@ -149,6 +156,55 @@ accepted for tests. The device's `timeout_ms` is not used by the link: t1 is.
   `asdus`, `spontaneous`, `periodic`, `interrogations`, `counter_interrogations`, `initialisations`, `unknown_types`,
   `undecodable`, `device_time_rejected`.
 
+## Redundancy group
+
+Many stations have two network cards, or let the control centre in over two networks. In IEC 60870-5-104 these connections are a
+**redundancy group**: all are open, one has data transfer.
+
+```json
+"host": "192.0.2.20", "port": 2404,
+"params": {"standby_connections": ["198.51.100.20"], "t1_s": 5}
+```
+
+- `host` comes first, then the standbys in their order. OpenTag opens all of them, starts data transfer (STARTDT) on one and keeps the
+  others alive with test frames (TESTFR, every `t3_s`).
+- When the connection in use closes, or does not answer within `t1_s`, the next one that is open is started and the **station is interrogated
+  again**. The tags keep their values and quality while that lasts. They get `bad_comm` only when no connection is left.
+- So `t1_s` says how long a dead network goes unnoticed: with the default up to 15 s, after up to `t3_s` of silence.
+- OpenTag does not go back by itself when the first connection returns. It is a standby then.
+- The log has `iec104.switchover`, `iec104.standby_lost` and `iec104.standby_ready`. `identity` and **Test connection** list the
+  connections with their state and count the switch-overs.
+
+**A redundancy group or a second address?** Use `standby_connections` for the connections of **one** station, which knows all of them and has the
+same data on each. For two separate stations or gateways, or a station that lets only one connection in, do not: give the
+device [other addresses](../../configuration/paths.md) (`hosts`), which are tried only after the first has failed
+([D-767](../../decisions.md)). A device cannot have both: the configuration is refused, because the standbys belong
+to the station at `host`.
+
+## TLS
+
+```json
+"host": "192.0.2.20", "port": 19998,
+"params": {
+  "tls": true,
+  "ca_file": "/etc/opentag/iec104/ca.pem",
+  "certificate": "/etc/opentag/iec104/opentag.pem",
+  "private_key": "/etc/opentag/iec104/opentag.key"
+}
+```
+
+- **Both sides show a certificate.** OpenTag accepts a station whose certificate an authority in `ca_file` signed, and shows its own. There is no
+  setting that skips the check.
+- The certificate of the station has to have the host of the connection, name or IP address, as a *subject alternative name*. The common name
+  does not count. If it has another name in it, say which in `tls_server_name`.
+- TLS 1.2 and 1.3, with ECDHE key exchange and AES-GCM or ChaCha20-Poly1305. A station that has only the older suites without ECDHE, or
+  wants to renegotiate, does not work. Keys may be RSA (2048 bits or more), ECDSA P-256 or P-384, or Ed25519. Some stations take RSA only.
+- PEM or DER files; the key has no passphrase, so let only the user of the engine read it.
+- **The files are chosen on the computer of the engine,** with `opentag-engine config import project.json`. The web UI and the API show the paths and
+  change everything else, but refuse a path that the project does not have yet. Exports have the paths and never what is in the files.
+- The files are read again for every connection. After a certificate was renewed, the next connection uses it.
+- `tls` holds for the standby connections, too.
+
 ## Browsing and generating tags
 
 **Browse tags** (and **Auto-generate tags**), or `opentag-engine browse RTU/Feeder1`, list what the station reported in its
@@ -161,16 +217,28 @@ that is not in its interrogation answer cannot be found.
 ## Importing from KEPServerEX
 
 A device of the KEPServerEX driver "IEC 60870-5-104 Client" is imported as `iec104` (port 2404 unless it names another).
-The host, the port and the common address are read by the suffix of their property key, and the report says that this is
-**not verified against a real export**. Tag addresses are kept as they are; one that is not in the `CA.IOA` form reads
-`bad_config`, and the report says so. Browse the device to generate tags instead.
+The host, the port, the common address, k, w, the timers, the originator address and the interrogation periods are taken over
+([which key becomes what](../../driver_params.md)). The keys are **not verified against a real export**, and
+the report says so. It also names what is left out: clock synchronisation, the test command, and the time zone, which you set as `time_zone`. The tag addresses are converted with the table of PTC's manual (2025, pages 18 to 23); the tag CSV of such a device, too:
+
+| KEPServerEX | OpenTag |
+|---|---|
+| `M_SP`, `M_DP`, `M_ST`, `M_BO` (`M_DP.200.Value`) | `200.SP`, `200.DP`, `200.ST`, `200.BO` |
+| `M_ME_NV`, `M_ME_SV`, `M_ME_FV` | `700.NA`, `700.NB`, `700.NC` |
+| `M_IT.800.Value` | `800.IT` |
+| `.Timestamp` | `.TIME` |
+| `.QualityDesc` | `.FLAGS` (not for a counter) |
+| `.CurrentValue`, `.CurrentTimestamp`, `.CurrentQualityDesc` | the same as without `Current`: OpenTag keeps the newest value |
+
+Imported disabled, with the address and a line in the report: `C_*` and `Command.*` (OpenTag never sends a command), one bit
+of a bit string (`M_BO.4.Value.0`), `COT`, `Transient`, and `SQ` and `QualityDesc` of a counter. An address in another form is
+kept as it is.
 
 ## Limits
 
 - Controlling station only (client). The IEC 104 server for SCADA is a separate feature: [IEC 60870-5-104 server](../../northbound/iec104-server.md).
 - No commands of any kind, no clock synchronisation, no parameter loading, no file transfer, no reset process.
-- No redundancy groups (one connection per device) and no TLS (IEC 62351-3). A station that allows one TCP connection
-  from one client is fine; one that needs a redundancy group is not covered.
+- Redundancy groups and TLS are tested against the simulator and lib60870-C only. Certificate revocation lists are not read.
 - Not read: types outside the table above (protection events 38 to 40, packed status 20, 31's variants of other profiles,
   commands echoed by a station); they are counted and ignored.
 - Tested against the simulator and lib60870-C only; a real device may differ in its time zone, in how it terminates an

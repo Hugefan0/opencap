@@ -113,4 +113,5 @@ device type, product code, serial number and status.
 
 ## Parameters
 
-See [Driver parameters](../../driver_params.md): `max_reply_bytes` is the only one.
+See [Driver parameters](../../driver_params.md): `max_reply_bytes`, and `bind_address`
+([local address](../../driver_params.md#local-address-and-host-names)).

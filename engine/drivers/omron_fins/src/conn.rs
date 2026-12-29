@@ -2,6 +2,9 @@
 //! SID and command code; anything else (a late reply to a request that timed out, another
 //! client's traffic) is dropped while waiting. Every frame passes `wire::check_read_only`.
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,6 +28,8 @@ enum Link {
 
 pub struct Conn {
     link: Link,
+    /// The address the frames go to (D-781).
+    pub peer: SocketAddr,
     pub route: Route,
     sid: u8,
     /// frames dropped because their SID or command did not match
@@ -59,17 +64,15 @@ impl Conn {
     pub async fn udp(
         host: &str,
         port: u16,
+        bind: Option<IpAddr>,
         local_port: u16,
         mut route: Route,
         src_node: Option<u8>,
     ) -> Result<Conn, String> {
-        let target = tokio::net::lookup_host((host, port))
+        let target = net::resolve(host, port, bind).await.map_err(|e| format!("cannot resolve {host}: {e}"))?[0];
+        let socket = net::bind_udp(target, bind, local_port)
             .await
-            .map_err(|e| format!("cannot resolve {host}: {e}"))?
-            .next()
-            .ok_or_else(|| format!("cannot resolve {host}"))?;
-        let bind = if target.is_ipv4() { format!("0.0.0.0:{local_port}") } else { format!("[::]:{local_port}") };
-        let socket = UdpSocket::bind(&bind).await.map_err(|e| format!("cannot bind UDP {bind}: {e}"))?;
+            .map_err(|e| format!("cannot bind UDP port {local_port}: {e}"))?;
         socket.connect(target).await.map_err(|e| format!("cannot reach {target}: {e}"))?;
         route.sa1 = match src_node {
             Some(n) => n,
@@ -81,7 +84,7 @@ impl Conn {
                 _ => 1,
             },
         };
-        Ok(Conn { link: Link::Udp(socket), route, sid: 0, dropped: 0 })
+        Ok(Conn { link: Link::Udp(socket), peer: target, route, sid: 0, dropped: 0 })
     }
 
     /// TCP: connect and run the node address handshake. DA1 becomes the node the unit reports,
@@ -89,12 +92,13 @@ impl Conn {
     pub async fn tcp(
         host: &str,
         port: u16,
+        bind: Option<IpAddr>,
         mut route: Route,
         src_node: Option<u8>,
         timeout: Duration,
     ) -> Result<Conn, String> {
         let ms = timeout.as_millis();
-        let mut stream = match tokio::time::timeout(timeout, TcpStream::connect((host, port))).await {
+        let (mut stream, peer) = match tokio::time::timeout(timeout, net::connect_tcp(host, port, bind)).await {
             Err(_) => return Err(format!("no answer within {ms} ms")),
             Ok(Err(e)) => return Err(format!("refused or unreachable ({e})")),
             Ok(Ok(s)) => s,
@@ -124,7 +128,7 @@ impl Conn {
         let server = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
         route.sa1 = client as u8;
         route.da1 = server as u8;
-        Ok(Conn { link: Link::Tcp(stream), route, sid: 0, dropped: 0 })
+        Ok(Conn { link: Link::Tcp(stream), peer, route, sid: 0, dropped: 0 })
     }
 
     pub fn is_tcp(&self) -> bool {

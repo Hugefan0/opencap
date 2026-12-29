@@ -5,7 +5,7 @@
 //! D-159 removed), so it is not this encoder's own output. No generator is left: a change of the payload is an edit of
 //! that file.
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::Value as Json;
 
 use opentag_core::config::{Device, PayloadCfg};
@@ -46,8 +46,8 @@ fn quality(s: &str) -> Quality {
     }
 }
 
-fn ts(v: &Json) -> Option<DateTime<Utc>> {
-    v.as_str().map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc))
+fn ts(v: &Json) -> Option<Timestamp> {
+    v.as_str().map(|s| Timestamp::parse(s).unwrap())
 }
 
 fn load() -> Json {

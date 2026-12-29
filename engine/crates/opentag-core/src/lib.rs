@@ -5,6 +5,7 @@
 //! on the wire and into the payloads is pinned by the vectors in `tests/conformance/`.
 
 pub mod accounts;
+pub mod client_rates;
 pub mod config;
 pub mod decode;
 pub mod device_time;
@@ -12,10 +13,13 @@ pub mod discover;
 pub mod driver;
 pub mod dtypes;
 pub mod dynamic;
+pub mod estimate;
 pub mod eventlog;
 pub mod health;
 pub mod metrics;
+pub mod net;
 pub mod params;
+mod path;
 pub mod push;
 pub mod pyfmt;
 pub mod reasons;
@@ -25,7 +29,10 @@ pub mod secrets;
 pub mod store;
 pub mod system_tags;
 pub mod text;
+pub mod time;
+pub mod turn;
 pub mod value;
+mod wire;
 pub mod worker;
 #[cfg(feature = "writes")]
 pub mod writes;

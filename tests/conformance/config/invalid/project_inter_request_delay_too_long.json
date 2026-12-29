@@ -1,0 +1,31 @@
+{
+  "document": "project",
+  "expected_error": "inter_request_delay_ms must be between 0 and 300000",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "A",
+        "devices": [
+          {
+            "id": "A/D",
+            "channel": "A",
+            "name": "D",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ],
+            "inter_request_delay_ms": 300001
+          }
+        ]
+      }
+    ]
+  }
+}

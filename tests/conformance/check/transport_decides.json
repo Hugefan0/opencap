@@ -1,0 +1,196 @@
+{
+  "description": "A driver whose transport is a parameter: over TCP each device has a connection to the outstation, over UDP there is none, and a serial line is shared",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "T1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "192.0.2.70",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "T2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "192.0.2.70",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ],
+          "params": {
+            "transport": "tcp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "U1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "192.0.2.70",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ],
+          "params": {
+            "transport": "udp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "U2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "192.0.2.70",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ],
+          "params": {
+            "transport": "udp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "S1",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "/dev/ttyS1",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ],
+          "params": {
+            "transport": "serial"
+          }
+        }
+      ]
+    },
+    {
+      "name": "S2",
+      "devices": [
+        {
+          "name": "D",
+          "driver": "dnp3",
+          "host": "/dev/ttyS1",
+          "port": 20000,
+          "scan_ms": 10000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "AI:0",
+              "dtype": "float32"
+            }
+          ],
+          "params": {
+            "transport": "serial"
+          }
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "192.0.2.70:20000",
+      "channels": [
+        "T1",
+        "T2"
+      ],
+      "devices": [
+        "T1/D",
+        "T2/D"
+      ],
+      "connections": 2,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (T1, T2) poll 192.0.2.70:20000: 2 device(s), up to 2 connection(s)"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "serial /dev/ttyS1",
+      "channels": [
+        "S1",
+        "S2"
+      ],
+      "devices": [
+        "S1/D",
+        "S2/D"
+      ],
+      "connections": 1,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": true,
+      "text": "2 channels (S1, S2) poll serial /dev/ttyS1: 2 device(s) on one line, so the channels wait for each other"
+    },
+    {
+      "kind": "shared_endpoint",
+      "endpoint": "udp 192.0.2.70:20000",
+      "channels": [
+        "U1",
+        "U2"
+      ],
+      "devices": [
+        "U1/D",
+        "U2/D"
+      ],
+      "connections": null,
+      "limit": null,
+      "limit_of": null,
+      "over_limit": false,
+      "one_line": false,
+      "text": "2 channels (U1, U2) poll udp 192.0.2.70:20000: 2 device(s)"
+    }
+  ]
+}

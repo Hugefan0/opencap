@@ -13,11 +13,44 @@
     "AnalogValue.100.PresentValue",
     "2.100.85"
   ],
+  "address_help": [
+    {
+      "area": "Analog object, present value",
+      "form": "AI:n, AO:n, AV:n",
+      "example": "AI:1",
+      "dtype": "float32"
+    },
+    {
+      "area": "Binary object, present value",
+      "form": "BI:n, BO:n, BV:n",
+      "example": "BI:2",
+      "dtype": "bool"
+    },
+    {
+      "area": "Multi-state object, present value",
+      "form": "MI:n, MO:n, MV:n",
+      "example": "MV:4",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Another property",
+      "form": "Object:n.Property",
+      "example": "AI:1.Units",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Reported by the device (COV)",
+      "form": "Object:n COV",
+      "example": "AI:7 COV",
+      "dtype": "float32"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/bacnet-ip/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); IPv4, not with discover without a bbmd"},
       "bbmd": {
         "description": "a BBMD to register with as a foreign device: host or host:port (null: none)",
         "type": [

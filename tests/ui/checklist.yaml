@@ -249,6 +249,28 @@ checks:
         - not_see: "#ws-log"
         - menu: [View, event log]
         - see: "#ws-log"
+    - check: An admin traces the OPC UA server for a few minutes
+      as: ada
+      steps:
+        - open: "#/tree/events"
+        - click: "#ev-tab-trace"
+        - see: {in: "#tc-status", text: No trace is running.}
+        - click: Start trace
+        - see: {in: "#tc-status", text: Tracing until}
+        - click: Pause
+        - see: {in: "#tc-mode", text: Paused}
+        - fill: {"input[name=tc-find]": Read}
+        - download: {click: "button[name=tc-export]", name: opentag-trace-, has: opentag_trace}
+        - click: Stop trace
+        - see: {in: "#tc-status", text: No trace is running.}
+        - click: "#ev-tab-events"
+        - see: "#ws-pane-events"
+    - check: A viewer has no Trace tab
+      as: vera
+      steps:
+        - open: "#/tree/events"
+        - see: "#ws-pane-events"
+        - not_see: "#ev-tab-trace"
     - check: Properties and About
       as: vera
       steps:
@@ -282,7 +304,7 @@ checks:
         - open: "#/config"
         - see: ["#view-config", Water Plant]
         - open: "#/check"
-        - see: ["#view-check", Mixer]
+        - see: ["#view-check", Mixer, "#check-outboxes"]
         - open: "#/import"
         - see: "#import-form"
         - open: "#/audit"
@@ -413,12 +435,16 @@ checks:
         - menu: [Edit, New Tag]
         - fill: {"input[name=tag-name]": Pressure, "input[name=tag-address]": nonsense}
         - select: {"select[name=tag-dtype]": uint16}
+        - see: {in: "#tag-address-says", text: "Not valid:"}
         - click: "#ws-tdlg .ws-dlg-foot button.primary"
         - see: not a Modbus address
         - fill: {"input[name=tag-address]": "400002"}
+        - tick: "input[name=tag-scaled]"
+        - select: {"select[name=tag-scale-dtype]": int32}
         - click: "#ws-tdlg .ws-dlg-foot button.primary"
         - not_see: "#ws-tdlg"
         - see: {in: "#ws-tags", text: Pressure 400002 uint16}
+        - engine_says: {get: /api/v1/devices/Boiler House/Boiler1/tags, has: '"dtype":"int32"'}
     - check: A description edited in the table is saved
       as: ada
       steps:
@@ -535,6 +561,37 @@ checks:
         - not_see: "#ws-gdlg"
         - see: {in: "#ws-tags", text: Renamed}
         - not_see: {in: "#ws-tags", text: Bulk1}
+    - check: A channel is described, and says how many tags it has
+      as: ada
+      steps:
+        - open: "#/channel/Water Plant"
+        - see: {in: "#channel-size", text: Tags configured}
+        - fill: {"#channel-form input[name=description]": Intake pumps}
+        - click: Save channel
+        - engine_says: {get: /api/v1/channels/Water Plant, has: '"description":"Intake pumps"'}
+        - open: "#/tree"
+        - see: {in: "#ws-channels", text: Intake pumps}
+    - check: A device is renamed after a look at what changes, and renamed back
+      as: ada
+      steps:
+        - open: "#/tree/dev/Water Plant/Pump2"
+        - right_click: {on: {in: "#tree-list li", text: Pump2}, then: Rename or move device}
+        - fill: {"input[name=move-name]": Booster}
+        - click: Show what changes
+        - see: {in: "#ws-mv-told", text: Nothing else in the project has the old name.}
+        - click: Rename to Water Plant/Booster
+        - not_see: "#ws-mvdlg"
+        - see: {in: "#tree-list", text: Booster}
+        - not_see: {in: "#tree-list", text: Pump2}
+        - engine_says: {get: /api/v1/devices/Water Plant/Booster/tags, has: '"name":"Renamed"'}
+        - right_click: {on: {in: "#tree-list li", text: Booster}, then: Rename or move device}
+        - fill: {"input[name=move-name]": Pump2}
+        - click: Show what changes
+        - see: {in: "#ws-mv-told", text: Nothing else in the project has the old name.}
+        - click: Rename to Water Plant/Pump2
+        - not_see: "#ws-mvdlg"
+        - see: {in: "#tree-list", text: Pump2}
+        - not_see: {in: "#tree-list", text: Booster}
     - check: Two people change the project, and the second is told instead of overwriting
       as: ada
       steps:
@@ -576,8 +633,11 @@ checks:
       steps:
         - open: "#/alarms"
         - click: "#al-new"
-        - select: {"#al-dlg select[name=al-device]": Water Plant/Tank1}
-        - select: {"#al-dlg select[name=al-tag]": Setpoint}
+        - click: "#al-pick"
+        - fill: {"#pick-dlg input[name=pick-search]": setpoint}
+        - click: {in: "#pick-tree .br-row", text: Water Plant/Tank1/Setpoint}
+        - click: "#pick-ok"
+        - not_see: "#pick-dlg"
         - click: "#al-save"
         - see: Switch on at least one limit.
         - tick: "#al-dlg input[name=al-on-hi]"
@@ -679,6 +739,17 @@ checks:
         - see: "#drv-errors"
         - press: Escape
         - not_see: "#drv-dlg"
+    - check: A time window can follow the clock of a time zone
+      as: ada
+      steps:
+        - open: "#/tree/advanced"
+        - click: "#drv-new"
+        - select: {"#drv-dlg select[name=drv-kind]": Time window}
+        - select: {"#drv-dlg select[name=drv-window-mode]": "tumbling: one window after the other, the last that ended"}
+        - not_see: "#drv-dlg input[name=drv-time-zone]"
+        - tick: "#drv-dlg input[name=drv-window-clock]"
+        - see: "#drv-dlg input[name=drv-time-zone]"
+        - press: Escape
 
   Writing to a PLC:
     - check: A value outside the limits never leaves

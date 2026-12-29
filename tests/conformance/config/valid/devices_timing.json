@@ -1,0 +1,31 @@
+{
+  "document": "devices",
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "Radio",
+        "inter_device_delay_ms": 60000,
+        "devices": [
+          {
+            "id": "Radio/RTU1",
+            "channel": "Radio",
+            "name": "RTU1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "400001",
+                "dtype": "uint16"
+              }
+            ],
+            "connect_timeout_ms": 30000,
+            "inter_request_delay_ms": 300000
+          }
+        ]
+      }
+    ]
+  }
+}

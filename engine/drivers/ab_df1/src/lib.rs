@@ -16,6 +16,7 @@ pub mod link;
 pub mod params;
 pub mod request;
 
+use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use tracing::{debug, warn};
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, Driver, DriverError, Plan, ReadResult};
+use opentag_core::time::Timestamp;
 use opentag_core::value::now_utc;
 use opentag_driver_ab_pccc::status::{is_config_status, pccc_status_text};
 use opentag_driver_ab_pccc::{decode_block, plan_pccc, PcccBlock, PcccParams};
@@ -45,6 +47,7 @@ pub struct AbDf1Driver {
     owner: u64,
     lease: Option<Lease<Df1Link>>,
     endpoint: Option<Endpoint>,
+    peer: Option<SocketAddr>,
     rejected: std::collections::HashSet<String>,
 }
 
@@ -60,6 +63,7 @@ impl AbDf1Driver {
             owner: new_owner_id(),
             lease: None,
             endpoint: None,
+            peer: None,
             rejected: Default::default(),
         })
     }
@@ -85,7 +89,7 @@ impl AbDf1Driver {
         cmd: u8,
         function: Vec<u8>,
         what: &str,
-    ) -> Result<(Df1Message, chrono::DateTime<chrono::Utc>), DriverError> {
+    ) -> Result<(Df1Message, Timestamp), DriverError> {
         let where_ = self.where_();
         let (timeout, p) = (self.timeout(), self.params.clone());
         let ack = Duration::from_millis(p.effective_ack_timeout_ms(self.device.timeout_ms).max(1) as u64);
@@ -100,12 +104,12 @@ impl AbDf1Driver {
         let dev = self.device.id.clone();
         match res {
             Ok(reply) => {
-                debug!(device = %dev, request = %what, tns = request.tns, sts = reply.sts, ms, "df1 request");
+                debug!(device = %dev, request = %what, tns = request.tns, sts = reply.sts, ms, "ab_df1.request");
                 Ok((reply, now_utc()))
             }
             Err(LinkError::Closed(e)) => {
                 io.drop_line();
-                debug!(device = %dev, request = %what, result = "conn_lost", error = %e, "df1 request");
+                debug!(device = %dev, request = %what, result = "conn_lost", error = %e, "ab_df1.request");
                 Err(DriverError::ConnectionLost(format!("{where_} {what}: {e}")))
             }
             Err(LinkError::Failure(e)) => {
@@ -113,7 +117,7 @@ impl AbDf1Driver {
                 if close {
                     io.drop_line();
                 }
-                debug!(device = %dev, request = %what, result = "link_failure", error = %e, ms, "df1 request");
+                debug!(device = %dev, request = %what, result = "link_failure", error = %e, ms, "ab_df1.request");
                 Err(DriverError::Comm(format!(
                     "{where_} {what}: {e}{}",
                     if close { "; line closed (close_on_timeout)" } else { "" }
@@ -143,6 +147,10 @@ impl Driver for AbDf1Driver {
     }
 
     /// Open (or join) the line: one attempt, bounded by `device.timeout_ms`.
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer.filter(|_| self.lease.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let endpoint = endpoint_for(&self.device).map_err(|e| DriverError::ConnectionLost(e.to_string()))?;
@@ -151,14 +159,17 @@ impl Driver for AbDf1Driver {
         let (timeout, check, dup) = (self.timeout(), self.params.error_check, self.params.duplicate_detect);
         let (kind, host, port) = endpoint.key();
         let opener = || async {
-            let stream = open_stream(&endpoint, timeout).await?;
-            Ok::<_, String>(Df1Link::new(stream, check, dup))
+            let (stream, peer) = open_stream(&endpoint, timeout).await?;
+            let mut link = Df1Link::new(stream, check, dup);
+            link.peer = peer;
+            Ok::<_, String>(link)
         };
         match LINES.acquire(("ab_df1", kind, host, port), self.owner, opener).await {
             Ok(lease) => {
                 // another device on the same line must use the same frame check
                 if let Some(mut io) = lease.io().await {
                     let line_check = io.conn().check;
+                    self.peer = io.conn().peer;
                     if line_check != check {
                         drop(io);
                         return Err(DriverError::ConnectionLost(format!(
@@ -170,12 +181,12 @@ impl Driver for AbDf1Driver {
                     }
                 }
                 let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
-                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "df1 connect");
+                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "ab_df1.connect");
                 self.lease = Some(lease);
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, result = "failed", reason = %reason, "df1 connect");
+                debug!(device = %self.device.id, result = "failed", reason = %reason, "ab_df1.connect");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -183,7 +194,7 @@ impl Driver for AbDf1Driver {
 
     async fn close(&mut self) {
         if self.lease.take().is_some() {
-            debug!(device = %self.device.id, "df1 close");
+            debug!(device = %self.device.id, "ab_df1.close");
         }
     }
 
@@ -216,7 +227,7 @@ impl Driver for AbDf1Driver {
             }
             let got = reply.reply_data();
             if got.len() != part.nbytes() {
-                debug!(device = %self.device.id, block = %part.address, got = got.len(), expected = part.nbytes(), "df1 reply size");
+                debug!(device = %self.device.id, block = %part.address, got = got.len(), expected = part.nbytes(), "ab_df1.reply_size");
                 data.extend_from_slice(got);
                 // the parts after a short one would sit at the wrong offsets: what is missing is reported by the decoder
                 break;
@@ -227,7 +238,7 @@ impl Driver for AbDf1Driver {
         let raw = pccc_values(block, data);
         let seq = as_sequence(&raw);
         Ok(tag_values(decode_block(block, seq.as_deref()), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "df1 decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_df1.decode_error");
         }))
     }
 

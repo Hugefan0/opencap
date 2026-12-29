@@ -4,7 +4,8 @@
     "instance": "n1",
     "derived": {
       "state_file": "data/derived-state.json",
-      "persist_interval_s": 30
+      "persist_interval_s": 30,
+      "window_persist_interval_s": 300
     }
   }
 }

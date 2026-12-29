@@ -2,7 +2,7 @@
 //! sequence numbers, the k and w windows and the timers t1, t2 and t3 (IEC 60870-5-104 section 5). The caller feeds it
 //! the bytes that arrive and the clock, and sends the frames it returns.
 //!
-//! - **STOPPED / STARTED.** A connection starts stopped. STARTDT act starts data transfer (answered with STARTDT con),
+//! - **STOPPED / STARTED.** (A connection of a redundancy group is stopped by [`Link::stop`] too, when another one starts.) A connection starts stopped. STARTDT act starts data transfer (answered with STARTDT con),
 //!   STOPDT act stops it (STOPDT con). TESTFR act is answered in both states. An I frame in the stopped state is a
 //!   protocol error and ends the connection.
 //! - **Sequence.** An I frame whose send number is not the next one expected, and an acknowledgement for a frame never
@@ -117,6 +117,12 @@ impl Link {
 
     pub fn started(&self) -> bool {
         self.started
+    }
+
+    /// Stop data transfer from this side, without a frame: another connection of the redundancy group has it now. What was
+    /// sent is still acknowledged, and test frames go on.
+    pub fn stop(&mut self) {
+        self.started = false;
     }
 
     /// The window has room and data transfer is on.
@@ -263,6 +269,22 @@ mod tests {
 
     fn i_frame(send: u16, recv: u16) -> Vec<u8> {
         apci::encode_i(send, recv, &[100, 1, 6, 0, 1, 0, 0, 0, 0, 20]).unwrap()
+    }
+
+    #[test]
+    fn a_stopped_link_takes_acknowledgements_and_test_frames_and_no_requests() {
+        let (mut l, now) = link(12, 8);
+        l.feed(now, &apci::encode_u(UFunction::StartDtAct)).unwrap();
+        l.send_i(now, &[1]).unwrap();
+        l.stop();
+        assert!(!l.started() && !l.can_send());
+        assert_eq!(l.feed(now, &apci::encode_s(1)).unwrap(), Received::default());
+        assert_eq!(l.in_flight(), 0);
+        assert_eq!(
+            l.feed(now, &apci::encode_u(UFunction::TestFrAct)).unwrap().frames,
+            [apci::encode_u(UFunction::TestFrCon)]
+        );
+        assert_eq!(l.feed(now, &i_frame(0, 1)), Err(LinkError::NotStarted));
     }
 
     #[test]

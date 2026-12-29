@@ -10,10 +10,11 @@ use opentag_alarms::Service as Alarms;
 use opentag_api::{
     BrowseFailure, BrowseTarget, CertAction, CertFailure, DerivedFailure, DiscoveryFailure, DiscoveryRequest,
     DiscoveryRun, EngineView, FieldCheckFailure, FieldCheckRequest, HistoryFailure, HistoryRequest, OutboxFailure,
-    OutboxOp, ReadOnceError, StreamFailure, StreamOp,
+    OutboxOp, ReadOnceError, StreamFailure, StreamOp, TraceFailure, TraceRequest,
 };
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::loader::from_json;
+use opentag_core::config::timing::connect_limit;
 use opentag_core::config::{config_revision, Device};
 use opentag_core::driver::{BrowseRequest, BrowseResult};
 use opentag_core::dynamic::slot_name;
@@ -63,6 +64,10 @@ impl EngineView for Poller {
 
     fn system_tags(&self, prefix: &str) -> Value {
         json!({"items": self.systags.items(prefix), "revision": config_revision(&self.config_dir)})
+    }
+
+    fn system_tag_names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        self.systags.names(prefix)
     }
 
     fn redundancy(&self) -> Value {
@@ -158,11 +163,13 @@ impl EngineView for Poller {
         let worker = self.worker_for(device_id)?;
         let plan = self.device_plan_of(device_id)?;
         let device = &plan.device;
+        let (connect, from) = connect_limit(device, plan.connect_timeout);
         let mut out = json!({
             "id": device.id, "channel": device.channel, "driver": device.driver, "host": device.host, "port": device.port,
             "enabled": device.enabled, "tags": device.tags.len(), "blocks": plan.blocks(),
             "bad_config": plan.invalid().keys().cloned().collect::<Vec<_>>(), "plan_error": plan.error,
             "topic": device.publish.topic, "sub_device_id": device.publish.sub_device_id,
+            "connect_timeout": {"effective_ms": connect.as_millis() as u64, "source": from.as_str()},
         });
         if let (Value::Object(out), Value::Object(status)) = (&mut out, device_status_json(&worker, device_id)) {
             out.extend(status);
@@ -313,6 +320,28 @@ impl EngineView for Poller {
     fn opcua_certificate_action(&self, thumbprint: &str, action: CertAction) -> Result<Value, CertFailure> {
         let cfg = rlock(&self.loaded).poller.opcua_server.clone();
         opcua::certificate_action(&cfg, thumbprint, action)
+    }
+
+    fn trace_start(
+        &self,
+        server: &str,
+        request: TraceRequest,
+        who: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        opcua::trace_start(&self.opcua, server, request, who, record)
+    }
+
+    fn trace_stop(
+        &self,
+        server: &str,
+        record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        opcua::trace_stop(server, record)
+    }
+
+    fn trace_read(&self, server: &str, after: u64, limit: usize) -> Result<Value, TraceFailure> {
+        opcua::trace_read(server, after, limit)
     }
 
     fn north_server_status(&self, name: &str) -> Option<Value> {

@@ -9,11 +9,44 @@
     "T4:0.ACC",
     "ST10:0"
   ],
+  "address_help": [
+    {
+      "area": "Integer file",
+      "form": "Nf:element",
+      "example": "N7:0",
+      "dtype": "int16"
+    },
+    {
+      "area": "Float file",
+      "form": "Ff:element",
+      "example": "F8:3",
+      "dtype": "float32"
+    },
+    {
+      "area": "Bit file, one bit",
+      "form": "Bf:element/bit",
+      "example": "B3:0/5",
+      "dtype": "bool"
+    },
+    {
+      "area": "Timer",
+      "form": "Tf:element.member",
+      "example": "T4:0.ACC",
+      "dtype": "int16"
+    },
+    {
+      "area": "Text file",
+      "form": "STf:element",
+      "example": "ST10:0",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); transport tcp only"},
       "ack_timeout_ms": {
         "default": 1000,
         "description": "wait for the link-level ACK",

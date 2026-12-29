@@ -4,20 +4,22 @@
 //!
 //! Nothing here writes. `status` of an error is the HTTP status the API answers with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value as Json};
 
+use super::browse::Browse;
 use super::cache::DirCache;
 use super::history_tags::HistoryTags;
 use super::loader::{is_v2, load_project, ConfigError, PROJECT_FILE};
 use super::logger_edit::history_sources;
 use super::writes::WriteFailure;
-use super::{config_revision, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
+use super::{config_revision, groups, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
 use super::{Channel, DType, Device, ProjectV2};
 use crate::pyfmt::py_repr_str as r;
+use crate::time::{Digits, Zone};
 
 /// A failed read: the HTTP status, a message, and for a 422 one `{loc, msg, type}` per fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,12 +170,18 @@ pub struct ConfigReader {
     /// The warnings of `load_config`, or why it fails.
     validity: DirCache<Result<Vec<String>, String>>,
     history: DirCache<Arc<HistoryTags>>,
+    browse: DirCache<Arc<Browse>>,
 }
 
 impl ConfigReader {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        let (parsed, validity, history) = (DirCache::default(), DirCache::default(), DirCache::default());
-        Self { dir: dir.into(), parsed, validity, history }
+        Self {
+            dir: dir.into(),
+            parsed: DirCache::default(),
+            validity: DirCache::default(),
+            history: DirCache::default(),
+            browse: DirCache::default(),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -213,18 +221,44 @@ impl ConfigReader {
     }
 
     fn device_summary(dev: &Device) -> Json {
-        json!({
+        let mut out = json!({
             "id": dev.id, "channel": dev.channel, "name": dev.name, "driver": dev.driver,
             "host": dev.host, "port": dev.port, "enabled": dev.enabled,
             "scan_ms": dev.scan_ms, "tags": dev.tags.len(), "sub_device_id": dev.publish.sub_device_id,
-        })
+        });
+        if let Some(d) = &dev.description {
+            out["description"] = json!(d);
+        }
+        out
+    }
+
+    /// What a channel says of itself (D-778): the settings it has in the project, the drivers of its devices, and how many
+    /// tags are configured under it and how many of those are switched on, by themselves and by their groups. Whether
+    /// the channel or the device is enabled does not count. A walk over flags, nothing is copied.
+    fn channel_summary(channel: &Channel) -> Map<String, Json> {
+        let drivers: BTreeSet<&str> = channel.devices.iter().map(|d| d.driver.as_str()).collect();
+        let tags: usize = channel.devices.iter().map(|d| d.tags.len()).sum();
+        let enabled: usize = channel.devices.iter().map(groups::enabled_tags).sum();
+        let mut out = match json!(channel.settings()) {
+            Json::Object(settings) => settings,
+            _ => Map::new(),
+        };
+        out.insert("enabled".into(), json!(channel.enabled));
+        out.insert("drivers".into(), json!(drivers));
+        out.insert("tags".into(), json!(tags));
+        out.insert("tags_enabled".into(), json!(enabled));
+        out
     }
 
     pub fn list_channels(&self) -> Result<Json, ReadError> {
         let st = self.state()?;
         let channels: Vec<Json> = Self::channels(&st)
             .iter()
-            .map(|c| json!({"name": c.name, "enabled": c.enabled, "devices": c.devices.len()}))
+            .map(|c| {
+                let mut out = Self::channel_summary(c);
+                out.insert("devices".into(), json!(c.devices.len()));
+                Json::Object(out)
+            })
             .collect();
         Ok(json!({"channels": channels, "revision": st.revision}))
     }
@@ -234,7 +268,10 @@ impl ConfigReader {
         for c in Self::channels(&st) {
             if c.name == name {
                 let devices: Vec<Json> = c.devices.iter().map(Self::device_summary).collect();
-                return Ok(json!({"name": name, "enabled": c.enabled, "devices": devices, "revision": st.revision}));
+                let mut out = Self::channel_summary(c);
+                out.insert("devices".into(), json!(devices));
+                out.insert("revision".into(), json!(st.revision));
+                return Ok(Json::Object(out));
             }
         }
         Err(ReadError::not_found(format!("unknown channel {}", r(name))))
@@ -264,6 +301,18 @@ impl ConfigReader {
         Err(ReadError::not_found(format!("unknown device {}", r(id))))
     }
 
+    /// The device without its tags and groups, to look at a tag that it does not have yet.
+    pub fn device_without_tags(&self, id: &str) -> Result<Json, ReadError> {
+        let st = self.state()?;
+        let found = Self::channels(&st).iter().flat_map(|c| &c.devices).find(|d| d.id == id);
+        let device = found.ok_or_else(|| ReadError::not_found(format!("unknown device {}", r(id))))?;
+        let mut bare =
+            Device::new(&device.id, &device.channel, &device.name, &device.driver, &device.host, device.port, vec![]);
+        bare.params = device.params.clone();
+        bare.scan_ms = device.scan_ms;
+        Self::device_json(&bare)
+    }
+
     pub fn get_tag(&self, id: &str, tag: &str) -> Result<Json, ReadError> {
         let dev = self.get_device(id)?;
         for t in dev["device"]["tags"].as_array().into_iter().flatten() {
@@ -279,6 +328,14 @@ impl ConfigReader {
         self.history.get_or(&self.dir, || {
             let State { revision, project } = self.state()?;
             Ok(Arc::new(HistoryTags::new(revision, project, &history_sources(&self.dir)?)))
+        })
+    }
+
+    /// The channels, devices, groups and tags, to look through a level at a time.
+    pub fn browse(&self) -> Result<Arc<Browse>, ReadError> {
+        self.browse.get_or(&self.dir, || {
+            let State { revision, project } = self.state()?;
+            Ok(Arc::new(Browse::new(revision, project)))
         })
     }
 
@@ -304,9 +361,7 @@ impl ConfigReader {
         for name in names {
             let entry = match std::fs::metadata(self.dir.join(name)) {
                 Ok(m) => {
-                    let modified = m.modified().ok().map(|t| {
-                        chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
-                    });
+                    let modified = m.modified().ok().map(|t| Zone::UTC.at(t.into()).rfc3339(Digits::Secs));
                     json!({"exists": true, "bytes": m.len(), "modified": modified})
                 }
                 Err(_) => json!({"exists": false}),

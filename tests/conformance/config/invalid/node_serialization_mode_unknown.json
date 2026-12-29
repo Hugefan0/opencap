@@ -1,0 +1,8 @@
+{
+  "document": "node",
+  "expected_error": "unknown variant",
+  "data": {
+    "instance": "edge-1",
+    "serialization_mode": "round_robin"
+  }
+}

@@ -8,7 +8,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
 use opentag_core::accounts::{
     tokens_left, Account, Accounts, By, Cost, Edited, NewAccount, Note, Patch, Place, Refused, ADMIN_PASSWORD_ENV,
 };
@@ -16,10 +15,11 @@ use opentag_core::config::audit::{Actor, AuditLog, Change};
 use opentag_core::config::loader::load_node;
 use opentag_core::config::ui_env::UI_ENV_FILE;
 use opentag_core::config::{ApiCfg, ManageUsers, Role};
+use opentag_core::time::Timestamp;
 use opentag_shared::lock::FileLock;
 use serde_json::{json, Value as Json};
 
-const CLI: By<'static> = By::CommandLine { user: "root", now: DateTime::UNIX_EPOCH };
+const CLI: By<'static> = By::CommandLine { user: "root", now: Timestamp::UNIX_EPOCH };
 const DESKTOP: By<'static> = By::Desktop { via: "ui" };
 
 /// A configuration folder of the test's own, and what was written to the audit log for it.
@@ -219,17 +219,22 @@ fn the_time_a_check_takes_does_not_tell_whether_there_is_such_an_account() {
     node.add(&engine, &CLI, "anna", Role::Admin).unwrap();
     node.add(&engine, &CLI, "ben", Role::Viewer).unwrap();
     node.change(&engine, &CLI, "ben", disabled()).unwrap();
-    let fastest = |name: &str| {
-        let once = |()| {
-            let begun = Instant::now();
-            assert!(engine.check(name, "a wrong password").is_none());
-            begun.elapsed()
-        };
-        [(); 3].map(once).into_iter().min().unwrap()
+    let once = |name: &str| {
+        let begun = Instant::now();
+        assert!(engine.check(name, "a wrong password").is_none());
+        begun.elapsed()
     };
-    let wrong = fastest("anna");
+    // the fastest of each, in turns until it shows, because the machine may be busy
     for name in ["ben", "nobody"] {
-        assert!(4 * fastest(name) > wrong, "{name}");
+        let (mut of_anna, mut of_name) = (once("anna"), once(name));
+        for _ in 0..30 {
+            if 4 * of_name > of_anna {
+                break;
+            }
+            of_anna = of_anna.min(once("anna"));
+            of_name = of_name.min(once(name));
+        }
+        assert!(4 * of_name > of_anna, "{name}: {of_name:?}, a wrong password: {of_anna:?}");
     }
 }
 

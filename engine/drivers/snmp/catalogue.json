@@ -12,6 +12,44 @@
     "trap.last_oid",
     "trap.count"
   ],
+  "address_help": [
+    {
+      "area": "Object by its number",
+      "form": "OID",
+      "example": "1.3.6.1.2.1.1.3.0",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Object by its name",
+      "form": "name.index",
+      "example": "sysUpTime.0",
+      "dtype": "uint32"
+    },
+    {
+      "area": "64-bit counter",
+      "form": "name.index",
+      "example": "ifHCInOctets.1",
+      "dtype": "uint64"
+    },
+    {
+      "area": "The object after it",
+      "form": "next:OID",
+      "example": "next:ifDescr",
+      "dtype": "string"
+    },
+    {
+      "area": "Last trap (needs the parameter traps)",
+      "form": "trap.last_oid",
+      "example": "trap.last_oid",
+      "dtype": "string"
+    },
+    {
+      "area": "Traps received (needs the parameter traps)",
+      "form": "trap.count",
+      "example": "trap.count",
+      "dtype": "uint32"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

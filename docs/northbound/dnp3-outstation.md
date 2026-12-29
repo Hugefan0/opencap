@@ -1,6 +1,6 @@
 # DNP3 outstation
 
-OpenTag can serve its tags as a **DNP3 outstation** over TCP (IEEE 1815), so a utility SCADA master (Geo SCADA, VTScada,
+OpenTag can serve its tags as a **DNP3 outstation** over TCP or UDP (IEEE 1815), so a utility SCADA master (Geo SCADA, VTScada,
 zenon, or any other DNP3 master) can poll them with **quality flags and time stamps**. It is **read-only**: a master reads
 points, and every control, write, freeze, restart or file request is refused with the answer the standard gives for it and
 never reaches the tag store, a driver or a PLC (ADR-0008).
@@ -33,13 +33,14 @@ dnp3_server:
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Start the outstation. |
+| `transport` | `tcp` | `tcp` or `udp` ([below](#udp)). |
 | `bind`, `port` | `127.0.0.1`, `20000` | Where it listens. |
 | `allow_remote` | `false` | Required to bind to anything but loopback. DNP3 as served here has no authentication or encryption. |
 | `allowed_clients` | `[]` | Client IP addresses that may connect (exact addresses); empty: any. Use it, and a firewall, on a network. |
 | `outstation_address` | `10` | The data link address of this outstation (0 to 65519). A frame for another address is dropped. |
 | `master_addresses` | `[1]` | The link addresses of the masters that are served; a frame from any other source is dropped. `[]`: any. |
 | `max_connections` | `4` | More connections are closed at once. Each connection is a master of its own, see [Events](#events). |
-| `idle_timeout_s` | `600` | A connection that sends nothing for this long is closed; `0`: never. Counted from the last byte the master sent. |
+| `idle_timeout_s` | `600` | A connection that sends nothing for this long is closed; `0`: never (not with `udp`). Counted from the last byte the master sent. |
 | `confirm_timeout_s` | `10` | How long a response waits for the master's CONFIRM. |
 | `unsolicited` | `false` | Answer ENABLE_UNSOLICITED and send events to a master that asked for them, without a poll ([below](#unsolicited-responses)). Off: ENABLE_UNSOLICITED gets IIN2.0 and the master polls. |
 | `max_fragment_size` | `2048` | The largest application fragment sent (249 to 4096). A longer response is sent in several fragments. |
@@ -64,6 +65,15 @@ g32v3 (32-bit integers) for any other; counter g20v1 and g22v5; frozen counter g
 project (a device was renamed or removed) is skipped with a log line (`dnp3_server_tag_not_in_project`) instead of
 stopping the outstation. Mistakes in the file (a duplicate index, a variation the type does not have, a bind to the
 network without `allow_remote`) are refused when it loads.
+
+### UDP
+
+With `transport: udp` the outstation answers datagrams on `bind` and `port` instead of TCP connections. Each address a master sends from
+counts as a connection: it has its own events, and it is forgotten after `idle_timeout_s`. A master that starts again usually sends from
+another port. When all `max_connections` places are taken, it gets the one of its own host that has been silent for longest.
+
+Whoever can send a datagram can also put somebody else's address on it, and the answer is much longer than the question. So list the masters in
+`allowed_clients` and let a firewall drop everything else. A serial line is not served.
 
 ## What a master can read
 

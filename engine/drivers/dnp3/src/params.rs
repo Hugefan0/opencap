@@ -37,6 +37,10 @@ pub struct DnpParams {
     pub subscribe: bool,
     /// Milliseconds between event polls (a class 1/2/3 read) of a subscribed device; 0 = none (unsolicited only).
     pub event_poll_ms: u32,
+    /// Send user data with link-layer confirmation (D-773).
+    pub link_confirm: bool,
+    /// UDP: the local port the outstation answers to; 0: any free one.
+    pub local_port: u16,
 }
 
 /// Default of `event_poll_ms`, and its limits.
@@ -73,6 +77,7 @@ impl DnpParams {
                     .into(),
             );
         }
+        opentag_serial::SerialSettings::from_params(&device.params)?; // a wrong one shows when the device is planned
         Ok(Self {
             master_address,
             outstation_address,
@@ -83,6 +88,8 @@ impl DnpParams {
             device_time: p.choice("device_time", &times, "must be auto, always or never")?.unwrap_or(DeviceTime::Auto),
             subscribe,
             event_poll_ms,
+            link_confirm: p.flag("link_confirm", false)?,
+            local_port: p.int("local_port", 0..=u16::MAX)?.unwrap_or(0),
         })
     }
 }

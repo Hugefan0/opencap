@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::Driver;
+use opentag_core::time::Span;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_driver_iec104::Iec104Driver;
 use opentag_north::server::ServerReport;
@@ -120,7 +121,7 @@ async fn a_spontaneous_change_reaches_the_client_with_its_quality_and_source_tim
     assert_eq!(float(&read(&mut d, &tags).await["level"]), 12.5);
 
     // a change beyond the deadband: M_ME_TF_1, cause 3, with the time the tag store holds
-    let t1 = t0() + chrono::Duration::minutes(5);
+    let t1 = t0() + Span::from_mins(5);
     r.set_at("Level", Value::Float(20.25), t1);
     let v = until(&mut d, &tags, "the new level", |v| v["level"].value == Some(Value::Float(20.25))).await;
     assert_eq!(v["level"].quality, Quality::Good);
@@ -139,7 +140,7 @@ async fn a_spontaneous_change_reaches_the_client_with_its_quality_and_source_tim
     r.set_quality("Level", Quality::Stale);
     until(&mut d, &tags, "NT", |v| v["level"].quality == Quality::Stale).await;
     // good again
-    r.set_at("Level", Value::Float(20.25), t1 + chrono::Duration::seconds(1));
+    r.set_at("Level", Value::Float(20.25), t1 + Span::from_secs(1));
     until(&mut d, &tags, "good again", |v| v["level"].quality == Quality::Good).await;
 
     // the value came by itself: one general interrogation only, and the server counted its spontaneous objects

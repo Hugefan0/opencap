@@ -1,0 +1,168 @@
+0 iso 1970-01-01T00:00:00.000Z
+0 epoch_ms 0
+0 local UTC 1970-01-01T00:00:00.000+00:00
+0 local Europe/Berlin 1970-01-01T01:00:00.000+01:00
+0 local Asia/Calcutta 1970-01-01T05:30:00.000+05:30
+0 local America/St_Johns 1969-12-31T20:30:00.000-03:30
+0 local Africa/Monrovia 1969-12-31T23:15:30.000-00:45
+0 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+-1 iso 1969-12-31T23:59:59.999Z
+-1 epoch_ms -1
+-1 local UTC 1969-12-31T23:59:59.999+00:00
+-1 local Europe/Berlin 1970-01-01T00:59:59.999+01:00
+-1 local Asia/Calcutta 1970-01-01T05:29:59.999+05:30
+-1 local America/St_Johns 1969-12-31T20:29:59.999-03:30
+-1 local Africa/Monrovia 1969-12-31T23:15:29.999-00:45
+-1 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2026-11-16T10:15:00Z" iso 2026-11-16T10:15:00.000Z
+"2026-11-16T10:15:00Z" epoch_ms 1794824100000
+"2026-11-16T10:15:00Z" local UTC 2026-11-16T10:15:00.000+00:00
+"2026-11-16T10:15:00Z" local Europe/Berlin 2026-11-16T11:15:00.000+01:00
+"2026-11-16T10:15:00Z" local Asia/Calcutta 2026-11-16T15:45:00.000+05:30
+"2026-11-16T10:15:00Z" local America/St_Johns 2026-11-16T06:45:00.000-03:30
+"2026-11-16T10:15:00Z" local Africa/Monrovia 2026-11-16T10:15:00.000+00:00
+"2026-11-16T10:15:00Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2026-11-16T10:15:00.123456789+05:30" iso 2026-11-16T04:45:00.123Z
+"2026-11-16T10:15:00.123456789+05:30" epoch_ms 1794804300123
+"2026-11-16T10:15:00.123456789+05:30" local UTC 2026-11-16T04:45:00.123+00:00
+"2026-11-16T10:15:00.123456789+05:30" local Europe/Berlin 2026-11-16T05:45:00.123+01:00
+"2026-11-16T10:15:00.123456789+05:30" local Asia/Calcutta 2026-11-16T10:15:00.123+05:30
+"2026-11-16T10:15:00.123456789+05:30" local America/St_Johns 2026-11-16T01:15:00.123-03:30
+"2026-11-16T10:15:00.123456789+05:30" local Africa/Monrovia 2026-11-16T04:45:00.123+00:00
+"2026-11-16T10:15:00.123456789+05:30" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2026-11-16T10:15:00.120Z" iso 2026-11-16T10:15:00.120Z
+"2026-11-16T10:15:00.120Z" epoch_ms 1794824100120
+"2026-11-16T10:15:00.120Z" local UTC 2026-11-16T10:15:00.120+00:00
+"2026-11-16T10:15:00.120Z" local Europe/Berlin 2026-11-16T11:15:00.120+01:00
+"2026-11-16T10:15:00.120Z" local Asia/Calcutta 2026-11-16T15:45:00.120+05:30
+"2026-11-16T10:15:00.120Z" local America/St_Johns 2026-11-16T06:45:00.120-03:30
+"2026-11-16T10:15:00.120Z" local Africa/Monrovia 2026-11-16T10:15:00.120+00:00
+"2026-11-16T10:15:00.120Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2026-11-16T10:15:00.000120Z" iso 2026-11-16T10:15:00.000Z
+"2026-11-16T10:15:00.000120Z" epoch_ms 1794824100000
+"2026-11-16T10:15:00.000120Z" local UTC 2026-11-16T10:15:00.000+00:00
+"2026-11-16T10:15:00.000120Z" local Europe/Berlin 2026-11-16T11:15:00.000+01:00
+"2026-11-16T10:15:00.000120Z" local Asia/Calcutta 2026-11-16T15:45:00.000+05:30
+"2026-11-16T10:15:00.000120Z" local America/St_Johns 2026-11-16T06:45:00.000-03:30
+"2026-11-16T10:15:00.000120Z" local Africa/Monrovia 2026-11-16T10:15:00.000+00:00
+"2026-11-16T10:15:00.000120Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2024-02-29T00:05:09.007Z" iso 2024-02-29T00:05:09.007Z
+"2024-02-29T00:05:09.007Z" epoch_ms 1709165109007
+"2024-02-29T00:05:09.007Z" local UTC 2024-02-29T00:05:09.007+00:00
+"2024-02-29T00:05:09.007Z" local Europe/Berlin 2024-02-29T01:05:09.007+01:00
+"2024-02-29T00:05:09.007Z" local Asia/Calcutta 2024-02-29T05:35:09.007+05:30
+"2024-02-29T00:05:09.007Z" local America/St_Johns 2024-02-28T20:35:09.007-03:30
+"2024-02-29T00:05:09.007Z" local Africa/Monrovia 2024-02-29T00:05:09.007+00:00
+"2024-02-29T00:05:09.007Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2024-12-30T12:00:00Z" iso 2024-12-30T12:00:00.000Z
+"2024-12-30T12:00:00Z" epoch_ms 1735560000000
+"2024-12-30T12:00:00Z" local UTC 2024-12-30T12:00:00.000+00:00
+"2024-12-30T12:00:00Z" local Europe/Berlin 2024-12-30T13:00:00.000+01:00
+"2024-12-30T12:00:00Z" local Asia/Calcutta 2024-12-30T17:30:00.000+05:30
+"2024-12-30T12:00:00Z" local America/St_Johns 2024-12-30T08:30:00.000-03:30
+"2024-12-30T12:00:00Z" local Africa/Monrovia 2024-12-30T12:00:00.000+00:00
+"2024-12-30T12:00:00Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2027-01-01T13:00:00Z" iso 2027-01-01T13:00:00.000Z
+"2027-01-01T13:00:00Z" epoch_ms 1798808400000
+"2027-01-01T13:00:00Z" local UTC 2027-01-01T13:00:00.000+00:00
+"2027-01-01T13:00:00Z" local Europe/Berlin 2027-01-01T14:00:00.000+01:00
+"2027-01-01T13:00:00Z" local Asia/Calcutta 2027-01-01T18:30:00.000+05:30
+"2027-01-01T13:00:00Z" local America/St_Johns 2027-01-01T09:30:00.000-03:30
+"2027-01-01T13:00:00Z" local Africa/Monrovia 2027-01-01T13:00:00.000+00:00
+"2027-01-01T13:00:00Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2023-01-01T23:59:59.999999Z" iso 2023-01-01T23:59:59.999Z
+"2023-01-01T23:59:59.999999Z" epoch_ms 1672617599999
+"2023-01-01T23:59:59.999999Z" local UTC 2023-01-01T23:59:59.999+00:00
+"2023-01-01T23:59:59.999999Z" local Europe/Berlin 2023-01-02T00:59:59.999+01:00
+"2023-01-01T23:59:59.999999Z" local Asia/Calcutta 2023-01-02T05:29:59.999+05:30
+"2023-01-01T23:59:59.999999Z" local America/St_Johns 2023-01-01T20:29:59.999-03:30
+"2023-01-01T23:59:59.999999Z" local Africa/Monrovia 2023-01-01T23:59:59.999+00:00
+"2023-01-01T23:59:59.999999Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2016-12-31T23:59:60.5Z" iso 2016-12-31T23:59:60.500Z
+"2016-12-31T23:59:60.5Z" epoch_ms 1483228800500
+"2016-12-31T23:59:60.5Z" local UTC 2016-12-31T23:59:60.500+00:00
+"2016-12-31T23:59:60.5Z" local Europe/Berlin 2017-01-01T00:59:60.500+01:00
+"2016-12-31T23:59:60.5Z" local Asia/Calcutta 2017-01-01T05:29:60.500+05:30
+"2016-12-31T23:59:60.5Z" local America/St_Johns 2016-12-31T20:29:60.500-03:30
+"2016-12-31T23:59:60.5Z" local Africa/Monrovia 2016-12-31T23:59:60.500+00:00
+"2016-12-31T23:59:60.5Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"0000-01-01T00:00:00Z" iso 0000-01-01T00:00:00.000Z
+"0000-01-01T00:00:00Z" epoch_ms -62167219200000
+"0000-01-01T00:00:00Z" local UTC 0000-01-01T00:00:00.000+00:00
+"0000-01-01T00:00:00Z" local Europe/Berlin 0000-01-01T00:53:28.000+00:53
+"0000-01-01T00:00:00Z" local Asia/Calcutta 0000-01-01T05:53:28.000+05:53
+"0000-01-01T00:00:00Z" local America/St_Johns -0001-12-31T20:29:08.000-03:31
+"0000-01-01T00:00:00Z" local Africa/Monrovia -0001-12-31T23:16:52.000-00:43
+"0000-01-01T00:00:00Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"0099-07-04T01:02:03Z" iso 0099-07-04T01:02:03.000Z
+"0099-07-04T01:02:03Z" epoch_ms -59027093877000
+"0099-07-04T01:02:03Z" local UTC 0099-07-04T01:02:03.000+00:00
+"0099-07-04T01:02:03Z" local Europe/Berlin 0099-07-04T01:55:31.000+00:53
+"0099-07-04T01:02:03Z" local Asia/Calcutta 0099-07-04T06:55:31.000+05:53
+"0099-07-04T01:02:03Z" local America/St_Johns 0099-07-03T21:31:11.000-03:31
+"0099-07-04T01:02:03Z" local Africa/Monrovia 0099-07-04T00:18:55.000-00:43
+"0099-07-04T01:02:03Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"9999-12-31T23:59:59Z" iso 9999-12-31T23:59:59.000Z
+"9999-12-31T23:59:59Z" epoch_ms 253402300799000
+"9999-12-31T23:59:59Z" local UTC 9999-12-31T23:59:59.000+00:00
+"9999-12-31T23:59:59Z" local Europe/Berlin +10000-01-01T00:59:59.000+01:00
+"9999-12-31T23:59:59Z" local Asia/Calcutta +10000-01-01T05:29:59.000+05:30
+"9999-12-31T23:59:59Z" local America/St_Johns 9999-12-31T20:29:59.000-03:30
+"9999-12-31T23:59:59Z" local Africa/Monrovia 9999-12-31T23:59:59.000+00:00
+"9999-12-31T23:59:59Z" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+253402300800000 iso +10000-01-01T00:00:00.000Z
+253402300800000 epoch_ms 253402300800000
+253402300800000 local UTC +10000-01-01T00:00:00.000+00:00
+253402300800000 local Europe/Berlin +10000-01-01T01:00:00.000+01:00
+253402300800000 local Asia/Calcutta +10000-01-01T05:30:00.000+05:30
+253402300800000 local America/St_Johns 9999-12-31T20:30:00.000-03:30
+253402300800000 local Africa/Monrovia +10000-01-01T00:00:00.000+00:00
+253402300800000 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+-62167219200001 iso -0001-12-31T23:59:59.999Z
+-62167219200001 epoch_ms -62167219200001
+-62167219200001 local UTC -0001-12-31T23:59:59.999+00:00
+-62167219200001 local Europe/Berlin 0000-01-01T00:53:27.999+00:53
+-62167219200001 local Asia/Calcutta 0000-01-01T05:53:27.999+05:53
+-62167219200001 local America/St_Johns -0001-12-31T20:29:07.999-03:31
+-62167219200001 local Africa/Monrovia -0001-12-31T23:16:51.999-00:43
+-62167219200001 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+8210266876799999 iso +262142-12-31T23:59:59.999Z
+8210266876799999 epoch_ms 8210266876799999
+8210266876800000 iso failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 epoch_ms failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local UTC failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local Europe/Berlin failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local Asia/Calcutta failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local America/St_Johns failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local Africa/Monrovia failed: line 1, column 1: a time filter needs a timestamp, got a number
+8210266876800000 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+1.5 iso failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 epoch_ms failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local UTC failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local Europe/Berlin failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local Asia/Calcutta failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local America/St_Johns failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local Africa/Monrovia failed: line 1, column 1: a time filter needs a timestamp, got a number
+1.5 local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+"2026-11-16" iso failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" epoch_ms failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local UTC failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local Europe/Berlin failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local Asia/Calcutta failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local America/St_Johns failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local Africa/Monrovia failed: line 1, column 1: a time filter needs a timestamp, got text
+"2026-11-16" local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+true iso failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true epoch_ms failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local UTC failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local Europe/Berlin failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local Asia/Calcutta failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local America/St_Johns failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local Africa/Monrovia failed: line 1, column 1: a time filter needs a timestamp, got a boolean
+true local Mars/Base refused: line 1, column 8: unknown time zone "Mars/Base"
+1900-01-01T00:00:00Z local Africa/Monrovia 1899-12-31T23:16:52.000-00:43
+1900-01-01T00:00:00Z local Europe/Amsterdam 1900-01-01T00:00:00.000+00:00
+1900-01-01T00:00:00Z local Asia/Kolkata 1900-01-01T05:21:10.000+05:21
+1971-06-01T00:00:00Z local Africa/Monrovia 1971-05-31T23:15:30.000-00:45
+1971-06-01T00:00:00Z local Europe/Amsterdam 1971-06-01T01:00:00.000+01:00
+1971-06-01T00:00:00Z local Asia/Kolkata 1971-06-01T05:30:00.000+05:30

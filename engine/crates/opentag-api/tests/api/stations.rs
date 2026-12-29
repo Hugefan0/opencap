@@ -166,7 +166,9 @@ async fn another_station_is_not_there_and_its_name_is_in_no_answer() {
     let names =
         |list: &Value, of: &str| list.as_array().unwrap().iter().map(|item| item[of].clone()).collect::<Vec<_>>();
     let get = async |path: &str| a.get(path).by("zoe").await.expect(200);
-    assert_eq!(names(&get("/api/v1/channels").await["channels"], "name"), [HERE]);
+    let channels = get("/api/v1/channels").await;
+    assert_eq!(names(&channels["channels"], "name"), [HERE]);
+    assert_eq!((&channels["channels"][0]["tags"], &channels["total"]), (&json!(1), &json!(1)), "no other's numbers");
     let devices = get("/api/v1/devices").await;
     assert_eq!((names(&devices["devices"], "id"), &devices["total"]), (vec![json!("Line 1/PLC")], &json!(1)));
     assert_eq!(get("/api/v1/devices?channel=Hidden 9").await["devices"], json!([]));
@@ -175,6 +177,13 @@ async fn another_station_is_not_there_and_its_name_is_in_no_answer() {
         (names(&status["channels"], "name"), &status["health"]["devices"]),
         (vec![json!(HERE)], &json!({"ok": 1}))
     );
+    // D-775: the same in the levels of the browse, and in a search through all of them
+    assert_eq!(names(&get("/api/v1/browse").await["items"], "path"), [HERE]);
+    let found = get("/api/v1/browse?q=level&include_system=true").await;
+    assert_eq!((names(&found["items"], "path"), &found["total"]), (vec![json!("Line 1/PLC/LEVEL")], &json!(1)));
+    for path in ["Hidden 9", "Hidden 9/PLC", "Hidden 9/_System"] {
+        a.get(&format!("/api/v1/browse?path={path}")).by("zoe").await.expect(404);
+    }
     let changed = json!({"added": [], "removed": [], "changed": [HERE]});
     assert_eq!((&status["config"]["channels"], &status["config"]["pending_reload"]), (&changed, &json!(true)));
     let counts = &get("/api/v1/project/status").await["counts"];
@@ -314,4 +323,87 @@ async fn nobody_gives_access_that_they_lack() {
     let refused =
         a.patch("/api/v1/users/zoe").by("hugo").json(json!({"password": password("other")})).await.expect(403);
     assert_eq!(refused["reason"], "not_yours");
+}
+
+/// The project with an alarm and a log group, whose names follow; whoever has access to the station keeps it.
+#[tokio::test]
+async fn access_goes_with_a_channel_to_its_new_name() {
+    let (d, _alarms, a) = plant().await;
+    make(&a, "zoe", json!({HERE: ["edit"], THERE: ["read"]})).await;
+    make(&a, "yan", json!({THERE: ["read"]})).await;
+    for who in ["zoe", "yan"] {
+        a.get("/api/v1/whoami").by(who).await.expect(200);
+    }
+    let path = format!("/api/v1/channels/{HERE}");
+    let name = json!({"name": "North"});
+
+    // somebody who edits at this station only does not say what stations are called
+    let revision = a.revision().await;
+    let refused = a.patch(&path).by("zoe").at(&revision).json(name.clone()).await.expect(403);
+    assert_eq!(refused["reason"], "role", "{refused}");
+
+    // the preview tells, and changes nobody
+    let told = a.edit("PATCH", &format!("{path}?dry_run=true"), name.clone()).await.expect(200);
+    assert_eq!((&told["dry_run"], &told["revision"]), (&json!(true), &json!(revision)));
+    assert!(told["warnings"].to_string().contains("1 account(s) have access to this station"), "{told}");
+    a.get("/api/v1/whoami").by("zoe").await.expect(200);
+    assert_eq!(a.revision().await, revision);
+
+    a.edit("PATCH", &path, name).await.expect(200);
+    let users = a.get("/api/v1/users").by(ADMIN).await.expect(200);
+    let at =
+        |name: &str| users["users"].as_array().unwrap().iter().find(|u| u["name"] == name).unwrap()["stations"].clone();
+    assert_eq!(at("zoe"), json!({"North": ["read", "edit"], THERE: ["read"]}));
+    assert_eq!(at("yan"), json!({THERE: ["read"]}));
+    assert_eq!(a.get("/api/v1/whoami").by("zoe").await.expect(401)["reason"], "session_ended");
+    a.get("/api/v1/whoami").by("yan").await.expect(200);
+    a.get("/api/v1/devices/North/PLC").basic("zoe", &password("zoe")).await.expect(200);
+    assert_eq!(d.project()["alarms"][0]["tag"], "North/PLC/LEVEL");
+    let lines = d.audited();
+    let entry = |action: &str| lines.iter().filter(|line| line["action"] == action).collect::<Vec<_>>();
+    assert_eq!(entry("station.rename")[0]["detail"], json!({"from": HERE, "to": "North", "accounts": ["zoe"]}));
+    assert_eq!((entry("station.rename").len(), entry("channel.rename").len()), (1, 1));
+}
+
+/// Access that was given for a name that no channel has yet is not joined with that of another station.
+#[tokio::test]
+async fn a_channel_does_not_take_a_name_that_accounts_have_access_to() {
+    let (d, _alarms, a) = plant().await;
+    make(&a, "zoe", json!({"North": ["edit"]})).await;
+    let before = (d.text("project.json"), d.audited(), a.revision().await);
+    let refused = a.edit("PATCH", &format!("/api/v1/channels/{HERE}"), json!({"name": "North"})).await.expect(409);
+    assert!(detail(&refused).contains("access to a station"), "{refused}");
+    assert_eq!((d.text("project.json"), d.audited(), a.revision().await), before);
+}
+
+/// The accounts are not changed when the project cannot be, and the other way round.
+#[tokio::test]
+async fn a_rename_that_is_refused_leaves_the_access() {
+    let (d, _alarms, a) = plant().await;
+    make(&a, "zoe", json!({HERE: ["edit"]})).await;
+    let before = (d.text("project.json"), d.audited());
+    a.edit("PATCH", &format!("/api/v1/channels/{HERE}"), json!({"name": THERE})).await.expect(409);
+    a.edit("PATCH", &format!("/api/v1/channels/{HERE}"), json!({"name": "a.b"})).await.expect(422);
+    a.get("/api/v1/whoami").by("zoe").await.expect(200);
+    assert_eq!((d.text("project.json"), d.audited()), before);
+}
+
+#[tokio::test]
+async fn a_device_goes_to_another_station_only_by_somebody_who_edits_at_both() {
+    let (d, _alarms, a) = plant().await;
+    make(&a, "zoe", json!({HERE: ["edit"], THERE: ["read"]})).await;
+    make(&a, "yan", json!({HERE: ["edit"]})).await;
+    let path = format!("/api/v1/devices/{HERE}/PLC");
+    let there = json!({"channel": THERE, "name": "PLC2"});
+    let revision = a.revision().await;
+    let ask = |who: &'static str, body: &Value| a.patch(&path).by(who).at(&revision).json(body.clone());
+    assert_eq!(ask("zoe", &there).await.expect(403)["reason"], "role");
+    // a station they do not see is like one that is not there
+    let hidden = ask("yan", &there).await.expect(422);
+    let unknown = ask("yan", &json!({"channel": "Nowhere", "name": "PLC2"})).await.expect(422);
+    assert_eq!(hidden.to_string().replace(THERE, "Nowhere"), unknown.to_string());
+    // another name at their own station is theirs to give
+    ask("yan", &json!({"name": "PLC9"})).await.expect(200);
+    a.edit("PATCH", &format!("/api/v1/devices/{HERE}/PLC9"), there).await.expect(200);
+    assert_eq!(d.project()["channels"][1]["devices"][1]["id"], format!("{THERE}/PLC2"));
 }

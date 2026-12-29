@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{SecondsFormat, Utc};
+use opentag_core::time::{Digits, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -166,7 +166,7 @@ impl Stream {
             out["filtered"] = json!(st.get(&st.filtered));
             out["errors"] = json!(st.get(&st.errors));
             if let Some((at, why)) = st.last_error() {
-                out["last_error"] = json!({"at": at.to_rfc3339_opts(SecondsFormat::Secs, true), "message": why});
+                out["last_error"] = json!({"at": at.rfc3339(Digits::Secs), "message": why});
             }
         }
         if let Some(n) = self.selected {
@@ -289,9 +289,9 @@ impl NorthAgent for StreamsAgent {
         };
         let plugin = StreamsPlugin::build_in(
             &specs,
-            Catalog::from_channels(&engine.channels_and_derived()),
+            catalog(engine, &specs, &node),
             sink.clone(),
-            Arc::new(Utc::now),
+            Arc::new(Timestamp::now),
             Some(events),
             ShapeLimits::from_node(&node.streams.script),
             env,
@@ -335,6 +335,17 @@ impl NorthAgent for StreamsAgent {
     }
 }
 
+/// The tags the streams can select. The connections of the streams have to be open: each has a folder of its own.
+fn catalog(engine: &Poller, specs: &[StreamSpec], node: &PollerConfig) -> Catalog {
+    let channels = engine.channels_and_derived();
+    let catalog = Catalog::from_channels(&channels);
+    if !specs.iter().any(|s| s.enabled && s.select.wants_system()) {
+        return catalog;
+    }
+    let tags = engine.node_folder_tags(node, specs);
+    catalog.with_system_tags(&channels).with_node_tags(tags.iter().map(|(path, value)| (path.as_str(), value.dtype())))
+}
+
 /// The events of the engine a stream can be triggered by, read from the lines of the event log.
 fn engine_events() -> broadcast::Receiver<EventObs> {
     let (tx, rx) = broadcast::channel(256);
@@ -343,7 +354,7 @@ fn engine_events() -> broadcast::Receiver<EventObs> {
         loop {
             match lines.recv().await {
                 Ok(line) => {
-                    if let Some(event) = parse_event_line(&line, Utc::now()) {
+                    if let Some(event) = parse_event_line(&line, Timestamp::now()) {
                         if tx.send(event).is_err() {
                             break; // the streams are gone (a reload built new ones)
                         }

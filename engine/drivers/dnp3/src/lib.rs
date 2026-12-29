@@ -1,4 +1,4 @@
-//! DNP3 (IEEE 1815) master over TCP, a native Rust read subset (ADR-0015): integrity polls (classes 1, 2, 3 and 0),
+//! DNP3 (IEEE 1815) master over TCP, a serial line or UDP (D-773), a native Rust read subset (ADR-0015): integrity polls (classes 1, 2, 3 and 0),
 //! event polls of classes 1..3, unsolicited responses (accepted always, asked for only when the device setting
 //! `unsolicited` is on), binary, double-bit, counter, frozen counter, analog and output-status points with their
 //! flags and event times.
@@ -18,7 +18,7 @@
 //! ([`Driver::service`]), and the outstation's unsolicited responses (when `unsolicited` is on) come in as they are
 //! sent. Everything on the wire is still READ, CONFIRM and ENABLE_UNSOLICITED.
 //!
-//! Errors: TCP failures and a closed connection -> ConnectionLost; no response within `timeout_ms` or a response
+//! Errors: a port that does not open and a closed connection -> ConnectionLost; no response within `timeout_ms` or a response
 //! that cannot be decoded -> Comm (the second request in a row without a reply also closes the connection, so
 //! that a dead but open one is replaced); a tag whose point the outstation never reports -> `bad_config`.
 
@@ -28,6 +28,7 @@ pub mod conn;
 pub mod params;
 pub mod station;
 pub mod subscribe;
+mod wire;
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -47,6 +48,7 @@ use opentag_core::push::PushSink;
 use opentag_core::sync::lock;
 use opentag_dnp3::app::{ReadItem, Request};
 use opentag_dnp3::response::Iin;
+use opentag_serial::{endpoint_for, Kind};
 
 pub use address::{parse_address, parse_point, AddressError, Attribute, PointAddress, PointKind, Reason};
 pub use params::{DeviceTime, DnpParams};
@@ -54,6 +56,7 @@ pub use station::{quality_of, Notice, Station};
 
 use conn::{ExchangeError, Session, Settings};
 use subscribe::Listener;
+use wire::Target;
 
 /// Requests in a row without a reply after which the connection is given up.
 const SILENT_LIMIT: u32 = 2;
@@ -182,10 +185,22 @@ impl DnpDriver {
     }
 
     fn where_(&self) -> String {
-        format!(
-            "{} (dnp3 {}:{}, outstation {})",
-            self.device.id, self.device.host, self.device.port, self.params.outstation_address
-        )
+        let at = match endpoint_for(&self.device) {
+            Ok(e) if e.kind != Kind::Tcp => e.describe(),
+            _ => format!("{}:{}", self.device.host, self.device.port),
+        };
+        format!("{} (dnp3 {at}, outstation {})", self.device.id, self.params.outstation_address)
+    }
+
+    /// Give the connection up; its port can be opened again when this returns.
+    async fn hang_up(&mut self) -> bool {
+        match self.session.take() {
+            Some(session) => {
+                session.close().await;
+                true
+            }
+            None => false,
+        }
     }
 
     fn live(&self) -> Option<&Session> {
@@ -207,7 +222,7 @@ impl DnpDriver {
             Err(ExchangeError::Timeout) => {
                 self.silent += 1;
                 if self.silent >= SILENT_LIMIT {
-                    self.session = None;
+                    self.hang_up().await;
                 }
                 Err(DriverError::Comm(format!(
                     "{w} {what}: no reply from the outstation within {ms} ms (check the master and outstation addresses)"
@@ -215,7 +230,7 @@ impl DnpDriver {
             }
             Err(ExchangeError::Decode(e)) => Err(DriverError::Comm(format!("{w} {what}: bad reply: {e}"))),
             Err(ExchangeError::Lost(e)) => {
-                self.session = None;
+                self.hang_up().await;
                 Err(DriverError::ConnectionLost(format!("{w} {what}: connection lost: {e}")))
             }
         }
@@ -369,9 +384,15 @@ impl Driver for DnpDriver {
         true
     }
 
-    /// TCP, then the integrity poll, then (when asked for) ENABLE_UNSOLICITED.
+    /// The port, then the integrity poll, then (when asked for) ENABLE_UNSOLICITED. On a serial line the poll takes as long as
+    /// the bytes need, and each part of it has `timeout_ms` (`Settings::slow_line`).
     fn connect_timeout(&self) -> Option<Duration> {
-        Some(self.timeout() * 4 + Duration::from_secs(1))
+        let serial = endpoint_for(&self.device).is_ok_and(|e| e.kind == Kind::Serial);
+        Some(self.timeout() * if serial { 20 } else { 4 } + Duration::from_secs(1))
+    }
+
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.live().and_then(|s| s.reached)
     }
 
     /// Connected means the outstation answered an integrity poll: a wrong address fails here, not at the first scan.
@@ -383,15 +404,18 @@ impl Driver for DnpDriver {
         self.unsolicited_enabled = false;
         self.silent = 0;
         let w = self.where_();
-        let port = u16::try_from(self.device.port).unwrap_or(0);
+        let endpoint = endpoint_for(&self.device).map_err(|e| DriverError::ConnectionLost(e.to_string()))?;
         let settings = Settings {
             device: self.device.id.clone(),
             master: self.params.master_address,
             outstation: self.params.outstation_address,
             device_time: self.params.device_time,
             timeout: self.timeout(),
+            link_confirm: self.params.link_confirm,
+            slow_line: endpoint.kind == Kind::Serial,
         };
-        match Session::open(&self.device.host, port, settings, self.station.clone()).await {
+        let target = Target { endpoint, local_port: self.params.local_port };
+        match Session::open(&target, settings, self.station.clone()).await {
             Ok(session) => self.session = Some(session),
             Err(e) => return Err(DriverError::ConnectionLost(format!("{w}: connect failed: {e}"))),
         }
@@ -403,13 +427,13 @@ impl Driver for DnpDriver {
             warn!(device = %self.device.id, reason = "protocol_error", error = %e, "dnp3.unsolicited_refused");
         }
         self.fresh = Some(Instant::now());
-        debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3 connect");
+        debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3.connect");
         Ok(())
     }
 
     async fn close(&mut self) {
-        if self.session.take().is_some() {
-            debug!(device = %self.device.id, "dnp3 close");
+        if self.hang_up().await {
+            debug!(device = %self.device.id, "dnp3.close");
         }
         self.fresh = None;
         self.push = None;

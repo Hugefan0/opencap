@@ -468,7 +468,7 @@ async fn changes_in_the_store_are_events_with_the_time_of_the_value() {
     let r = rig(|_| {}).await;
     let mut m = Master::connect(r.port).await;
     assert!(!m.read(0, "3C 02 06").await.iin.class_events(1));
-    let before = now_utc().timestamp_millis() as u64;
+    let before = now_utc().unix_millis() as u64;
     r.set("Run", Value::Bool(false)); // class 1
     r.set("Level", Value::Float(13.0)); // class 2
     r.set("Count", Value::Int(8)); // class 3
@@ -484,10 +484,7 @@ async fn changes_in_the_store_are_events_with_the_time_of_the_value() {
         (PointKind::BinaryInput, 0, PointValue::Binary(false), 2, 2)
     );
     let t = e.time.unwrap().ms;
-    assert!(
-        t >= before && t <= now_utc().timestamp_millis() as u64,
-        "the time of the value, in milliseconds since 1970"
-    );
+    assert!(t >= before && t <= now_utc().unix_millis() as u64, "the time of the value, in milliseconds since 1970");
     m.confirm(2).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(m.read(3, "3C 02 06").await.measurements.is_empty(), "confirmed events are gone");

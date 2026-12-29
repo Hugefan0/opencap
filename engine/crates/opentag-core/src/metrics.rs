@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::sync::{rlock, wlock};
 use prometheus::{
-    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
-    Registry, TextEncoder,
+    CounterVec, Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
+    IntGaugeVec, Opts, Registry, TextEncoder,
 };
 
 pub struct Metrics {
@@ -24,6 +24,11 @@ pub struct Metrics {
     pub push_updates: IntCounterVec,
     /// Pushed values dropped because the device's push queue was full (older values of a tag go first).
     pub push_overflow: IntCounterVec,
+    /// Changes to another address of a device with `hosts` (DEV-18). A device without them has no series.
+    pub device_path_switches: IntCounterVec,
+    /// Turns of a channel in its `serialization_group`, and the seconds it had the medium (D-768). Only grouped channels.
+    pub serialization_turns: IntCounterVec,
+    pub serialization_owned: CounterVec,
     /// Tags delivered by a live subscription right now (0 while the link is down or the device is polled).
     pub push_subscribed_tags: IntGaugeVec,
     /// Things a driver counts that are not a poll: `driver_events_total{driver, event}` (the SNMP trap listener: packets
@@ -39,6 +44,8 @@ pub struct Metrics {
     /// messages the broker may get twice, per agent.
     pub mqtt_resent: IntCounterVec,
     pub saf_queue: IntGauge,
+    /// Threads of the async runtime (D-782), set once when the engine starts.
+    pub engine_worker_threads: IntGauge,
     pub saf_dropped: IntCounter,
     /// Device loops restarted after a panic (03 section 3.4).
     pub driver_panics: IntCounterVec,
@@ -155,6 +162,21 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         &["device"],
     )
     .expect("metric");
+    let device_path_switches = IntCounterVec::new(
+        Opts::new("device_path_switches_total", "Changes to the next address of a device with alternates (hosts)"),
+        &["device"],
+    )
+    .expect("metric");
+    let serialization_turns = IntCounterVec::new(
+        Opts::new("serialization_turns_total", "Turns of a channel in its serialization_group"),
+        &["channel"],
+    )
+    .expect("metric");
+    let serialization_owned = CounterVec::new(
+        Opts::new("serialization_owned_seconds_total", "Seconds a channel had the medium of its serialization_group"),
+        &["channel"],
+    )
+    .expect("metric");
     let push_subscribed_tags = IntGaugeVec::new(
         Opts::new("push_subscribed_tags", "Tags delivered by a live subscription now (not polled)"),
         &["device"],
@@ -189,6 +211,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         &["agent"],
     )
     .expect("metric");
+    let engine_worker_threads =
+        IntGauge::new("engine_worker_threads", "Threads of the engine's async runtime").expect("metric");
+    registry.register(Box::new(engine_worker_threads.clone())).expect("register");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
     let saf_dropped =
         IntCounter::new("saf_dropped_total", "Messages dropped from store-and-forward because of the size cap")
@@ -293,6 +318,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     registry.register(Box::new(device_state.clone())).expect("register");
     registry.register(Box::new(push_updates.clone())).expect("register");
     registry.register(Box::new(push_overflow.clone())).expect("register");
+    registry.register(Box::new(device_path_switches.clone())).expect("register");
+    registry.register(Box::new(serialization_turns.clone())).expect("register");
+    registry.register(Box::new(serialization_owned.clone())).expect("register");
     registry.register(Box::new(push_subscribed_tags.clone())).expect("register");
     registry.register(Box::new(driver_events.clone())).expect("register");
     registry.register(Box::new(mqtt_published.clone())).expect("register");
@@ -310,6 +338,9 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         device_state,
         push_updates,
         push_overflow,
+        device_path_switches,
+        serialization_turns,
+        serialization_owned,
         push_subscribed_tags,
         driver_events,
         mqtt_published,
@@ -317,6 +348,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         mqtt_ack_seconds,
         mqtt_resent,
         saf_queue,
+        engine_worker_threads,
         saf_dropped,
         driver_panics,
         north_lagged,

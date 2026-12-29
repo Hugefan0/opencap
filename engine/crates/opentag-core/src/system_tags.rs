@@ -12,14 +12,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
-use crate::config::{Channel, Device};
+use crate::config::{Channel, DType, Device, HostPort, ScanMode};
 use crate::store::{DeviceWriter, TagLayout, TagStore};
+use crate::time::{Digits, Timestamp, Zone};
 use crate::value::{iso_utc, Quality, TagValue, Value};
 
 const U32: u64 = 1 << 32;
@@ -197,7 +196,7 @@ impl NorthState {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Outbox {
     #[serde(default)]
     pub messages: u64,
@@ -241,11 +240,31 @@ pub struct ChannelState {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub inter_device_delay_ms: i64,
+    #[serde(default)]
     pub in_flight: u32,
     #[serde(default)]
     pub max_in_flight: u32,
     #[serde(default)]
+    pub serialization_group: Option<String>,
+    #[serde(default = "one")]
+    pub transactions_per_turn: i64,
+    /// Its turns in the group while it runs.
+    #[serde(default)]
+    pub turns: Option<TurnState>,
+    #[serde(default)]
     pub devices: Vec<DeviceState>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TurnState {
+    pub owner: bool,
+    pub turns: u64,
+    pub owned_seconds: f64,
+}
+
+fn one() -> i64 {
+    1
 }
 
 impl ChannelState {
@@ -254,9 +273,13 @@ impl ChannelState {
         ChannelState {
             name: channel.name.clone(),
             enabled: channel.enabled,
-            description: None,
+            description: channel.description.clone(),
+            inter_device_delay_ms: channel.inter_device_delay_ms,
             in_flight: 0,
             max_in_flight: 0,
+            serialization_group: channel.serialization_group.clone(),
+            transactions_per_turn: channel.transactions_per_turn,
+            turns: None,
             devices: channel.devices.iter().map(DeviceState::of).collect(),
         }
     }
@@ -273,11 +296,19 @@ pub struct DeviceState {
     #[serde(default)]
     pub port: i64,
     #[serde(default)]
+    pub hosts: Vec<HostPort>,
+    #[serde(default)]
     pub params: Map<String, Json>,
     #[serde(default = "d_scan")]
     pub scan_ms: i64,
+    #[serde(default)]
+    pub scan_mode: ScanMode,
     #[serde(default = "d_timeout")]
     pub timeout_ms: i64,
+    #[serde(default)]
+    pub connect_timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub inter_request_delay_ms: i64,
     #[serde(default = "d_retries")]
     pub retries: i64,
     #[serde(default = "d_demote_after")]
@@ -306,13 +337,17 @@ impl DeviceState {
             driver: device.driver.clone(),
             host: device.host.clone(),
             port: device.port,
+            hosts: device.hosts.clone(),
             params: device.params.clone(),
             scan_ms: device.scan_ms,
+            scan_mode: device.scan_mode,
             timeout_ms: device.timeout_ms,
+            connect_timeout_ms: device.connect_timeout_ms,
+            inter_request_delay_ms: device.inter_request_delay_ms,
             retries: device.retries,
             demote_after: device.demote_after,
             demote_for_ms: device.demote_for_ms,
-            description: None,
+            description: device.description.clone(),
             tags_enabled: device.tags.iter().filter(|t| t.enabled).count() as u64,
             tags_scanned: 0,
             counts_bytes: false,
@@ -341,6 +376,9 @@ pub struct DeviceStatusState {
     pub connected: bool,
     #[serde(default)]
     pub last_connect_failed: bool,
+    /// The address in use of a device with alternates (DEV-18).
+    #[serde(default)]
+    pub active_path: Option<String>,
 }
 
 /// Process-lifetime counters of one device (the totals beside `/metrics`, spec section 8.3).
@@ -387,41 +425,40 @@ fn d_demote_for() -> i64 {
 
 pub type Tags = BTreeMap<String, SysValue>;
 
-pub fn parse_ts(text: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(text)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| format!("bad timestamp {text:?}: {e}"))
+pub fn parse_ts(text: &str) -> Result<Timestamp, String> {
+    Timestamp::parse(text).map_err(|e| format!("bad timestamp {text:?}: {e}"))
 }
 
-fn zone(name: &str) -> Result<Tz, String> {
-    name.parse::<Tz>().map_err(|_| format!("unknown time zone {name:?}"))
+fn zone(name: &str) -> Result<Zone, String> {
+    name.parse::<Zone>().map_err(|_| format!("unknown time zone {name:?}"))
 }
 
 /// Whole seconds from `from` to `to`, floored (negative differences are the caller's to clamp).
-fn floor_secs(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
-    (to - from).num_milliseconds().div_euclid(1000)
+fn floor_secs(from: Timestamp, to: Timestamp) -> i64 {
+    (to - from).as_millis().div_euclid(1000) as i64
 }
 
 // --- node ----------------------------------------------------------------------------------
 
 /// The clock tags of section 5.2, in `tz`.
-pub fn clock_tags(now: DateTime<Utc>, tz: Tz) -> Vec<(&'static str, SysValue)> {
-    let local = tz.from_utc_datetime(&now.naive_utc());
-    let hour = local.hour();
+pub fn clock_tags(now: Timestamp, tz: Zone) -> Vec<(&'static str, SysValue)> {
+    let shown = tz.at(now);
+    let local = shown.civil;
+    let hour = u32::from(local.hour);
     vec![
         ("_DateTime", s(iso_utc(now))),
-        ("_DateTimeLocal", s(local.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string())),
-        ("_Date", s(local.format("%Y-%m-%d").to_string())),
-        ("_Time", s(local.format("%H:%M:%S").to_string())),
-        ("_Date_Day", SysValue::U32(local.day())),
-        ("_Date_DayOfWeek", SysValue::U32(local.weekday().num_days_from_sunday())),
-        ("_Date_Month", SysValue::U32(local.month())),
-        ("_Date_Year2", SysValue::U32(local.year().rem_euclid(100) as u32)),
-        ("_Date_Year4", SysValue::U32(local.year().max(0) as u32)),
+        ("_DateTimeLocal", s(shown.rfc3339(Digits::Millis))),
+        ("_Date", s(local.date_text())),
+        ("_Time", s(local.time_text())),
+        ("_Date_Day", SysValue::U32(local.day.into())),
+        ("_Date_DayOfWeek", SysValue::U32(u32::from(local.weekday() % 7))),
+        ("_Date_Month", SysValue::U32(local.month.into())),
+        ("_Date_Year2", SysValue::U32(local.year.rem_euclid(100) as u32)),
+        ("_Date_Year4", SysValue::U32(local.year.max(0) as u32)),
         ("_Time_Hour", SysValue::U32(if hour % 12 == 0 { 12 } else { hour % 12 })),
         ("_Time_Hour24", SysValue::U32(hour)),
-        ("_Time_Minute", SysValue::U32(local.minute())),
-        ("_Time_Second", SysValue::U32(local.second().min(59))),
+        ("_Time_Minute", SysValue::U32(local.minute.into())),
+        ("_Time_Second", SysValue::U32(local.second.into())),
         ("_Time_PM", SysValue::Bool(hour >= 12)),
     ]
 }
@@ -431,13 +468,13 @@ fn is_active(ch: &ChannelState, dev: &DeviceState) -> bool {
 }
 
 /// Largest age of the oldest queued message, in seconds rounded to 3 decimals.
-fn outbox_age(now: DateTime<Utc>, ob: &Outbox) -> Result<f64, String> {
+fn outbox_age(now: Timestamp, ob: &Outbox) -> Result<f64, String> {
     let Some(oldest) = ob.oldest.as_deref() else { return Ok(0.0) };
     if ob.messages == 0 {
         return Ok(0.0);
     }
     let oldest = parse_ts(oldest)?;
-    let micros = (now - oldest).num_microseconds().unwrap_or(i64::MAX).max(0);
+    let micros = i64::try_from((now - oldest).as_micros()).unwrap_or(i64::MAX).max(0);
     Ok(((micros + 500) / 1000) as f64 / 1000.0)
 }
 
@@ -446,7 +483,7 @@ fn put(out: &mut Tags, path: &str, name: &str, v: SysValue) {
 }
 
 /// Node tags (`_System.*`) and the redundancy folder.
-pub fn node_tags(state: &State, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn node_tags(state: &State, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let node = &state.node;
     let p = "_System.";
     let start = parse_ts(&node.start_time)?;
@@ -516,7 +553,7 @@ pub fn node_tags(state: &State, now: DateTime<Utc>, out: &mut Tags) -> Result<()
 }
 
 /// One folder per north agent or server (section 6).
-pub fn north_tags(agent: &NorthState, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn north_tags(agent: &NorthState, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let p = format!("_System._North.{}.", agent.name);
     let kind = agent.kind.as_str();
     put(out, &p, "_Kind", s(kind));
@@ -663,6 +700,12 @@ pub fn channel_tags(ch: &ChannelState, out: &mut Tags) {
         put(out, &p, "_EncapsulationPort", u32_of(shared(devs.iter().map(|d| d.port).collect(), 0)));
         put(out, &p, "_EncapsulationProtocol", s("TCP/IP"));
     }
+    if ch.inter_device_delay_ms > 0 {
+        put(out, &p, "_InterDeviceDelayMS", u32_of(ch.inter_device_delay_ms));
+    }
+    if let Some(group) = &ch.serialization_group {
+        serialization_tags(ch, group, out);
+    }
     let sp = format!("{}._Statistics.", ch.name);
     let total = |f: fn(&Counters) -> u64| devs.iter().map(|d| f(&d.counters)).sum::<u64>();
     put(out, &sp, "_SuccessfulReads", wrap32(total(|c| c.ok)));
@@ -681,12 +724,27 @@ pub fn channel_tags(ch: &ChannelState, out: &mut Tags) {
     put(out, &sp, "_Overruns", SysValue::U64(total(|c| c.overruns)));
 }
 
+/// The section 7.3 tags of a channel that shares its medium with others (SYS-13, D-768).
+fn serialization_tags(ch: &ChannelState, group: &str, out: &mut Tags) {
+    let p = format!("{}._CommunicationSerialization.", ch.name);
+    let now = ch.turns.clone().unwrap_or_default();
+    let average = if now.turns == 0 { 0.0 } else { now.owned_seconds / now.turns as f64 };
+    put(out, &p, "_VirtualNetwork", s(group));
+    put(out, &p, "_Registered", SysValue::Bool(ch.turns.is_some()));
+    put(out, &p, "_RegisteredTo", s(if ch.turns.is_some() { group } else { "" }));
+    put(out, &p, "_NetworkOwner", SysValue::Bool(now.owner));
+    put(out, &p, "_TransactionsPerCycle", u32_of(ch.transactions_per_turn));
+    put(out, &p, "_StatisticNetworkOwnershipCount", wrap32(now.turns));
+    put(out, &p, "_StatisticNetworkOwnershipTimeSec", SysValue::F64(now.owned_seconds));
+    put(out, &p, "_StatisticAvgNetworkOwnershipTimeSec", SysValue::F64(average));
+}
+
 /// The section 8.1 status tags of one device, from its status fields (section 9). `status` is
 /// ignored for a disabled device.
 pub fn device_status_tags(
     counters: &Counters,
     status: Option<&DeviceStatusState>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     disabled: bool,
 ) -> Result<Vec<(&'static str, SysValue)>, String> {
     let overruns = SysValue::U64(counters.overruns);
@@ -729,7 +787,7 @@ pub fn device_status_tags(
 }
 
 /// A device's `_System.*` and `_Statistics.*` tags (sections 8.1 to 8.3).
-pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let base = format!("{}.{}.", ch.name, dev.name);
     let p = format!("{base}_System.");
     for (name, v) in device_status_tags(&dev.counters, dev.status.as_ref(), now, !is_active(ch, dev))? {
@@ -742,7 +800,12 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out
     put(out, &p, "_DeviceId", s(id));
     put(out, &p, "_Description", s(dev.description.clone().unwrap_or_default()));
     put(out, &p, "_Simulated", SysValue::Bool(driver_info(&dev.driver).is_some_and(|d| d.link == Link::Simulated)));
-    put(out, &p, "_ScanMode", s("tag_scan_rate"));
+    let scan_mode = match dev.scan_mode {
+        ScanMode::Periodic => "tag_scan_rate",
+        ScanMode::Demand => "demand",
+        ScanMode::Client => "client",
+    };
+    put(out, &p, "_ScanMode", s(scan_mode));
     put(out, &p, "_ScanRateMs", u32_of(dev.scan_ms));
     put(out, &p, "_RequestTimeout", u32_of(dev.timeout_ms));
     put(out, &p, "_RequestAttempts", u32_of(dev.retries.max(0) + 1));
@@ -753,6 +816,16 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out
         put(out, &p, "_EncapsulationIp", s(&dev.host));
         put(out, &p, "_EncapsulationPort", u32_of(dev.port));
         put(out, &p, "_EncapsulationProtocol", s("TCP/IP"));
+    }
+    if let Some(ms) = dev.connect_timeout_ms {
+        put(out, &p, "_ConnectTimeout", SysValue::F64(ms as f64 / 1000.0));
+    }
+    if dev.inter_request_delay_ms > 0 {
+        put(out, &p, "_InterRequestDelay", u32_of(dev.inter_request_delay_ms));
+    }
+    if !dev.hosts.is_empty() {
+        let active = dev.status.as_ref().and_then(|s| s.active_path.clone());
+        put(out, &p, "_ActivePath", s(active.unwrap_or_default()));
     }
     let sp = format!("{base}_Statistics.");
     let c = &dev.counters;
@@ -768,6 +841,55 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out
     put(out, &sp, "_BadConfig", SysValue::U64(c.bad_config));
     put(out, &sp, "_OtherErrors", SysValue::U64(c.error));
     Ok(())
+}
+
+/// A system tag that can be picked by its path, as the tags of the project are: where the tag store has it, and its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Device-relative, `_System._Error`; below `_System/_North` and `_System/_Streams` `mqtt._Connected`.
+    pub name: String,
+    /// The virtual device in the tag store, `Plant A.PLC1._System`.
+    pub slot: String,
+    /// The name of the tag in `slot`.
+    pub slot_tag: String,
+    pub dtype: DType,
+}
+
+impl Listed {
+    /// `path` is the path of a system tag (`Plant A.PLC1._System._Error`), of which `skip` bytes are not part of the name.
+    fn new(path: &str, skip: usize, dtype: &str) -> Self {
+        let slot = folder_of(path);
+        let dtype = match dtype {
+            "datetime" => DType::Date,
+            // a list is read as text
+            other => DType::parse(other).unwrap_or(DType::String),
+        };
+        Listed { name: path[skip..].into(), slot: slot.into(), slot_tag: path[slot.len() + 1..].into(), dtype }
+    }
+}
+
+/// The system tags of a device of the project. Which there are follows from the configuration, so they are known before the
+/// device runs. A device of derived tags has none.
+pub fn of_device(channel: &str, device: &Device) -> Vec<Listed> {
+    if device.driver == crate::config::derived::DRIVER {
+        return Vec::new();
+    }
+    let state = ChannelState::of(&Channel::new(channel, Vec::new()));
+    let mut tags = Tags::new();
+    // it fails only for a bad time in a status, and there is no status
+    let made = device_tags(&state, &DeviceState::of(device), Timestamp::UNIX_EPOCH, &mut tags);
+    debug_assert!(made.is_ok(), "{made:?}");
+    let skip = channel.len() + device.name.len() + 2;
+    tags.iter().map(|(path, value)| Listed::new(path, skip, value.dtype())).collect()
+}
+
+/// The folders of the node whose tags can be picked by path (`_System/_North/mqtt._Connected`).
+pub const NODE_FOLDERS: [&str; 2] = ["_North", "_Streams"];
+
+/// The tag of `folder` (one of [`NODE_FOLDERS`]) that has the path `_System.<folder>.<name>`; `None` for another path.
+pub fn of_node(folder: &str, path: &str, dtype: &str) -> Option<Listed> {
+    let name = path.strip_prefix("_System.")?.strip_prefix(folder)?.strip_prefix('.')?;
+    Some(Listed::new(path, path.len() - name.len(), dtype))
 }
 
 /// Every system tag of a snapshot: `{path: value}`.
@@ -837,6 +959,9 @@ pub const DEVICE_SYSTEM_ORDER: &[&str] = &[
     "_EncapsulationIp",
     "_EncapsulationPort",
     "_EncapsulationProtocol",
+    "_ConnectTimeout",
+    "_InterRequestDelay",
+    "_ActivePath",
 ];
 
 pub const DEVICE_STATISTICS_ORDER: &[&str] = &[
@@ -890,7 +1015,7 @@ impl SystemTagWriter {
     /// Write `tags`, which must hold every tag of each folder they touch (the level functions
     /// above produce whole folders). A folder whose tag set changed (a reload) is registered
     /// again. Returns how many tags changed.
-    pub fn apply(&mut self, tags: &Tags, now: DateTime<Utc>) -> usize {
+    pub fn apply(&mut self, tags: &Tags, now: Timestamp) -> usize {
         let mut by_folder: BTreeMap<&str, Vec<(&str, &SysValue)>> = BTreeMap::new();
         for (path, v) in tags {
             let folder = folder_of(path);
@@ -960,6 +1085,19 @@ impl SystemTagWriter {
         out
     }
 
+    /// The path and dtype of every tag whose path starts with `prefix`, without their values.
+    pub fn names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        let holds = |f: &str| f.starts_with(prefix) || prefix.strip_prefix(f).is_some_and(|r| r.starts_with('.'));
+        let mut folders: Vec<&String> = self.folders.keys().filter(|f| holds(f)).collect();
+        folders.sort();
+        let of = |folder: &String| {
+            let f = &self.folders[folder];
+            let named = f.names.iter().filter_map(|name| Some((format!("{folder}.{name}"), f.last.get(name)?.dtype())));
+            named.collect::<Vec<_>>()
+        };
+        folders.into_iter().flat_map(of).filter(|(path, _)| path.starts_with(prefix)).collect()
+    }
+
     /// The dtype of each of [`Self::device_values`]' tags, by the same keys.
     pub fn device_dtypes(&self, base: &str) -> serde_json::Map<String, serde_json::Value> {
         let mut out = serde_json::Map::new();
@@ -1020,6 +1158,7 @@ pub const TICK_TAGS: &[&str] = &[
     "_DevicesOk",
     "_MaxPendingReads",
     "_MqttConnected",
+    "_NetworkOwner",
     "_OpcClientNames",
     "_OutboxAgeS",
     "_OutboxAvailable",
@@ -1035,6 +1174,11 @@ pub const TICK_TAGS: &[&str] = &[
     "_OutboxPaused",
     "_PendingReads",
     "_Published",
+    "_Registered",
+    "_RegisteredTo",
+    "_StatisticAvgNetworkOwnershipTimeSec",
+    "_StatisticNetworkOwnershipCount",
+    "_StatisticNetworkOwnershipTimeSec",
     "_Time",
     "_Time_Hour",
     "_Time_Hour24",
@@ -1051,6 +1195,32 @@ pub fn is_tick(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Span;
+
+    #[test]
+    fn the_scan_mode_tag_says_who_decides_when_to_read() {
+        for (mode, says) in [("periodic", "tag_scan_rate"), ("demand", "demand"), ("client", "client")] {
+            let device = serde_json::json!({"name": "D", "driver": "simulator", "scan_mode": mode});
+            let channel = serde_json::json!({"name": "C", "devices": [device]});
+            let channel: ChannelState = serde_json::from_value(channel).unwrap();
+            let mut tags = Tags::new();
+            device_tags(&channel, &channel.devices[0], Timestamp::now(), &mut tags).unwrap();
+            assert_eq!(tags["C.D._System._ScanMode"], SysValue::Str(says.into()));
+        }
+    }
+
+    #[test]
+    fn the_description_tags_say_what_the_project_says_of_a_channel_and_a_device() {
+        let mut device = Device::new("C/D", "C", "D", "simulator", "sim", 0, Vec::new());
+        device.description = Some("pump house".into());
+        let channel = Channel { description: Some("intake".into()), ..Channel::new("C", vec![device]) };
+        let state = ChannelState::of(&channel);
+        let mut tags = Tags::new();
+        channel_tags(&state, &mut tags);
+        device_tags(&state, &state.devices[0], Timestamp::now(), &mut tags).unwrap();
+        assert_eq!(tags["C._System._Description"], SysValue::Str("intake".into()));
+        assert_eq!(tags["C.D._System._Description"], SysValue::Str("pump house".into()));
+    }
 
     #[test]
     fn items_match_on_the_whole_path_whatever_the_prefix() {
@@ -1082,9 +1252,9 @@ mod tests {
         tags.insert("Plant A.PLC1._System._LastGood".into(), SysValue::DateTime(None));
         let t0 = parse_ts("2026-11-18T10:00:00.000Z").unwrap();
         assert_eq!(w.apply(&tags, t0), 2);
-        assert_eq!(w.apply(&tags, t0 + chrono::Duration::seconds(1)), 0, "unchanged values are not rewritten");
+        assert_eq!(w.apply(&tags, t0 + Span::from_secs(1)), 0, "unchanged values are not rewritten");
         tags.insert("Plant A.PLC1._System._Error".into(), SysValue::Bool(true));
-        let t1 = t0 + chrono::Duration::seconds(2);
+        let t1 = t0 + Span::from_secs(2);
         assert_eq!(w.apply(&tags, t1), 1);
         let e = store.get("Plant A.PLC1._System", "_Error").unwrap();
         assert_eq!((e.value, e.quality, e.source_ts), (Some(Value::Bool(true)), Quality::Good, Some(t1)));

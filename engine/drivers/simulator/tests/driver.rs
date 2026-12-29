@@ -4,9 +4,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::{Driver, DriverError};
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, Value};
 use opentag_driver_simulator::SimulatorDriver;
 use serde_json::{json, Value as Json};
@@ -18,10 +18,10 @@ fn device(params: Json) -> Device {
     d
 }
 
-type Time = Arc<Mutex<DateTime<Utc>>>;
+type Time = Arc<Mutex<Timestamp>>;
 
 fn driver(params: Json) -> (SimulatorDriver, Time) {
-    let now: Time = Arc::new(Mutex::new(Utc.timestamp_millis_opt(10_000).unwrap()));
+    let now: Time = Arc::new(Mutex::new(Timestamp::from_unix_millis(10_000).unwrap()));
     let clock = now.clone();
     let drv = SimulatorDriver::with_clock(&device(params), Arc::new(move || *clock.lock().unwrap())).expect("params");
     (drv, now)
@@ -57,7 +57,7 @@ async fn reads_computed_values_with_the_injected_clock() {
     assert_eq!(out["now"].value, Some(Value::Str("1970-01-01T00:00:10.000Z".into())));
     assert_eq!(out["c"].value, Some(Value::Str("hi".into())));
     assert!(out.values().all(|v| v.quality == Quality::Good && v.source_ts == Some(*now.lock().unwrap())));
-    *now.lock().unwrap() = Utc.timestamp_millis_opt(12_000).unwrap();
+    *now.lock().unwrap() = Timestamp::from_unix_millis(12_000).unwrap();
     assert_eq!(read_all(&mut drv, &t).await.unwrap()["ramp"].value, Some(Value::Int(0)), "n = 12");
 }
 

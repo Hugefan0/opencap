@@ -14,8 +14,10 @@ use serde_json::{json, Value as Json};
 
 use super::audit::{Actor, AuditLog, Change};
 use super::config_revision;
+use super::device_files::DeviceFiles;
 use super::loader::{self, from_json, LoadedConfig, NODE_FILE, PROJECT_FILE};
 use super::models::DevicesFile;
+use super::move_edit::Along;
 use super::project_doc;
 use super::reader::without_nulls;
 use super::store::{self, Document, Note, Partial, Version};
@@ -50,12 +52,32 @@ pub(super) struct Applied {
     /// What a rename rewrote elsewhere in the project: `{kind, id, field, from, to}` (the answer's
     /// `references_updated`, and a second change of the audit entry).
     pub(super) references_updated: Vec<Json>,
+    /// The text of the node's settings, when the change is in them too.
+    pub(super) node: Option<String>,
+    /// Comments of the settings went with it.
+    pub(super) comments_lost: bool,
+}
+
+/// What a change may do besides.
+#[derive(Clone, Copy, Default)]
+pub(super) struct How<'a> {
+    /// Say what it would do, and do nothing.
+    pub(super) dry_run: bool,
+    pub(super) along: Option<Along<'a>>,
 }
 
 impl Applied {
     /// `before` is now `after`, which is the answer too.
     pub(super) fn changed(before: Json, after: Json) -> Self {
-        Self { before, data: after.clone(), after, warnings: Vec::new(), references_updated: Vec::new() }
+        Self {
+            before,
+            data: after.clone(),
+            after,
+            warnings: Vec::new(),
+            references_updated: Vec::new(),
+            node: None,
+            comments_lost: false,
+        }
     }
 
     /// There is something new.
@@ -71,21 +93,34 @@ impl Applied {
 
 impl ConfigWriter {
     /// A change to the channels, devices and tags, and to what names them in the rest of the project. No write grant
-    /// comes, changes or goes with it (RFC 0002 section 14.2).
+    /// comes, changes or goes with it (RFC 0002 section 14.2), and no device names a file that none did (D-772).
     pub(super) fn change_devices(
         &self,
         asked: &Asked<'_>,
         about: About<'_>,
         edit: impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
-        self.change(
+        self.change_devices_as(How::default(), asked, about, edit)
+    }
+
+    pub(super) fn change_devices_as(
+        &self,
+        how: How<'_>,
+        asked: &Asked<'_>,
+        about: About<'_>,
+        edit: impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.change_as(
+            how,
             asked,
             about,
             String::new(),
             |doc| {
                 let grants = Grants::of(doc);
+                let files = DeviceFiles::of(doc);
                 let applied = edit(doc)?;
                 grants.check_unchanged(doc)?;
+                files.check_all(doc)?;
                 through_the_model(doc)?;
                 Ok(applied)
             },
@@ -97,6 +132,18 @@ impl ConfigWriter {
     /// is where the change is, for the audit entry.
     pub(super) fn change(
         &self,
+        asked: &Asked<'_>,
+        about: About<'_>,
+        place: String,
+        edit: impl Fn(&mut Json) -> Result<Applied, WriteFailure>,
+        load: impl Fn(&Json) -> Result<LoadedConfig, WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.change_as(How::default(), asked, about, place, edit, load)
+    }
+
+    fn change_as(
+        &self,
+        how: How<'_>,
         asked: &Asked<'_>,
         about: About<'_>,
         place: String,
@@ -116,11 +163,14 @@ impl ConfigWriter {
                 let on = store::current(&self.dir).ok();
                 let mut doc = project_doc::read(&self.dir)?;
                 let applied = edit(&mut doc)?;
-                let warnings = load(&doc)?.warnings;
-                Made { on, doc, applied, warnings }
+                let loaded = match &applied.node {
+                    Some(node) => self.load_both(&doc, node)?,
+                    None => load(&doc)?,
+                };
+                Made { on, doc, applied, warnings: loaded.warnings }
             }
         };
-        let Applied { before, after, data, warnings: notes, references_updated } = applied;
+        let Applied { before, after, data, warnings: notes, references_updated, node, comments_lost } = applied;
         let mut done = Outcome {
             action: asked.action.into(),
             target: asked.target.into(),
@@ -129,23 +179,42 @@ impl ConfigWriter {
             changes: Vec::new(),
             warnings: warnings.into_iter().chain(notes).collect(),
             data,
-            comments_lost: Vec::new(),
+            comments_lost: if comments_lost { vec![NODE_FILE.into()] } else { Vec::new() },
             references_updated,
+            dry_run: how.dry_run,
         };
+        let changes = |done: &mut Outcome| {
+            done.files.push(PROJECT_FILE.into());
+            if node.is_some() {
+                done.files.push(NODE_FILE.into());
+            }
+            done.changes.push(json!({"path": place, "old": before, "new": after}));
+            if !done.references_updated.is_empty() {
+                done.changes.push(json!({"path": "references", "old": Json::Null, "new": done.references_updated}));
+            }
+        };
+        if how.dry_run {
+            changes(&mut done);
+            return Ok(done);
+        }
         let note = Note { actor: asked.actor, action: asked.action, target: asked.target };
-        let saved = store::save(&self.dir, vec![Document::Project(doc)], on.as_ref(), &note)?;
+        let mut documents = vec![Document::Project(doc)];
+        documents.extend(node.as_deref().map(Document::Node));
+        let saved = store::save(&self.dir, documents, on.as_ref(), &note)?;
         if !saved.is_new() {
             return Ok(done);
         }
         done.revision = config_revision(&self.dir);
-        done.files.push(PROJECT_FILE.into());
-        done.changes.push(json!({"path": place, "old": before, "new": after}));
-        if !done.references_updated.is_empty() {
-            done.changes.push(json!({"path": "references", "old": Json::Null, "new": done.references_updated}));
-        }
-        record(asked.audit, asked.actor, &done.audit_entry(None), || {
+        changes(&mut done);
+        let entry = done.audit_entry(None);
+        let undo = || {
             let _ = saved.undo();
-        })?;
+        };
+        match how.along {
+            None => record(asked.audit, asked.actor, &entry, undo)?,
+            Some(along) => along(&|| asked.audit.record(asked.actor, &entry).map(drop).map_err(|e| e.to_string()))
+                .inspect_err(|_| undo())?,
+        }
         Ok(done)
     }
 
@@ -167,9 +236,18 @@ impl ConfigWriter {
     /// The directory as the engine would load it with `project` as its project; 422 when it would
     /// not, with the place in the entry `id` of the list `key` that the message names.
     pub(super) fn load_with(&self, project: &Json, key: &str, id: &str) -> Result<LoadedConfig, WriteFailure> {
-        // the person at the API needs what is wrong, not where the node keeps its files
-        let node = self.dir.join(NODE_FILE).display().to_string();
-        loader::load_with(&self.dir, project).map_err(|e| refused_in(key, e.to_string().replace(&node, NODE_FILE), id))
+        loader::load_with(&self.dir, project).map_err(|e| refused_in(key, self.without_the_path(&e.to_string()), id))
+    }
+
+    /// The same with `node` as the text of the settings.
+    fn load_both(&self, project: &Json, node: &str) -> Result<LoadedConfig, WriteFailure> {
+        loader::load_documents(&self.dir, project, node)
+            .map_err(|e| refused_in("channels", self.without_the_path(&e.to_string()), ""))
+    }
+
+    /// The person at the API needs what is wrong, not where the node keeps its files.
+    fn without_the_path(&self, message: &str) -> String {
+        message.replace(&self.dir.join(NODE_FILE).display().to_string(), NODE_FILE)
     }
 }
 
@@ -187,8 +265,12 @@ struct Made {
 pub(super) fn record(audit: &AuditLog, actor: &Actor, entry: &Change, undo: impl FnOnce()) -> Result<(), WriteFailure> {
     audit.record(actor, entry).map(drop).map_err(|e| {
         undo();
-        WriteFailure::new(503, format!("the audit log cannot be written, so the change was not made: {e}"))
+        not_recorded(e.to_string())
     })
+}
+
+pub(super) fn not_recorded(why: String) -> WriteFailure {
+    WriteFailure::new(503, format!("the audit log cannot be written, so the change was not made: {why}"))
 }
 
 /// The channels as the model writes them; a device or a tag the model refuses is a 422 that names the field.

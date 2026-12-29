@@ -2,9 +2,10 @@ name: IEC 104 peer
 
 # Both IEC 104 roles against lib60870-C 2.4.1, an IEC 60870-5-104 stack written independently of this repository
 # (ADR-0017, D-348): the iec104 driver (a controlling station) against a lib60870 station, and the iec104 server (north,
-# a controlled station) against a lib60870 master that interrogates, reads and sends ten kinds of command. lib60870 is
-# GPL-3.0: it is cloned and built here, on the runner, together with our own peer.c and client.c (which only call its
-# API), into throwaway executables that the tests start as SEPARATE PROCESSES and talk to over TCP. Nothing of it is
+# a controlled station) against a lib60870 master that interrogates, reads and sends ten kinds of command. Both also over TLS 1.2 and
+# 1.3 and with a second connection of a redundancy group (D-772). lib60870 is
+# GPL-3.0: it is cloned and built here, on the runner, with Mbed TLS for the TLS tests and together with our own peer.c and
+# client.c (which only call its API), into throwaway executables that the tests start as SEPARATE PROCESSES and talk to over TCP. Nothing of it is
 # linked into opentag, copied into the repository or shipped (owner decision, ADR-0017, NOTICE). The tests fail (instead
 # of skipping) when a peer is missing because OPENTAG_REQUIRE_IEC104_PEER is set. It runs only when the IEC 104 code, the
 # server, the testkit station, the driver interface or this workflow change (docs/ci.md).
@@ -18,6 +19,8 @@ on:
       - "engine/crates/opentag-iec104/**"
       - "engine/crates/opentag-core/src/config/iec104_server.rs"
       - "engine/crates/opentag-testkit/src/iec104.rs"
+      - "engine/crates/opentag-testkit/src/pki.rs"
+      - "engine/crates/opentag-tls/**"
       - "engine/crates/opentag-core/src/driver.rs"
       - "engine/deny.toml"
       - "tests/conformance/iec104/**"
@@ -29,6 +32,8 @@ on:
       - "engine/crates/opentag-iec104/**"
       - "engine/crates/opentag-core/src/config/iec104_server.rs"
       - "engine/crates/opentag-testkit/src/iec104.rs"
+      - "engine/crates/opentag-testkit/src/pki.rs"
+      - "engine/crates/opentag-tls/**"
       - "engine/crates/opentag-core/src/driver.rs"
       - "engine/deny.toml"
       - "tests/conformance/iec104/**"
@@ -68,4 +73,4 @@ jobs:
           workspaces: engine
       - name: Test against lib60870-C (driver and server) and the conformance vectors
         working-directory: engine
-        run: cargo test --locked -p opentag-iec104 -p opentag-driver-iec104 -p opentag-north-iec104
+        run: cargo test --locked -p opentag-iec104 -p opentag-tls -p opentag-driver-iec104 -p opentag-north-iec104

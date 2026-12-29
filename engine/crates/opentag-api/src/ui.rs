@@ -127,6 +127,10 @@ macro_rules! gz {
     };
 }
 
+/// Our scripts that the page asks for only when somebody uses them: they are no part of opening the web UI.
+#[cfg(test)]
+const LATER: [&str; 5] = ["check.js", "line.js", "move.js", "picker.js", "trace.js"];
+
 static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
     vec![
         file!("index.html", "text/html; charset=utf-8"),
@@ -159,6 +163,16 @@ static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
         file!("browse.js", "text/javascript; charset=utf-8"),
         // the field check dialog of a device (the first-contact check of `field-check`, read only), a mixin of the project tree page
         file!("fieldcheck.js", "text/javascript; charset=utf-8"),
+        file!("move.js", "text/javascript; charset=utf-8"),
+        file!("timing.js", "text/javascript; charset=utf-8"),
+        // the Channel properties dialog (D-766); loaded when it is first opened, as trace.js
+        file!("line.js", "text/javascript; charset=utf-8"),
+        // the hints and the outboxes on the check page (D-776)
+        file!("check.js", "text/javascript; charset=utf-8"),
+        // the tag picker (D-775), which app.js fetches when somebody opens it
+        file!("picker.js", "text/javascript; charset=utf-8"),
+        // the Trace tab of the event log (#137); the page does not load it, the tab does when it is opened
+        file!("trace.js", "text/javascript; charset=utf-8"),
         // the Discover devices dialog of a channel (D-755), a mixin of the project tree page
         file!("discover.js", "text/javascript; charset=utf-8"),
         // the publishing settings of the Edit device dialog (SubDeviceId, topic, mode, interval, format), a mixin of the project tree page
@@ -362,7 +376,14 @@ mod tests {
         flate2::read::GzDecoder::new(file.sent().gzip.as_deref().unwrap()).read_to_end(&mut plain).unwrap();
         assert!(plain == *file.body());
         // the page and what it loads at once, with some room to grow; it was 960 kB before it was compressed (D-734)
-        let first = FILES.iter().filter(|f| !f.path.starts_with("vendor/monaco-") && !f.path.starts_with("editor"));
+        let later =
+            |f: &File| f.path.starts_with("vendor/monaco-") || f.path.starts_with("editor") || LATER.contains(&f.path);
+        let first = FILES.iter().filter(|f| !later(f));
+        let page = String::from_utf8(serve_bytes("index.html")).unwrap();
+        // what is loaded when it is first used; the page must not name it
+        assert!(LATER
+            .iter()
+            .all(|path| !page.contains(&format!("\"{path}\"")) && FILES.iter().any(|f| f.path == *path)));
         let size: usize = first.map(|f| f.sent().gzip.as_ref().unwrap().len()).sum();
         assert!(size < 300_000, "{size} bytes to open the web UI");
     }

@@ -5,6 +5,72 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
+## 3.1.0
+
+New features and fixes since 3.0.0. The configuration files, the MQTT payload and the API stay compatible.
+
+**Check this before you update**
+
+- **System tags in streams and log groups** are really sent now. If the switch *Include system tags* is on, expect some thirty more tags per device.
+- **Local times** in parts of Canada, in Morocco and in Cuba follow the new time zone rules.
+- **A log filter** on `instance` in `bacnet_ip.identity` has to use `device_instance`.
+
+**What is new**
+
+- **A local address per device** (`params.bind_address`) for computers with several networks, and `device.connected` says which address was
+  reached ([how](driver_params.md#local-address-and-host-names)). Host names are looked up at every connect. `ab_pccc` and `snmp` cannot bind.
+  The KEPServerEX import lists a channel's network adapter instead of dropping it silently.
+- **Descriptions of channels and devices,** shown and edited in the web UI, in the API and in `_System._Description`; the import takes them over from KEPServerEX.
+  A channel also tells which drivers its devices use and how many tags it has.
+- **Scaled data type** (`scale.dtype`): a scaled value can be a whole number (round half to even; out of range is `bad_decode`) or
+  `float32`, and the KEPServerEX import and the tag CSV keep it ([configuration](configuration/index.md)). A project imported again
+  takes over a scaled type it did not have before.
+- **Serial devices behind a terminal server** (KEPServerEX's Ethernet encapsulation) import as `transport: tcp`. UDP, modem and unknown media are named in the report,
+  and aliases are listed with the path they point to ([how settings map](import/index.md#how-kepserverex-settings-map)).
+- **Browse without waiting:** with `Prefer: respond-async` the browse of a device is a job to ask after ([how](api/index.md#long-actions-jobs)).
+  A change of the node's settings over the API says which of them need a restart (`restart_needed`).
+- **Threads and CPUs:** the setting `runtime.worker_threads` and the gauge `engine_worker_threads`; how to set priority and CPU pinning is in
+  [Deployment](deployment.md#priority-and-cpu-pinning). Going back to an older version with the setting in place needs it removed first.
+- **Rename a channel or a device,** and move a device to another channel. Alarms, derived tags, streams, log groups, server maps and the access of users follow, and a preview
+  says what other programs will see ([how](configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel)). Until now that took deleting and making it again.
+- **Pauses between requests:** a channel can stay idle before it asks another device, and a device can have a pause between its requests, for radios and gateways that
+  need one. A connect attempt can have a limit of its own ([Timing on the wire](configuration/timing.md)).
+- **More than one address for a device** (`hosts`): when it cannot be reached over one, OpenTag goes on over the next ([Other addresses of a device](configuration/paths.md)).
+- **Channels that share a radio or a slow line** (`serialization_group`) send one request at a time and take turns ([Channels that share a medium](configuration/shared-medium.md)).
+- **DNP3 over serial lines and UDP** ([how](drivers/dnp3/index.md#serial-line-and-udp)). Several outstations can share a line, and link-layer confirmation can be switched on.
+  The import from KEPServerEX no longer leaves such devices out. The DNP3 outstation can answer over UDP, too.
+- **IEC 60870-5-104 with redundancy groups and TLS,** for the [driver](drivers/iec104/index.md#redundancy-group) and the [server](northbound/iec104-server.md#redundancy-groups).
+  Standby connections stay open and take over without `bad_comm`. TLS wants a certificate from both sides; its files are chosen on the computer of the engine.
+- **What a line of the event log means:** a new page lists all of them with the cause and what to do ([Event log messages](commissioning/event-log.md)).
+- **Protocol trace of the OPC UA server:** an admin records for a few minutes what clients ask and what they are told, in the new **Trace** tab of the event log
+  ([how, and what it cannot show](northbound/opcua-server/index.md#protocol-trace)).
+- **Scan mode of a device:** `demand` reads nothing until somebody asks, `client` reads as often as the fastest OPC UA client wants
+  ([how](configuration/index.md#scan-mode)). The import takes both over from KEPServerEX: most devices come in as `client`, and their tags keep their scan rates.
+- **An OPC UA client that vanishes** no longer leaves its monitored items counted and its dynamic tags read until a restart.
+- **Time windows of derived tags** can begin on the hour, at midnight or on Monday in a time zone of your choice, also over daylight saving, and can keep their samples across a
+  restart ([how](spec/derived-tags.md#25-time-windows)). Both are off until you set them.
+- **Pick tags from a tree:** streams, derived tags, alarms, log groups and the Quick Client share one dialog with a search, several tags at once and whole devices or groups
+  ([how](web-ui.md)). The tag dialog says while you type whether the driver can read the address. Programs have both through the
+  [API](api/index.md): `GET /browse` and `POST …/tags/validate`.
+- **A clock that is set back** no longer holds up derived tags that are evaluated on a timer until it has caught up.
+- **`opentag-engine check` advises:** which devices to give a channel of their own when a channel is overloaded, and which endpoints several channels poll, with the connections that takes.
+  The Check page of the web UI shows it too, and how long an outage the outboxes cover ([how](configuration/index.md#what-check-advises)).
+- **In the log at `debug`,** the lines of the drivers have other names: `modbus_tcp.connect` for `modbus connect`. The names at `info` and above are as before.
+- **The log line `bacnet_ip.identity`** has the number of the BACnet device as `device_instance`. It was `instance`, which hid the name of the node on that line: change a filter that uses it.
+- **Tag lists as CSV:** `R/W` and `RO`, the words of a real KEPServerEX file, are understood, and an export has them, too. Until now `R/W` was called unknown.
+- **Import of BACnet/IP from KEPServerEX:** a device ID with a network (`1.100`) is taken. Until now such a device was left out.
+- **Import of IEC 60870-5-104 from KEPServerEX:** k, w, the timers, the originator address and the interrogation periods come over, and the tag
+  addresses become OpenTag's ([settings](driver_params.md), [addresses](drivers/iec104/index.md#importing-from-kepserverex)). Commands and set points are imported disabled.
+- **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
+- **System tags in streams and log groups:** the switch *Include system tags* and patterns such as `Plant A/*/_System._Error` had no effect; now their values are sent and logged
+  ([how](configuration/streams.md#system-tags)). A stream or a log group that has the switch on already begins to send some thirty more tags per device after the update.
+- **Redundant pair:** a node that was frozen while it waited for the witness no longer takes a lease that has run out for a new one, which could let both nodes poll
+  for a moment. A standby keeps the epoch it has seen over a restart.
+- **Time zones are up to date** (IANA 2026f; until now 2025b). Local times change in western and central Canada, which no longer goes to winter time (`America/Vancouver`, `America/Edmonton`,
+  `America/Winnipeg`), in Morocco (`Africa/Casablanca`), and in `America/Havana` for this winter. If a node there writes local time, look at what reads it. In the IEC 104 server the summer-time bit for `Europe/Dublin` and
+  `Africa/Casablanca` is now set in summer; it was set in winter.
+- **Desktop app:** built with Tauri 2.13. To build it yourself you need Rust 1.92 or newer.
+
 ## 3.0.0
 
 The release after 2.0.1. It is a new major version because the configuration files are not what the engine works on any more.

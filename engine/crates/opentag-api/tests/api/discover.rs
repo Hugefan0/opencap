@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use opentag_api::{
     router, ApiOptions, DiscoveredDevice, DiscoveryFailure, DiscoveryRequest, DiscoveryRun, DiscoveryState, EngineView,
 };
 use opentag_core::discover::{Found, Range};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value};
 
 use crate::client::{auth_in, detail, people, Api, Ask, Dir, ADMIN, OPERATOR, VIEWER};
@@ -64,7 +64,7 @@ impl EngineView for Plant {
         let run = DiscoveryRun {
             request,
             state: DiscoveryState::Running,
-            started_at: Utc.with_ymd_and_hms(2027, 1, 11, 8, 0, 0).unwrap(),
+            started_at: Timestamp::utc(2027, 1, 11, 8, 0, 0).unwrap(),
             elapsed: Duration::ZERO,
             asked: 0,
             devices: Vec::new(),

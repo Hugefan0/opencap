@@ -90,6 +90,9 @@ nav:
   - Data logger: configuration/data-logger.md
   - Output streams: configuration/streams.md
   - Redundancy (active and standby): configuration/redundancy.md
+  - Timing on the wire: configuration/timing.md
+  - Other addresses of a device: configuration/paths.md
+  - Channels that share a medium: configuration/shared-medium.md
   - Drivers:
       - Overview: drivers/index.md
       - Modbus TCP: drivers/modbus-tcp/index.md
@@ -133,6 +136,7 @@ nav:
   - System tags: system-tags.md
   - Import from KEPServerEX: import/index.md
   - Troubleshooting: commissioning/index.md
+  - Event log messages: commissioning/event-log.md
   - Field check: commissioning/field-check.md
   - API reference: api/index.md
   - Release notes: releases.md

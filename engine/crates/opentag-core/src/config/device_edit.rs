@@ -3,17 +3,22 @@
 //!
 //! A new or changed device must have settings a device can run with, its driver must accept its parameters and be able to
 //! read its tags; every fault is reported with its field. What names a tag that goes (an alarm, a stream, a log group, a
-//! derived tag) refuses the change with the list (D-515).
+//! derived tag) refuses the change with the list (D-515). Another name, or another channel for a device, is a change of
+//! every path below it: [`move_edit`](super::move_edit).
 
 use std::collections::HashSet;
 
 use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog};
-use super::change::{About, Applied, Asked};
+use super::change::{not_recorded, About, Applied, Asked, How};
 use super::device_limits;
+use super::move_edit::{check_name, move_device, rename_channel, Rename};
 use super::project_doc::{channels_mut, list_mut, locate, merge_patch, names};
 use super::references::{drop_check, tag_grants, tags_and_grants};
+use super::serialization;
+use super::store::{self, StoreError};
+use super::timing;
 use super::writes::{ConfigWriter, Outcome, WriteFailure};
 
 fn object<'a>(body: &'a Json, what: &str) -> Result<&'a Map<String, Json>, WriteFailure> {
@@ -32,10 +37,29 @@ fn name_in(body: &Map<String, Json>, what: &str) -> Result<String, WriteFailure>
     }
 }
 
+/// The channel and the name in the body, when the device `id` is not there now.
+fn place_in(body: &Map<String, Json>, id: &str) -> Option<(String, String)> {
+    let (channel, name) = id.split_once('/')?;
+    let of = |key: &str, now: &str| body.get(key).and_then(Json::as_str).unwrap_or(now).to_string();
+    let place = (of("channel", channel), of("name", name));
+    (place != (channel.to_string(), name.to_string())).then_some(place)
+}
+
 fn not_empty(body: &Map<String, Json>, key: &str) -> Result<(), WriteFailure> {
     match body.get(key).and_then(Json::as_str) {
         Some(v) if v.trim().is_empty() => Err(WriteFailure::invalid(format!("{key} must not be empty"), &[key])),
         _ => Ok(()),
+    }
+}
+
+/// The channel settings a write sets or changes must be in range (D-766).
+fn channel_settings(new: &Json, old: Option<&Json>) -> Result<(), WriteFailure> {
+    if let Some((field, why)) = timing::faults(&timing::CHANNEL_RANGES, new, old).first() {
+        return Err(WriteFailure::invalid(why, &[field]));
+    }
+    match serialization::edit_fault(new, old) {
+        Some(why) => Err(WriteFailure::invalid(why, &[serialization::GROUP])),
+        None => Ok(()),
     }
 }
 
@@ -114,9 +138,8 @@ impl ConfigWriter {
         )
     }
 
-    /// `PUT` (`partial` false: the body replaces the device) or `PATCH` (a merge patch). A change of name or channel
-    /// would change the id, which is in the path of every tag that streams, alarms, derived tags and log groups name.
-    /// Moving those is not implemented, so it is refused (409).
+    /// `PUT` (`partial` false: the body replaces the device) or `PATCH` (a merge patch). With another name or another
+    /// channel in the body the device moves there, see [`move_edit`](super::move_edit).
     pub fn update_device(
         &self,
         audit: &AuditLog,
@@ -126,8 +149,35 @@ impl ConfigWriter {
         partial: bool,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        object(body, "device")?;
-        self.change_devices(&Asked { audit, actor, action: "device.update", target: id, if_match }, About::Device(id), |doc| {
+        self.update_device_as(Rename::default(), audit, actor, id, body, partial, if_match)
+    }
+
+    /// [`Self::update_device`], or what it would do.
+    #[allow(clippy::too_many_arguments)] // the arguments of every change, and how
+    pub fn update_device_as(
+        &self,
+        how: Rename<'_>,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let fields = object(body, "device")?;
+        let place = place_in(fields, id);
+        if let Some((_, name)) = place.as_ref().filter(|_| fields.contains_key("name")) {
+            check_name(&name_in(fields, "device")?)?;
+            if let Some(why) = device_limits::name_fault(name) {
+                return Err(WriteFailure::invalid(why, &["name"]));
+            }
+        }
+        let (action, about) = match &place {
+            Some(_) => ("device.rename", About::Anything),
+            None => ("device.update", About::Device(id)),
+        };
+        let how = How { dry_run: how.dry_run, along: None };
+        self.change_devices_as(how, &Asked { audit, actor, action, target: id, if_match }, about, |doc| {
             let (ci, di) = locate(doc, id)?;
             let old = doc["channels"][ci]["devices"][di].clone();
             let mut new = if partial {
@@ -141,17 +191,17 @@ impl ConfigWriter {
             if dev.get("id").is_some_and(|v| v != &json!(id)) {
                 return Err(WriteFailure::invalid(format!("the id is derived from channel and name: {id:?}"), &["id"]));
             }
+            if place.is_some() {
+                // first what else the body has, under the name the device has now
+                for key in ["channel", "name"] {
+                    dev.insert(key.into(), old[key].clone());
+                }
+            }
             dev.entry("channel").or_insert_with(|| old["channel"].clone());
             dev.entry("name").or_insert_with(|| old["name"].clone());
             dev.insert("id".into(), json!(id));
-            let name = name_in(dev, "device")?;
+            name_in(dev, "device")?;
             not_empty(dev, "host")?;
-            if dev["channel"] != old["channel"] || name != old["name"].as_str().unwrap_or_default() {
-                return Err(WriteFailure::new(
-                    409,
-                    "renaming a device or moving it to another channel is not implemented yet: delete the device and create it again",
-                ));
-            }
             dev.entry("tags").or_insert_with(|| json!([]));
             let channel = doc["channels"][ci]["name"].as_str().unwrap_or_default().to_string();
             self.check_device(&new, Some(&old), &channel, &[])?;
@@ -165,12 +215,26 @@ impl ConfigWriter {
                 .filter(|t| t["name"].as_str().is_some_and(|name| !kept.contains(name)))
                 .collect();
             let grants = tag_grants(omitted.iter().copied());
-            let omitted: Vec<String> =
-                omitted.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+            let omitted: Vec<String> = omitted.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
             let lead = format!("device {id:?} cannot be changed so: its new body leaves out {} tag(s)", omitted.len());
-            let warnings = drop_check(doc, &[(id.to_string(), omitted)], true, &lead, grants)?;
-            Ok(Applied { warnings, ..Applied::changed(old, new) })
+            let mut warnings = drop_check(doc, &[(id.to_string(), omitted)], true, &lead, grants)?;
+            let Some((channel, name)) = &place else {
+                return Ok(Applied { warnings, ..Applied::changed(old, new) });
+            };
+            let moved = move_device(doc, &self.node_text()?, id, channel, name)?;
+            let (ci, di) = locate(doc, &format!("{channel}/{name}"))?;
+            let mut applied = moved.into_applied(old, doc["channels"][ci]["devices"][di].clone());
+            warnings.append(&mut applied.warnings);
+            Ok(Applied { warnings, ..applied })
         })
+    }
+
+    /// The text of the node's settings; empty when it has none.
+    fn node_text(&self) -> Result<String, WriteFailure> {
+        match store::node_text(&self.dir) {
+            Err(StoreError::NotFound) => Ok(String::new()),
+            text => Ok(text?),
+        }
     }
 
     /// `DELETE /devices/{id}`. Refused (409, `detail` lists each) while an alarm, a derived tag, a column or a literal
@@ -227,6 +291,7 @@ impl ConfigWriter {
         }
         channel.insert("devices".into(), Json::Array(stored));
         let channel = Json::Object(channel);
+        channel_settings(&channel, None)?;
         self.change_devices(
             &Asked { audit, actor, action: "channel.create", target: &name, if_match },
             About::Anything,
@@ -243,7 +308,8 @@ impl ConfigWriter {
         )
     }
 
-    /// `PATCH /channels/{name}`: switch a channel on or off.
+    /// `PATCH /channels/{name}`: switch a channel on or off, describe it, change its settings (`null` takes one away), or give
+    /// it another name (see [`move_edit`](super::move_edit)).
     pub fn update_channel(
         &self,
         audit: &AuditLog,
@@ -252,27 +318,59 @@ impl ConfigWriter {
         patch: &Json,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
+        self.update_channel_as(Rename::default(), audit, actor, name, patch, if_match)
+    }
+
+    /// [`Self::update_channel`] with the accounts that have access to the station, or what it would do.
+    pub fn update_channel_as(
+        &self,
+        how: Rename<'_>,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        patch: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
         let patch = object(patch, "channel")?;
-        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled")) {
+        let setting = |k: &str| {
+            matches!(k, "description" | serialization::GROUP) || timing::CHANNEL_RANGES.iter().any(|(key, _)| *key == k)
+        };
+        if let Some(k) = patch.keys().find(|k| !matches!(k.as_str(), "name" | "enabled") && !setting(k)) {
             return Err(WriteFailure::invalid(
                 format!("{k}: not a channel setting (use the device endpoints for devices)"),
                 &[k.as_str()],
             ));
         }
-        if patch.get("name").is_some_and(|n| n != &json!(name)) {
-            return Err(WriteFailure::new(
-                409,
-                "renaming a channel is not implemented yet: create a new channel and delete this one",
-            ));
-        }
+        let new_name = match patch.contains_key("name") {
+            true => Some(name_in(patch, "channel")?).filter(|new| new != name),
+            false => None,
+        };
         let enabled = match patch.get("enabled") {
             None => None,
             Some(Json::Null) => Some(true), // merge patch: null removes the key, the default is enabled
             Some(Json::Bool(b)) => Some(*b),
             Some(_) => return Err(WriteFailure::invalid("Input should be a valid boolean", &["enabled"])),
         };
-        self.change_devices(
-            &Asked { audit, actor, action: "channel.update", target: name, if_match },
+        if patch.get("description").is_some_and(|d| !d.is_string() && !d.is_null()) {
+            return Err(WriteFailure::invalid("Input should be a valid string", &["description"]));
+        }
+        let mut along = None;
+        let mut has_access = 0;
+        if let Some(new) = &new_name {
+            check_name(new)?;
+            if let Some(access) = how.access {
+                has_access = access.having(name, new)?;
+                along = (has_access > 0).then_some(access);
+            }
+        }
+        let follow = |record: &dyn Fn() -> Result<(), String>| match (along, &new_name) {
+            (Some(access), Some(new)) => access.follow(actor, name, new, record),
+            _ => record().map_err(not_recorded),
+        };
+        let action = if new_name.is_some() { "channel.rename" } else { "channel.update" };
+        self.change_devices_as(
+            How { dry_run: how.dry_run, along: Some(&follow) },
+            &Asked { audit, actor, action, target: name, if_match },
             About::Anything,
             |doc| {
                 let ci = find_channel(doc, name)?;
@@ -286,7 +384,18 @@ impl ConfigWriter {
                 if let Some(e) = enabled {
                     channel["enabled"] = json!(e);
                 }
-                Ok(Applied::changed(before, own(channel)))
+                let settings = patch.iter().filter(|(k, _)| setting(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                merge_patch(channel, &Json::Object(settings));
+                channel_settings(channel, Some(&before))?;
+                let Some(new) = &new_name else { return Ok(Applied::changed(before, own(channel))) };
+                let moved = rename_channel(doc, &self.node_text()?, name, new)?;
+                let mut applied = moved.into_applied(before, own(&doc["channels"][ci]));
+                if has_access > 0 {
+                    applied.warnings.push(format!(
+                        "{has_access} account(s) have access to this station: it goes with the name, and whoever is signed in as one signs in again"
+                    ));
+                }
+                Ok(applied)
             },
         )
     }

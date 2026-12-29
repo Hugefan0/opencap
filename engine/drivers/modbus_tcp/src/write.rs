@@ -278,7 +278,7 @@ impl Writer for ModbusTcpDriver {
         let dev = self.device.id.clone();
         match res {
             Err(_) => {
-                debug!(device = %dev, fc, result = "timeout", ms, "modbus write");
+                debug!(device = %dev, fc, result = "timeout", ms, "modbus_tcp.write");
                 // the answer may still arrive on this connection: drop it so the next request starts clean
                 self.ctx = None;
                 WriteOutcome::Unknown {
@@ -288,22 +288,22 @@ impl Writer for ModbusTcpDriver {
                 }
             }
             Ok(Err(tokio_modbus::Error::Transport(e))) => {
-                debug!(device = %dev, fc, result = "conn_lost", error = %e, ms, "modbus write");
+                debug!(device = %dev, fc, result = "conn_lost", error = %e, ms, "modbus_tcp.write");
                 self.ctx = None;
                 WriteOutcome::Unknown { reason: format!("{where_} FC{fc:02}: connection closed after sending ({e})") }
             }
             Ok(Err(tokio_modbus::Error::Protocol(e))) => {
-                debug!(device = %dev, fc, result = "protocol", error = %e, ms, "modbus write");
+                debug!(device = %dev, fc, result = "protocol", error = %e, ms, "modbus_tcp.write");
                 self.ctx = None;
                 WriteOutcome::Unknown { reason: format!("{where_} FC{fc:02}: unusable reply ({e})") }
             }
             Ok(Ok(Err(exc))) => {
                 let code: u8 = exc.into();
-                debug!(device = %dev, fc, result = "exception", code, ms, "modbus write");
+                debug!(device = %dev, fc, result = "exception", code, ms, "modbus_tcp.write");
                 exception_outcome(fc, code)
             }
             Ok(Ok(Ok(()))) => {
-                debug!(device = %dev, fc, result = "ok", ms, "modbus write");
+                debug!(device = %dev, fc, result = "ok", ms, "modbus_tcp.write");
                 WriteOutcome::Written { wire: format!("FC{fc:02} ok") }
             }
         }

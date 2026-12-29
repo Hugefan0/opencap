@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value};
 
 use opentag_alarms::{
@@ -144,8 +144,8 @@ async fn history(State(app): State<App>, caller: Caller, params: Params) -> Answ
 fn history_query(params: &Params) -> Result<HistoryQuery, Problem> {
     let time = |name: &str| {
         let Some(time) = params.text(name) else { return Ok(None) };
-        let time = DateTime::parse_from_rfc3339(time);
-        time.map(|t| Some(iso_utc(t.with_timezone(&Utc)))).map_err(|_| wrong(name, "Input should be an RFC 3339 time"))
+        let time = Timestamp::parse(time);
+        time.map(|t| Some(iso_utc(t))).map_err(|_| wrong(name, "Input should be an RFC 3339 time"))
     };
     Ok(HistoryQuery {
         from: time("from")?,

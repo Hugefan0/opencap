@@ -105,6 +105,13 @@ impl DeviceSchedule {
         }
     }
 
+    /// A slot for `index`, first due at `due`; one that is there already stays as it is.
+    pub fn insert(&mut self, index: usize, rate_s: f64, due: f64) {
+        if !self.slots.iter().any(|s| s.index == index) {
+            self.slots.push(GroupSlot { index, rate_s: rate_s.max(MIN_RATE_S), next_due: due, cycles: 0, overruns: 0 });
+        }
+    }
+
     pub fn remove(&mut self, index: usize) {
         self.slots.retain(|s| s.index != index);
     }

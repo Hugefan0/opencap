@@ -14,6 +14,7 @@ use opentag_api::{router, serve, ApiOptions, Auth, EngineView, LiveCfg};
 use opentag_core::accounts::{By, Patch};
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::{Role, Stations};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -314,7 +315,7 @@ async fn a_feed_ends_when_the_command_line_changes_its_account() {
             connect(addr, &of_a_session, &[]).await.unwrap(),
             connect(addr, "opentag.v1", &[("Authorization", &of_a_script)]).await.unwrap(),
         ];
-        let (by, shell) = (By::CommandLine { user: "root", now: chrono::Utc::now() }, accounts_in(&d));
+        let (by, shell) = (By::CommandLine { user: "root", now: Timestamp::now() }, accounts_in(&d));
         if is_deleted {
             shell.delete(&by, VIEWER, &|_, _| Ok(())).unwrap();
         } else {

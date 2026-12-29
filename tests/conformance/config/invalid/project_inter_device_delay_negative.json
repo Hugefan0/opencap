@@ -1,0 +1,15 @@
+{
+  "document": "project",
+  "expected_error": "inter_device_delay_ms must be between 0 and 60000",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "A",
+        "inter_device_delay_ms": -1,
+        "devices": []
+      }
+    ]
+  }
+}

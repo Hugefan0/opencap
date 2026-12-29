@@ -16,7 +16,6 @@ writes = ["opentag-core/writes"]
 [dependencies]
 opentag-core.workspace = true
 async-trait.workspace = true
-chrono.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

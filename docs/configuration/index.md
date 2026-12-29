@@ -67,6 +67,7 @@ Every key is optional and has a default. The keys below are the whole list.
 |---|---|---|
 | `instance` | `opentag-1` | name of this server; used in the LWT topic and as the MQTT client id |
 | `log_level` | `INFO` | `DEBUG` logs every request |
+| `serialization_mode` | `load_balanced` | who has the next turn among [channels that share a medium](shared-medium.md): `load_balanced` or `priority` |
 | `stats_interval_s` | `300` | one `device.stats` INFO line per device (cycle times); `0` = off |
 | `mqtt.host` / `port` | `localhost` / `1883` | broker (8883 with TLS) |
 | `mqtt.tls` / `ca_file` | `false` / `null` | TLS on, and an optional CA bundle; sets `isSecure` in the payload |
@@ -75,6 +76,7 @@ Every key is optional and has a default. The keys below are the whole list.
 | `mqtt.qos` / `keepalive_s` | `1` / `30` | |
 | `mqtt.max_inflight` | `64` | QoS 1 messages the outbox drain keeps sent and unacknowledged at once, 1 to 1024. The drain's rate is at most `max_inflight` / round trip time (64 over a 50 ms link: about 1,280 messages a second). A broker or cloud service may allow fewer: AWS IoT Core allows 100 unacknowledged QoS 1 messages per connection ([how it drains](../northbound/index.md#how-fast-it-drains)) |
 | `mqtt.topic_prefix` | `opentag` | first level(s) of every derived topic, e.g. `acme/plant-1` ([topics](../northbound/index.md)) |
+| `runtime.worker_threads` | one for each CPU the process may use | threads that poll and serve, 1 to 1024. Read at the start: a change needs a restart ([priority and CPUs](../deployment.md#priority-and-cpu-pinning)) |
 | `saf.path` | `data/saf.sqlite` | outbox file, relative to the working directory. A running engine locks `<saf.path>.lock`; a second one on the same outbox logs `outbox.shared`, because the two would send its messages twice |
 | `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |
 | `sparkplug.replay_rate` | `1000` | messages per second the Sparkplug node hands the held history to the broker after the births, 0 to 100,000; `0` is unlimited. The default is a guess: use what your primary host can consume (a broker drops QoS 0 messages it cannot queue; [Sparkplug replay](../spec/payload-sparkplug.md#84-holding-data-while-the-host-is-offline-adr-0011)) |
@@ -98,6 +100,7 @@ Every key is optional and has a default. The keys below are the whole list.
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opentag-engine check` estimates |
 | `derived.state_file` | `derived-state.json` next to `saf.path` | where totalizers keep their totals across restarts ([spec](../spec/derived-tags.md)) |
 | `derived.persist_interval_s` | `10` | how often the totals are written (1 to 3600); a crash loses at most this much counting, a clean stop loses none |
+| `derived.window_persist_interval_s` | `60` | how often the samples of time windows with `persist` are written (10 to 3600), to `derived-state.windows.json` beside the state file |
 | `opcua_server.dynamic_tags_anonymous` | `false` | may an anonymous OPC UA session make or read a dynamic tag (a device's `dynamic_tags`, [OPC UA server](../northbound/opcua-server/index.md#dynamic-tags))? Off: `BadUserAccessDenied`; a user name or certificate session is served. Left out of the file while `false` |
 | `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `manage_grants` (`api`: an admin sets the grants in the web UI, or `file`: only on the command line), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
@@ -145,7 +148,49 @@ The channels, devices and tags, and what each device publishes under. Edit it in
 ```
 
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
-good read for 3 × that rate becomes `stale`.
+good read for 3 × that rate becomes `stale`. Pauses between requests and a limit for a connect: [Timing on the wire](timing.md).
+A device that is reached over more than one address: [Other addresses of a device](paths.md).
+Several channels over one radio or slow line: [Channels that share a medium](shared-medium.md).
+
+`scale` turns the raw value into engineering units. The result is a `float64` unless **`scale.dtype`** names another number type (the
+KEPServerEX "Scaled data type"): then it is that type everywhere, in payloads, OPC UA, Sparkplug and the data logger. A whole-number
+type rounds half to even (2.5 is 2, 3.5 is 4); a value the type cannot hold is `bad_decode`, never cut off. A write to such a tag of a
+whole-number type takes whole numbers only and is confirmed only by the same number read back. Changing it changes the column type the
+data logger wants for the tag, as changing `dtype` does.
+
+A channel, a device, a tag and a tag group can each have a `description`, a note for people. The web UI shows and edits those of
+channels and devices, the API carries them, and OPC UA clients read them in `_System._Description`. A channel has no driver of
+its own: the API and the UI list the drivers of its devices, and count its tags.
+
+### Scan mode
+
+`scan_mode` of a device says who decides when it is read. It is left out of the file while it is `periodic`.
+
+| `scan_mode` | What is read |
+|---|---|
+| `periodic` (default) | every tag at its rate, all the time |
+| `demand` | **nothing by itself**. A value comes from `POST /api/v1/devices/{id}/read-once` (**Read once** in the web UI), which reads every tag of the device |
+| `client` | a tag **without a rate of its own** (no `scan_ms` on the tag or on a group above it) as often as the fastest OPC UA client asks, never faster than `min_scan_ms`, and at the device's `scan_ms` while no client watches it. A tag with a rate keeps it |
+
+**`demand`.** The device is not connected until the first read. Its status has `scan_mode: demand`; until it is asked for the first
+time its state is `offline` with no `last_error` (the web UI shows "on demand"). It never holds up `/health/ready`, is never demoted, and
+`opentag-engine check` counts no load for it. A value is `stale` after 3 × its rate, as on any device, so set `scan_ms` to how long a
+reading should count as fresh. Everything that waits for new values sees only what a read-once brings: alarms, the
+data logger, streams, MQTT and derived tags. A write to such a device is refused unless its tags were read just before (the same
+rule as for every device). Dynamic tags are read all the time, so `dynamic_tags.enabled` is refused together with `demand`.
+
+**`client`.** The rate of an item is its sampling interval (that of the subscription when the client leaves it to it; an item that is
+disabled does not count). Some things to know:
+
+- Tags that are read in one request share its rate, which is the fastest one of them needs.
+- A new, faster rate is taken within about a second, a slower one after five seconds, so a client that comes and goes does not make the rate jump.
+- **A client can also slow a tag down.** When the only client asks for a value every 10 s, the tag is read every 10 s although
+  `scan_ms` says 1000, and an alarm, a log group, a stream or MQTT gets it no more often either. A write whose interlock or last value
+  is older than twice the configured rate is refused. Give such a tag a `scan_ms` of its own; `check` and the engine's start warn about alarms and
+  writable tags on such a device.
+- Without the [OPC UA server](../northbound/opcua-server/index.md), and on a push driver for the tags that the device reports by itself,
+  `client` is the same as `periodic`.
+- `check` prints how much load the clients can cause at most.
 
 **Publish settings** (`publish`, per device): `sub_device_id` (the name on the wire), `topic` (default
 `<mqtt.topic_prefix>/<channel>/<device>/data`), `env` (default `prod`), `mode` (`interval` or `on_change`),
@@ -252,9 +297,31 @@ reason. There is no cascade and no `force`: change or delete the alarm, derived 
 A `select` pattern (`Plant A/PLC1/*`, `group:`, `device:`) that merely reaches the tags does not refuse. The write grants of
 the deleted tags, and a device's own `writes`, go with them and the answer counts them. A device or channel that nothing names
 is deleted as before. Tags of the deleted device that read each other (an interlock) go together and are not a
-reason, as when several tags are deleted in one request. A device or channel cannot be renamed or moved (`PATCH`/`PUT` with
-another `name` or `channel`, or a channel `PATCH` with another `name`, answers 409), so no tag path changes under one of these
-routes; to rename a device, delete it and create it again, which needs nothing to name its tags.
+reason, as when several tags are deleted in one request.
+
+#### Renaming a channel or a device, and moving a device to another channel
+
+**Rename channel…** and **Rename or move device…** are in the menu of the project tree. The dialog first shows what would change, and only then offers to do it.
+Over the API it is `PATCH /api/v1/channels/{channel}` with another `name`, and `PATCH` or `PUT /api/v1/devices/{id}` with another `name` or `channel`;
+`?dry_run=true` answers what would happen and changes nothing.
+
+Every path below the name changes, so everything that names one follows in the same change, or nothing changes at all.
+
+| Follows by itself | Does not follow |
+|---|---|
+| alarms, derived tags, streams and log groups; an entry of a `select` up to the name, with the pattern after it | a **write grant**: a device that can be written to is refused. Make its tags read-only, rename it, and make them writable again |
+| the virtual devices of derived tags in the channel | a `select` whose pattern would no longer reach a tag, or no longer keep one out: refused with the list. Change the `select` first |
+| the maps of the Modbus, IEC 104 and DNP3 servers, and `sparkplug.devices`, in the settings of the node | the text of a template, a jq program or a script: a warning says which one has the old name in it |
+| the [access of users to the station](users.md#access-by-station) | other programs: OPC UA clients (the NodeIds change), subscribers of MQTT topics made of the names, a Sparkplug host |
+
+Know this before you rename something that has run for a while:
+
+- What is **logged already** stays under the old name. New rows and points have the new one.
+- The **total of a totalizer** whose rate is a tag below the name starts again at 0. The preview names them: note the totals, and set them after the reload.
+- An alarm that is active ends under the old path, and starts again under the new one.
+- The next **import of a KEPServerEX export** still has the old name, so its review shows the device as a new one and as one that is gone.
+- The new name is in force after the reload, like every change.
+- **Going back** to a version from before the rename, on the page History, brings the old name back but not the access of users, which is not part of a version. Give it to them again.
 
 ### What a device write refuses
 
@@ -290,7 +357,7 @@ true.
 | `writes.enabled`, `writes.identity` | the device switch (default off); with it on, `identity` is the pinned identity object, or `"none"` for a protocol that has none |
 | `write.roles` | at least one of `operator`, `admin` |
 | `write.interfaces` | at least one of `rest`, `opcua_server`, `modbus_server`, `dnp3`, `iec104`, `sparkplug`; must be listed in the node's `writes.interfaces` once the node enables writes |
-| `write.min`, `write.max` | required for numbers, inclusive, engineering units; an unscaled integer must fit its dtype |
+| `write.min`, `write.max` | required for numbers, inclusive, engineering units; an unscaled integer must fit its dtype (a value outside `scale.dtype` is refused when it is written) |
 | `write.max_step`, `write.allowed`, `write.max_length` | step limit per write; allowed values of the tag's type; a string needs `max_length` or `allowed` |
 | `write.labels` | names of values, `[{"value": 0, "label": "Off"}, …]`: what people see and pick instead of the value. At most 200, of up to 64 characters, each value and each name once; a value must be one that the grant allows. A name allows nothing by itself: that is `allowed` |
 | `write.max_per_minute` | 1 to 600, default 6 |
@@ -309,8 +376,23 @@ A project can list **output streams** (RFC 0006): each one selects tags, says wh
 
 `DELETE` of a device, a channel or a tag removes it from the project in one save: the version before is in the
 [history](#where-it-is-kept), the answer's `changes` lists what was removed and the audit line names it. A change the loader
-would refuse, or one whose audit line cannot be written, changes nothing. Renaming a device or a channel is
-not offered (delete and create it again).
+would refuse, or one whose audit line cannot be written, changes nothing. To give one another
+name, [rename it](#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel).
+
+## What `check` advises
+
+`opentag-engine check --config DIR` estimates how busy each channel is: the requests of a scan times `check.est_rtt_ms`. Its devices are read one after the other, so over 100 % the cycles
+overrun. The lines with `HINT:` say what to do about it, and the page **Check** of the web UI (**Tools**, **Check project**) shows the same:
+
+| Hint | What to do |
+|---|---|
+| *move A/Large to a channel of its own, which leaves 70%* | Make a channel for each device that is named; channels are read at the same time. The devices of one serial line are named together, because they share it |
+| *over 100% alone* | Another channel does not help this device: raise its `scan_ms`, read fewer tags, or put addresses next to each other |
+| *2 channels poll 192.0.2.10:502 … up to 2 connection(s)* | Nothing, if it is meant. Each device opens a connection of its own, and many PLCs and gateways take only a few |
+| *a Micro800 takes 16* | A limit that the maker names. For other devices look it up in the manual |
+| *on one line, so the channels wait for each other* | A second channel does not make a serial line faster |
+
+These are estimates: set `check.est_rtt_ms` to what you measure. How long an outage the outboxes cover is in the table *store and forward* ([how it is estimated](../northbound/index.md)).
 
 ## Secrets and environment variables
 

@@ -1,5 +1,5 @@
 {
-  "transport": "tcp (DNP3, IEEE 1815)",
+  "transport": "tcp, udp, serial (DNP3, IEEE 1815)",
   "supports_identity": true,
   "supports_browse": true,
   "address_examples": [
@@ -14,11 +14,68 @@
     "BI:3.TIME",
     "30.0.12.Value"
   ],
+  "address_help": [
+    {
+      "area": "Analog input",
+      "form": "AI:n",
+      "example": "AI:12",
+      "dtype": "float64"
+    },
+    {
+      "area": "Binary input",
+      "form": "BI:n",
+      "example": "BI:3",
+      "dtype": "bool"
+    },
+    {
+      "area": "Double-bit input",
+      "form": "DBI:n",
+      "example": "DBI:1",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Counter",
+      "form": "CNT:n",
+      "example": "CNT:0",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Frozen counter",
+      "form": "FCNT:n",
+      "example": "FCNT:2",
+      "dtype": "uint32"
+    },
+    {
+      "area": "Binary output status",
+      "form": "BO:n",
+      "example": "BO:0",
+      "dtype": "bool"
+    },
+    {
+      "area": "Analog output status",
+      "form": "AO:n",
+      "example": "AO:4",
+      "dtype": "float64"
+    },
+    {
+      "area": "Flags of a point",
+      "form": "Point:n.FLAGS",
+      "example": "AI:4.FLAGS",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Time of the last event",
+      "form": "Point:n.TIME",
+      "example": "BI:3.TIME",
+      "dtype": "string"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/dnp3/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses); transport tcp or udp"},
       "analog_variation": {
         "default": 0,
         "description": "also read analog inputs as g30 variation 1-6 (5: float, 6: double); 0: the outstation's default",
@@ -30,6 +87,24 @@
           4,
           5,
           6
+        ],
+        "type": "integer"
+      },
+      "baudrate": {
+        "default": 19200,
+        "description": "line speed (transport serial)",
+        "maximum": 4000000,
+        "minimum": 50,
+        "type": "integer"
+      },
+      "bytesize": {
+        "default": 8,
+        "description": "data bits",
+        "enum": [
+          5,
+          6,
+          7,
+          8
         ],
         "type": "integer"
       },
@@ -47,6 +122,13 @@
         "default": true,
         "description": "poll class 3 events",
         "type": "boolean"
+      },
+      "com_port": {
+        "description": "the KEPServerEX COM port this device used (COM3), for your information",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "device_time": {
         "default": "auto",
@@ -69,6 +151,18 @@
         "minimum": 0,
         "type": "integer"
       },
+      "link_confirm": {
+        "default": false,
+        "description": "send user data with link-layer confirmation: the outstation acknowledges every frame, and one without an answer is sent again (for a serial line that loses frames)",
+        "type": "boolean"
+      },
+      "local_port": {
+        "default": 0,
+        "description": "transport udp: the local port the outstation answers to; 0: any free one. Devices may share a port",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
       "master_address": {
         "default": 3,
         "description": "data link address of opentag (the master)",
@@ -82,6 +176,32 @@
         "maximum": 65519,
         "minimum": 0,
         "type": "integer"
+      },
+      "parity": {
+        "default": "N",
+        "description": "none, even, odd, mark or space (or N, E, O, M, S)",
+        "type": "string"
+      },
+      "stopbits": {
+        "default": 1,
+        "description": "stop bits",
+        "enum": [
+          1,
+          1.5,
+          2
+        ],
+        "type": "number"
+      },
+      "transport": {
+        "default": "tcp",
+        "description": "how the outstation is reached: tcp = a connection to host:port; udp = datagrams to host:port; serial = a local port (host is the device path); unmapped = a KEPServerEX COM port that has no transport yet (the device is skipped)",
+        "enum": [
+          "tcp",
+          "serial",
+          "udp",
+          "unmapped"
+        ],
+        "type": "string"
       },
       "unsolicited": {
         "default": false,

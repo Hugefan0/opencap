@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use opentag_core::config::logger::DestinationCfg;
+use opentag_core::time::{self, Digits, Timestamp};
 use opentag_datalogger::sink::{self, Entry, Env, SinkError};
 use opentag_datalogger::{Cell, ColType, Column, Record};
 
@@ -257,7 +258,7 @@ async fn old_rows_are_pruned_in_chunks_and_a_table_without_a_rule_is_left_alone(
     let mut sink = opentag_datalogger::sink::open(&cfg, env);
     let aged = |id: i64, table: &str, name: &str, days: i64| {
         let mut e = entry(id, table, name);
-        e.record.rows[0][0] = Some((chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339());
+        e.record.rows[0][0] = Some((Timestamp::now() - time::days(days)).rfc3339(Digits::Micros));
         e
     };
     sink.set_retention(vec![
@@ -280,7 +281,7 @@ async fn old_rows_are_pruned_in_chunks_and_a_table_without_a_rule_is_left_alone(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
 async fn a_pass_on_a_stepped_wall_clock_deletes_nothing() {
-    use chrono::Duration as Span;
+    use opentag_core::time::{days, Span};
     use opentag_datalogger::sink::Retention;
     let pg = Pg::from_env_or_local("prune_guard");
     pg.query("DROP TABLE IF EXISTS prune_guard_t");
@@ -293,21 +294,21 @@ async fn a_pass_on_a_stepped_wall_clock_deletes_nothing() {
     sink.set_retention(vec![Retention { table: "prune_guard_t".into(), time_column: "time".into(), days: 1 }]);
     let aged = |id: i64, name: &str, ago: Span| {
         let mut e = entry(id, "prune_guard_t", name);
-        e.record.rows[0][0] = Some((t0() - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        e.record.rows[0][0] = Some((t0() - ago).rfc3339(Digits::Micros));
         e
     };
-    sink.write(&writer, &[aged(1, "old", Span::days(5)), aged(2, "young", Span::hours(10))]).await.unwrap();
+    sink.write(&writer, &[aged(1, "old", days(5)), aged(2, "young", Span::from_hours(10))]).await.unwrap();
     // the first look, with the right clock: the old row goes
     sink.idle().await.unwrap();
     assert_eq!(pg.query("SELECT name FROM prune_guard_t"), ["young"]);
     // two days ahead in a moment: by that clock the young row is old, and it stays
-    clock.step_wall(Span::days(2));
+    clock.step_wall(days(2));
     clock.pass(HOUR);
     sink.idle().await.unwrap();
     assert_eq!(pg.query("SELECT name FROM prune_guard_t"), ["young"]);
     assert_eq!((stats.passes(), stats.skipped()), (1, 1));
     // put right, a day passes: now it is old by the true time too
-    clock.step_wall(-Span::days(2));
+    clock.step_wall(-days(2));
     clock.pass(HOUR * 24);
     sink.idle().await.unwrap();
     assert!(pg.query("SELECT name FROM prune_guard_t").is_empty());

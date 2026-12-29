@@ -62,9 +62,9 @@ protocol offers it; **browse** (automatic tag generation) where the protocol off
 ### FR-3 Scan model
 - Per-tag scan rate, "respect tag-specified scan rate", "request data no faster than"
   (`min_scan_ms`), "request all data at scan rate" (done).
-- Demand poll (`read_once`, done) and "do not scan, demand poll only" (planned).
-- Client-driven scan: the fastest rate any north client asks for, floored by `min_scan_ms`
-  (planned with the OPC UA server; KEPServerEX default behaviour).
+- Demand poll (`read_once`, done) and "do not scan, demand poll only" (`scan_mode: demand`, done).
+- Client-driven scan: the fastest rate any OPC UA client asks for, floored by `min_scan_ms`
+  (`scan_mode: client`, done; KEPServerEX default behaviour).
 - Initial updates from cache; device reads from OPC clients served from cache unless the
   device allows demand reads (see 03 §3.5).
 - One request on the wire per channel by default (KEPServerEX semantics, done); optional

@@ -1,8 +1,8 @@
 //! The frame a trigger hands to the shape step (RFC 0006 §5.2) and its JSON form, which is what templates, `jq`
 //! programs and scripts see. A frame is built from what a trigger fired and the catalog; nothing here reads a device.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use opentag_core::config::streams::QualityFilter;
+use opentag_core::time::{Digits, Timestamp};
 use opentag_core::value::{Quality, TagValue, Value};
 use serde_json::{json, Map, Value as Json};
 
@@ -50,8 +50,8 @@ pub fn value_json(v: &Value) -> Json {
 }
 
 /// ISO 8601 UTC with milliseconds, as every timestamp of a frame.
-pub fn iso(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Millis, true)
+pub fn iso(t: Timestamp) -> String {
+    t.rfc3339(Digits::Millis)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,18 +78,18 @@ pub struct Sample {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub trigger: &'static str,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub resync: bool,
     pub stream: String,
     pub samples: Vec<Sample>,
     pub changed: Vec<String>,
 }
 
-fn tv_ts(tv: &TagValue, at: DateTime<Utc>) -> String {
+fn tv_ts(tv: &TagValue, at: Timestamp) -> String {
     iso(tv.source_ts.or(tv.server_ts).unwrap_or(at))
 }
 
-fn prev_of(tv: &TagValue, at: DateTime<Utc>) -> PrevSample {
+fn prev_of(tv: &TagValue, at: Timestamp) -> PrevSample {
     PrevSample {
         value: tv.value.as_ref().map(value_json).unwrap_or(Json::Null),
         quality: QualityClass::of(tv).as_str(),
@@ -129,13 +129,7 @@ impl Frame {
 
 /// Make the frame of what a trigger fired. `None` when the quality filter leaves no sample and there is no event
 /// (nothing to shape). Tags the catalog does not know are skipped (a reload removed them).
-pub fn build(
-    stream: &str,
-    at: DateTime<Utc>,
-    fired: &Fired,
-    catalog: &Catalog,
-    filter: QualityFilter,
-) -> Option<Frame> {
+pub fn build(stream: &str, at: Timestamp, fired: &Fired, catalog: &Catalog, filter: QualityFilter) -> Option<Frame> {
     let mut samples = Vec::new();
     let mut changed: Vec<String> = Vec::new();
     for o in &fired.samples {
@@ -193,10 +187,10 @@ mod tests {
     use super::*;
     use crate::catalog::CatalogTag;
     use crate::trigger::{EventObs, Obs};
-    use chrono::TimeZone;
+    use opentag_core::time::Span;
 
-    fn at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap() + chrono::Duration::milliseconds(250)
+    fn at() -> Timestamp {
+        Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap() + Span::from_millis(250)
     }
 
     fn catalog() -> Catalog {
@@ -210,12 +204,13 @@ mod tests {
             dtype: "float32".into(),
             unit: Some("m3/h".into()),
             system: false,
+            stored: None,
         });
         c
     }
 
     fn tv(v: Option<Value>, q: Quality, ms: i64) -> TagValue {
-        TagValue::new(v, q, Some(Utc.timestamp_millis_opt(1_796_119_200_000 + ms).unwrap()))
+        TagValue::new(v, q, Some(Timestamp::from_unix_millis(1_796_119_200_000 + ms).unwrap()))
     }
 
     #[test]

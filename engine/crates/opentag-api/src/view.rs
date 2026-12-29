@@ -17,6 +17,7 @@ use opentag_core::config::connection_edit::Trial;
 use opentag_core::discover::{Found, Range};
 use opentag_core::driver::{BrowseRequest, BrowseResult};
 use opentag_core::eventlog::EventQuery;
+use opentag_core::time::Timestamp;
 
 #[derive(Debug)]
 pub enum ReadOnceError {
@@ -35,8 +36,8 @@ pub struct HistoryRequest {
     pub columns: [String; 5],
     pub tag: String,
     /// `from <= time < to`.
-    pub from: chrono::DateTime<chrono::Utc>,
-    pub to: chrono::DateTime<chrono::Utc>,
+    pub from: Timestamp,
+    pub to: Timestamp,
     /// Some: buckets of this many whole seconds.
     pub interval_s: Option<i64>,
     /// `min`, `max`, `avg`, `first`, `last`, `count`, `end`, `quality`.
@@ -124,7 +125,7 @@ pub struct DiscoveryRequest {
 pub struct DiscoveryRun {
     pub request: DiscoveryRequest,
     pub state: DiscoveryState,
-    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: Timestamp,
     /// From the start until now, or until the end of a search that has ended.
     pub elapsed: Duration,
     /// How many addresses were asked, each counted once.
@@ -286,6 +287,38 @@ pub enum CertFailure {
     Failed(String),
 }
 
+/// What `POST /api/v1/diagnostics/north/{server}/trace` asks for (#137, D-783).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceRequest {
+    pub duration_s: u64,
+    pub max_entries_per_s: u32,
+    pub max_nodes: usize,
+    pub include_values: bool,
+}
+
+impl TraceRequest {
+    pub const MAX_DURATION_S: u64 = 3600;
+    pub const MAX_RATE: u64 = 5000;
+    pub const MAX_NODES: u64 = 100;
+}
+
+impl Default for TraceRequest {
+    fn default() -> Self {
+        Self { duration_s: 600, max_entries_per_s: 500, max_nodes: 10, include_values: false }
+    }
+}
+
+/// Why a protocol trace was not started, stopped or read.
+#[derive(Debug)]
+pub enum TraceFailure {
+    /// 404: this node has no trace for a server of this name
+    UnknownServer,
+    /// 409
+    Conflict(String),
+    /// 503: the audit log could not be written, so nothing was done
+    NotRecorded(String),
+}
+
 /// What the API shows of the engine and what it can ask it to do. A method that is not `async` and reads files or goes
 /// through every device is called off the async threads (`work`), except [`readiness`](Self::readiness): a probe does not wait.
 #[async_trait]
@@ -334,6 +367,10 @@ pub trait EngineView: Send + Sync + 'static {
     /// `GET /api/v1/system/tags[?prefix=]`: `{"items": [{path, dtype, value, quality, source_ts}], "revision"}`.
     fn system_tags(&self, _prefix: &str) -> Value {
         json!({"items": [], "revision": ""})
+    }
+    /// The system tags whose path begins with `prefix`: their paths and dtypes, for `GET /api/v1/browse`.
+    fn system_tag_names(&self, _prefix: &str) -> Vec<(String, &'static str)> {
+        Vec::new()
     }
     /// `POST /api/v1/devices/{id}/read-once`: read the device now and answer with what came back.
     async fn read_once(&self, _device_id: &str) -> Result<Value, ReadOnceError> {
@@ -459,6 +496,29 @@ pub trait EngineView: Send + Sync + 'static {
     /// Trust, reject or delete one client certificate by its thumbprint; the answer is the certificate as listed.
     fn opcua_certificate_action(&self, _thumbprint: &str, _action: CertAction) -> Result<Value, CertFailure> {
         Err(CertFailure::Conflict("this engine has no OPC UA server".into()))
+    }
+    /// `POST /api/v1/diagnostics/north/{server}/trace`: begin a protocol trace of a north server. `record` writes the audit
+    /// record before anything begins.
+    fn trace_start(
+        &self,
+        _server: &str,
+        _request: TraceRequest,
+        _who: &str,
+        _record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
+    }
+    /// `DELETE` of the same: end it early. What was caught stays readable.
+    fn trace_stop(
+        &self,
+        _server: &str,
+        _record: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
+    }
+    /// `GET` of the same: the status and the entries after `after`.
+    fn trace_read(&self, _server: &str, _after: u64, _limit: usize) -> Result<Value, TraceFailure> {
+        Err(TraceFailure::UnknownServer)
     }
     /// `POST /api/v1/reload`: load the configuration on disk. `who` is the name of the account and `via` `api` or `ui`, for the
     /// `config_reloaded` line. `Err`: it was refused and the running one goes on.

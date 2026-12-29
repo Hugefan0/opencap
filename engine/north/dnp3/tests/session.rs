@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{TimeZone, Utc};
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::dnp3_server::Dnp3ServerCfg;
 use opentag_core::config::{DType, Device, Tag};
@@ -29,7 +29,7 @@ struct Mem(Mutex<HashMap<String, TagValue>>);
 
 impl Mem {
     fn set(&self, tag: &str, v: Value) {
-        self.put(tag, TagValue::new(Some(v), Quality::Good, Some(Utc.timestamp_millis_opt(T0).unwrap())));
+        self.put(tag, TagValue::new(Some(v), Quality::Good, Some(Timestamp::from_unix_millis(T0).unwrap())));
     }
     fn put(&self, tag: &str, tv: TagValue) {
         self.0.lock().unwrap().insert(tag.to_string(), tv);
@@ -122,7 +122,7 @@ impl Rig {
 
     /// An update from the change bus.
     fn change(&mut self, tag: &str, v: Value, ms: i64) {
-        self.change_tv(tag, TagValue::new(Some(v), Quality::Good, Some(Utc.timestamp_millis_opt(ms).unwrap())));
+        self.change_tv(tag, TagValue::new(Some(v), Quality::Good, Some(Timestamp::from_unix_millis(ms).unwrap())));
     }
 
     fn change_tv(&mut self, tag: &str, tv: TagValue) {

@@ -120,6 +120,9 @@ whose form depends on the agent, which reads as `string`.
 | `trap_bind` | IP address or `auto` | `auto` | address the listener binds |
 | `trap_community_env` | text | none (`community_env`, else `public`) | variable that holds the community the agent's notifications carry |
 
+`bind_address` cannot be used with this driver (its SNMP library opens its own socket): a value is a configuration error
+([local address](../../driver_params.md#local-address-and-host-names)).
+
 `timeout_ms` and `retries` of the device apply to every request. After a timeout the driver opens a new
 socket (a late answer to the old request is not mistaken for the next one).
 

@@ -4,7 +4,7 @@
 //! and it keeps a sampler thread for read callbacks this server never registers (D-396).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -17,11 +17,16 @@ use opcua::server::node_manager::{
 };
 use opcua::server::{CreateMonitoredItem, MonitoredItemHandle, SubscriptionCache};
 use opcua::sync::RwLock;
-use opcua::types::{AttributeId, DataEncoding, DataValue, NodeId, NumericRange, StatusCode, TimestampsToReturn};
+use opcua::types::{
+    AttributeId, DataEncoding, DataValue, MonitoringMode, NodeId, NumericRange, StatusCode, TimestampsToReturn,
+};
 
+use crate::client_rates::ItemRates;
+use crate::lost::Subscriptions;
 use crate::status::OpcUaStatus;
 use crate::translate::IndexedTagsBuilder;
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 
 /// Puts `values` in the address space and tells the monitored items. The stack's own `set_values` samples a value for
 /// each item with the item's IndexRange, and the item then applies the range again, so a slice of an array was sliced
@@ -67,7 +72,10 @@ fn whole_value(space: &AddressSpace, id: &NodeId, encoding: &DataEncoding) -> Op
 
 /// How far the value's source timestamp is ahead of this machine's clock.
 fn lead(value: &DataValue) -> Duration {
-    value.source_timestamp.and_then(|t| (t.as_chrono() - chrono::Utc::now()).to_std().ok()).unwrap_or(Duration::ZERO)
+    value
+        .source_timestamp
+        .and_then(|t| Duration::try_from(Timestamp::from_filetime(t.ticks()) - Timestamp::now()).ok())
+        .unwrap_or(Duration::ZERO)
 }
 
 /// Gives every item whose interval has run out since it was last given a value a second look: the node's current
@@ -115,6 +123,10 @@ pub struct TagNodes {
     items: Mutex<HashMap<MonitoredItemHandle, Item>>,
     /// The items that were given a value and are to be given it again once their interval has run out (D-490).
     looks: Mutex<Looks>,
+    /// Where the intervals of the items go when a device follows its clients (#111).
+    rates: Option<Arc<ItemRates>>,
+    /// The subscriptions of the items, to notice one that ended without a word.
+    subs: Subscriptions,
 }
 
 /// What the manager keeps of an accepted item.
@@ -167,6 +179,31 @@ impl TagNodes {
         }
     }
 
+    fn forget(&self, handles: impl Iterator<Item = MonitoredItemHandle>) {
+        let mut held = lock(&self.items);
+        let mut looks = lock(&self.looks);
+        for handle in handles {
+            if let Some(rates) = &self.rates {
+                rates.removed(handle);
+            }
+            held.remove(&handle);
+            looks.disarm(&handle);
+        }
+        self.status.set_items(held.len());
+    }
+
+    /// Forgets the items of the subscriptions that ended without the stack saying so, and returns them; `sessions` as in
+    /// [`crate::lost`].
+    pub(crate) fn forget_lost(&self, cache: &SubscriptionCache, sessions: u32) -> Vec<MonitoredItemHandle> {
+        let gone = self.subs.gone(cache, sessions);
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let lost: Vec<_> = lock(&self.items).keys().filter(|h| gone.contains(&h.subscription_id)).copied().collect();
+        self.forget(lost.iter().copied());
+        lost
+    }
+
     /// The items whose second look is due at `now`, with their node; they are no longer armed.
     fn take_due(&self, now: Instant) -> Vec<(MonitoredItemHandle, NodeId)> {
         let items = lock(&self.items);
@@ -196,6 +233,7 @@ struct Builder {
     name: String,
     status: OpcUaStatus,
     max_items: usize,
+    rates: Option<Arc<ItemRates>>,
 }
 
 impl opcua::server::node_manager::memory::InMemoryNodeManagerImplBuilder for Builder {
@@ -214,8 +252,23 @@ impl opcua::server::node_manager::memory::InMemoryNodeManagerImplBuilder for Bui
             max_items: self.max_items,
             items: Mutex::new(HashMap::new()),
             looks: Mutex::default(),
+            rates: self.rates,
+            subs: Subscriptions::default(),
         }
     }
+}
+
+/// The sampling interval of an item in milliseconds: its own, or the publishing interval of its subscription when it samples
+/// with that (-1).
+fn sampling_ms(context: &RequestContext, handle: MonitoredItemHandle, revised: f64) -> f64 {
+    if revised >= 0.0 {
+        return revised;
+    }
+    let session = context.subscriptions.get_session_subscriptions(context.session_id);
+    // a subscription nobody knows any more: the slowest there is, so it makes nothing faster
+    session
+        .and_then(|s| s.lock().get(handle.subscription_id).map(|sub| sub.publishing_interval().as_secs_f64() * 1000.0))
+        .unwrap_or(f64::INFINITY)
 }
 
 /// The builder for the server: `max_items` is the server-wide cap over every session; `path_index` answers
@@ -228,6 +281,7 @@ pub fn tag_node_manager(
     max_items: usize,
     path_index: bool,
     dynamic: Option<crate::dynamic::DynamicConfig>,
+    rates: Option<Arc<ItemRates>>,
 ) -> impl NodeManagerBuilder {
     IndexedTagsBuilder {
         inner: Box::new(InMemoryNodeManagerBuilder::new(Builder {
@@ -235,6 +289,7 @@ pub fn tag_node_manager(
             name: name.to_string(),
             status,
             max_items,
+            rates,
         })),
         indexed: path_index,
         dynamic,
@@ -285,6 +340,7 @@ impl InMemoryNodeManagerImpl for TagNodes {
                     item.set_status(StatusCode::BadTooManyMonitoredItems);
                     continue;
                 }
+                self.subs.seen(item.handle().subscription_id, context.session_id);
                 held.insert(
                     item.handle(),
                     Item {
@@ -294,12 +350,24 @@ impl InMemoryNodeManagerImpl for TagNodes {
                 );
                 self.status.set_items(held.len());
             }
+            if let Some(rates) = &self.rates {
+                let ms = sampling_ms(context, item.handle(), item.sampling_interval());
+                rates.created(item.handle(), &item.item_to_monitor().node_id, ms, item.monitoring_mode());
+            }
             item.set_initial_value(value);
             item.set_status(StatusCode::Good);
         }
     }
 
-    async fn modify_monitored_items(&self, _context: &RequestContext, items: &[&MonitoredItemUpdateRef]) {
+    async fn modify_monitored_items(&self, context: &RequestContext, items: &[&MonitoredItemUpdateRef]) {
+        if let Some(it) = items.first() {
+            self.subs.seen(it.handle().subscription_id, context.session_id);
+        }
+        if let Some(rates) = &self.rates {
+            for it in items {
+                rates.changed(it.handle(), sampling_ms(context, it.handle(), it.update().revised_sampling_interval));
+            }
+        }
         let mut held = lock(&self.items);
         for it in items {
             if let Some(item) = held.get_mut(&it.handle()) {
@@ -308,14 +376,16 @@ impl InMemoryNodeManagerImpl for TagNodes {
         }
     }
 
-    async fn delete_monitored_items(&self, _context: &RequestContext, items: &[&MonitoredItemRef]) {
-        let mut held = lock(&self.items);
-        let mut looks = lock(&self.looks);
+    async fn set_monitoring_mode(&self, _context: &RequestContext, mode: MonitoringMode, items: &[&MonitoredItemRef]) {
         for it in items {
-            held.remove(&it.handle());
-            looks.disarm(&it.handle());
+            if let Some(rates) = &self.rates {
+                rates.mode(it.handle(), mode);
+            }
         }
-        self.status.set_items(held.len());
+    }
+
+    async fn delete_monitored_items(&self, _context: &RequestContext, items: &[&MonitoredItemRef]) {
+        self.forget(items.iter().map(|it| it.handle()));
     }
 
     /// Nothing is written here: a variable is `CurrentRead` for every user, so the address space refuses the
@@ -354,6 +424,8 @@ mod tests {
             max_items: usize::MAX,
             items: Mutex::default(),
             looks: Mutex::default(),
+            rates: None,
+            subs: Subscriptions::default(),
         }
     }
 

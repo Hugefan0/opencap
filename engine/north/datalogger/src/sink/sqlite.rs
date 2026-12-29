@@ -12,6 +12,7 @@ use opentag_core::config::logger::STATE_TABLE;
 
 use super::{blocking, create_table_sql, quoted, quoted_table, Entry, Sink, SinkError};
 use crate::record::{Cell, ColType, Record};
+use opentag_core::time::days;
 
 pub struct Writer {
     path: PathBuf,
@@ -148,7 +149,7 @@ impl Writer {
             None => self.open()?,
         };
         for r in self.pruner.rules() {
-            let cutoff = opentag_core::value::iso_utc(now - chrono::Duration::days(i64::from(r.days)));
+            let cutoff = opentag_core::value::iso_utc(now - days(i64::from(r.days)));
             let sql = format!(
                 "DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {c} < ?1 LIMIT {n})",
                 t = quoted_table(&r.table),

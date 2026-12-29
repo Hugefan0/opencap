@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value as Json};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -222,7 +222,7 @@ impl LoggerPlugin {
         if let Some(c) = lock(&status.groups).get_mut(&record.group) {
             c.firings += 1;
             c.rows += record.rows.len() as u64;
-            c.last_row = Some(iso_utc(Utc::now()));
+            c.last_row = Some(iso_utc(Timestamp::now()));
         }
     }
 
@@ -250,7 +250,7 @@ impl LoggerPlugin {
             let values = Values { store, snapshot: Some((d, store.snapshot(d))) };
             for i in watching {
                 let running = &mut self.groups[*i];
-                if let Some(record) = running.group.changed(d, &values, now, Utc::now()) {
+                if let Some(record) = running.group.changed(d, &values, now, Timestamp::now()) {
                     Self::emit(&self.status, running, &record);
                 }
                 Self::note(&self.status, running);
@@ -263,7 +263,7 @@ impl LoggerPlugin {
         let values = Values { store, snapshot: None };
         for running in &mut self.groups {
             if running.group.due_at().is_some_and(|t| t <= now) {
-                if let Some(record) = running.group.tick(&values, now, Utc::now()) {
+                if let Some(record) = running.group.tick(&values, now, Timestamp::now()) {
                     Self::emit(&self.status, running, &record);
                 }
                 Self::note(&self.status, running);

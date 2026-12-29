@@ -132,6 +132,12 @@
       "count": 1,
       "names": [
         "QDM_QDN_4QC"
+      ],
+      "entries": [
+        {
+          "name": "QDM_QDN_4QC",
+          "target": "QDM QDN1.4 qc"
+        }
       ]
     },
     "advanced_tags": {

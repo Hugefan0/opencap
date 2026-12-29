@@ -1,578 +1,72 @@
-//! The driver against the testkit's DNP3 outstation over a real socket: every point type, flags and times, events,
-//! multi-fragment responses, unsolicited reports, link requests, restarts, overflow, faults, browse, and that
-//! nothing but READ, CONFIRM and (when asked for) ENABLE_UNSOLICITED ever reaches the outstation.
+//! The driver against the testkit's DNP3 outstation (`tests/suite/`) over TCP, over UDP and over a serial line, which is a pair of
+//! pseudo terminals (D-773); and what only one of the three has: several outstations on one line or one local port, an echo,
+//! link-layer confirmation.
+
+mod suite;
 
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
-use serde_json::{json, Value as Json};
+use serde_json::json;
 
-use opentag_core::config::{DType, Device, Tag};
-use opentag_core::driver::{BlockRef, BrowseRequest, Driver, DriverError, ReadResult};
-use opentag_core::value::{now_utc, Quality, TagValue, Value};
+use opentag_core::config::DType;
+use opentag_core::driver::{Driver, DriverError};
+use opentag_core::value::{Quality, Value};
 use opentag_driver_dnp3::DnpDriver;
-use opentag_testkit::dnp3::{Type, COMM_LOST, ONLINE, OVER_RANGE, REMOTE_FORCED, RESTART};
+use opentag_testkit::dnp3::{Transport, Type, ONLINE};
 use opentag_testkit::wait::eventually;
 use opentag_testkit::Dnp3Outstation;
 
-const T0_MS: u64 = 1_767_323_045_678; // 2026-01-02 03:04:05.678 UTC
+use suite::{bare, comm, connected, outstation, plan, read};
 
-fn t(ms: u64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms as i64).unwrap()
-}
-
-async fn outstation() -> Dnp3Outstation {
-    let o = Dnp3Outstation::start(4, 3).await.unwrap();
-    o.set(Type::Binary, 0, 1.0, ONLINE);
-    o.set(Type::Binary, 1, 1.0, ONLINE | COMM_LOST);
-    o.set(Type::Binary, 2, 0.0, RESTART);
-    o.set(Type::DoubleBit, 0, 2.0, ONLINE);
-    o.set(Type::BinaryOutput, 0, 1.0, ONLINE);
-    o.set(Type::Counter, 0, 4_000_000_000.0, ONLINE);
-    o.set(Type::FrozenCounter, 0, 77.0, ONLINE);
-    o.set(Type::Analog, 0, 250.0, ONLINE);
-    o.set(Type::Analog, 1, 12.5, ONLINE);
-    o.configure(Type::Analog, 1, 5, 7, 2);
-    o.set(Type::Analog, 2, 99.0, ONLINE | OVER_RANGE);
-    o.set(Type::Analog, 3, -5.0, ONLINE | REMOTE_FORCED);
-    o.set(Type::AnalogOutput, 7, 42.0, ONLINE);
-    o
-}
-
-fn device(o: &Dnp3Outstation, params: Json) -> Device {
-    let mut d = Device::new("SITE/RTU", "SITE", "RTU", "dnp3", "127.0.0.1", i64::from(o.port()), vec![]);
-    d.timeout_ms = 1500;
-    d.params = params.as_object().unwrap().clone();
-    d
-}
-
-fn driver(o: &Dnp3Outstation, params: Json) -> DnpDriver {
-    DnpDriver::new(&device(o, params)).unwrap()
-}
-
-fn plan(drv: &DnpDriver, tags: &[(&str, &str, DType)]) -> BlockRef {
-    let tags: Vec<Tag> = tags.iter().map(|(n, a, d)| Tag::new(n, a, *d)).collect();
-    let refs: Vec<&Tag> = tags.iter().collect();
-    let p = drv.plan(&refs);
-    assert!(p.invalid.is_empty(), "{:?}", p.invalid);
-    assert_eq!(p.blocks.len(), 1);
-    p.blocks[0].clone()
-}
-
-async fn connected(o: &Dnp3Outstation, params: Json) -> DnpDriver {
-    let mut d = driver(o, params);
-    d.connect().await.unwrap();
-    d
-}
-
-async fn read(d: &mut DnpDriver, block: &BlockRef) -> std::collections::HashMap<String, TagValue> {
-    d.read(block.as_ref()).await.unwrap()
-}
-
-/// Read until `done` accepts the values (an event or report that is still on its way).
-async fn read_until(
-    d: &mut DnpDriver,
-    block: &BlockRef,
-    what: &str,
-    done: impl Fn(&std::collections::HashMap<String, TagValue>) -> bool,
-) -> std::collections::HashMap<String, TagValue> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let v = read(d, block).await;
-        if done(&v) {
-            return v;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{what}: {v:?}");
-        tokio::task::yield_now().await;
-    }
-}
-
-const ALL: &[(&str, &str, DType)] = &[
-    ("bi", "BI:0", DType::Bool),
-    ("bi_lost", "BI:1", DType::Bool),
-    ("bi_new", "BI:2", DType::Bool),
-    ("dbi", "DBI:0", DType::Uint16),
-    ("dbi_bool", "DBI:0", DType::Bool),
-    ("bo", "BO:0", DType::Bool),
-    ("cnt", "CNT:0", DType::Uint32),
-    ("cnt16", "CNT:0", DType::Int16),
-    ("fcnt", "FCNT:0", DType::Uint64),
-    ("ai", "AI:0", DType::Int32),
-    ("ai_f", "AI:1", DType::Float32),
-    ("ai_frac", "AI:1", DType::Int32),
-    ("ai_over", "AI:2", DType::Float64),
-    ("ai_forced", "AI:3", DType::Float64),
-    ("ai_forced_flag", "AI:3.REMOTE_FORCED", DType::Bool),
-    ("over_flags", "AI:2.FLAGS", DType::Uint16),
-    ("bi_flags", "1.2.0.Value", DType::Uint16),
-    ("ao", "40.0.7.Value", DType::Float32),
-    ("missing", "AI:500", DType::Float64),
-];
-
-fn value(v: &std::collections::HashMap<String, TagValue>, name: &str) -> (Quality, Option<Value>) {
-    let t = &v[name];
-    (t.quality, t.value.clone())
-}
-
-#[tokio::test]
-async fn every_point_type_reads_with_its_flags_as_quality() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(&d, ALL);
-    let before = now_utc();
-    let v = read(&mut d, &block).await;
-    let good = |x: Value| (Quality::Good, Some(x));
-    assert_eq!(value(&v, "bi"), good(Value::Bool(true)));
-    assert_eq!(value(&v, "bi_lost"), (Quality::BadComm, None));
-    assert_eq!(value(&v, "bi_new"), (Quality::Stale, None));
-    assert_eq!(value(&v, "dbi"), good(Value::Int(2)));
-    assert_eq!(value(&v, "dbi_bool"), good(Value::Bool(true)));
-    assert_eq!(value(&v, "bo"), good(Value::Bool(true)));
-    assert_eq!(value(&v, "cnt"), good(Value::Int(4_000_000_000)));
-    assert_eq!(value(&v, "cnt16"), (Quality::BadDecode, None), "out of range");
-    assert_eq!(value(&v, "fcnt"), good(Value::Int(77)));
-    assert_eq!(value(&v, "ai"), good(Value::Int(250)));
-    assert_eq!(value(&v, "ai_f"), good(Value::Float(12.5)));
-    assert_eq!(value(&v, "ai_frac"), (Quality::BadDecode, None), "12.5 is not an integer");
-    assert_eq!(value(&v, "ai_over"), (Quality::BadDecode, None), "OVER_RANGE");
-    assert_eq!(value(&v, "ai_forced"), good(Value::Float(-5.0)), "forced is the current value");
-    assert_eq!(value(&v, "ai_forced_flag"), good(Value::Bool(true)));
-    assert_eq!(value(&v, "over_flags"), good(Value::Int(i64::from(ONLINE | OVER_RANGE))));
-    assert_eq!(value(&v, "bi_flags"), good(Value::Int(0x81)), "flags with the state bit");
-    assert_eq!(value(&v, "ao"), good(Value::Float(42.0)));
-    assert_eq!(value(&v, "missing"), (Quality::BadConfig, None), "never reported");
-    // static data is stamped on arrival (ADR-0006)
-    assert!(v["bi"].source_ts.unwrap() >= before - chrono::Duration::seconds(5));
-    let seen = o.seen();
-    assert_eq!(seen.reads, vec![vec![(60, 2), (60, 3), (60, 4), (60, 1)]], "the integrity poll: classes 1 2 3 then 0");
-    assert_eq!(seen.forbidden, Vec::<u8>::new());
-    assert_eq!(seen.functions.keys().copied().collect::<Vec<_>>(), vec![0x01], "READ only: nothing to confirm");
-}
-
-#[tokio::test]
-async fn events_bring_the_device_time_are_confirmed_and_are_not_sent_twice() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(
-        &d,
-        &[
-            ("bi", "BI:0", DType::Bool),
-            ("ai", "AI:1", DType::Float64),
-            ("when", "AI:1.TIME", DType::String),
-            ("when_ms", "1.0.0.Timestamp", DType::Int64),
-            ("when_date", "AI:1.TIME", DType::Date),
-            ("ai_i8", "AI:1", DType::Int8),
-            ("bi_u8", "BI:0", DType::Uint8),
-        ],
-    );
-    let first = read(&mut d, &block).await;
-    assert_eq!(first["when"].quality, Quality::Stale, "no event yet: no time");
-    o.change(Type::Binary, 0, 0.0, ONLINE, T0_MS);
-    o.change(Type::Analog, 1, 13.25, ONLINE, T0_MS + 1);
-    o.change(Type::Analog, 1, 14.5, ONLINE, T0_MS + 2);
-    assert_eq!(o.pending_events(), 3);
-    let v = read(&mut d, &block).await;
-    assert_eq!((v["bi"].value.clone(), v["bi"].source_ts), (Some(Value::Bool(false)), Some(t(T0_MS))));
-    assert_eq!((v["ai"].value.clone(), v["ai"].source_ts), (Some(Value::Float(14.5)), Some(t(T0_MS + 2))));
-    assert_eq!(v["when"].value, Some(Value::Str("2026-01-02T03:04:05.680Z".into())));
-    assert_eq!(v["when_ms"].value, Some(Value::Int(T0_MS as i64)));
-    assert_eq!(v["when_date"].value, Some(Value::Str("2026-01-02T03:04:05.680Z".into())), "a date tag (D-470)");
-    assert_eq!(v["ai_i8"].quality, Quality::BadDecode, "14.5 is not a whole number");
-    assert_eq!(v["bi_u8"].value, Some(Value::Int(0)));
-    eventually("the events are confirmed", 5, || o.pending_events() == 0).await;
-    let seen = o.seen();
-    assert_eq!(seen.reads[1], vec![(60, 2), (60, 3), (60, 4)], "an event poll");
-    assert_eq!(seen.functions[&0x00], 1, "one CONFIRM");
-    // an unchanged static report keeps the event's time
-    d.station().lock().unwrap().need_integrity = true;
-    let again = read(&mut d, &block).await;
-    assert_eq!(again["bi"].source_ts, Some(t(T0_MS)));
-    assert_eq!(again["ai"].source_ts, Some(t(T0_MS + 2)));
-    assert_eq!(o.seen().reads[2].len(), 4);
-}
-
-#[tokio::test]
-async fn relative_times_and_an_unsynchronised_clock() {
-    let o = outstation().await;
-    o.configure(Type::Binary, 0, 2, 3, 1); // g2v3: relative to a common time of occurrence
-    o.configure(Type::DoubleBit, 0, 2, 3, 3);
-    let mut d = connected(&o, json!({})).await;
-    let tags = [("bi", "BI:0", DType::Bool), ("dbi", "DBI:0", DType::Uint16), ("t", "BI:0.TIME", DType::Int64)];
-    let block = plan(&d, &tags);
-    read(&mut d, &block).await;
-    o.change(Type::Binary, 0, 0.0, ONLINE, T0_MS);
-    o.change(Type::DoubleBit, 0, 1.0, ONLINE, T0_MS + 40);
-    let v = read(&mut d, &block).await;
-    assert_eq!(v["bi"].source_ts, Some(t(T0_MS)));
-    assert_eq!((v["dbi"].value.clone(), v["dbi"].source_ts), (Some(Value::Int(1)), Some(t(T0_MS + 40))));
-    // g51v2: the outstation says its time base is not synchronised
-    o.set_behaviour(|b| b.unsynchronised_cto = true);
-    let before = now_utc();
-    o.change(Type::Binary, 0, 1.0, ONLINE, T0_MS + 100);
-    let v = read(&mut d, &block).await;
-    assert!(v["bi"].source_ts.unwrap() >= before - chrono::Duration::seconds(5), "the arrival time");
-    assert_eq!(v["t"].value, Some(Value::Int(T0_MS as i64 + 100)), "the reported time stays readable");
-    assert_eq!(d.station().lock().unwrap().counters.device_time_rejected, 1);
-}
-
-#[tokio::test]
-async fn device_time_never_and_need_time_use_the_arrival_time() {
-    for (params, need_time, device_time) in [
-        (json!({"device_time": "never"}), false, false),
-        (json!({}), true, false),
-        (json!({"device_time": "always"}), true, true),
-    ] {
-        let o = outstation().await;
-        o.set_behaviour(|b| b.need_time = need_time);
-        let mut d = connected(&o, params.clone()).await;
-        let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-        read(&mut d, &block).await;
-        o.change(Type::Binary, 0, 0.0, ONLINE, T0_MS);
-        let v = read(&mut d, &block).await;
-        assert_eq!(v["bi"].source_ts == Some(t(T0_MS)), device_time, "{params} need_time={need_time}");
-        // NEED_TIME never makes the master set the clock
-        assert_eq!(o.seen().forbidden, Vec::<u8>::new());
-    }
-}
-
-#[tokio::test]
-async fn a_response_in_many_fragments_is_confirmed_one_by_one() {
-    let o = Dnp3Outstation::start(4, 3).await.unwrap();
-    for i in 0..200 {
-        o.set(Type::Analog, i, f64::from(i) * 10.0, ONLINE);
-    }
-    o.set_behaviour(|b| b.fragment = 300);
-    let mut d = connected(&o, json!({})).await;
-    let tags = [("first", "AI:0", DType::Int32), ("last", "AI:199", DType::Int32)];
-    let block = plan(&d, &tags);
-    let v = read(&mut d, &block).await;
-    assert_eq!(v["last"].value, Some(Value::Int(1990)));
-    assert_eq!(d.station().lock().unwrap().len(), 200);
-    let confirms = o.seen().functions[&0x00];
-    assert!(confirms >= 3, "{confirms} confirms");
-    // many events too, in many fragments
-    for i in 0..60 {
-        o.change(Type::Analog, i, -1.0, ONLINE, T0_MS + u64::from(i));
-    }
-    let v = read(&mut d, &block).await;
-    assert_eq!(v["first"].value, Some(Value::Int(-1)));
-    eventually("all events confirmed", 5, || o.pending_events() == 0).await;
-    assert_eq!(d.station().lock().unwrap().counters.events, 60);
-}
-
-#[tokio::test]
-async fn replies_cut_into_single_bytes_and_confirmed_link_data_work() {
-    let o = outstation().await;
-    o.set_behaviour(|b| {
-        b.split = true;
-        b.confirmed_link = true;
-    });
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(&d, &[("cnt", "CNT:0", DType::Uint32)]);
-    assert_eq!(read(&mut d, &block).await["cnt"].value, Some(Value::Int(4_000_000_000)));
-    assert!(o.seen().link_acks >= 2, "RESET_LINK_STATES and the user data are acknowledged: {:?}", o.seen());
-    o.request_link_status();
-    eventually("LINK_STATUS", 5, || o.seen().link_status_replies == 1).await;
-}
-
-#[tokio::test]
-async fn unsolicited_reports_are_confirmed_and_read_at_the_next_scan() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    assert!(!o.seen().functions.contains_key(&0x14), "unsolicited reporting is off by default");
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    read(&mut d, &block).await;
-    o.change(Type::Binary, 0, 0.0, ONLINE, T0_MS);
-    o.send_unsolicited();
-    // confirmed between two scans, by the connection itself
-    eventually("confirmed", 5, || o.seen().unsolicited_confirms == 1).await;
-    assert_eq!(o.pending_events(), 0);
-    let v = read(&mut d, &block).await;
-    assert_eq!((v["bi"].value.clone(), v["bi"].source_ts), (Some(Value::Bool(false)), Some(t(T0_MS))));
-    assert_eq!(d.station().lock().unwrap().counters.unsolicited_responses, 1);
-}
-
-#[tokio::test]
-async fn unsolicited_reporting_is_asked_for_only_when_set() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({"unsolicited": true, "class2_events": false})).await;
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    read(&mut d, &block).await;
-    read(&mut d, &block).await;
-    let seen = o.seen();
-    assert_eq!(seen.functions[&0x14], 1);
-    assert_eq!(seen.reads.last().unwrap(), &vec![(60, 2), (60, 4)], "only the selected classes are polled");
-    assert_eq!(seen.forbidden, Vec::<u8>::new());
-    // an outstation that refuses it is still polled
-    let o = outstation().await;
-    o.set_behaviour(|b| b.refuse_unsolicited = true);
-    let mut d = connected(&o, json!({"unsolicited": true})).await;
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    assert_eq!(read(&mut d, &block).await["bi"].quality, Quality::Good);
-}
-
-#[tokio::test]
-async fn without_event_classes_every_scan_reads_the_static_data() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({"class1_events": false, "class2_events": false, "class3_events": false})).await;
-    let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
-    read(&mut d, &block).await;
-    o.set(Type::Analog, 0, 7.0, ONLINE);
-    assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(7)));
-    assert_eq!(o.seen().reads[1], vec![(60, 1)]);
-}
-
-#[tokio::test]
-async fn an_analog_variation_asks_for_decimals_and_is_dropped_when_refused() {
-    let o = outstation().await;
-    // AI:0 reports g30v1 (int32) by default: 250.75 would arrive as 250
-    o.set(Type::Analog, 0, 250.75, ONLINE);
-    let mut d = connected(&o, json!({"analog_variation": 5})).await;
-    let block = plan(&d, &[("ai", "AI:0", DType::Float32)]);
-    assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Float(250.75)));
-    assert_eq!(o.seen().reads[0].last(), Some(&(30, 5)));
-    let o = outstation().await;
-    o.set_behaviour(|b| b.refuse_analog_variation = Some(6));
-    let mut d = connected(&o, json!({"analog_variation": 6, "integrity_interval_s": 0})).await;
-    d.station().lock().unwrap().need_integrity = true;
-    let block = plan(&d, &[("ai", "AI:0", DType::Float64)]);
-    read(&mut d, &block).await;
-    read(&mut d, &block).await; // consumes the fresh integrity poll of connect, then polls again
-    d.station().lock().unwrap().need_integrity = true;
-    assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Float(250.0)));
-    assert_eq!(o.seen().reads.last().unwrap().len(), 4, "g30v6 is no longer asked for");
-}
-
-#[tokio::test]
-async fn an_event_buffer_overflow_calls_for_an_integrity_poll() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
-    read(&mut d, &block).await;
-    o.set_event_limit(3);
-    for i in 0..10 {
-        o.change(Type::Analog, 0, f64::from(i), ONLINE, T0_MS + i as u64);
-    }
-    read(&mut d, &block).await; // the event poll sees IIN2.3
-    {
-        let station = d.station();
-        let station = station.lock().unwrap();
-        assert_eq!(station.counters.event_buffer_overflows, 1);
-        assert!(station.need_integrity);
-    }
-    assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(9)));
-    assert_eq!(o.seen().reads.last().unwrap().len(), 4, "an integrity poll");
-    let identity = d.identity().await;
-    assert_eq!(identity["event_buffer_overflows"], json!(1));
-}
-
-#[tokio::test]
-async fn a_restart_indication_calls_for_an_integrity_poll_and_is_not_cleared() {
-    let o = outstation().await;
-    o.set_restart_indication(false);
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    read(&mut d, &block).await;
-    o.set_restart_indication(true);
-    read(&mut d, &block).await; // an event poll sees IIN1.7
-    read(&mut d, &block).await; // so this is an integrity poll
-    read(&mut d, &block).await; // and the bit staying set does not repeat it
-    let lengths: Vec<usize> = o.seen().reads.iter().map(Vec::len).collect();
-    assert_eq!(lengths, vec![4, 3, 4, 3]);
-    assert_eq!(o.seen().forbidden, Vec::<u8>::new(), "no WRITE to clear the bit");
-    // a restart that drops the connection: reconnect, integrity poll
-    o.restart();
-    eventually("the connection ends", 5, || !d.connected()).await;
-    assert!(matches!(d.read(block.as_ref()).await, Err(DriverError::ConnectionLost(_))));
-    d.connect().await.unwrap();
-    assert_eq!(read(&mut d, &block).await["bi"].quality, Quality::Good);
-    assert_eq!(o.seen().connections, 2);
-}
-
-#[tokio::test]
-async fn the_integrity_interval_repeats_the_integrity_poll() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({"integrity_interval_s": 1})).await;
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    read(&mut d, &block).await;
-    read(&mut d, &block).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    read(&mut d, &block).await;
-    let lengths: Vec<usize> = o.seen().reads.iter().map(Vec::len).collect();
-    assert_eq!(lengths, vec![4, 3, 4]);
-}
-
-fn comm(r: ReadResult) -> String {
-    match r {
-        Err(DriverError::Comm(e)) => e,
-        other => panic!("expected CommError, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn faults_map_to_the_driver_errors() {
-    let o = outstation().await;
-    let mut d = driver(&o, json!({}));
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    assert!(matches!(d.read(block.as_ref()).await, Err(DriverError::ConnectionLost(_))), "not connected");
-    d.connect().await.unwrap();
-    read(&mut d, &block).await;
-
-    o.set_behaviour(|b| b.mute = true);
-    let e = comm(d.read(block.as_ref()).await);
-    assert!(e.contains("no reply") && e.contains("outstation 4"), "{e}");
-    o.set_behaviour(|b| b.mute = false);
-    assert_eq!(read(&mut d, &block).await["bi"].quality, Quality::Good, "the next scan recovers");
-
-    o.set_behaviour(|b| b.corrupt_crc = true);
-    comm(d.read(block.as_ref()).await);
-    o.set_behaviour(|b| b.corrupt_crc = false);
-    read(&mut d, &block).await;
-
-    o.set_behaviour(|b| b.unknown_object = true);
-    let e = comm(d.read(block.as_ref()).await);
-    assert!(e.contains("g70v5"), "{e}");
-    o.set_behaviour(|b| b.unknown_object = false);
-    read(&mut d, &block).await;
-
-    o.set_behaviour(|b| b.hang_up = true);
-    assert!(matches!(d.read(block.as_ref()).await, Err(DriverError::ConnectionLost(_))));
-    assert!(!d.connected());
-    d.connect().await.unwrap();
-    assert_eq!(read(&mut d, &block).await["bi"].quality, Quality::Good);
-    assert_eq!(o.seen().forbidden, Vec::<u8>::new());
-}
-
-/// A TCP connection that is open but dead (the outstation rebooted without closing it, a gateway lost its far side)
-/// would otherwise time out for as long as TCP keeps it.
-#[tokio::test]
-async fn two_requests_in_a_row_without_a_reply_give_up_the_connection() {
-    let o = outstation().await;
-    let mut device = device(&o, json!({}));
-    device.timeout_ms = 500; // generous for a loaded CI runner
-    let mut d = DnpDriver::new(&device).unwrap();
-    d.connect().await.unwrap();
-    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
-    read(&mut d, &block).await;
-    o.set_behaviour(|b| b.mute = true);
-    comm(d.read(block.as_ref()).await);
-    assert!(d.connected(), "one lost reply keeps the connection");
-    o.set_behaviour(|b| b.mute = false);
-    read(&mut d, &block).await; // a reply in between starts the count again
-    o.set_behaviour(|b| b.mute = true);
-    comm(d.read(block.as_ref()).await);
-    assert!(d.connected());
-    comm(d.read(block.as_ref()).await);
-    assert!(!d.connected(), "the second in a row closes it");
-    o.set_behaviour(|b| b.mute = false);
-    d.connect().await.unwrap();
-    assert_eq!(read(&mut d, &block).await["bi"].quality, Quality::Good);
-    assert_eq!(o.seen().connections, 2);
-}
-
-/// The first scan is answered by the integrity poll of the connect only while that is recent.
-#[tokio::test]
-async fn a_late_first_read_polls_again_instead_of_serving_the_connects_data() {
-    let o = outstation().await;
-    let mut device = device(&o, json!({}));
-    device.timeout_ms = 500; // generous for a loaded CI runner
-    let mut d = DnpDriver::new(&device).unwrap();
-    d.connect().await.unwrap();
-    let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
-    o.change(Type::Analog, 0, 5.0, ONLINE, T0_MS);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(5)));
-    assert_eq!(o.seen().reads.len(), 2);
-}
-
-#[tokio::test]
-async fn a_wrong_address_or_nobody_listening_fails_the_connect() {
-    let o = outstation().await;
-    let mut d = driver(&o, json!({"outstation_address": 5}));
-    match d.connect().await {
-        Err(DriverError::ConnectionLost(e)) => assert!(e.contains("no reply") && e.contains("outstation 5"), "{e}"),
-        other => panic!("{other:?}"),
-    }
-    assert!(!d.connected());
-    assert!(d.identity().await.is_empty());
-    let mut device = device(&o, json!({}));
-    device.port = {
-        let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        i64::from(free.local_addr().unwrap().port())
+/// The whole suite over one transport.
+macro_rules! suite_over {
+    ($transport:ident: $($test:ident,)+) => {
+        $(
+            #[tokio::test]
+            async fn $test() {
+                super::suite::$test(opentag_testkit::dnp3::Transport::$transport).await;
+            }
+        )+
     };
-    let mut d = DnpDriver::new(&device).unwrap();
-    assert!(matches!(d.connect().await, Err(DriverError::ConnectionLost(_))));
 }
 
-#[tokio::test]
-async fn browse_lists_the_points_the_outstation_reports() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let top = d.browse(&BrowseRequest::default()).await.unwrap();
-    let names: Vec<&str> = top.nodes.iter().map(|n| n.name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Binary inputs",
-            "Double-bit inputs",
-            "Binary output status",
-            "Counters",
-            "Frozen counters",
-            "Analog inputs",
-            "Analog output status"
-        ]
-    );
-    assert!(top.nodes.iter().all(|n| n.has_children));
-    let analogs = d.browse(&BrowseRequest { parent: Some("AI".into()), ..Default::default() }).await.unwrap().nodes;
-    let got: Vec<(&str, &str, DType)> =
-        analogs.iter().map(|n| (n.name.as_str(), n.address.as_deref().unwrap(), n.dtype.unwrap())).collect();
-    assert_eq!(got[..2], [("AI0", "AI:0", DType::Int32), ("AI1", "AI:1", DType::Float32)]);
-    assert!(analogs[0].selectable());
-    let all = d.browse(&BrowseRequest { depth: 2, ..Default::default() }).await.unwrap();
-    assert_eq!(all.nodes.len(), 7 + 12);
-    let few = d.browse(&BrowseRequest { depth: 2, limit: 3, parent: None }).await.unwrap();
-    assert!(few.truncated);
-    assert!(d.browse(&BrowseRequest { parent: Some("X".into()), ..Default::default() }).await.is_err());
-    // every browsed tag plans and reads
-    let tags: Vec<(String, String, DType)> = all
-        .nodes
-        .iter()
-        .filter(|n| n.selectable())
-        .map(|n| (n.name.clone(), n.address.clone().unwrap(), n.dtype.unwrap()))
-        .collect();
-    let refs: Vec<(&str, &str, DType)> = tags.iter().map(|(n, a, d)| (n.as_str(), a.as_str(), *d)).collect();
-    let block = plan(&d, &refs);
-    let v = read(&mut d, &block).await;
-    assert_eq!(v.len(), 12);
-    // the browsed data types read every point; AI:2 is over range on purpose
-    assert!(v.values().all(|t| t.quality != Quality::BadConfig));
-    let bad: Vec<&String> = v.iter().filter(|(_, t)| t.quality == Quality::BadDecode).map(|(n, _)| n).collect();
-    assert_eq!(bad, ["AI2"]);
-    assert_eq!(o.seen().forbidden, Vec::<u8>::new());
+macro_rules! suite {
+    ($($test:ident,)+) => {
+        mod tcp {
+            suite_over!(Tcp: $($test,)+);
+        }
+        mod udp {
+            suite_over!(Udp: $($test,)+);
+        }
+        #[cfg(unix)]
+        mod serial {
+            suite_over!(Serial: $($test,)+);
+        }
+    };
 }
 
-#[tokio::test]
-async fn identity_reports_what_the_master_learnt() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let id = d.identity().await;
-    assert_eq!((id["outstation_address"].clone(), id["master_address"].clone()), (json!(4), json!(3)));
-    assert_eq!(id["points"], json!(12));
-    assert_eq!(id["iin"], json!("DEVICE_RESTART"));
-    assert_eq!(id["integrity_polls"], json!(1));
-}
-
-#[tokio::test]
-async fn a_point_that_appears_later_leaves_bad_config() {
-    let o = outstation().await;
-    let mut d = connected(&o, json!({})).await;
-    let block = plan(&d, &[("late", "AI:9", DType::Float64)]);
-    assert_eq!(read(&mut d, &block).await["late"].quality, Quality::BadConfig);
-    o.set(Type::Analog, 9, 1.0, ONLINE);
-    o.change(Type::Analog, 9, 2.0, ONLINE, T0_MS);
-    let v = read_until(&mut d, &block, "the event brings the point", |v| v["late"].quality == Quality::Good).await;
-    assert_eq!(v["late"].value, Some(Value::Float(2.0)));
-}
+suite!(
+    every_point_type_reads_with_its_flags_as_quality,
+    events_bring_the_device_time_are_confirmed_and_are_not_sent_twice,
+    relative_times_and_an_unsynchronised_clock,
+    device_time_never_and_need_time_use_the_arrival_time,
+    a_response_in_many_fragments_is_confirmed_one_by_one,
+    replies_cut_into_single_bytes_and_confirmed_link_data_work,
+    unsolicited_reports_are_confirmed_and_read_at_the_next_scan,
+    unsolicited_reporting_is_asked_for_only_when_set,
+    without_event_classes_every_scan_reads_the_static_data,
+    an_analog_variation_asks_for_decimals_and_is_dropped_when_refused,
+    an_event_buffer_overflow_calls_for_an_integrity_poll,
+    a_restart_indication_calls_for_an_integrity_poll_and_is_not_cleared,
+    the_integrity_interval_repeats_the_integrity_poll,
+    faults_map_to_the_driver_errors,
+    two_requests_in_a_row_without_a_reply_give_up_the_connection,
+    a_late_first_read_polls_again_instead_of_serving_the_connects_data,
+    a_wrong_address_or_nobody_listening_fails_the_connect,
+    browse_lists_the_points_the_outstation_reports,
+    identity_reports_what_the_master_learnt,
+    a_point_that_appears_later_leaves_bad_config,
+);
 
 /// D-470: 8-bit integers fit or are a decode error, a date reads only a point's time, BCD has no DNP3 form.
 #[test]
@@ -594,5 +88,204 @@ fn the_dtypes_of_d470_are_read_or_refused_when_planning() {
     ] {
         let e = parse_address(address, dtype).unwrap_err();
         assert!(e.message.contains(why), "{address} as {dtype:?}: {}", e.message);
+    }
+}
+
+fn transports() -> Vec<Transport> {
+    let all = [Transport::Tcp, Transport::Udp, Transport::Serial];
+    all.into_iter().filter(|t| cfg!(unix) || *t != Transport::Serial).collect()
+}
+
+#[tokio::test]
+async fn link_confirmation_is_off_by_default_and_repeats_what_is_not_acknowledged() {
+    for over in transports() {
+        let o = outstation(over).await;
+        let mut d = connected(&o, json!({})).await;
+        let seen = o.seen();
+        assert_eq!((seen.link_resets, seen.confirmed_frames), (0, 0), "{over:?}: unconfirmed user data by default");
+        d.close().await;
+
+        let o = outstation(over).await;
+        let mut d = connected(&o, json!({"link_confirm": true})).await;
+        let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
+        assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(250)));
+        let seen = o.seen();
+        assert_eq!((seen.link_resets, seen.confirmed_frames, seen.repeated_frames), (1, 1, 0), "{over:?}");
+
+        // a frame that is lost is sent again, and so is one whose acknowledgement is lost: the outstation uses it once
+        o.set_behaviour(|b| b.lose_confirmed_frames = 1);
+        read(&mut d, &block).await;
+        assert_eq!((o.seen().confirmed_frames, o.seen().repeated_frames), (3, 0), "{over:?}");
+        o.set_behaviour(|b| b.lose_link_acks = 1);
+        o.change(Type::Analog, 0, 7.0, ONLINE, 1_767_323_045_678);
+        assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(7)), "{over:?}");
+        eventually("the frame is repeated and the event confirmed", 5, || {
+            o.seen().repeated_frames == 1 && o.pending_events() == 0
+        })
+        .await;
+        assert_eq!(o.seen().reads.len(), 3, "{over:?}: the repeat is not a second request");
+
+        // an outstation that has forgotten the link answers NACK: reset, then the frame again
+        o.set_behaviour(|b| b.forget_link = true);
+        read(&mut d, &block).await;
+        assert_eq!(o.seen().link_resets, 2, "{over:?}");
+        assert_eq!(o.seen().forbidden, Vec::<u8>::new());
+        assert_eq!(o.seen().broken_datagrams, 0, "a datagram holds whole frames");
+
+        // nobody acknowledges: the request fails like any other without a reply, and the next one works
+        o.set_behaviour(|b| b.lose_confirmed_frames = 3);
+        comm(d.read(block.as_ref()).await);
+        assert!(d.connected());
+        assert_eq!(read(&mut d, &block).await["ai"].quality, Quality::Good, "{over:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_closed_port_can_be_opened_again_at_once() {
+    for over in transports() {
+        let o = outstation(over).await;
+        // a fixed local port, taken by nobody a moment ago
+        let port = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port();
+        let mut d = connected(&o, json!({"local_port": port})).await;
+        for _ in 0..20 {
+            d.close().await;
+            assert!(!d.connected());
+            d.connect().await.unwrap_or_else(|e| panic!("{over:?}: {e}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn outstations_that_answer_to_one_local_port_each_get_their_own_values() {
+    let (a, b) = (bare(Transport::Udp).await, Dnp3Outstation::start_udp(5, 3).await.unwrap());
+    a.set(Type::Analog, 0, 1.0, ONLINE);
+    b.set(Type::Analog, 0, 2.0, ONLINE);
+    let port = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port();
+    let mut da = connected(&a, json!({"local_port": port})).await;
+    let mut db = connected(&b, json!({"local_port": port, "outstation_address": 5})).await;
+    let block = plan(&da, &[("ai", "AI:0", DType::Int32)]);
+    for _ in 0..5 {
+        let (va, vb) = tokio::join!(read(&mut da, &block), read(&mut db, &block));
+        assert_eq!((&va["ai"].value, &vb["ai"].value), (&Some(Value::Int(1)), &Some(Value::Int(2))));
+    }
+    // one leaves: the other keeps the port
+    da.close().await;
+    read(&mut db, &block).await;
+    da.connect().await.unwrap();
+    assert_eq!(read(&mut da, &block).await["ai"].value, Some(Value::Int(1)));
+}
+
+/// Whoever can send to the port of the master must not be able to speak for the outstation from another address.
+#[cfg(target_os = "linux")] // 127.0.0.2 is there without being set up
+#[tokio::test]
+async fn a_datagram_from_another_host_is_not_the_outstations() {
+    let o = outstation(Transport::Udp).await;
+    let port = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port();
+    let mut d = connected(&o, json!({"local_port": port})).await;
+    let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
+    read(&mut d, &block).await;
+    // an unsolicited response: BI:0 is off (g2v1), with the addresses of the outstation
+    let fragment = [0xD0, 0x82, 0, 0, 2, 1, 0x17, 1, 0, 0x01];
+    let segment = opentag_dnp3::transport::segment(&fragment, &mut 0).remove(0);
+    let frame = opentag_dnp3::link::encode(&opentag_dnp3::link::outstation::user_data(3, 4, segment)).unwrap();
+    let to = ("127.0.0.1", port);
+    std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap().send_to(&frame, to).unwrap();
+    assert_eq!(read(&mut d, &block).await["bi"].value, Some(Value::Bool(true)));
+    assert_eq!(d.station().lock().unwrap().counters.unsolicited_responses, 0);
+    // the same bytes from the outstation's address count, so it was the address
+    std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap().send_to(&frame, to).unwrap();
+    eventually("the report arrives", 5, || d.station().lock().unwrap().counters.unsolicited_responses == 1).await;
+    assert_eq!(read(&mut d, &block).await["bi"].value, Some(Value::Bool(false)));
+}
+
+#[test]
+fn a_wrong_setting_of_the_port_is_refused_when_the_device_is_planned() {
+    let mut d = opentag_core::config::Device::new("S/R", "S", "R", "dnp3", "192.0.2.40", 20000, vec![]);
+    for (params, why) in [
+        (json!({"local_port": 65536}), "local_port=65536"),
+        (json!({"link_confirm": "yes"}), "link_confirm='yes'"),
+        (json!({"transport": "serial", "parity": "X"}), "parity='X'"),
+    ] {
+        d.params = params.as_object().unwrap().clone();
+        let e = DnpDriver::new(&d).err().unwrap();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_without_a_transport_says_what_to_set() {
+    let mut d = opentag_core::config::Device::new("S/R", "S", "R", "dnp3", "COM3", 0, vec![]);
+    d.params = json!({"transport": "unmapped", "com_port": "COM3"}).as_object().unwrap().clone();
+    match DnpDriver::new(&d).unwrap().connect().await {
+        Err(DriverError::ConnectionLost(e)) => assert!(e.contains("COM3 has no transport yet"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(unix)]
+mod line {
+    use super::*;
+    use opentag_testkit::serial::SerialBus;
+
+    #[tokio::test]
+    async fn several_outstations_share_a_line_and_one_request_is_on_it_at_a_time() {
+        let bus = SerialBus::open(false).unwrap();
+        let (a, b) = (Dnp3Outstation::start_on(&bus, 4, 3).await, Dnp3Outstation::start_on(&bus, 5, 3).await);
+        a.set(Type::Analog, 0, 1.0, ONLINE);
+        b.set(Type::Analog, 0, 2.0, ONLINE);
+        let mut da = connected(&a, json!({})).await;
+        let mut db = connected(&b, json!({"outstation_address": 5})).await;
+        let block = plan(&da, &[("ai", "AI:0", DType::Int32)]);
+        for _ in 0..5 {
+            let (va, vb) = tokio::join!(read(&mut da, &block), read(&mut db, &block));
+            assert_eq!((&va["ai"].value, &vb["ai"].value), (&Some(Value::Int(1)), &Some(Value::Int(2))));
+        }
+        // the request to the one waits until the one to the other is over
+        a.set_behaviour(|b| b.delay = Duration::from_millis(300));
+        let mut order = Vec::new();
+        {
+            let slow = da.read(block.as_ref());
+            tokio::pin!(slow);
+            let before = a.seen().requests_received;
+            tokio::select! {
+                _ = &mut slow => panic!("the answer is not due yet"),
+                _ = eventually("the first request is on the line", 5, || a.seen().requests_received > before) => {}
+            }
+            let quick = db.read(block.as_ref());
+            tokio::pin!(quick);
+            tokio::select! {
+                r = &mut slow => { r.unwrap(); order.push("slow"); quick.await.unwrap(); order.push("quick"); }
+                r = &mut quick => { r.unwrap(); order.push("quick"); }
+            }
+        }
+        assert_eq!(order, ["slow", "quick"]);
+        // a silent one does not close the line for the other
+        a.set_behaviour(|b| b.mute = true);
+        comm(da.read(block.as_ref()).await);
+        comm(da.read(block.as_ref()).await);
+        assert!(!da.connected() && db.connected());
+        assert_eq!(read(&mut db, &block).await["ai"].value, Some(Value::Int(2)));
+    }
+
+    #[tokio::test]
+    async fn the_echo_of_a_two_wire_adapter_is_no_answer() {
+        let bus = SerialBus::open(true).unwrap();
+        let o = Dnp3Outstation::start_on(&bus, 4, 3).await;
+        o.set(Type::Analog, 0, 9.0, ONLINE);
+        for params in [json!({}), json!({"link_confirm": true})] {
+            let mut d = connected(&o, params).await;
+            let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
+            assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(9)));
+            d.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_that_goes_away_ends_the_connection() {
+        let o = outstation(Transport::Serial).await;
+        let d = connected(&o, json!({})).await;
+        assert!(d.connected());
+        drop(o);
+        eventually("the connection ends", 5, || !d.connected()).await;
     }
 }

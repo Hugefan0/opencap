@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::{json, Value as Json};
 use tracing::warn;
 
@@ -35,7 +35,7 @@ pub const HOLD: Duration = Duration::from_secs(24 * 3600);
 /// without moving the monotonic one.
 pub trait Clock: Send + Sync {
     /// The wall clock: what the cutoff is made of.
-    fn wall(&self) -> DateTime<Utc>;
+    fn wall(&self) -> Timestamp;
     /// A monotonic clock: time since some origin that never goes back and does not follow a step of the wall clock.
     fn mono(&self) -> Duration;
 }
@@ -57,8 +57,8 @@ impl Default for SystemClock {
 }
 
 impl Clock for SystemClock {
-    fn wall(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn wall(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     fn mono(&self) -> Duration {
@@ -71,15 +71,15 @@ impl Clock for SystemClock {
 pub enum Verdict {
     /// Prune with this wall-clock time. `accepted_step` is set when the clock had moved and the [`HOLD`] ran out, so
     /// the new clock is the truth from now on: the size of the step.
-    Allowed { now: DateTime<Utc>, accepted_step: Option<chrono::Duration> },
+    Allowed { now: Timestamp, accepted_step: Option<Span> },
     /// Do not prune: the wall clock has moved against the monotonic clock by `drift` (positive: forward) since the last
     /// pass. `held` is how long this has been refused.
-    Skipped { now: DateTime<Utc>, drift: chrono::Duration, held: Duration },
+    Skipped { now: Timestamp, drift: Span, held: Duration },
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Reference {
-    wall: DateTime<Utc>,
+    wall: Timestamp,
     mono: Duration,
 }
 
@@ -144,9 +144,9 @@ impl PruneGuard {
             st.reference = Some(here);
             return Verdict::Allowed { now, accepted_step: None };
         };
-        let ran = chrono::Duration::from_std(mono.saturating_sub(last.mono)).unwrap_or(chrono::Duration::MAX);
-        let drift = (now - last.wall).checked_sub(&ran).unwrap_or(chrono::Duration::MAX);
-        let limit = chrono::Duration::from_std(self.step_limit()).unwrap_or(chrono::Duration::MAX);
+        let ran = Span::try_from(mono.saturating_sub(last.mono)).unwrap_or(Span::MAX);
+        let drift = (now - last.wall).checked_sub(ran).unwrap_or(Span::MAX);
+        let limit = Span::try_from(self.step_limit()).unwrap_or(Span::MAX);
         if drift.abs() <= limit {
             st.reference = Some(here);
             st.holding_since = None;
@@ -246,7 +246,7 @@ impl Pruner {
 
     /// `Some(now)`: a pass is due (rules exist, an hour has gone by) and the wall clock may be used for its cutoff.
     /// `None`: nothing to do now; a refused pass is counted and logged here.
-    pub fn begin(&mut self) -> Option<DateTime<Utc>> {
+    pub fn begin(&mut self) -> Option<Timestamp> {
         if self.rules.is_empty() {
             return None;
         }
@@ -262,7 +262,7 @@ impl Pruner {
             Verdict::Allowed { now, accepted_step } => {
                 if let Some(step) = accepted_step {
                     // the clock stayed away for the whole hold: it is the truth now and retention goes on
-                    warn!(drift_s = step.num_seconds(), hold_s = HOLD.as_secs(), "logger.prune_clock_accepted");
+                    warn!(drift_s = step.as_secs(), hold_s = HOLD.as_secs(), "logger.prune_clock_accepted");
                 }
                 stats.holding.store(false, Ordering::Relaxed);
                 stats.passes.fetch_add(1, Ordering::Relaxed);
@@ -272,10 +272,10 @@ impl Pruner {
             Verdict::Skipped { now, drift, held } => {
                 stats.holding.store(true, Ordering::Relaxed);
                 stats.skipped.fetch_add(1, Ordering::Relaxed);
-                *lock(&stats.last_skip) = Some((iso_utc(now), drift.num_milliseconds() as f64 / 1000.0));
+                *lock(&stats.last_skip) = Some((iso_utc(now), drift.as_millis() as f64 / 1000.0));
                 // the wall clock moved against the monotonic clock: no row is deleted until it is back within the limit
                 warn!(
-                    drift_s = drift.num_seconds(),
+                    drift_s = drift.as_secs(),
                     held_s = held.as_secs(),
                     limit_s = guard.step_limit().as_secs(),
                     "logger.prune_skipped"

@@ -1,7 +1,8 @@
 //! The derived tags (docs/spec/derived-tags.md): the task that computes them, the one writer of the virtual devices that hold
-//! them, and the state file that keeps the totals of the totalizers across a restart (D-571).
+//! them, and the files that keep the totals of the totalizers (D-571) and the samples of the windows (D-774) across a restart.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,10 +18,12 @@ use opentag_core::config::{Channel, DType, Device, LoadedConfig};
 use opentag_core::sync::{lock, rlock};
 use opentag_core::value::{iso_utc, now_utc};
 use opentag_streams::derived::state::{current_total, load_into, reset_total, Persister};
+use opentag_streams::derived::window_file::{self, WindowFile};
 use opentag_streams::derived::{DerivedShared, DerivedState, DerivedTask};
 
 use super::agent::STOP_GRACE;
 use super::Poller;
+use opentag_core::time::Timestamp;
 
 #[derive(Default)]
 pub(super) struct Derived {
@@ -35,10 +38,20 @@ pub(super) struct Derived {
     writer: Mutex<Option<Writer>>,
     /// The state file was read: once, when the first totalizer that persists is built.
     state_read: AtomicBool,
+    /// The same for the file of the windows.
+    window_writer: Mutex<Option<WindowWriter>>,
+    windows_read: AtomicBool,
 }
 
 struct Writer {
     file: Arc<Persister>,
+    interval: Duration,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+struct WindowWriter {
+    path: PathBuf,
     interval: Duration,
     stop: CancellationToken,
     task: JoinHandle<()>,
@@ -76,6 +89,7 @@ impl Derived {
             (l.derived.clone(), p.streams.script, l.channels.clone(), p.derived.clone(), p.saf.path.clone())
         };
         self.keep_totals(specs.iter().any(DerivedSpec::persists), &node, &saf_path).await;
+        self.keep_windows(&specs, &node, &saf_path).await;
         let dtypes: HashMap<String, DType> = channels
             .iter()
             .flat_map(|c| c.devices.iter().map(move |d| (c, d)))
@@ -149,8 +163,57 @@ impl Derived {
         *lock(&self.writer) = Some(Writer { file, interval, stop, task });
     }
 
-    /// Write the totals one last time and stop the writer.
-    pub async fn stop_writer(&self) {
+    /// The same for the samples of the windows with `persist` (D-774). They are in a file of their own, because it is written
+    /// less often than the totals.
+    async fn keep_windows(&self, specs: &[DerivedSpec], node: &DerivedNodeCfg, saf_path: &str) {
+        let wanted = specs.iter().any(DerivedSpec::keeps_window);
+        let path = node.window_file(saf_path);
+        let interval = Duration::from_secs(node.window_persist_interval_s);
+        let runs = |w: &WindowWriter| w.path == path && w.interval == interval;
+        if wanted && lock(&self.window_writer).as_ref().is_some_and(runs) {
+            return;
+        }
+        self.stop_window_writer().await;
+        if !wanted {
+            return;
+        }
+        let status = &self.shared.window_persistence;
+        if !self.windows_read.swap(true, Ordering::SeqCst) {
+            let (file, specs, state) = (path.clone(), specs.to_vec(), self.state.clone());
+            let read = move || window_file::load_into(&file, &specs, &state, now_utc());
+            if let Ok(loaded) = tokio::task::spawn_blocking(read).await {
+                let mut status = lock(status);
+                status.restored = loaded.restored;
+                status.problem = loaded.problem;
+            }
+        }
+        {
+            let mut status = lock(status);
+            status.file = Some(path.clone());
+            status.interval_s = node.window_persist_interval_s;
+            status.running = true;
+        }
+        let file = Arc::new(WindowFile::new(path.clone(), self.state.clone(), status.clone()));
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(file.run(interval, stop.clone()));
+        *lock(&self.window_writer) = Some(WindowWriter { path, interval, stop, task });
+    }
+
+    async fn stop_window_writer(&self) {
+        let running = lock(&self.window_writer).take();
+        if let Some(writer) = running {
+            writer.stop.cancel();
+            let _ = tokio::time::timeout(STOP_GRACE, writer.task).await;
+            lock(&self.shared.window_persistence).running = false;
+        }
+    }
+
+    /// Write the totals and the windows one last time and stop the writers.
+    pub async fn stop_writers(&self) {
+        tokio::join!(self.stop_writer(), self.stop_window_writer());
+    }
+
+    async fn stop_writer(&self) {
         let running = lock(&self.writer).take();
         if let Some(writer) = running {
             writer.stop.cancel();
@@ -174,8 +237,9 @@ impl Derived {
             })
             .collect();
         tags.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        json!({"running": running, "problems": problems, "tags": tags,
-               "persistence": lock(&self.shared.persistence).to_json()})
+        let mut persistence = lock(&self.shared.persistence).to_json();
+        persistence["windows"] = lock(&self.shared.window_persistence).to_json();
+        json!({"running": running, "problems": problems, "tags": tags, "persistence": persistence})
     }
 
     /// Put the total of a totalizer to `value` (D-601).
@@ -206,7 +270,7 @@ impl Derived {
         // and the state file has it before the answer: a crash a moment later must not bring the old total back
         let file = lock(&self.writer).as_ref().map(|w| w.file.clone()).filter(|_| persists);
         if let Some(file) = &file {
-            file.save(chrono::Utc::now()).map_err(|e| Fail::Persist(format!("{}: {e}", file.path().display())))?;
+            file.save(Timestamp::now()).map_err(|e| Fail::Persist(format!("{}: {e}", file.path().display())))?;
         }
         let saved = file.is_some();
         info!(derived = %id, previous = done.previous, value = done.total, saved, "derived.total_reset");

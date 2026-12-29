@@ -97,11 +97,30 @@ impl Dnp3MapEntry {
     }
 }
 
+/// What the masters reach the outstation over (D-773).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dnp3ServerTransport {
+    #[default]
+    Tcp,
+    /// Each address a master sends from counts as a connection.
+    Udp,
+}
+
+impl Dnp3ServerTransport {
+    fn is_tcp(&self) -> bool {
+        *self == Dnp3ServerTransport::Tcp
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dnp3ServerCfg {
     #[serde(default)]
     pub enabled: bool,
+    /// `tcp` or `udp`.
+    #[serde(default, skip_serializing_if = "Dnp3ServerTransport::is_tcp")]
+    pub transport: Dnp3ServerTransport,
     #[serde(default = "d_bind")]
     pub bind: String,
     /// 20000 is the standard DNP3 port.
@@ -178,6 +197,7 @@ impl Default for Dnp3ServerCfg {
     fn default() -> Self {
         Dnp3ServerCfg {
             enabled: false,
+            transport: Dnp3ServerTransport::Tcp,
             bind: d_bind(),
             port: d_port(),
             outstation_address: d_outstation(),
@@ -231,6 +251,11 @@ impl Dnp3ServerCfg {
         }
         if !(0..=86400).contains(&self.idle_timeout_s) {
             return e(format!("idle_timeout_s must be between 0 and 86400 (got {})", self.idle_timeout_s));
+        }
+        if self.transport == Dnp3ServerTransport::Udp && self.idle_timeout_s == 0 {
+            return e(
+                "idle_timeout_s must be at least 1 with transport udp: a master that is gone does not say so".into()
+            );
         }
         if !(1..=300).contains(&self.confirm_timeout_s) {
             return e(format!("confirm_timeout_s must be between 1 and 300 (got {})", self.confirm_timeout_s));
@@ -323,6 +348,18 @@ mod tests {
         assert!(!c.enabled && c.is_default() && c.validate().is_ok());
         assert_eq!((c.port, c.outstation_address, c.master_addresses.clone()), (20000, 10, vec![1]));
         assert_eq!(c.bind, "127.0.0.1");
+    }
+
+    #[test]
+    fn udp_is_asked_for_and_needs_an_idle_timeout() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Dnp3ServerCfg>(v);
+        let c = read(serde_json::json!({"transport": "udp"})).unwrap();
+        assert_eq!((c.transport, c.validate()), (Dnp3ServerTransport::Udp, Ok(())));
+        let c = read(serde_json::json!({"transport": "udp", "idle_timeout_s": 0})).unwrap();
+        assert!(c.validate().unwrap_err().contains("idle_timeout_s"));
+        assert!(read(serde_json::json!({"transport": "serial"})).is_err());
+        // the default is not written, so a file of today stays as it is
+        assert!(serde_json::to_value(Dnp3ServerCfg::default()).unwrap().get("transport").is_none());
     }
 
     #[test]

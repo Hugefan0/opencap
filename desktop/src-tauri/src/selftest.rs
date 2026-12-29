@@ -25,6 +25,11 @@ const LIMIT: Duration = Duration::from_secs(90);
 const LAUNCHER_READY: &str = "document.getElementById('foot').textContent !== ''";
 const WEB_UI_READY: &str = "location.pathname === '/ui/' && !!sessionStorage.getItem('opentag.session') && \
                             !document.querySelector('dialog[open]') && document.body.innerText.includes('Connectivity')";
+/// The web UI is a page from elsewhere: it asks for a command of the launcher, and Tauri has to refuse (D-786).
+const COMMAND_REFUSED: &str =
+    "(window.opentagAsked || (window.opentagAsked = window.__TAURI_INTERNALS__.invoke('state').then(\
+     function () { window.opentagAnswer = 'answered'; }, function (e) { window.opentagAnswer = String(e); }))) && \
+     /not allowed/.test(window.opentagAnswer)";
 
 pub fn start(report: PathBuf) -> Result<Start, String> {
     let folder = env::temp_dir().join(format!("opentag-self-test-{}", process::id()));
@@ -69,8 +74,9 @@ fn test(handle: &AppHandle) -> Result<serde_json::Value, String> {
     let launcher = timed("the launcher", || until_ready(|| shell.windows.launcher(), LAUNCHER_READY))?;
     let engine = timed("the engine", || shell.open(BUNDLED))?;
     let web_ui = timed("the web UI", || until_ready(|| shell.windows.engine(BUNDLED), WEB_UI_READY))?;
+    let refused = timed("a command for the web UI", || until_ready(|| shell.windows.engine(BUNDLED), COMMAND_REFUSED))?;
     let stop = timed("stopping the engine", || stop(shell))?;
-    Ok(json!({ "launcher": launcher, "engine": engine, "web_ui": web_ui, "stop": stop }))
+    Ok(json!({ "launcher": launcher, "engine": engine, "web_ui": web_ui, "refused": refused, "stop": stop }))
 }
 
 fn timed(what: &str, step: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {

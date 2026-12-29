@@ -67,7 +67,8 @@ fn the_sample_file_reads_fully() {
             clamp_lo: true,
             clamp_hi: true,
             negate: false,
-            units: Some("m".into())
+            units: Some("m".into()),
+            dtype: None
         }))
     );
     assert_eq!(by("LEVEL_2").scale.as_ref().map(|s| (s.kind, s.negate)), Some((ScaleType::Sqrt, true)));
@@ -76,7 +77,7 @@ fn the_sample_file_reads_fully() {
     assert_eq!(by("Meter.Raw").dtype, DType::Bcd16);
     assert!(r.tags.iter().all(|t| t.enabled));
     assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.starts_with("line 6:") && w.contains("Read/Write")));
+    assert!(r.warnings.iter().any(|w| w.starts_with("line 6:") && w.contains("R/W")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 7:") && w.contains("Char") && w.contains("int16")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 8:") && w.contains("Byte")));
 }
@@ -247,7 +248,7 @@ fn the_written_text_is_exact() {
     assert_eq!(
         render_kep_csv(&tags),
         format!(
-            "{EXPECTED_HEADER}\r\nFLOW,400001,Float,1,Read Only,,None,,,,,,,,,\"say \"\"hi\"\", ok\",\r\nG.LVL,400003,Word,1,Read Only,500,Linear,0,32767,0,2.5,Double,0,1,m,,0\r\n"
+            "{EXPECTED_HEADER}\r\nFLOW,400001,Float,1,RO,,,,,,,,,,,\"say \"\"hi\"\", ok\",\r\nG.LVL,400003,Word,1,RO,500,Linear,0,32767,0,2.5,Double,0,1,m,,0\r\n"
         )
     );
 }
@@ -309,12 +310,17 @@ fn write_then_read_gives_the_same_tags_for_many_shapes() {
                     clamp_hi: g.next() % 2 == 0,
                     negate: g.next() % 2 == 0,
                     units: g.pick(&[None, Some("m".to_string()), Some("%".into()), Some("°C".into())]).clone(),
+                    dtype: None,
                 });
                 let group = *g.pick(&["", "G1.", "G1.Sub."]);
+                let dtype = *g.pick(&dtypes);
+                // D-780: the scaled type of a number goes through the file too
+                let scaled = *g.pick(&[None, Some(DType::Float32), Some(DType::Int32), Some(DType::Uint64)]);
+                let scale = scale.map(|s| Scale { dtype: scaled.filter(|_| dtype.is_number()), ..s });
                 Tag {
                     name: format!("{group}T{i}"),
                     address: (400_001 + i).to_string(),
-                    dtype: *g.pick(&dtypes),
+                    dtype,
                     scan_ms: *g.pick(&[None, Some(100), Some(5000)]),
                     scale: scale.map(Box::new),
                     enabled: g.next() % 10 < 8,
@@ -347,4 +353,38 @@ fn read_then_write_is_stable_and_utf8_crlf_without_a_bom() {
 #[test]
 fn an_import_creates_no_write_grant() {
     assert!(parse(&fixture()).tags.iter().all(|t| t.write.is_none()));
+}
+
+/// The shape of the files KEPServerEX writes: a byte order mark, name, address and description in quotes, `RO` and
+/// `R/W`, a scan rate, and nothing in the columns of the scaling (#168).
+#[test]
+fn a_file_as_kepserverex_writes_it_is_read_without_a_doubt_but_the_writes() {
+    let text = format!(
+        "\u{feff}{EXPECTED_HEADER}\r\n\"G.A\",\"400001\",Word,1,RO,100,,,,,,,,,,\"\",\r\n\"G.B\",\"400002\",Float,1,R/W,100,,,,,,,,,,\"\",\r\n"
+    );
+    let r = parse(&text);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        r.tags.iter().map(|t| (t.name.as_str(), t.scan_ms)).collect::<Vec<_>>(),
+        [("G.A", Some(100)), ("G.B", Some(100))]
+    );
+    assert!(r.tags.iter().all(|t| t.scale.is_none() && t.write.is_none()));
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings[0].contains("'R/W' imported as read-only"), "{:?}", r.warnings);
+    // and what is written has the same spellings
+    let out = render_kep_csv(&r.tags[..1]);
+    assert_eq!(out.lines().nth(1), Some("G.A,400001,Word,1,RO,100,,,,,,,,,,,"));
+}
+
+#[test]
+fn the_addresses_of_an_iec104_device_become_opentags() {
+    let text = "Tag Name,Address,Data Type\r\nU,M_ME_FV.700.Value,Default\r\nOpen,C_SC.2100.DirectValue,Boolean\r\nOwn,3.1001,Float\r\n";
+    let r = opentag_core::config::kep_csv::parse_kep_csv(text, "iec104", None, &|_, _| None);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let tags: Vec<_> = r.tags.iter().map(|t| (t.address.as_str(), t.dtype.as_str(), t.enabled)).collect();
+    assert_eq!(
+        tags,
+        [("700.NC", "float32", true), ("C_SC.2100.DirectValue", "bool", false), ("3.1001", "float32", true)]
+    );
+    assert!(r.warnings.iter().any(|w| w.contains("Open") && w.contains("never sends")), "{:?}", r.warnings);
 }

@@ -3,7 +3,9 @@
 
 use opentag_bacnet::value::MAX_INSTANCE;
 use opentag_core::config::Device;
+use opentag_core::net;
 use opentag_core::params::Params;
+use std::net::{IpAddr, Ipv4Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadMethod {
@@ -38,6 +40,8 @@ pub struct BacnetParams {
     pub bbmd_ttl: u16,
     /// Local UDP port; 0 = any. Devices that name the same port share one socket.
     pub local_port: u16,
+    /// `bind_address` (D-781): the local address of the socket; `None` = every interface.
+    pub bind: Option<Ipv4Addr>,
     /// SubscribeCOV lifetime, seconds (renewed at half of it).
     pub cov_lifetime: u32,
     /// Read a COV object anyway after this long without hearing of it, seconds; 0 = never.
@@ -87,7 +91,13 @@ impl BacnetParams {
             parse_mac(s).ok_or_else(|| p.bad("mac", "expected 1 to 7 octets in hex, e.g. 0A or c0:a8:01:07:ba:c0"))
         });
         let methods = [("auto", ReadMethod::Auto), ("multiple", ReadMethod::Multiple), ("single", ReadMethod::Single)];
+        let bind = match net::bind_address(&device.params).map_err(|e| format!("bacnet_ip: {e}"))? {
+            Some(IpAddr::V4(v4)) => Some(v4),
+            Some(IpAddr::V6(_)) => return Err("bacnet_ip: params.bind_address: BACnet/IP is IPv4".into()),
+            None => None,
+        };
         let out = Self {
+            bind,
             // 4194303 is the wildcard instance: it cannot name one device
             device_instance: p.int("device_instance", 0..=MAX_INSTANCE - 1)?,
             max_apdu: p.int("max_apdu", 50..=1476)?.unwrap_or(1476),
@@ -108,6 +118,12 @@ impl BacnetParams {
         };
         if out.discover && out.device_instance.is_none() {
             return Err("bacnet_ip: discover needs params.device_instance (the device Who-Is asks for)".into());
+        }
+        // D-781: a socket bound to one address does not hear the I-Am broadcasts of a local discovery
+        if out.bind.is_some() && out.discover && out.bbmd.is_none() {
+            return Err("bacnet_ip: params.bind_address cannot be used with discover without a bbmd: the I-Am \
+                        broadcasts would not be heard"
+                .into());
         }
         if out.mac.is_some() && out.network.is_none() {
             return Err("bacnet_ip: params.mac is the address on a remote network: set params.network too".into());

@@ -26,11 +26,12 @@ use std::time::{Duration, Instant};
 
 use opentag_core::accounts::{Accounts, By, Cost, NewAccount, Place, USERS_FILE};
 use opentag_core::config::{ManageUsers, Role};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 
 pub use opentag_testkit::wait::until;
 
-const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
+pub const ENGINE: &str = env!("CARGO_BIN_EXE_opentag-engine");
 
 /// Give the node this `project.json` or `node.yaml`: the file while it has files, a new version once it has its database.
 pub fn put(dir: &Path, name: &str, text: impl AsRef<str>) {
@@ -63,6 +64,8 @@ pub struct Node {
     name: String,
     /// environment variables the engine is started with
     env: Vec<(String, String)>,
+    /// what starts the engine, before its path: `taskset -c 0,1`
+    launcher: Vec<String>,
     /// who is signed in, and their session
     sessions: Mutex<HashMap<String, String>>,
 }
@@ -113,7 +116,15 @@ impl Node {
         )
         .unwrap();
         make_people(&dir.join("cfg"));
-        Node { dir, port, child: None, name: name.to_string(), env: Vec::new(), sessions: Mutex::default() }
+        Node {
+            dir,
+            port,
+            child: None,
+            name: name.to_string(),
+            env: Vec::new(),
+            launcher: Vec::new(),
+            sessions: Mutex::default(),
+        }
     }
 
     /// A node with these channels as its project and a `node.yaml` that says nothing about writes. Not started.
@@ -180,6 +191,11 @@ impl Node {
         self.env.push((name.to_string(), value.to_string()));
     }
 
+    /// Start the engine through this program, which has to end up as the engine (`exec`); set before [`Node::start`].
+    pub fn start_through(&mut self, launcher: &[&str]) {
+        self.launcher = launcher.iter().map(|s| s.to_string()).collect();
+    }
+
     /// [`Node::prepare`] and start it.
     pub fn with_project(name: &str, project: Value, writes_enabled: bool) -> Node {
         let mut n = Node::prepare(name, project, writes_enabled);
@@ -194,7 +210,15 @@ impl Node {
         self.sessions.lock().unwrap().clear();
         let said = self.dir.join("stderr.txt");
         for attempt in 0..6 {
-            let mut child = Command::new(ENGINE)
+            let mut command = match self.launcher.split_first() {
+                Some((program, args)) => {
+                    let mut command = Command::new(program);
+                    command.args(args).arg(ENGINE);
+                    command
+                }
+                None => Command::new(ENGINE),
+            };
+            let mut child = command
                 .args(["run", "--config"])
                 .arg(self.dir.join("cfg"))
                 .arg("--log-file")
@@ -393,7 +417,7 @@ impl Node {
 
     /// A write request with a fresh Idempotency-Key and the current Date.
     pub fn request(&self, who: &str, key: &str, device: &str, tag: &str, value: Value) -> (u16, Value) {
-        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let date = Timestamp::now().strftime("%a, %d %b %Y %H:%M:%S GMT").unwrap();
         self.try_http(
             "POST",
             "/api/v1/writes/request",

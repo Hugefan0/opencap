@@ -13,7 +13,7 @@ use opentag_core::sync::{lock, rlock};
 use super::Poller;
 
 /// The parts of `node.yaml` a reload does not apply, or not entirely: they need a restart.
-const NEED_A_RESTART: [&str; 5] = ["instance", "log_level", "mqtt", "saf", "api"];
+const NEED_A_RESTART: [&str; 6] = ["instance", "log_level", "mqtt", "saf", "api", "runtime"];
 
 /// The last answer with the revisions, on disk and running, that it is for, and the connections whose secret waited for a reload.
 #[derive(Default)]

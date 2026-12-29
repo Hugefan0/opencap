@@ -1,0 +1,18 @@
+{
+  "document": "poller",
+  "data": {
+    "dnp3_server": {
+      "enabled": true,
+      "transport": "udp",
+      "bind": "127.0.0.1",
+      "idle_timeout_s": 120,
+      "map": [
+        {
+          "tag": "SITE.PLC.Run",
+          "type": "binary_input",
+          "index": 0
+        }
+      ]
+    }
+  }
+}

@@ -5,12 +5,11 @@
 //! block that does not fit; `wire_requests()` counts that runtime split once the driver knows
 //! the negotiated PDU (D-085).
 
+use opentag_core::time::{Civil, Timestamp};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-
-use chrono::{NaiveDate, NaiveDateTime};
 
 use opentag_core::config::Tag;
 use opentag_core::decode::{combine_bytes, element, latin1, shape, until_nul, DecodeError};
@@ -277,7 +276,7 @@ fn decode_item(item: &S7Item, buf: &[u8], p: &S7Params) -> Result<Value, DecodeE
         Kind::Timer => return Ok(Value::Int(s5time_to_ms(word())?.into())),
         Kind::Counter => return Ok(counter(word())?),
         Kind::Dt => return Ok(date_value(p.zone.local_to_utc(date_and_time(chunk)?).0)),
-        Kind::Date => return Ok(date_value(s7_date(word())?.and_utc())),
+        Kind::Date => return Ok(date_value(s7_date(word())?.as_utc())),
         Kind::Dtl => return Ok(date_value(p.zone.local_to_utc(dtl(chunk)?).0)),
         _ => {}
     }
@@ -290,47 +289,46 @@ fn decode_item(item: &S7Item, buf: &[u8], p: &S7Params) -> Result<Value, DecodeE
     Ok(shape(chunk.chunks(a.size as usize).map(number).collect::<Result<_, _>>()?, &a.dims))
 }
 
-fn bcd_byte(b: u8, what: &str) -> Result<u32, String> {
-    bcd_decode(u64::from(b), 2).map(|v| v as u32).map_err(|_| format!("DATE_AND_TIME {what} 0x{b:02X} is not BCD"))
+fn bcd_byte(b: u8, what: &str) -> Result<u8, String> {
+    bcd_decode(u64::from(b), 2).map(|v| v as u8).map_err(|_| format!("DATE_AND_TIME {what} 0x{b:02X} is not BCD"))
 }
 
 /// DATE_AND_TIME: eight BCD bytes, year (90 to 99 is 1990 to 1999, 00 to 89 is 2000 to 2089), month, day, hour, minute,
 /// second, then three digits of milliseconds and one digit for the day of the week (not used). The PLC's local time.
-pub fn date_and_time(b: &[u8]) -> Result<NaiveDateTime, String> {
-    let year = bcd_byte(b[0], "year")?;
+pub fn date_and_time(b: &[u8]) -> Result<Civil, String> {
+    let year = i32::from(bcd_byte(b[0], "year")?);
     let year = if year >= 90 { 1900 + year } else { 2000 + year };
     let (month, day) = (bcd_byte(b[1], "month")?, bcd_byte(b[2], "day")?);
     let (hour, minute, second) = (bcd_byte(b[3], "hour")?, bcd_byte(b[4], "minute")?, bcd_byte(b[5], "second")?);
-    let ms = bcd_byte(b[6], "milliseconds")? * 10 + u32::from(b[7] >> 4);
+    let ms = u32::from(bcd_byte(b[6], "milliseconds")?) * 10 + u32::from(b[7] >> 4);
     if b[7] >> 4 > 9 {
         return Err(format!("DATE_AND_TIME milliseconds 0x{:02X} is not BCD", b[7]));
     }
-    NaiveDate::from_ymd_opt(year as i32, month, day)
-        .and_then(|d| d.and_hms_milli_opt(hour, minute, second, ms))
-        .ok_or_else(|| format!("DATE_AND_TIME {year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{ms:03} is not a date and time"))
+    Civil::new((year, month, day), (hour, minute, second), ms * 1_000_000).ok_or_else(|| {
+        format!(
+            "DATE_AND_TIME {year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{ms:03} is not a date and time"
+        )
+    })
 }
 
 /// DATE: days since 1990-01-01, as midnight of that day (a calendar date has no zone: it is not shifted).
-pub fn s7_date(days: u16) -> Result<NaiveDateTime, String> {
-    NaiveDate::from_ymd_opt(1990, 1, 1)
-        .and_then(|d| d.checked_add_days(chrono::Days::new(u64::from(days))))
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .ok_or_else(|| format!("DATE {days} is not a date"))
+pub fn s7_date(days: u16) -> Result<Civil, String> {
+    let first = Timestamp::utc(1990, 1, 1, 0, 0, 0).expect("a date");
+    Ok((first + opentag_core::time::days(days.into())).civil())
 }
 
 /// DTL: year (16 bits), month, day, weekday, hour, minute, second, nanoseconds (32 bits). The PLC's local time.
-pub fn dtl(b: &[u8]) -> Result<NaiveDateTime, String> {
+pub fn dtl(b: &[u8]) -> Result<Civil, String> {
     let year = u16::from_be_bytes([b[0], b[1]]);
     let nanos = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
-    NaiveDate::from_ymd_opt(i32::from(year), u32::from(b[2]), u32::from(b[3]))
-        .filter(|_| nanos < 1_000_000_000)
-        .and_then(|d| d.and_hms_nano_opt(u32::from(b[5]), u32::from(b[6]), u32::from(b[7]), nanos))
-        .ok_or_else(|| {
+    Civil::new((year.into(), b[2], b[3]), (b[5], b[6], b[7]), nanos).filter(|_| nanos < 1_000_000_000).ok_or_else(
+        || {
             format!(
                 "DTL {year}-{:02}-{:02} {:02}:{:02}:{:02} (+{nanos} ns) is not a date and time",
                 b[2], b[3], b[5], b[6], b[7]
             )
-        })
+        },
+    )
 }
 
 #[cfg(test)]

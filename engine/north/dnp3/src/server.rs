@@ -1,4 +1,5 @@
-//! The socket side: accept connections, give each its own [`Link`] and [`Session`], answer.
+//! The socket side: accept connections, or datagrams with `transport: udp` (D-773), give each master its own [`Link`] and
+//! [`Session`], answer. Over UDP every address a master sends from counts as a connection.
 //!
 //! Every connection is a master of its own: it has its own event buffer (fed from the change bus), its own IIN1.7 and its
 //! own response in flight, so a second SCADA does not take events from the first. A connection that sends nothing for
@@ -12,17 +13,18 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{json, Value as Json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use opentag_core::config::dnp3_server::Dnp3ServerCfg;
+use opentag_core::config::dnp3_server::{Dnp3ServerCfg, Dnp3ServerTransport};
 use opentag_core::config::Device;
 use opentag_core::store::{Change, TagStoreReader};
 use opentag_core::sync::lock;
 use opentag_core::value::now_utc;
 use opentag_dnp3::request::function;
 use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
-use opentag_north::server::{Connection, Server, ServerReport, ServerSocket};
+use opentag_north::server::{Connection, DatagramSocket, Datagrams, Server, ServerReport, ServerSocket};
 use opentag_north::server_status::{ConnGuard, ServerStatus, NO_MASTER};
 
 use crate::link::{Event, Link};
@@ -143,6 +145,7 @@ pub struct Dnp3North {
     map: Arc<PointMap>,
     status: Dnp3Status,
     listener: Option<TcpListener>,
+    socket: Option<UdpSocket>,
 }
 
 impl Server for Dnp3North {
@@ -155,7 +158,7 @@ impl Server for Dnp3North {
         let (map, missing) = PointMap::build(&cfg.map, devices);
         let status = Self::off(&cfg);
         status.core.set_points(map.len(), devices, &missing);
-        Ok(Self { cfg, map: Arc::new(map), status, listener: None })
+        Ok(Self { cfg, map: Arc::new(map), status, listener: None, socket: None })
     }
 
     fn off(cfg: &Dnp3ServerCfg) -> Dnp3Status {
@@ -181,6 +184,12 @@ impl Dnp3North {
         self.listener = Some(listener);
         self
     }
+
+    /// The same for `transport: udp`.
+    pub fn with_socket(mut self, socket: UdpSocket) -> Self {
+        self.socket = Some(socket);
+        self
+    }
 }
 
 /// What every connection shares.
@@ -196,7 +205,7 @@ struct Shared {
 }
 
 fn now_ms() -> u64 {
-    u64::try_from(now_utc().timestamp_millis()).unwrap_or(0)
+    u64::try_from(now_utc().unix_millis()).unwrap_or(0)
 }
 
 #[async_trait]
@@ -206,14 +215,17 @@ impl NorthPlugin for Dnp3North {
     }
 
     async fn run(self: Box<Self>, ctx: NorthContext) -> Result<(), NorthError> {
-        let Dnp3North { cfg, map, status, listener } = *self;
+        let Dnp3North { cfg, map, status, listener, socket } = *self;
         let Dnp3Status { counters, refusals, core, .. } = status;
         // every connection subscribes to the change bus itself, so that it has its own events
         let NorthContext { store, shutdown, events, .. } = ctx;
         drop(events);
-        let socket = ServerSocket::listen(&core, &cfg.allowed_clients, listener).await?;
+        let front = match cfg.transport {
+            Dnp3ServerTransport::Tcp => Front::Tcp(ServerSocket::listen(&core, &cfg.allowed_clients, listener).await?),
+            Dnp3ServerTransport::Udp => Front::Udp(DatagramSocket::listen(&core, &cfg.allowed_clients, socket).await?),
+        };
         info!(
-            bind = %socket.local(),
+            bind = %front.local(),
             mapped = core.mapped(),
             skipped = core.unresolved(),
             outstation = cfg.outstation_address,
@@ -234,11 +246,7 @@ impl NorthPlugin for Dnp3North {
             refusals,
             core: core.clone(),
         });
-        let serve = socket.serve(&shutdown, |conn| {
-            let (shared, store) = (shared.clone(), store.clone());
-            async move { serve_connection(conn, &shared, store).await }
-        });
-        serve.await;
+        front.serve(&shutdown, &shared, &store).await;
         info!(
             connections = core.connections_total(),
             requests = counters.requests.load(Ordering::Relaxed),
@@ -250,6 +258,93 @@ impl NorthPlugin for Dnp3North {
     }
 }
 
+/// The socket of the configured transport.
+enum Front {
+    Tcp(ServerSocket),
+    Udp(DatagramSocket),
+}
+
+impl Front {
+    fn local(&self) -> &str {
+        match self {
+            Front::Tcp(s) => s.local(),
+            Front::Udp(s) => s.local(),
+        }
+    }
+
+    async fn serve(self, stop: &CancellationToken, shared: &Arc<Shared>, store: &TagStoreReader) {
+        match self {
+            Front::Tcp(socket) => {
+                let connection = |c: Connection| {
+                    let (shared, store) = (shared.clone(), store.clone());
+                    let Connection { stream, peer, guard, stop } = c;
+                    let stream = Io::Stream(stream, vec![0; 2048]);
+                    async move { serve_connection(Connection { stream, peer, guard, stop }, &shared, store).await }
+                };
+                socket.serve(stop, connection).await;
+            }
+            Front::Udp(socket) => {
+                let opens = |datagram: &[u8]| {
+                    let ours = Link::is_for(shared.local, &shared.masters, datagram);
+                    if !ours {
+                        shared.counters.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ours
+                };
+                let connection = |c: Connection<Datagrams>| {
+                    let (shared, store) = (shared.clone(), store.clone());
+                    let Connection { stream, peer, guard, stop } = c;
+                    let stream = Io::Datagrams(stream);
+                    async move { serve_connection(Connection { stream, peer, guard, stop }, &shared, store).await }
+                };
+                socket.serve(stop, opens, connection).await;
+            }
+        }
+    }
+}
+
+/// How the bytes of one master come and go.
+enum Io {
+    Stream(TcpStream, Vec<u8>),
+    Datagrams(Datagrams),
+}
+
+impl Io {
+    /// The next bytes; none when the master is gone. Nothing is lost when the future is dropped.
+    async fn read(&mut self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Io::Stream(stream, buf) => stream.read(buf).await.map(|n| buf[..n].to_vec()),
+            Io::Datagrams(datagrams) => Ok(datagrams.recv().await.unwrap_or_default()),
+        }
+    }
+
+    fn feed(&self, link: &mut Link, bytes: &[u8]) -> Vec<Event> {
+        match self {
+            Io::Stream(..) => link.feed(bytes),
+            Io::Datagrams(_) => link.feed_datagram(bytes),
+        }
+    }
+
+    /// Send link frames, over UDP each in a datagram of its own; how many bytes went out, `None` when they did not in time.
+    async fn write(&mut self, frames: &[Vec<u8>]) -> Option<usize> {
+        let sending = async {
+            match self {
+                Io::Stream(stream, _) => stream.write_all(&frames.concat()).await,
+                Io::Datagrams(datagrams) => {
+                    for frame in frames {
+                        datagrams.send(frame).await?;
+                    }
+                    Ok(())
+                }
+            }
+        };
+        match tokio::time::timeout(WRITE_TIMEOUT, sending).await {
+            Ok(Ok(())) => Some(frames.iter().map(Vec::len).sum()),
+            _ => None,
+        }
+    }
+}
+
 /// Wait for `deadline`, or for ever when there is none.
 async fn until(deadline: Option<Instant>) {
     match deadline {
@@ -258,7 +353,7 @@ async fn until(deadline: Option<Instant>) {
     }
 }
 
-async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreReader) {
+async fn serve_connection(conn: Connection<Io>, shared: &Shared, store: TagStoreReader) {
     let Connection { mut stream, peer, guard, stop } = conn;
     let counters = &shared.counters;
     let mut link = Link::new(shared.local, shared.masters.clone());
@@ -267,7 +362,6 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
     let mut changes = store.subscribe(Dnp3North::KIND);
     session.rebaseline(&store, now_ms());
     let mut refused_logged: HashSet<u8> = HashSet::new();
-    let mut buf = [0u8; 2048];
     let mut frames_dropped = 0u64;
     // what the event buffer has counted so far, mirrored into the server's counters as it moves (buffered, confirmed, dropped)
     let mut events_seen = (0u64, 0u64, 0u64);
@@ -280,9 +374,9 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
         if let Some(master) = last_master {
             if let Some(fragment) = session.poll_unsolicited(Instant::now()) {
                 let wire = link.encode(master, &fragment);
-                match tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&wire)).await {
-                    Ok(Ok(())) => guard.bytes_out(wire.len()),
-                    _ => {
+                match stream.write(&wire).await {
+                    Some(n) => guard.bytes_out(n),
+                    None => {
                         shared.core.set_error(format!(
                             "{peer}: an unsolicited response could not be written (the master does not read)"
                         ));
@@ -293,8 +387,7 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
         }
         mirror_unsolicited(&session, &mut unsol_seen, counters);
         mirror_events(&session, &mut events_seen, counters, &guard);
-        let read = stream.read(&mut buf);
-        let n = tokio::select! {
+        let bytes = tokio::select! {
             _ = stop.cancelled() => break 'conn,
             change = changes.recv() => {
                 match change {
@@ -315,9 +408,9 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
                 debug!(peer = %peer, "dnp3_server_idle");
                 break 'conn;
             }
-            r = read => match r {
-                Ok(0) => break 'conn,
-                Ok(n) => n,
+            r = stream.read() => match r {
+                Ok(bytes) if bytes.is_empty() => break 'conn,
+                Ok(bytes) => bytes,
                 Err(e) => {
                     debug!(peer = %peer, reason = %e, "dnp3_server_disconnected");
                     break 'conn;
@@ -325,14 +418,14 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
             },
         };
         last_rx = Instant::now();
-        guard.bytes_in(n);
-        let mut wire: Vec<u8> = Vec::new();
-        for event in link.feed(&buf[..n]) {
+        guard.bytes_in(bytes.len());
+        let mut wire: Vec<Vec<u8>> = Vec::new();
+        for event in stream.feed(&mut link, &bytes) {
             match event {
                 Event::Reply(frame) => {
                     counters.link_replies.fetch_add(1, Ordering::Relaxed);
                     guard.answered();
-                    wire.extend(Link::encode_reply(&frame));
+                    wire.push(Link::encode_reply(&frame));
                 }
                 Event::Fragment { master, bytes } => {
                     guard.stats.master.store(u32::from(master), Ordering::Relaxed);
@@ -378,9 +471,9 @@ async fn serve_connection(conn: Connection, shared: &Shared, store: TagStoreRead
             frames_dropped = frames;
         }
         if !wire.is_empty() {
-            match tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&wire)).await {
-                Ok(Ok(())) => guard.bytes_out(wire.len()),
-                _ => {
+            match stream.write(&wire).await {
+                Some(n) => guard.bytes_out(n),
+                None => {
                     shared
                         .core
                         .set_error(format!("{peer}: a response could not be written (the master does not read)"));

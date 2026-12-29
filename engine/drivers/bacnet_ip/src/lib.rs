@@ -24,15 +24,16 @@ pub mod decode;
 pub mod params;
 pub mod plan;
 
+use opentag_core::net;
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value as Json};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -233,7 +234,7 @@ impl CovPush {
     }
 
     /// Hand the tag values of `results` to the engine.
-    fn deliver(&self, read: &ObjectRead, results: &Results, at: DateTime<Utc>) {
+    fn deliver(&self, read: &ObjectRead, results: &Results, at: Timestamp) {
         let mut out = HashMap::new();
         values_of_object(read, results, at, &self.device, &mut out);
         self.sink.push_all(out.into_iter().map(|(tag, value)| PushUpdate { tag, value }));
@@ -260,6 +261,8 @@ impl CovPush {
 
 pub(crate) struct Session {
     pub(crate) link: Link,
+    /// Where the device's datagrams go (D-781).
+    reached: Option<SocketAddr>,
     push: Option<Arc<CovPush>>,
     pub(crate) info: DeviceInfo,
     subscriptions: HashMap<ObjectId, Subscription>,
@@ -310,7 +313,7 @@ fn reliability_of(results: &Results, object: ObjectId) -> Option<u32> {
 fn values_of_object(
     object: &ObjectRead,
     results: &Results,
-    at: DateTime<Utc>,
+    at: Timestamp,
     device: &str,
     out: &mut HashMap<String, TagValue>,
 ) {
@@ -339,7 +342,7 @@ fn values_of_object(
         });
         out.extend(tag_values(decoded, at, |tag, e| {
             let object = object.object.label();
-            debug!(device, %tag, %object, reason = %e, quality = e.quality.as_str(), "bacnet_ip read");
+            debug!(device, %tag, %object, reason = %e, quality = e.quality.as_str(), "bacnet_ip.read");
         }));
     }
 }
@@ -352,7 +355,7 @@ pub struct BacnetDriver {
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddrV4, String> {
-    let found = tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?;
+    let found = net::resolve(host, port, None).await.map_err(|e| format!("cannot resolve {host}: {e}"))?;
     found
         .into_iter()
         .find_map(|a| match a {
@@ -425,7 +428,7 @@ impl BacnetDriver {
             Err(TxError::Error { class, code }) => Ok(Outcome::Error { class, code }),
             Err(e) if e.too_big() => Ok(Outcome::TooBig(e.text(self.timeout()))),
             Err(TxError::Reject(r)) => {
-                debug!(device = %self.device.id, object = %object.label(), reason = %names::reject_name(r), "bacnet_ip read rejected");
+                debug!(device = %self.device.id, object = %object.label(), reason = %names::reject_name(r), "bacnet_ip.read_rejected");
                 Ok(Outcome::Error { class: names::error_class::SERVICES, code: names::error_code::OTHER })
             }
             Err(e) => Err(e),
@@ -516,7 +519,7 @@ impl BacnetDriver {
         match self.read_specs(&wanted).await {
             Ok(more) => results.extend(more),
             Err(e) => {
-                debug!(device = %self.device.id, error = %e.text(self.timeout()), "bacnet_ip reliability not read")
+                debug!(device = %self.device.id, error = %e.text(self.timeout()), "bacnet_ip.reliability_not_read")
             }
         }
     }
@@ -619,7 +622,7 @@ impl BacnetDriver {
     }
 
     /// A `COV` object: what its last notification said, or a read when there is none or it is too long ago.
-    async fn read_subscribed(&mut self, object: &ObjectRead) -> Result<(Results, DateTime<Utc>), TxError> {
+    async fn read_subscribed(&mut self, object: &ObjectRead) -> Result<(Results, Timestamp), TxError> {
         let id = object.object;
         if !self.cov_subscribe(id, true).await? {
             return Ok((self.poll(std::slice::from_ref(object)).await?, now_utc()));
@@ -724,7 +727,8 @@ impl BacnetDriver {
         };
         // with a BBMD a discovery never talks to `host`
         let station = if p.discover && bbmd.is_some() { None } else { Some(resolve(&self.device.host, port).await?) };
-        let mut link = Link::open(p.bind_port(port), self.shared.process, bbmd).await?;
+        let local = (p.bind.unwrap_or(Ipv4Addr::UNSPECIFIED), p.bind_port(port));
+        let mut link = Link::open(local, self.shared.process, bbmd).await?;
         link.register(p.bbmd_ttl, timeout).await.map_err(|e| e.text(timeout))?;
         let found = if p.discover {
             let reach = match (bbmd, station) {
@@ -785,7 +789,8 @@ impl BacnetDriver {
                 return Err(format!("the device answering is instance {}, not {want}", info.instance));
             }
         }
-        Ok(Session { link, push: None, info, subscriptions: HashMap::new(), object_list: None })
+        let reached = link.peer().map(|p| SocketAddr::V4(p.addr));
+        Ok(Session { link, reached, push: None, info, subscriptions: HashMap::new(), object_list: None })
     }
 
     /// What I-Am would have said, read from the device object (a device that broadcasts its I-Am to another port,
@@ -879,12 +884,16 @@ impl Driver for BacnetDriver {
         Some(self.timeout() * 5 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.session.as_ref().and_then(|s| s.reached)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         match self.open().await {
             Ok(session) => {
                 let i = session.info;
-                debug!(device = %self.device.id, instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip connect");
+                debug!(device = %self.device.id, device_instance = i.instance, max_apdu = i.max_apdu, segmentation = i.segmentation, local_port = session.link.local_port(), "bacnet_ip.connect");
                 let apdu = u16::try_from(i.max_apdu).unwrap_or(1476).clamp(50, 1476);
                 self.shared.peer_apdu.store(apdu, Ordering::Relaxed);
                 self.shared.single.store(false, Ordering::Relaxed);
@@ -893,7 +902,7 @@ impl Driver for BacnetDriver {
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason = %reason, "bacnet_ip connect failed");
+                debug!(device = %self.device.id, reason = %reason, "bacnet_ip.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -908,7 +917,7 @@ impl Driver for BacnetDriver {
         for object in subscribed {
             session.link.tell(&service::Request::SubscribeCov { process, object, lifetime: None }, max_apdu).await;
         }
-        debug!(device = %self.device.id, "bacnet_ip close");
+        debug!(device = %self.device.id, "bacnet_ip.close");
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {
@@ -1097,7 +1106,7 @@ impl Driver for BacnetDriver {
         out.insert("max_apdu".into(), json!(info.max_apdu));
         let names = ["both", "transmit", "receive", "none"];
         out.insert("segmentation".into(), json!(names.get(info.segmentation as usize).unwrap_or(&"unknown")));
-        info!(device = %self.device.id, instance = info.instance, "bacnet_ip.identity");
+        info!(device = %self.device.id, device_instance = info.instance, "bacnet_ip.identity");
         out
     }
 

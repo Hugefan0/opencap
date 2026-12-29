@@ -19,7 +19,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::{json, Value as Json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,8 +34,8 @@ use opentag_testkit::wait::eventually;
 
 const T0: i64 = 1_767_323_045_678;
 
-fn t(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms).unwrap()
+fn t(ms: i64) -> Timestamp {
+    Timestamp::from_unix_millis(ms).unwrap()
 }
 
 fn free_port() -> u16 {
@@ -71,15 +71,23 @@ impl Peer {
     fn start(events: u16, fragment: u32) -> Self {
         let binary = std::env::var("OPENTAG_DNP3_PEER")
             .expect("set OPENTAG_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
-        Self::start_binary(&binary, events, fragment)
+        Self::start_binary(&binary, events, fragment, &[])
     }
 
-    fn start_binary(binary: &str, events: u16, fragment: u32) -> Self {
+    /// The peer over UDP, answering to the port `master`, or on the serial port `master`.
+    fn start_over(transport: &str, master: &str) -> Self {
+        let binary = std::env::var("OPENTAG_DNP3_PEER")
+            .expect("set OPENTAG_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
+        Self::start_binary(&binary, 50, 2048, &[transport, master])
+    }
+
+    fn start_binary(binary: &str, events: u16, fragment: u32, transport: &[&str]) -> Self {
         let mut failures = Vec::new();
         for attempt in 1..=START_ATTEMPTS {
             let port = free_port();
             let mut child = Command::new(binary)
                 .args([port.to_string(), "4".into(), "3".into(), events.to_string(), fragment.to_string()])
+                .args(transport)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -150,6 +158,8 @@ struct Wire {
     outstation: Vec<Vec<u8>>,
     /// Link function codes of the outstation's primary frames.
     outstation_link: Vec<u8>,
+    /// Link function codes of the outstation's answers to the master's frames.
+    outstation_answers: Vec<u8>,
 }
 
 /// A relay on a free port that decodes both directions.
@@ -194,6 +204,9 @@ async fn pump(
         while let Some(frame) = frames.next_frame() {
             let mut w = wire.lock().unwrap();
             if !frame.is_primary() {
+                if !from_master {
+                    w.outstation_answers.push(frame.function());
+                }
                 continue;
             }
             if !from_master {
@@ -430,7 +443,7 @@ async fn opendnp3_events_times_and_confirms() {
     assert_eq!(ts("BI:3"), t(t1 + 1), "g2v3 against the common time of occurrence");
     assert_eq!((v["DBI:3"].value.clone(), ts("DBI:3")), (Some(Value::Int(1)), t(t1 + 2)), "g4v3");
     assert_eq!(ts("BO:0"), t(t1 + 3), "g11v2");
-    assert!(ts("AI:0") >= before - chrono::Duration::seconds(5), "g32v1 has no time: arrival");
+    assert!(ts("AI:0") >= before - Span::from_secs(5), "g32v1 has no time: arrival");
     assert_eq!((v["AI:1"].value.clone(), ts("AI:1")), (Some(Value::Float(6.5)), t(t1 + 5)), "g32v7");
     assert_eq!((v["AI:2"].value.clone(), ts("AI:2")), (Some(Value::Float(7.5)), t(t1 + 6)), "g32v8");
     assert_eq!((v["AI:3"].value.clone(), ts("AI:3")), (Some(Value::Int(8)), t(t1 + 7)), "g32v4");
@@ -518,6 +531,22 @@ async fn subscribed(
     d.connect().await.unwrap();
     let block = plan(&d, &tags(list));
     assert!(block.subscribed());
+    // The outstation reports its start once, before the integrity poll of the connect is answered or just after it. In the
+    // second case the driver owes another integrity poll, which repeats the values: it is done before a test counts them.
+    let station = d.station();
+    let settled = || {
+        let s = station.lock().unwrap();
+        s.counters.unsolicited_responses > 0 && !s.need_integrity
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !settled() {
+            // a read right after a poll is answered from it, so one may not be enough
+            d.read(block.as_ref()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the outstation reports its start and answers the integrity poll");
     let request = opentag_core::driver::SubscribeRequest {
         groups: vec![opentag_core::driver::SubscribeGroup { rate_ms: 60_000, blocks: vec![block] }],
     };
@@ -569,7 +598,7 @@ async fn opendnp3_events_between_scans_are_delivered_in_order_with_their_times()
     }
     peer.apply(&format!("bi 0 0 1 {}", t1 + 10));
     let got = serve_until(&mut d, &queue, "four updates", |g| g.len() >= 4).await;
-    let of = |tag: &str| -> Vec<(Option<Value>, Option<DateTime<Utc>>)> {
+    let of = |tag: &str| -> Vec<(Option<Value>, Option<Timestamp>)> {
         got.iter().filter(|u| u.tag == tag).map(|u| (u.value.value.clone(), u.value.source_ts)).collect()
     };
     assert_eq!(
@@ -687,9 +716,79 @@ fn a_peer_that_dies_before_ready_is_started_again() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut peer = Peer::start_binary(script.to_str().unwrap(), 4, 2048);
+    let mut peer = Peer::start_binary(script.to_str().unwrap(), 4, 2048, &[]);
     assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 3, "two failed starts, then one that works");
     assert_eq!(peer.ask("report"), "ok");
     drop(peer);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Read everything, take an event and read again; the peer saw no control.
+async fn reads_and_takes_events(peer: &mut Peer, mut d: DnpDriver) {
+    eventually_connected(&mut d).await;
+    let block = plan(&d, &static_tags());
+    let v = read(&mut d, &block).await;
+    assert_eq!(v["FCNT:5"].value, Some(Value::Int(55)));
+    peer.apply(&format!("bi 0 0 1 {}", T0 + 60_000));
+    let v = read(&mut d, &block).await;
+    assert_eq!((v["BI:0"].value.clone(), v["BI:0"].source_ts), (Some(Value::Bool(false)), Some(t(T0 + 60_000))));
+    d.close().await;
+}
+
+/// The peer opens a serial port half a second after it says `ready`.
+async fn eventually_connected(d: &mut DnpDriver) {
+    for _ in 0..5 {
+        if d.connect().await.is_ok() {
+            return;
+        }
+    }
+    d.connect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_acknowledges_confirmed_user_data() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    reads_and_takes_events(&mut peer, driver(port, json!({"link_confirm": true}))).await;
+    {
+        let w = wire.lock().unwrap();
+        // RESET_LINK_STATES, then every fragment of the master; no NACK, so the frame count bit was right each time
+        assert_eq!(w.outstation_answers, vec![0; w.master.len() + 1]);
+    }
+    read_only(&mut peer, &wire, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_over_udp() {
+    for link_confirm in [false, true] {
+        let local = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let mut peer = Peer::start_over("udp", &local.to_string());
+        load(&mut peer);
+        let params = json!({"transport": "udp", "local_port": local, "link_confirm": link_confirm});
+        let d = driver(peer.port, params);
+        reads_and_takes_events(&mut peer, d).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENTAG_DNP3_PEER"]
+async fn opendnp3_over_a_serial_line() {
+    use opentag_testkit::serial::SerialBus;
+    for link_confirm in [false, true] {
+        // a cable: two pseudo terminals, end to end
+        let (ours, theirs) = (SerialBus::open(false).unwrap(), SerialBus::open(false).unwrap());
+        let (mut a, mut b) = (ours.attach().await, theirs.attach().await);
+        let cable = tokio::spawn(async move { tokio::io::copy_bidirectional(&mut a, &mut b).await });
+        let mut peer = Peer::start_over("serial", theirs.path().to_str().unwrap());
+        load(&mut peer);
+        let mut device = Device::new("SITE/RTU", "SITE", "RTU", "dnp3", ours.path().to_str().unwrap(), 0, vec![]);
+        device.timeout_ms = 3000;
+        device.params = json!({"transport": "serial", "link_confirm": link_confirm}).as_object().unwrap().clone();
+        reads_and_takes_events(&mut peer, DnpDriver::new(&device).unwrap()).await;
+        cable.abort();
+    }
 }

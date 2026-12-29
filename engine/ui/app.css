@@ -140,7 +140,7 @@ tr.suspect td { background: var(--warn-bg); }
 /* Quick Client */
 .quick { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .quick-tree { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; max-height: 75vh; overflow-y: auto; }
-.quick-tree input[type=search] { width: 100%; margin-bottom: 6px; }
+.quick-tree input[type=search], .quick-tree > button { width: 100%; margin-bottom: 6px; }
 .quick-channel-name { font-weight: 600; font-size: 0.85em; color: var(--muted); margin: 8px 4px 2px; word-break: break-word; }
 .quick-tree ul { list-style: none; margin: 0; padding: 0; }
 .quick-tree li a { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; color: var(--text); word-break: break-word; }
@@ -216,8 +216,8 @@ table.kv .ok { color: var(--ok); } table.kv .bad { color: var(--bad); } table.kv
 /* project tree: groups, rows that are configured but not running */
 button.tree-group { background: none; border: 0; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
 .tree-row.dim .tree-label, tr.dim td { color: var(--muted); }
-.dot.state-not_polled, .dot.state-disabled { background: var(--muted); opacity: 0.5; }
-.state-not_polled, .state-disabled { background: var(--code-bg); color: var(--muted); }
+.dot.state-not_polled, .dot.state-demand, .dot.state-disabled { background: var(--muted); opacity: 0.5; }
+.state-not_polled, .state-demand, .state-disabled { background: var(--code-bg); color: var(--muted); }
 #tree-tags code { word-break: normal; overflow-wrap: anywhere; }
 
 /* ---- Configuration window (the project tree page): menu bar, toolbar, tree | table, event log, status bar ---- */
@@ -521,6 +521,9 @@ table.grid td[data-col] { cursor: cell; }
 .br-row { display: flex; align-items: center; gap: 6px; padding: 1px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .br-row:hover { background: var(--code-bg); }
 .br-row.on { background: var(--info-bg); }
+.br-tree:focus .br-row.at { outline: 2px solid var(--accent); outline-offset: -2px; }
+#pick-tree { height: 46vh; user-select: none; cursor: default; }
+#pick-dlg input[type=search] { flex: 1 1 220px; }
 .br-chev, .br-chk { background: none; border: 0; padding: 0 2px; min-width: 18px; font-size: 14px; line-height: 1.2; cursor: pointer; color: var(--text); }
 .br-chk:disabled { visibility: hidden; }
 .br-name { cursor: default; font-weight: 600; }
@@ -553,8 +556,6 @@ table.grid td.ds-name { max-width: none; white-space: normal; }
 .gn-range { display: inline-flex; flex-wrap: wrap; gap: 6px 10px; }
 .gn-range .field.inline { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; min-height: 0; }
 .gn-range input { width: 70px; }
-.ah-examples { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.ah-examples code { background: var(--code-bg); padding: 1px 6px; }
 @media (max-width: 720px) { .gn-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* the New Channel and New Device wizards (D-242) */
@@ -616,11 +617,10 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 
 /* derived tags: the dialog, the input rows and the editor frame */
 .drv-dlg { width: min(860px, 96vw); }
-.drv-inputs, .drv-pick { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.drv-inputs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .drv-input { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .drv-in-name { width: 8em; }
 .drv-in-path { flex: 1 1 18em; min-width: 12em; }
-.drv-pick { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .drv-editor { height: 180px; border: 1px solid var(--line); }
 .drv-editor .script-frame { width: 100%; height: 100%; border: 0; }
 .drv-preview { border: 1px solid var(--line); padding: 6px 8px; border-radius: 4px; }
@@ -848,3 +848,10 @@ table.cn-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width
 .wr-several { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .wr-several > span { flex: 1 1 260px; }
 .wr-enter { width: 100%; max-width: 180px; }
+/* the Trace tab of the event log (trace.js) */
+.tc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 8px; }
+.tc-bar input[type=number] { width: 5em; }
+.tc-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.tc-nodes { overflow-wrap: anywhere; }
+#tc-rows tr.tc-bad td { color: var(--bad); }
+#tc-rows tr.tc-at td { outline: 2px solid var(--accent); outline-offset: -2px; }

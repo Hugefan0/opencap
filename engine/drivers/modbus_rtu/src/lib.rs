@@ -29,6 +29,7 @@
 mod write;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,8 @@ pub fn inter_frame_s(settings: &SerialSettings, inter_frame_ms: Option<&Json>) -
 /// One line's client, shared by its units.
 pub struct RtuLine {
     ctx: Context,
+    /// the address the line's connection went to (D-781)
+    peer: Option<SocketAddr>,
     /// end of the last request/reply on the line
     last_io: Option<Instant>,
 }
@@ -97,6 +100,7 @@ pub struct ModbusRtuDriver {
     owner: u64,
     lease: Option<Lease<RtuLine>>,
     endpoint: Option<Endpoint>,
+    peer: Option<SocketAddr>,
 }
 
 impl ModbusRtuDriver {
@@ -121,6 +125,7 @@ impl ModbusRtuDriver {
             owner: new_owner_id(),
             lease: None,
             endpoint: None,
+            peer: None,
         })
     }
 
@@ -190,7 +195,7 @@ impl ModbusRtuDriver {
         let close = self.params.close_on_timeout && (self.close_explicit || lease.users() <= 1);
         match res {
             Err(_) => {
-                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus_rtu request");
+                debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus_rtu.request");
                 if close {
                     io.drop_line();
                 }
@@ -200,12 +205,12 @@ impl ModbusRtuDriver {
                 )))
             }
             Ok(Err(tokio_modbus::Error::Transport(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus_rtu request");
+                debug!(device = %dev, request = %what, unit, result = "conn_lost", error = %e, ms, "modbus_rtu.request");
                 io.drop_line();
                 Err(DriverError::ConnectionLost(format!("{where_} {what}: connection closed ({e})")))
             }
             Ok(Err(tokio_modbus::Error::Protocol(e))) => {
-                debug!(device = %dev, request = %what, unit, result = "error", error = %e, closed = close, ms, "modbus_rtu request");
+                debug!(device = %dev, request = %what, unit, result = "error", error = %e, closed = close, ms, "modbus_rtu.request");
                 if close {
                     io.drop_line(); // out of step: no transaction id to resynchronise on
                 }
@@ -213,7 +218,7 @@ impl ModbusRtuDriver {
             }
             Ok(Ok(Err(exc))) => {
                 let code: u8 = exc.into();
-                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus_rtu request");
+                debug!(device = %dev, request = %what, unit, result = "exception", code, ms, "modbus_rtu.request");
                 let msg = format!("{where_} {what}: {}", exception_text(code));
                 if CONFIG_EXCEPTIONS.contains(&code) {
                     Err(DriverError::BlockConfig(msg))
@@ -222,7 +227,7 @@ impl ModbusRtuDriver {
                 }
             }
             Ok(Ok(Ok(data))) => {
-                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus_rtu request");
+                debug!(device = %dev, request = %what, unit, result = "ok", ms, "modbus_rtu.request");
                 Ok(data)
             }
         }
@@ -257,6 +262,10 @@ impl Driver for ModbusRtuDriver {
     }
 
     /// Open (or join) the line: one attempt, bounded by `device.timeout_ms`.
+    fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer.filter(|_| self.lease.is_some())
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let endpoint = endpoint_for(&self.device).map_err(|e| DriverError::ConnectionLost(e.to_string()))?;
@@ -265,7 +274,7 @@ impl Driver for ModbusRtuDriver {
         let (timeout, unit, echo) = (self.timeout(), Slave(self.params.unit_id as u8), self.local_echo);
         let (kind, host, port) = endpoint.key();
         let opener = || async {
-            let stream = open_stream(&endpoint, timeout).await?;
+            let (stream, peer) = open_stream(&endpoint, timeout).await?;
             // late bytes from an earlier request are dropped before each send (#167)
             let stream = FlushBeforeWrite::new(stream);
             let ctx = if echo && endpoint.kind == Kind::Serial {
@@ -273,17 +282,18 @@ impl Driver for ModbusRtuDriver {
             } else {
                 tokio_modbus::client::rtu::attach_slave(stream, unit)
             };
-            Ok::<_, String>(RtuLine { ctx, last_io: None })
+            Ok::<_, String>(RtuLine { ctx, peer, last_io: None })
         };
         match LINES.acquire(("modbus_rtu", kind, host, port), self.owner, opener).await {
             Ok(lease) => {
+                self.peer = lease.io().await.and_then(|mut io| io.conn().peer);
                 let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
-                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "modbus_rtu connect");
+                debug!(device = %self.device.id, result = "ok", line = %endpoint.describe(), shared = lease.users() > 1, ms, "modbus_rtu.connect");
                 self.lease = Some(lease);
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, result = "failed", reason = %reason, "modbus_rtu connect");
+                debug!(device = %self.device.id, result = "failed", reason = %reason, "modbus_rtu.connect");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -292,7 +302,7 @@ impl Driver for ModbusRtuDriver {
     /// Leave the line (closed when no other unit uses it). Idempotent, never fails.
     async fn close(&mut self) {
         if self.lease.take().is_some() {
-            debug!(device = %self.device.id, "modbus_rtu close");
+            debug!(device = %self.device.id, "modbus_rtu.close");
         }
     }
 

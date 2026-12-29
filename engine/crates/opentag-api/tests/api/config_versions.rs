@@ -69,3 +69,16 @@ async fn settings_are_changed_one_by_one_or_as_text_and_a_version_brings_them_ba
     let seen = a.get("/api/v1/audit").by(VIEWER).await.expect(200).to_string();
     assert!(!seen.contains("node.settings") && !seen.contains("config.restore"), "{seen}");
 }
+
+/// D-784: a secret is named by its variable. A text in its place is no setting, and no answer or log has it.
+#[tokio::test]
+async fn a_secret_itself_is_no_setting() {
+    let (a, d) = node();
+    let revision = a.get(SETTINGS).by(ADMIN).await.expect(200)["revision"].as_str().unwrap().to_string();
+    let body = json!({"mqtt.password": "hunter2"});
+    let refused = a.patch(SETTINGS).by(ADMIN).at(&revision).json(body).await.expect(422);
+    let text = json!({"text": "instance: t\nmqtt: {password: hunter2}\n"});
+    let refused_text = a.put(SETTINGS).by(ADMIN).at(&revision).json(text).await.expect(422);
+    assert!(!format!("{refused}{refused_text}").contains("hunter2"), "{refused} {refused_text}");
+    assert!(!d.text("node.yaml").contains("hunter2"));
+}

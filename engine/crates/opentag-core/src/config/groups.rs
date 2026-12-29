@@ -131,6 +131,16 @@ pub fn disabled_by<'a>(by_path: &ByPath<'a>, name: &str) -> Option<&'a str> {
     ancestors(name).find_map(|a| by_path.get(a).filter(|g| !g.enabled).map(|g| g.path.as_str()))
 }
 
+/// How many tags of the device are switched on, by themselves and by the groups above them.
+pub fn enabled_tags(dev: &Device) -> usize {
+    let on = dev.tags.iter().filter(|t| t.enabled);
+    if dev.groups.iter().all(|g| g.enabled) {
+        return on.count();
+    }
+    let by_path: ByPath = dev.groups.iter().map(|g| (g.path.as_str(), g)).collect();
+    on.filter(|t| disabled_by(&by_path, &t.name).is_none()).count()
+}
+
 /// The nearest group above `name` that sets a scan rate, with its path (0 and absent set none).
 pub fn rate_from<'a>(by_path: &ByPath<'a>, name: &str) -> Option<(i64, &'a str)> {
     let up: Vec<&str> = ancestors(name).collect();
@@ -379,7 +389,7 @@ mod tests {
         let d = device(&["Pump", "Pump.Speed", "Level"], &[]);
         assert!(d.validate().is_ok(), "such a project loaded before and still does");
         assert_eq!(tag_group_clashes(&d), ["Pump"]);
-        let ch = Channel { name: "Plant A".into(), enabled: true, devices: vec![d, device(&["A.B"], &[])] };
+        let ch = Channel::new("Plant A", vec![d, device(&["A.B"], &[])]);
         let w = clash_warnings(&[ch]);
         assert_eq!(w.len(), 1);
         assert!(w[0].starts_with("Plant A/PLC1: ['Pump'] is both a tag and a tag group"), "{w:?}");

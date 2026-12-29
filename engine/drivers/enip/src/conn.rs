@@ -3,6 +3,9 @@
 //! which can only be the four requests of [`codec::Request`] (`tests/read_only.rs`). A request without an answer in time
 //! closes the connection: the worker reconnects, which also finds a half-open connection that TCP alone would not.
 
+use opentag_core::net;
+use std::net::{IpAddr, SocketAddr};
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,6 +26,8 @@ pub enum ConnError {
 
 pub struct Conn {
     stream: TcpStream,
+    /// The address the connection went to (D-781).
+    pub peer: SocketAddr,
     session: u32,
     per_request: Duration,
     next_context: u64,
@@ -32,15 +37,28 @@ pub struct Conn {
 
 impl Conn {
     /// Connect and register a session. The timeout covers each step.
-    pub async fn open(host: &str, port: u16, per_request: Duration, max_reply_bytes: usize) -> Result<Self, ConnError> {
-        let stream = match timeout(per_request, TcpStream::connect((host, port))).await {
+    pub async fn open(
+        host: &str,
+        port: u16,
+        bind: Option<IpAddr>,
+        per_request: Duration,
+        max_reply_bytes: usize,
+    ) -> Result<Self, ConnError> {
+        let (stream, peer) = match timeout(per_request, net::connect_tcp(host, port, bind)).await {
             Err(_) => return Err(ConnError::Timeout),
             Ok(Err(e)) => return Err(ConnError::Lost(e.to_string())),
             Ok(Ok(s)) => s,
         };
         let _ = stream.set_nodelay(true);
-        let mut conn =
-            Self { stream, session: 0, per_request, next_context: 1, max_frame: max_reply_bytes + 256, open: true };
+        let mut conn = Self {
+            stream,
+            peer,
+            session: 0,
+            per_request,
+            next_context: 1,
+            max_frame: max_reply_bytes + 256,
+            open: true,
+        };
         let (h, payload) = conn.exchange(&Request::RegisterSession).await?;
         conn.session = codec::parse_register_reply(&h, &payload).map_err(ConnError::Bad)?;
         Ok(conn)

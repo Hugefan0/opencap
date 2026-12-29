@@ -23,6 +23,18 @@ fn the_order_params_are_the_ones_the_driver_has() {
     }
 }
 
+/// The lock of D-772, and what the catalogue and so the web UI say about it.
+#[test]
+fn a_param_that_is_locked_over_the_api_says_so() {
+    for (driver, props) in params() {
+        let says =
+            |p: &Json| p["description"].as_str().is_some_and(|d| d.contains("on the computer of the engine only"));
+        let has: Vec<&str> =
+            props.as_object().unwrap().iter().filter(|(_, p)| says(p)).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(driver_info(driver).unwrap().file_params, has, "{driver}: `file_params` of the driver table");
+    }
+}
+
 #[test]
 fn a_driver_zeroes_nonnormal_floats_when_that_is_the_default_of_its_param() {
     for (driver, props) in params() {

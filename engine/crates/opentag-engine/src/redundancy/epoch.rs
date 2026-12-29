@@ -1,4 +1,4 @@
-//! The highest epoch a node held or a witness gave out, in a small file: a restart never uses one twice.
+//! The latest epoch a node held or saw, or a witness gave out, in a small file: a restart never uses one twice.
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -1,7 +1,6 @@
 //! What may be changed about the accounts, and by whom (RFC 0005 sections 1 and 6). Nothing here reads or writes a file: these are
 //! the rules, applied to what the file holds.
 
-use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value as Json};
 
 use super::file::{Account, Done, OwnRole, Users};
@@ -10,6 +9,10 @@ use super::password::Hash;
 use super::refused::Refused;
 use crate::config::audit::{Actor, Change};
 use crate::config::{ManageUsers, Permission, Permissions, Role};
+use crate::time::{Digits, Timestamp};
+
+/// The action of [`Users::rename_station`] in the audit log.
+pub const STATION_RENAME: &str = "station.rename";
 
 /// Who changes the accounts.
 #[derive(Clone, Copy)]
@@ -28,7 +31,9 @@ pub enum By<'a> {
     /// The web UI on the computer of the engine, while there is no account.
     FirstLogin { via: &'a str },
     /// `opentag-engine user`, run by this user of the operating system.
-    CommandLine { user: &'a str, now: DateTime<Utc> },
+    CommandLine { user: &'a str, now: Timestamp },
+    /// Whoever gives a channel another name ([`Users::rename_station`]). They manage no accounts by it.
+    Project { actor: &'a Actor },
 }
 
 /// An account to make.
@@ -83,8 +88,8 @@ fn entry(action: &str, account: &str, detail: Map<String, Json>) -> Change {
 }
 
 impl Done {
-    pub fn new(deed: Deed, user: &str, now: DateTime<Utc>) -> Self {
-        let time = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    pub fn new(deed: Deed, user: &str, now: Timestamp) -> Self {
+        let time = now.rfc3339(Digits::Secs);
         Self { time, user: user.into(), action: deed.action.into(), account: deed.account, detail: deed.detail }
     }
 
@@ -108,6 +113,7 @@ impl By<'_> {
         }
         match self {
             Self::CommandLine { .. } => Ok(()),
+            Self::Project { .. } => Err(Refused::Role),
             _ if manage == ManageUsers::CommandLine => Err(Refused::CommandLineOnly),
             _ => Ok(()),
         }
@@ -119,6 +125,7 @@ impl By<'_> {
             Self::Account { who, .. } => who.role.may(),
             Self::Desktop { .. } | Self::FirstLogin { .. } => Role::Admin.may(),
             Self::CommandLine { .. } => Permissions::ALL,
+            Self::Project { .. } => Permissions::NONE,
         }
     }
 
@@ -146,6 +153,7 @@ impl By<'_> {
             Self::Desktop { via } => admin("desktop", via),
             Self::FirstLogin { via } => admin("setup", via),
             Self::CommandLine { user, .. } => admin(user, "cli"),
+            Self::Project { actor } => (*actor).clone(),
         }
     }
 }
@@ -288,6 +296,31 @@ impl Users {
         self.role(role.as_str()).ok_or_else(|| Refused::UnknownRole(role.as_str().into()))
     }
 
+    /// How many accounts have access at the station `old`, for a channel that is called `new` from now on. Access at `new` would be
+    /// joined with it, and that is for somebody who manages accounts to say.
+    pub fn having_station(&self, old: &str, new: &str) -> Result<usize, Refused> {
+        let at = |name: &str| self.accounts.iter().filter(|a| a.role.stations().is_some_and(|s| s.has(name))).count();
+        match at(new) {
+            0 => Ok(at(old)),
+            _ => Err(Refused::StationTaken(new.into())),
+        }
+    }
+
+    /// Whoever has access at the station `old` has the same at `new`, and is somebody else by it. `None`: nobody has.
+    pub fn rename_station(&mut self, old: &str, new: &str) -> Result<Option<Deed>, Refused> {
+        if self.having_station(old, new)? == 0 {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        for account in &mut self.accounts {
+            if let Some(stations) = account.role.stations().and_then(|stations| stations.renamed(old, new)) {
+                (account.role, account.person) = (Role::at(stations), 0);
+                names.push(account.name.clone());
+            }
+        }
+        Ok(Some(Deed::new(STATION_RENAME, new, json!({"from": old, "to": new, "accounts": names}))))
+    }
+
     fn position_of_role(&self, name: &str) -> Result<usize, Refused> {
         if Role::built_in(name).is_some() {
             return Err(Refused::BuiltIn(name.into()));
@@ -349,7 +382,7 @@ mod tests {
     use super::super::password::Cost;
     use super::*;
 
-    const CLI: By<'static> = By::CommandLine { user: "root", now: DateTime::<Utc>::MIN_UTC };
+    const CLI: By<'static> = By::CommandLine { user: "root", now: Timestamp::MIN };
     const DESKTOP: By<'static> = By::Desktop { via: "ui" };
 
     fn hash(password: &str) -> Hash {
@@ -604,7 +637,7 @@ mod tests {
         assert_eq!(who(DESKTOP), ["desktop", "admin", "ui"]);
         assert_eq!(who(By::FirstLogin { via: "ui" }), ["setup", "admin", "ui"]);
         let deed = Deed::new("user.delete", "ben", json!({"role": "viewer"}));
-        let (actor, change) = Done::new(deed, "root", DateTime::UNIX_EPOCH).entry();
+        let (actor, change) = Done::new(deed, "root", Timestamp::UNIX_EPOCH).entry();
         assert_eq!([actor.who, actor.role, actor.via], ["root", "admin", "cli"]);
         assert_eq!((change.action.as_str(), change.target.as_str()), ("user.delete", "ben"));
         assert_eq!(change.detail, Some(json!({"role": "viewer", "time": "1970-01-01T00:00:00Z"})));

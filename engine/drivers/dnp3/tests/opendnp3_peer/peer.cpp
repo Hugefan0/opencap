@@ -134,9 +134,11 @@ static DatabaseConfig database()
 
 int main(int argc, char* argv[])
 {
-    if (argc != 6)
+    const std::string transport = argc == 8 ? argv[6] : "tcp";
+    if ((argc != 6 && argc != 8) || (transport != "tcp" && transport != "udp" && transport != "serial"))
     {
-        std::cerr << "usage: dnp3-peer <port> <outstation> <master> <event buffer> <max fragment>\n";
+        std::cerr << "usage: dnp3-peer <port> <outstation> <master> <event buffer> <max fragment>"
+                     " [udp <port of the master> | serial <device>]\n";
         return 2;
     }
     const auto port = static_cast<uint16_t>(std::atoi(argv[1]));
@@ -146,8 +148,24 @@ int main(int argc, char* argv[])
     std::shared_ptr<IChannel> channel;
     try
     {
-        channel = manager.AddTCPServer("peer", levels::NOTHING, ServerAcceptMode::CloseExisting,
-                                       IPEndpoint("127.0.0.1", port), nullptr);
+        if (transport == "udp")
+        {
+            channel = manager.AddUDPChannel("peer", levels::NOTHING, ChannelRetry::Default(),
+                                            IPEndpoint("127.0.0.1", port),
+                                            IPEndpoint("127.0.0.1", static_cast<uint16_t>(std::atoi(argv[7]))), nullptr);
+        }
+        else if (transport == "serial")
+        {
+            SerialSettings settings;
+            settings.deviceName = argv[7];
+            settings.baud = 19200;
+            channel = manager.AddSerial("peer", levels::NOTHING, ChannelRetry::Default(), settings, nullptr);
+        }
+        else
+        {
+            channel = manager.AddTCPServer("peer", levels::NOTHING, ServerAcceptMode::CloseExisting,
+                                           IPEndpoint("127.0.0.1", port), nullptr);
+        }
     }
     catch (const std::exception& e)
     {

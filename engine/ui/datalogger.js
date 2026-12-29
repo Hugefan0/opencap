@@ -40,7 +40,7 @@
     return parts.length < 3 ? ["", path || ""] : [parts[0] + "/" + parts[1], parts.slice(2).join("/")];
   }
   function lines(text) { return String(text || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean); }
-  function isPattern(s) { return /[*?\[]/.test(s); }
+  function isPattern(s) { return /[*?\[]|^(group|device):/.test(s); }
   // the default column of a tag in a wide table (the same rule as the engine's `default_column`)
   function defaultColumn(path) {
     var out = splitTag(path)[1].replace(/[^A-Za-z0-9]/g, "_").toLowerCase();
@@ -243,7 +243,7 @@
       mp: { id: "", types: {}, note: "" },
       bk: { open: false, name: "", busy: false, status: null, items: [], rejected: [], error: "" },
       ob: { loaded: false, items: [], error: "", ask: "", busy: false },
-      ed: { open: false, mode: "new", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, device: "", name: "", devices: [], tags: [] },
+      ed: { open: false, mode: "new", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false },
       dlQualities: QUALITIES, dlKinds: KINDS, dlLayouts: LAYOUTS, dlNarrow: NARROW, dlModes: MODES, dlOps: OPS, dlJoins: JOINS,
 
       init: function () {
@@ -510,14 +510,13 @@
       dlEdit: function (id) { var g = this.lg.list.filter(function (x) { return x.id === id; })[0]; if (g) this.dlOpen(g); },
       dlOpen: function (group) {
         var ed = this.ed;
-        ed.errors = {}; ed.general = []; ed.ask = false; ed.busy = false; ed.device = ""; ed.name = ""; ed.tags = [];
+        ed.errors = {}; ed.general = []; ed.ask = false; ed.busy = false;
         if (group) { ed.mode = "edit"; ed.orig = group.id; ed.f = toForm(group); }
         else {
           ed.mode = "new"; ed.orig = ""; ed.f = blank();
           if (this.dt.list.length) ed.f.destination = this.dt.list[0].name;
         }
         ed.open = true;
-        this.dlLoadDevices();
         ui.focusDialog("dl-dlg");
       },
       dlClose: function () { this.ed.open = false; },
@@ -544,32 +543,14 @@
         var d = this.dlDestination(this.ed.f.destination);
         return d ? tr("logger.dest_hint_" + d.type) : "";
       },
-      // the tags that may be added to the selection
-      dlLoadDevices: function () {
-        var self = this;
-        call("GET", "/api/v1/status").then(function (r) {
-          var ids = [];
-          (r.channels || []).forEach(function (c) { c.devices.forEach(function (d) { ids.push(d.id); }); });
-          self.ed.devices = ids.sort();
-        }).catch(function (e) { self.ed.general = [e.message]; });
+      // tags, or whole channels, devices and groups; a table with a column for each tag needs the tags themselves
+      dlPick: function () {
+        var self = this, f = this.ed.f;
+        ui.pickTags({ title: tr("logger.pick_title"), multi: true, branches: f.layout !== "wide", done: function (l) {
+          f.include = ui.addPatterns(f.include, l);
+          self.dlSyncWide();
+        } });
       },
-      dlPickDevice: function () {
-        var self = this, ed = this.ed, id = ed.device;
-        ed.name = ""; ed.tags = [];
-        if (!id) return;
-        call("GET", "/api/v1/devices/" + encId(id) + "/values").then(function (v) { if (ed.device === id) ed.tags = Object.keys(v || {}); })
-          .catch(function (e) { self.ed.general = [e.message]; });
-      },
-      dlAddTag: function () {
-        var ed = this.ed;
-        if (!ed.device) return;
-        var path = ed.name ? ed.device + "/" + ed.name : ed.device + "/*";
-        var have = lines(ed.f.include);
-        if (have.indexOf(path) === -1) have.push(path);
-        ed.f.include = have.join("\n");
-        this.dlSyncWide();
-      },
-      dlAddDisabled: function () { return !this.ed.device; },
       // the wide table's column names follow the exact paths in the selection; what was typed is kept
       dlSyncWide: function () {
         var f = this.ed.f, kept = {};

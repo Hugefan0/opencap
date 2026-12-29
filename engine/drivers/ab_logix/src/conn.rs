@@ -7,7 +7,9 @@
 
 use std::time::Duration;
 
+use opentag_core::net;
 use opentag_core::value::Value;
+use std::net::{IpAddr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -85,6 +87,8 @@ impl From<NetError> for ReadFail {
 
 pub struct Conn {
     stream: TcpStream,
+    /// The address the connection went to (D-781).
+    pub peer: SocketAddr,
     session: u32,
     ot_id: u32,
     seq: u16,
@@ -100,14 +104,15 @@ pub struct Conn {
 
 impl Conn {
     /// TCP connect and RegisterSession.
-    pub async fn open(host: &str, port: u16, per_request: Duration) -> Result<Self, NetError> {
-        let stream = timeout(per_request, TcpStream::connect((host, port)))
+    pub async fn open(host: &str, port: u16, bind: Option<IpAddr>, per_request: Duration) -> Result<Self, NetError> {
+        let (stream, peer) = timeout(per_request, net::connect_tcp(host, port, bind))
             .await
             .map_err(|_| NetError::Timeout)?
             .map_err(io_err)?;
         let _ = stream.set_nodelay(true);
         let mut c = Conn {
             stream,
+            peer,
             session: 0,
             ot_id: 0,
             seq: 0,

@@ -2,9 +2,11 @@
 //! supports.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use opentag_core::config::drivers::{driver_info, SerialLink};
 use opentag_core::config::Device;
+use opentag_core::net;
 use opentag_core::pyfmt::{py_repr_json, py_str, py_truthy};
 use serde_json::Value as Json;
 
@@ -12,7 +14,7 @@ use crate::settings::SerialSettings;
 
 /// The `params.transport` values a configuration may hold. `rfc2217` (a Telnet COM-port-control server) is a name no driver
 /// supports yet: the driver table says which ones a driver runs on.
-pub const TRANSPORTS: [&str; 4] = ["tcp", "serial", "rfc2217", "unmapped"];
+pub const TRANSPORTS: [&str; 5] = ["tcp", "serial", "udp", "rfc2217", "unmapped"];
 
 /// The serial side of the device's driver (the driver table); `None` when it is not a serial driver.
 pub(crate) fn serial_link(device: &Device) -> Option<&'static SerialLink> {
@@ -25,6 +27,8 @@ pub enum Kind {
     Tcp,
     /// a local serial port; `host` is the device path (`/dev/ttyUSB0`, `COM3`)
     Serial,
+    /// UDP datagrams to `host:port` (D-773). There is no line behind it: the driver has a socket of its own
+    Udp,
 }
 
 impl Kind {
@@ -32,6 +36,7 @@ impl Kind {
         match self {
             Kind::Tcp => "tcp",
             Kind::Serial => "serial",
+            Kind::Udp => "udp",
         }
     }
 
@@ -39,6 +44,7 @@ impl Kind {
         match text {
             "tcp" => Some(Kind::Tcp),
             "serial" => Some(Kind::Serial),
+            "udp" => Some(Kind::Udp),
             _ => None,
         }
     }
@@ -49,14 +55,21 @@ pub struct Endpoint {
     pub kind: Kind,
     pub host: String,
     pub port: u16,
+    /// `params.bind_address`: the local address a network transport leaves from (D-781).
+    pub bind: Option<IpAddr>,
     pub settings: SerialSettings,
 }
 
 impl Endpoint {
     /// Identity of the physical line: settings are not part of it (one line, one setting).
-    /// Host names compare without case; device paths as written.
+    /// Host names compare without case; device paths as written. A device that binds a local address has a connection
+    /// of its own to the gateway: it never rides on one that left from elsewhere (D-781).
     pub fn key(&self) -> (Kind, String, u16) {
         let host = if self.kind == Kind::Serial { self.host.clone() } else { self.host.to_lowercase() };
+        let host = match self.bind {
+            Some(bind) => format!("{host} from {bind}"),
+            None => host,
+        };
         (self.kind, host, self.port)
     }
 
@@ -124,6 +137,7 @@ pub fn endpoint_for(device: &Device) -> Result<Endpoint, EndpointError> {
         )));
     };
     let settings = SerialSettings::from_params(params).map_err(EndpointError::Invalid)?;
+    let bind = net::bind_address(params).map_err(|e| EndpointError::Invalid(format!("{}: {e}", device.id)))?;
     let host = device.host.trim().to_string();
     if kind == Kind::Serial {
         if host.is_empty() {
@@ -132,7 +146,13 @@ pub fn endpoint_for(device: &Device) -> Result<Endpoint, EndpointError> {
                 device.id
             )));
         }
-        return Ok(Endpoint { kind, host, port: 0, settings });
+        if bind.is_some() {
+            return Err(EndpointError::Invalid(format!(
+                "{}: params.bind_address has no meaning for a serial port of this computer",
+                device.id
+            )));
+        }
+        return Ok(Endpoint { kind, host, port: 0, bind, settings });
     }
     if host.is_empty() {
         return Err(EndpointError::Invalid(format!("{}: transport {kind_text} needs a host", device.id)));
@@ -146,7 +166,7 @@ pub fn endpoint_for(device: &Device) -> Result<Endpoint, EndpointError> {
             opentag_core::pyfmt::py_repr_str(&host)
         )));
     }
-    Ok(Endpoint { kind, host, port: device.port as u16, settings })
+    Ok(Endpoint { kind, host, port: device.port as u16, bind, settings })
 }
 
 /// The path to open for a local serial port. Windows: the serial library always prefixes the
@@ -216,12 +236,16 @@ mod tests {
             .to_string()
             .contains("the serial port has no transport yet"));
         assert_eq!(
-            e("h", 1, json!({"transport": "udp"})).to_string(),
-            "SITE/PLC: param transport='udp': must be one of tcp, serial, rfc2217, unmapped"
+            e("h", 1, json!({"transport": "x25"})).to_string(),
+            "SITE/PLC: param transport='x25': must be one of tcp, serial, udp, rfc2217, unmapped"
         );
         assert_eq!(
             e("h", 1, json!({"transport": "rfc2217"})).to_string(),
             "SITE/PLC: transport rfc2217 is not supported by modbus_rtu (supported: tcp, serial)"
+        );
+        assert_eq!(
+            e("h", 1, json!({"transport": "udp"})).to_string(),
+            "SITE/PLC: transport udp is not supported by modbus_rtu (supported: tcp, serial)"
         );
         assert_eq!(
             e("", 0, json!({"transport": "serial"})).to_string(),

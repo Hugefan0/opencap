@@ -13,8 +13,10 @@
 //! handle is dropped and the worker reconnects); a PLC that rejects the file or element
 //! (remote error, not found, out of bounds) is `BlockConfig`.
 
+use opentag_core::net;
+
 use std::collections::HashMap;
-use std::net::ToSocketAddrs;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,10 +55,14 @@ pub struct AbPcccEipDriver {
     cpu: String,
     handles: HashMap<String, Arc<Handle>>,
     connected: bool,
+    /// The address the last connect reached: libplctag is given it (D-781).
+    reached: Option<SocketAddr>,
 }
 
 impl AbPcccEipDriver {
     pub fn new(device: &Device) -> Result<Self, String> {
+        // D-781: libplctag opens its own socket
+        net::refuse_bind_address(&device.params, "ab_pccc", "libplctag opens its own socket")?;
         let params = PcccParams::from_map(&device.params, "ab_pccc")?;
         let cpu = match device.params.get("plc") {
             None | Some(Json::Null) => "slc500".to_string(),
@@ -70,10 +76,19 @@ impl AbPcccEipDriver {
                 ))
             }
         };
-        Ok(Self { device: device.clone(), params, cpu, handles: HashMap::new(), connected: false })
+        Ok(Self { device: device.clone(), params, cpu, handles: HashMap::new(), connected: false, reached: None })
     }
 
+    /// What libplctag connects to: the address just reached when it is IPv4 (the only kind its gateway text can
+    /// hold), so that it is the one in the log and no name is looked up again before the next connect.
     fn gateway(&self) -> String {
+        if let Some(address @ SocketAddr::V4(_)) = self.reached {
+            return address.to_string();
+        }
+        self.configured()
+    }
+
+    fn configured(&self) -> String {
         let port = if self.device.port > 0 { self.device.port } else { DEFAULT_PORT };
         format!("{}:{port}", self.device.host)
     }
@@ -83,7 +98,7 @@ impl AbPcccEipDriver {
     }
 
     fn where_(&self) -> String {
-        format!("{} ({})", self.device.id, self.gateway())
+        format!("{} ({})", self.device.id, self.configured())
     }
 
     fn attributes(&self, block: &PcccBlock) -> (String, String) {
@@ -126,19 +141,14 @@ impl Driver for AbPcccEipDriver {
 
     /// One attempt: a TCP connect to the gateway, bounded by `timeout_ms`. libplctag opens its
     /// own session when the first tag is created.
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.reached.filter(|_| self.connected)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
-        let gw = self.gateway();
-        let addr = tokio::task::spawn_blocking({
-            let gw = gw.clone();
-            move || gw.to_socket_addrs().map(|mut a| a.next())
-        })
-        .await
-        .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
-        let Ok(Some(addr)) = addr else {
-            return Err(DriverError::ConnectionLost(format!("{}: connect failed: cannot resolve {gw}", self.where_())));
-        };
-        match tokio::time::timeout(self.timeout(), tokio::net::TcpStream::connect(addr)).await {
+        let port = u16::try_from(if self.device.port > 0 { self.device.port } else { DEFAULT_PORT }).unwrap_or(0);
+        match tokio::time::timeout(self.timeout(), net::connect_tcp(&self.device.host, port, None)).await {
             Err(_) => Err(DriverError::ConnectionLost(format!(
                 "{}: connect failed: no answer within {} ms",
                 self.where_(),
@@ -148,7 +158,8 @@ impl Driver for AbPcccEipDriver {
                 "{}: connect failed: refused or unreachable ({e})",
                 self.where_()
             ))),
-            Ok(Ok(_)) => {
+            Ok(Ok((_, reached))) => {
+                self.reached = Some(reached);
                 self.connected = true;
                 Ok(())
             }
@@ -185,7 +196,7 @@ impl Driver for AbPcccEipDriver {
             Ok(x) => x,
             Err(rc) => {
                 let err = classify(rc, &what);
-                debug!(device = %self.device.id, block = %name, rc, "ab_pccc read failed");
+                debug!(device = %self.device.id, block = %name, rc, "ab_pccc.read_failed");
                 match &err {
                     // a refused file stays refused: keep the handle out so a reload retries clean
                     DriverError::ConnectionLost(_) => {
@@ -205,7 +216,7 @@ impl Driver for AbPcccEipDriver {
         let raw = pccc_values(block, &data);
         let seq = as_sequence(&raw);
         Ok(tag_values(decode_block(block, seq.as_deref()), ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, "ab_pccc decode error");
+            debug!(device = %self.device.id, %tag, reason = %e, "ab_pccc.decode_error");
         }))
     }
 

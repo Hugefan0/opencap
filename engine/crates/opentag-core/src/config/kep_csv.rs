@@ -16,15 +16,19 @@
 //!   becomes the element type with `array: [n]` or `[rows, cols]`, the size being read from the address
 //!   (`400001 [10]`, `N7:0 [2][5]`, [`super::kep_arrays`], D-508); a row whose array has no size the driver can
 //!   read fails with the reason.
-//! - `Client Access`: `Read Only` written. `Read/Write` is imported as read-only with a warning (an import never
-//!   creates a write grant, RFC 0002 §14.2).
-//! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: `None`, `Linear` or `Square Root`
+//! - `Client Access`: `RO` written, as KEPServerEX does. `R/W` is imported as read-only with a warning (an import never
+//!   creates a write grant, RFC 0002 §14.2). The long forms `Read Only` and `Read/Write`, which opentag wrote until 3.0,
+//!   are read, too.
+//! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: empty (or `None`), `Linear` or `Square Root`
 //!   with `Raw Low/High`, `Scaled Low/High`, `Clamp Low/High`, `Negate Value`, `Eng Units`.
+//! - `Address`: as KEPServerEX writes it. That of an `iec104` device becomes opentag's form ([`super::kep_iec104`]).
 //! - `Tag Name`: a group path is dot-joined, which is also opentag's tag name.
 //! - Tolerated on read: a UTF-8 BOM, column order, column-name case and spaces, extra columns, missing optional
 //!   columns, blank lines. `Tag Name`, `Address` and `Data Type` are required.
 //! - opentag extension: an `Enabled` column is appended **only** when a tag is disabled, so a disabled tag
 //!   survives write then read; delete the column before importing the file into KEPServerEX.
+//!
+//! The header and the spellings are those of exports in public repositories (#168, D-073).
 //!
 //! A row that cannot be imported is reported with its line number; the other rows are still checked.
 
@@ -33,6 +37,7 @@ use std::collections::HashMap;
 use super::drivers::KNOWN_DRIVERS;
 use super::dtype_support::{kep_code_dtype, kep_note_type_name, KepTypeNote};
 use super::kep_arrays::{address_with_dims, element_code, split_array_address, ARRAY_TYPES};
+use super::kep_iec104::{self, Kep104};
 use super::models::{DType, Scale, ScaleType, Tag, RESERVED_GROUP};
 use crate::text::csv_field;
 
@@ -181,7 +186,24 @@ fn row_to_tag(
     let type_text = get("Data Type").trim().to_string();
     let mut enabled = true;
     let dtype;
-    let ntype = norm(&type_text);
+    let mut ntype = norm(&type_text);
+    if driver == "iec104" {
+        let kep = kep_iec104::convert(&address);
+        if ntype.is_empty() || ntype == "default" {
+            if let Some((n, _)) = kep.default_type().and_then(|t| KEP_TYPES.iter().find(|(_, c)| *c == t)) {
+                ntype = (*n).to_string();
+            }
+        }
+        match kep {
+            Kep104::Reads { address: ours, .. } => address = ours,
+            other if other.disabled() => {
+                warn(format!("tag {}: {}", q(&name), other.says()));
+                enabled = false;
+            }
+            // opentag's own form, or one that the check below names
+            _ => {}
+        }
+    }
     if ntype.is_empty() || ntype == "default" {
         dtype = default_dtype
             .ok_or_else(|| format!("tag {}: Data Type 'Default' and no device default type to use", q(&name)))?;
@@ -235,12 +257,13 @@ fn row_to_tag(
     }
 
     let access = norm(get("Client Access"));
-    if matches!(access.as_str(), "read/write" | "readwrite" | "read write") {
+    if matches!(access.as_str(), "r/w" | "rw" | "read/write" | "readwrite" | "read write") {
         warn(format!(
-            "tag {}: Client Access 'Read/Write' imported as read-only (opentag never writes from an import, RFC 0002)",
-            q(&name)
+            "tag {}: Client Access {} imported as read-only (opentag never writes from an import, RFC 0002)",
+            q(&name),
+            q(get("Client Access"))
         ));
-    } else if !matches!(access.as_str(), "" | "read only" | "readonly") {
+    } else if !matches!(access.as_str(), "" | "ro" | "r" | "read only" | "readonly") {
         warn(format!("tag {}: unknown Client Access {}; imported as read-only", q(&name), q(get("Client Access"))));
     }
 
@@ -273,6 +296,19 @@ fn row_to_tag(
     if let Some(kind) = kind {
         let units = get("Eng Units").trim().to_string();
         let d = Scale::default();
+        // D-780; Double, KEPServerEX's default, is what a scale gives anyway
+        let type_text = get("Scaled Data Type").trim().to_string();
+        let ntype = norm(&type_text);
+        let scaled =
+            match KEP_TYPES.iter().find(|(n, _)| *n == ntype).and_then(|(_, c)| kep_code_dtype(*c, "simulator")) {
+                _ if ntype.is_empty() => None,
+                Some((DType::Float64, _)) => None,
+                Some((t, _)) if t.is_number() && dtype.is_number() => Some(t),
+                _ => {
+                    warn(format!("tag {}: Scaled Data Type {} is not used; Double is", q(&name), q(&type_text)));
+                    None
+                }
+            };
         let s = Scale {
             kind,
             raw_lo: number(get("Raw Low"), "Raw Low", d.raw_lo)?,
@@ -283,6 +319,7 @@ fn row_to_tag(
             clamp_hi: flag(get("Clamp High"), "Clamp High")?,
             negate: flag(get("Negate Value"), "Negate Value")?,
             units: Some(units).filter(|u| !u.is_empty()),
+            dtype: scaled,
         };
         if s.raw_hi == s.raw_lo {
             warn(format!("tag {}: scaling Raw High equals Raw Low; every read will be bad_decode", q(&name)));
@@ -517,14 +554,14 @@ fn row(tag: &Tag, with_enabled: bool) -> Vec<String> {
             None => dtype_to_kep(tag.dtype).to_string(),
         },
         "1".into(),
-        "Read Only".into(),
+        "RO".into(),
         tag.scan_ms.filter(|m| *m != 0).map(|m| m.to_string()).unwrap_or_default(),
-        s.map_or("None", |s| if s.kind == ScaleType::Linear { "Linear" } else { "Square Root" }).to_string(),
+        s.map_or("", |s| if s.kind == ScaleType::Linear { "Linear" } else { "Square Root" }).to_string(),
         s.map(|s| num(s.raw_lo)).unwrap_or_default(),
         s.map(|s| num(s.raw_hi)).unwrap_or_default(),
         s.map(|s| num(s.eng_lo)).unwrap_or_default(),
         s.map(|s| num(s.eng_hi)).unwrap_or_default(),
-        if s.is_some() { "Double".into() } else { String::new() },
+        s.map(|s| dtype_to_kep(s.dtype.unwrap_or(DType::Float64)).to_string()).unwrap_or_default(),
         s.map(|s| flag(s.clamp_lo)).unwrap_or_default(),
         s.map(|s| flag(s.clamp_hi)).unwrap_or_default(),
         s.and_then(|s| s.units.clone()).unwrap_or_default(),
@@ -589,6 +626,9 @@ pub fn tag_json_without_defaults(tag: &Tag) -> serde_json::Value {
         }
         if let Some(u) = &s.units {
             so.insert("units".into(), json!(u));
+        }
+        if let Some(d) = s.dtype {
+            so.insert("dtype".into(), json!(d.as_str()));
         }
         o.insert("scale".into(), Value::Object(so));
     }

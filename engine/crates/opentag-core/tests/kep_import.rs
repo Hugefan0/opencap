@@ -124,6 +124,51 @@ fn tag(name: &str, addr: &str, ty: i64) -> Value {
     json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": addr, "servermain.TAG_DATA_TYPE": ty})
 }
 
+/// CH-05, DEV-16, DEV-17 (D-766).
+#[test]
+fn the_timing_of_a_device_comes_along_except_the_connect_timeout_nobody_chose() {
+    let import = |seconds: i64, delay: i64| {
+        let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "<192.0.2.5>.7",
+                         "servermain.DEVICE_CONNECTION_TIMEOUT_SECONDS": seconds,
+                         "servermain.DEVICE_INTER_REQUEST_DELAY_MILLISECONDS": delay,
+                         "tags": [tag("T", "400001", 4)]});
+        let r = import_text("timing", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+        let d = &r.devices_file.channels[0].devices[0];
+        (d.connect_timeout_ms, d.inter_request_delay_ms, r.problems.join("\n"))
+    };
+    let (connect, delay, problems) = import(3, 0);
+    assert_eq!((connect, delay), (None, 0));
+    assert!(!problems.contains("connect_timeout_ms"), "{problems}");
+    let (connect, delay, problems) = import(10, 250);
+    assert_eq!((connect, delay), (Some(10_000), 250));
+    assert!(problems.contains("CH/D: connect_timeout_ms=10000 from KEPServer"), "{problems}");
+    let (connect, delay, problems) = import(45, 400_000);
+    assert_eq!((connect, delay), (Some(30_000), 300_000), "a value out of range is brought into it");
+    assert!(problems.contains("400000 ms for inter_request_delay_ms; imported as 300000"), "{problems}");
+}
+
+/// CH-14 (D-768).
+#[test]
+fn channels_of_one_virtual_network_come_into_one_group() {
+    let import = |network: i64, transactions: i64, mode: i64| {
+        let channel = json!({"servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_VIRTUAL_NETWORK": network,
+                             "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_TRANSACTIONS_PER_CYCLE": transactions,
+                             "servermain.CHANNEL_COMMUNICATIONS_SERIALIZATION_NETWORK_MODE": mode});
+        let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "<192.0.2.5>.7",
+                         "tags": [tag("T", "400001", 4)]});
+        let r = import_text("networks", &project("Modbus TCP/IP Ethernet", channel, dev));
+        let ch = &r.devices_file.channels[0];
+        (ch.serialization_group.clone(), ch.transactions_per_turn, r.problems.join("\n"))
+    };
+    let (group, turn, problems) = import(0, 1, 0);
+    assert_eq!((group, turn), (None, 1));
+    assert!(!problems.contains("network"), "{problems}");
+    let (group, turn, problems) = import(3, 5, 0);
+    assert_eq!((group.as_deref(), turn), (Some("Network 3"), 5));
+    assert!(problems.contains("channel 'CH': in virtual network 3") && !problems.contains("mode"), "{problems}");
+    assert!(import(3, 5, 1).2.contains("virtual network mode 1 is not known"));
+}
+
 #[test]
 fn what_each_mapped_driver_gets() {
     // Modbus: unit id from `.n`, retries = attempts - 1, scan modes
@@ -373,7 +418,7 @@ fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
     };
     let project = json!({"project": {"channels": [{
         "common.ALLTYPES_NAME": "BMS", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
-        "bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS": "192.0.2.1",
+        "bacnet.CHANNEL_IP_ADDRESS_OF_REMOTE_BBMD": "192.0.2.1",
         "devices": [device("AHU1", "1201"), device("Odd", "<192.0.2.9>.1")]}]}});
     let r = import_text("bacnet", &project);
     let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
@@ -381,7 +426,7 @@ fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
     assert_eq!(d["driver"], "bacnet_ip");
     assert_eq!((&d["host"], &d["port"]), (&json!("255.255.255.255"), &json!(47808)));
     assert_eq!(d["params"], json!({"device_instance": 1201, "discover": true}));
-    assert_eq!(d["source"]["kep_bacnet"]["bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS"], "192.0.2.1");
+    assert_eq!(d["source"]["kep_bacnet"]["bacnet.CHANNEL_IP_ADDRESS_OF_REMOTE_BBMD"], "192.0.2.1");
     let tags: Vec<(&str, &str, &str)> = d["tags"]
         .as_array()
         .unwrap()
@@ -459,8 +504,8 @@ fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
     let tag = |name: &str, address: &str| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": 8});
     let project = json!({"project": {"channels": [{
         "common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
-        "iec_60870_5_104_client.CHANNEL_DESTINATION_HOST": "192.0.2.50",
-        "iec_60870_5_104_client.CHANNEL_DESTINATION_PORT": 2405,
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_PORT": 2405,
         "devices": [
             {"common.ALLTYPES_NAME": "S47", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
              "servermain.DEVICE_ID_STRING": "47", "tags": [tag("U", "47.1001")]},
@@ -477,4 +522,191 @@ fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
     assert_eq!(a["params"], json!({"common_addresses": [47]}));
     assert!(r.problems.iter().any(|p| p.contains("RTU/S47") && p.contains("not verified")), "{:?}", r.problems);
     assert!(r.problems.iter().any(|p| p.contains("RTU/S0") && p.contains("no common address")), "{:?}", r.problems);
+}
+
+/// One IEC 104 device of a synthetic project, and its lines of the report.
+fn iec104(name: &str, channel: serde_json::Value, device: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+    let mut ch = json!({"common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50"});
+    let mut dev = json!({"common.ALLTYPES_NAME": "S", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.DEVICE_COMMON_ADDRESS": 3});
+    for (into, from) in [(&mut ch, channel), (&mut dev, device)] {
+        for (k, v) in from.as_object().unwrap() {
+            into[format!("iec_60870_5_104_master.{k}")] = v.clone();
+        }
+    }
+    ch["devices"] = json!([dev]);
+    let r = import_text(name, &json!({"project": {"channels": [ch]}}));
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    (channels[0]["devices"][0]["params"].clone(), r.problems)
+}
+
+#[test]
+fn the_link_and_the_interrogation_periods_of_an_iec104_channel_are_imported() {
+    let (params, problems) = iec104(
+        "iec104-link",
+        json!({"CHANNEL_CONNECT_TIMEOUT": 3, "CHANNEL_COT_SIZE": 2, "CHANNEL_ORIGINATOR_ADDRESS": 7, "CHANNEL_T1_SEC": 20,
+               "CHANNEL_T2_SEC": 12, "CHANNEL_T3_SEC": 25, "CHANNEL_K": 10, "CHANNEL_W": 6}),
+        json!({"DEVICE_PERIODIC_GI_INTERVAL": 720, "DEVICE_PERIODIC_CI_INTERVAL": 0, "DEVICE_GI_INITIALIZATION": 2,
+               "DEVICE_CI_INITIALIZATION": 2, "DEVICE_TIME_SYNC_INITIALIZATION": 0, "DEVICE_TEST_PROCEDURE": false}),
+    );
+    assert_eq!(
+        params,
+        json!({"common_addresses": [3], "originator_address": 7, "k": 10, "w": 6, "t0_s": 3, "t1_s": 20, "t2_s": 12,
+               "t3_s": 25, "gi_interval_s": 43200, "counter_interval_s": 0})
+    );
+    assert!(!problems.iter().any(|p| p.contains("never sends") || p.contains("standard value")), "{problems:?}");
+}
+
+#[test]
+fn an_iec104_setting_that_would_send_something_to_the_station_goes_into_the_report_only() {
+    let (params, problems) = iec104(
+        "iec104-sync",
+        json!({"CHANNEL_COT_SIZE": 1}),
+        json!({"DEVICE_TIME_SYNC_INITIALIZATION": 2, "DEVICE_TEST_PROCEDURE": true, "DEVICE_GI_INITIALIZATION": 0}),
+    );
+    assert_eq!(params, json!({"common_addresses": [3]}));
+    for said in [
+        "DEVICE_TIME_SYNC_INITIALIZATION",
+        "DEVICE_TEST_PROCEDURE",
+        "one octet",
+        "no general interrogation",
+        "time_zone",
+    ] {
+        assert!(problems.iter().any(|p| p.contains(said)), "{said}: {problems:?}");
+    }
+}
+
+#[test]
+fn an_iec104_setting_the_driver_would_refuse_is_left_at_its_default_and_told() {
+    let (params, problems) = iec104(
+        "iec104-refused",
+        json!({"CHANNEL_K": 5, "CHANNEL_T1_SEC": 8, "CHANNEL_T3_SEC": 0}),
+        json!({"DEVICE_PERIODIC_GI_INTERVAL": 50000}),
+    );
+    // w is 8 and t2 is 10 when the export does not say: above this k, and not below this t1
+    assert_eq!(params, json!({"common_addresses": [3]}));
+    for said in
+        ["W 8 is above K 5", "T2 10 s is not below T1 8 s", "CHANNEL_T3_SEC 0", "DEVICE_PERIODIC_GI_INTERVAL 50000"]
+    {
+        assert!(problems.iter().any(|p| p.contains(said)), "{said}: {problems:?}");
+    }
+}
+
+#[test]
+fn a_bacnet_device_id_names_the_network_and_the_instance() {
+    let device = |name: &str, id: &str| {
+        json!({"common.ALLTYPES_NAME": name, "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+               "servermain.DEVICE_ID_STRING": id, "tags": []})
+    };
+    let project = |local: serde_json::Value| {
+        json!({"project": {"channels": [{
+            "common.ALLTYPES_NAME": "BMS", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+            "bacnet.CHANNEL_NETWORK_NUMBER": local,
+            "devices": [device("A", "1.100"), device("B", "20.7"), device("C", "0.7"), device("D", "1.4194303")]}]}})
+    };
+    let params = |r: &opentag_core::config::kep_import::ImportResult| {
+        let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+        let of = |d: &serde_json::Value| (d["name"].as_str().unwrap().to_string(), d["params"].clone());
+        channels[0]["devices"].as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let r = import_text("bacnet-id", &project(json!(1)));
+    assert_eq!(
+        params(&r),
+        [
+            ("A".to_string(), json!({"device_instance": 100, "discover": true})),
+            ("B".to_string(), json!({"device_instance": 7, "discover": true, "network": 20})),
+        ],
+        "C and D name no device"
+    );
+    assert!(r.problems.iter().any(|p| p.contains("BMS/B") && p.contains("network 20")), "{:?}", r.problems);
+    // the channel itself is on network 20
+    let r = import_text("bacnet-id-20", &project(json!(20)));
+    assert_eq!(params(&r)[0].1["network"], json!(1));
+    assert_eq!(params(&r)[1].1, json!({"device_instance": 7, "discover": true}));
+}
+
+#[test]
+fn the_scan_mode_of_a_device_is_imported() {
+    let device = |name: &str, mode: i64| {
+        json!({"common.ALLTYPES_NAME": name, "servermain.DEVICE_ID_STRING": "<192.0.2.10>.1", "servermain.DEVICE_MODEL": 0,
+               "servermain.DEVICE_SCAN_MODE": mode, "servermain.DEVICE_SCAN_MODE_RATE_MS": 2000,
+               "tags": [{"common.ALLTYPES_NAME": "T", "servermain.TAG_ADDRESS": "400001", "servermain.TAG_DATA_TYPE": 5,
+                         "servermain.TAG_SCAN_RATE_MILLISECONDS": 500}]})
+    };
+    let devices = vec![device("Clients", 0), device("AtMost", 1), device("AtRate", 2), device("Demand", 3)];
+    let project = json!({"project": {"channels": [
+        {"common.ALLTYPES_NAME": "C", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Modbus TCP/IP Ethernet", "devices": devices}]}});
+    let r = import_text("scan-mode", &project);
+    let got = serde_json::to_value(&r.devices_file).unwrap();
+    let of = |i: usize| {
+        let d = &got["channels"][0]["devices"][i];
+        (d["scan_mode"].clone(), d["tags"][0]["scan_ms"].clone())
+    };
+    // the tag's own rate stays, so a node that is imported reads what it read before
+    assert_eq!(of(0), (json!("client"), json!(500)));
+    assert_eq!(of(1), (Value::Null, json!(500)), "periodic is the default and not written");
+    assert_eq!(of(2), (Value::Null, Value::Null));
+    assert_eq!(of(3), (json!("demand"), json!(500)));
+    let said: Vec<&String> = r.problems.iter().filter(|p| p.contains("scan_mode")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("C/Demand: "), "{said:?}");
+}
+
+#[test]
+fn the_descriptions_of_a_channel_and_a_device_are_imported() {
+    let text = "common.ALLTYPES_DESCRIPTION";
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", text: "Pump station PLC",
+                     "tags": [tag("LEVEL", "400001", 4)]});
+    let r = import_text("described", &project("Modbus TCP/IP Ethernet", json!({text: "Intake, building 1"}), dev));
+    let ch = &r.devices_file.channels[0];
+    assert_eq!(ch.description.as_deref(), Some("Intake, building 1"));
+    assert_eq!(ch.devices[0].description.as_deref(), Some("Pump station PLC"));
+
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", text: "",
+                     "tags": [tag("LEVEL", "400001", 4)]});
+    let r = import_text("undescribed", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+    let ch = &r.devices_file.channels[0];
+    assert_eq!((&ch.description, &ch.devices[0].description), (&None, &None), "an empty text is none");
+}
+
+/// #215: the addresses of PTC's manual (2025, pages 18 to 23) become opentag's.
+#[test]
+fn the_tags_of_an_iec104_device_get_opentags_addresses() {
+    let tag = |name: &str, address: &str, code: i64| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": code});
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_master.CHANNEL_DESTINATION_HOST": "192.0.2.50",
+        "devices": [{"common.ALLTYPES_NAME": "S", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+            "iec_60870_5_104_master.DEVICE_COMMON_ADDRESS": 3, "tags": [
+                tag("U", "M_ME_FV.700.CurrentValue", -1), tag("Breaker", "M_DP.200.VALUE", 2),
+                tag("Since", "M_DP.200.TIMESTAMP", -1), tag("Energy", "M_IT.800.Value", 6),
+                tag("Open", "C_SC.2100.DIRECTVALUE", -1), tag("Ask", "Command.GI", 1),
+                tag("Cause", "M_DP.200.COT", -1), tag("Own", "3.1001", 8)]}]}]}});
+    let r = import_text("iec104-tags", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let tags: Vec<_> = channels[0]["devices"][0]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let enabled = t["enabled"].as_bool().unwrap_or(true);
+            (t["name"].as_str().unwrap(), t["address"].as_str().unwrap(), t["dtype"].as_str().unwrap(), enabled)
+        })
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            ("U", "700.NC", "float32", true),
+            ("Breaker", "200.DP", "int8", true),
+            ("Since", "200.DP.TIME", "date", true),
+            ("Energy", "800.IT", "int32", true),
+            ("Open", "C_SC.2100.DIRECTVALUE", "bool", false),
+            ("Ask", "Command.GI", "bool", false),
+            ("Cause", "M_DP.200.COT", "uint16", false),
+            ("Own", "3.1001", "float32", true),
+        ]
+    );
+    for said in ["2 tag(s) imported disabled, because the address is a command", "cause of transmission", "'Own'"] {
+        assert!(r.problems.iter().any(|p| p.contains(said)), "{said}: {:?}", r.problems);
+    }
 }

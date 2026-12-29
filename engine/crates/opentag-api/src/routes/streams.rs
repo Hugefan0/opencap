@@ -26,6 +26,7 @@ use crate::view::{StreamFailure, StreamOp};
 use crate::work::{blocking, off_runtime};
 
 use super::lists;
+use opentag_core::time::Timestamp;
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -82,26 +83,52 @@ async fn make(app: App, spec: StreamSpec, supplied_frame: Option<Value>) -> Resu
         let devices = RefCell::new(HashMap::<String, Option<Value>>::new());
         let live = |tag: &CatalogTag| {
             let mut devices = devices.borrow_mut();
+            if tag.stored.is_some() {
+                return live_value(system_value(&app, &mut devices, tag)?);
+            }
             let values = devices.entry(tag.device_id.clone()).or_insert_with(|| app.view.device_values(&tag.device_id));
-            let value = values.as_ref()?.get(&tag.tag)?;
-            Some(LiveValue {
-                value: value["value"].clone(),
-                quality: value["quality"].as_str().unwrap_or("bad_comm").to_string(),
-                ts: value["source_ts"].as_str().map(str::to_string),
-            })
+            live_value(values.as_ref()?.get(&tag.tag)?)
         };
+        let mut catalog = Catalog::from_channels(&loaded.channels);
+        if spec.select.wants_system() {
+            let of_node = app.view.system_tag_names("_System.");
+            catalog = catalog
+                .with_system_tags(&loaded.channels)
+                .with_node_tags(of_node.iter().map(|(path, dtype)| (path.as_str(), *dtype)));
+        }
         Ok(dry_run(&PreviewInput {
             spec: &spec,
-            catalog: &Catalog::from_channels(&loaded.channels),
+            catalog: &catalog,
             connections: &connections,
             supplied_frame,
             live: &live,
-            now: chrono::Utc::now(),
+            now: Timestamp::now(),
             limits: ShapeLimits::from_node(&loaded.poller.streams.script),
             project_dir: Some(dir),
         }))
     });
     made.await?
+}
+
+fn live_value(value: &Value) -> Option<LiveValue> {
+    Some(LiveValue {
+        value: value["value"].clone(),
+        quality: value["quality"].as_str().unwrap_or("bad_comm").to_string(),
+        ts: value["source_ts"].as_str().map(str::to_string),
+    })
+}
+
+/// What a system tag says now. `seen` keeps the folders that were asked for, by their name in the tag store.
+fn system_value<'a>(app: &App, seen: &'a mut HashMap<String, Option<Value>>, tag: &CatalogTag) -> Option<&'a Value> {
+    let (folder, name) = tag.slot();
+    let values = seen.entry(folder.to_string()).or_insert_with(|| {
+        let mut found = app.view.system_tags(&format!("{folder}."));
+        let items = found["items"].as_array_mut()?.drain(..);
+        let by_name =
+            |item: Value| Some((item["path"].as_str()?.strip_prefix(folder)?.strip_prefix('.')?.to_string(), item));
+        Some(Value::Object(items.filter_map(by_name).collect()))
+    });
+    values.as_ref()?.get(name)
 }
 
 // ------------------------------------------------------------------------------------------ the running streams

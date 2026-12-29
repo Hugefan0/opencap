@@ -259,7 +259,7 @@ async fn a_connection_string_from_the_environment_and_one_row_a_statement(server
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a PostgreSQL server and psqlodbc (CI job: data logger against PostgreSQL)"]
 async fn odbc_prunes_old_rows_in_chunks_and_not_on_a_stepped_clock() {
-    use chrono::Duration as Span;
+    use opentag_core::time::{days, Digits, Span};
     let server = Pg::from_env_or_local("odbcprune");
     data_source(&server);
     for t in ["odbc_prune_t", "odbc_prune_other"] {
@@ -278,7 +278,7 @@ async fn odbc_prunes_old_rows_in_chunks_and_not_on_a_stepped_clock() {
     let writer = format!("odbcprune-{}", std::process::id());
     let aged = |id: i64, table: &str, name: &str, ago: Span| {
         let mut e = entry(id, table, name);
-        e.record.rows[0][0] = Some((t0() - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        e.record.rows[0][0] = Some((t0() - ago).rfc3339(Digits::Micros));
         e
     };
     // the first pass: the tables are not there yet, which is not an error
@@ -286,27 +286,27 @@ async fn odbc_prunes_old_rows_in_chunks_and_not_on_a_stepped_clock() {
     assert_eq!(stats.passes(), 1);
     clock.pass(HOUR);
 
-    let mut many = aged(1, "odbc_prune_t", "old", Span::days(5));
+    let mut many = aged(1, "odbc_prune_t", "old", days(5));
     many.record.rows = vec![many.record.rows[0].clone(); 25_000];
     s.write(
         &writer,
         &[
             many,
-            aged(2, "odbc_prune_t", "young", Span::hours(10)),
-            aged(3, "odbc_prune_other", "ancient", Span::days(900)),
+            aged(2, "odbc_prune_t", "young", Span::from_hours(10)),
+            aged(3, "odbc_prune_other", "ancient", days(900)),
         ],
     )
     .await
     .unwrap();
     assert_eq!(server.query("SELECT count(*) FROM odbc_prune_t"), ["25001"]);
 
-    clock.step_wall(Span::days(30));
+    clock.step_wall(days(30));
     clock.pass(HOUR);
     s.idle().await.unwrap();
     assert_eq!(server.query("SELECT count(*) FROM odbc_prune_t"), ["25001"], "a stepped clock deletes nothing");
     assert_eq!((stats.passes(), stats.skipped()), (1, 1));
 
-    clock.step_wall(-Span::days(30));
+    clock.step_wall(-days(30));
     clock.pass(HOUR);
     s.idle().await.unwrap();
     assert_eq!(server.query("SELECT name FROM odbc_prune_t"), ["young"]);

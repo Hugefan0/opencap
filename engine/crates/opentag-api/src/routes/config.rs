@@ -14,6 +14,7 @@ use opentag_core::config::loader::{NODE_FILE, PROJECT_FILE};
 use opentag_core::config::restore::{compare, Writes};
 use opentag_core::config::settings_edit::{read_settings, NewSettings, Rights};
 use opentag_core::config::store::{self, Documents, StoreError, Version};
+use opentag_core::config::writes::Outcome;
 use opentag_core::config::Permission;
 
 use crate::answer::{self, Answer, Problem};
@@ -43,27 +44,36 @@ async fn settings(State(app): State<App>) -> Answer {
 }
 
 /// `{text}`: all of it, as it is to be written.
-async fn replace_settings(caller: Caller, edit: Edit, body: axum::body::Bytes) -> Answer {
+async fn replace_settings(State(app): State<App>, caller: Caller, edit: Edit, body: axum::body::Bytes) -> Answer {
     let mut fields = Fields::of(&body)?;
     let text = required("text", fields.text("text")?)?;
     fields.end()?;
     let rights = rights(&caller);
-    edit.make(move |writer, audit, actor, if_match| {
+    let done = edit.run("the change", move |writer, audit, actor, if_match| {
         writer.change_settings(audit, actor, rights, &NewSettings::Text(&text), if_match)
-    })
-    .await
+    });
+    written(app, done.await?).await
 }
 
 /// `{"mqtt.port": 8883, "log_level": null}`: these settings and no others, `null` for the default.
-async fn change_settings(caller: Caller, edit: Edit, JsonBody(body): JsonBody) -> Answer {
+async fn change_settings(State(app): State<App>, caller: Caller, edit: Edit, JsonBody(body): JsonBody) -> Answer {
     let Value::Object(values) = body else {
         return Err(Problem::invalid(&["body"], "must be an object of settings"));
     };
     let rights = rights(&caller);
-    edit.make(move |writer, audit, actor, if_match| {
+    let done = edit.run("the change", move |writer, audit, actor, if_match| {
         writer.change_settings(audit, actor, rights, &NewSettings::Values(&values), if_match)
-    })
-    .await
+    });
+    written(app, done.await?).await
+}
+
+/// The answer of a change of the settings: that of every change, and `restart_needed`, the blocks that a reload does not
+/// put in force, as `GET /project/pending` says them (D-784).
+async fn written(app: App, done: Outcome) -> Answer {
+    let waits = off_runtime(move || app.view.config_status()["restart_needed"].take()).await;
+    let mut body = done.body();
+    body["restart_needed"] = if waits.is_array() { waits } else { json!([]) };
+    answer::revised(body)
 }
 
 // ------------------------------------------------------------------------------------------------ versions

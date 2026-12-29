@@ -7,10 +7,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use opentag_core::config::streams::StreamSpec;
 use opentag_core::config::{Channel, DType, Device, Tag};
 use opentag_core::store::{DeviceWriter, TagStore};
+use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{TagValue, Value};
 use opentag_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
 use opentag_streams::catalog::Catalog;
@@ -18,22 +18,18 @@ use opentag_streams::engine::{Clock, CollectingSink, StreamStats, StreamsPlugin}
 use opentag_streams::script_state::ScriptEnv;
 use serde_json::{json, Value as Json};
 
-fn base() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()
+fn base() -> Timestamp {
+    Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap()
 }
 
 fn clock() -> Clock {
     let start = tokio::time::Instant::now();
-    Arc::new(move || base() + chrono::Duration::from_std(tokio::time::Instant::now() - start).unwrap())
+    Arc::new(move || base() + Span::try_from(tokio::time::Instant::now() - start).unwrap())
 }
 
 fn channel() -> Channel {
     let tags = vec![Tag::new("FLOW", "1", DType::Float32)];
-    Channel {
-        name: "Plant A".into(),
-        enabled: true,
-        devices: vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)],
-    }
+    Channel::new("Plant A", vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)])
 }
 
 fn dir(name: &str) -> PathBuf {

@@ -14,7 +14,6 @@ build = "build.rs"
 opentag-core.workspace = true
 opentag-north.workspace = true
 async-trait.workspace = true
-chrono.workspace = true
 prometheus.workspace = true
 prost = "0.14"
 rumqttc.workspace = true

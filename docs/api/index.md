@@ -51,6 +51,8 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 | `poll_cycle_seconds` | histogram | `device` |
 | `poll_overrun_total` | counter | `device` (cycles longer than their scan rate) |
 | `device_state` | gauge | `device` (0 ok, 1 offline, 2 demoted) |
+| `device_path_switches_total` | counter | `device`: changes to the next of its [addresses](../configuration/paths.md); only for devices with `hosts` |
+| `serialization_turns_total`, `serialization_owned_seconds_total` | counter | `channel`: its turns in its [`serialization_group`](../configuration/shared-medium.md) and the seconds they took; only for channels with one |
 | `push_updates_total` | counter | `device`: values a driver delivered between scans (a subscription, D-460); only for devices that subscribe |
 | `push_overflow_total` | counter | `device`: pushed values dropped because the engine's queue was full (the newest value of each tag is kept) |
 | `driver_events_total` | counter | `driver`, `event`: things a driver counts on its own; the SNMP trap listener (D-500) counts `trap_accepted`, `inform_acknowledged`, `inform_repeated`, `varbind_unmatched` and each reason a datagram was dropped (`unknown_source`, `bad_community`, `malformed`, `oversize`, `rate_limited`, ...). Series appear with the first event |
@@ -59,6 +61,7 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 | `mqtt_inflight` | gauge | `agent`: MQTT messages sent and not yet acknowledged, the drain's window (at most [`mqtt.max_inflight`](../northbound/index.md#how-fast-it-drains)); `mqtt` for the node's link, `streams-<connection>` for a stream's MQTT connection |
 | `mqtt_ack_seconds` | histogram | `agent`: seconds from sending an MQTT message to the broker's acknowledgement (the round trip, plus any wait for the broker) |
 | `mqtt_resent_total` | counter | `agent`: outbox rows that were in flight when an MQTT session ended; the next session sends them again, so the broker can get at most that many a second time |
+| `engine_worker_threads` | gauge | threads of the engine's runtime ([the setting](../deployment.md#threads)) |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
 | `stream_count` | gauge | `stream`, `counter` = `frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`, `refused`, `paused_dropped`: what an [output stream](../configuration/streams.md) did since the last reload |
@@ -83,10 +86,13 @@ removes a key).
 | `POST /api/v1/north/{agent}/outbox/pause`, `/resume`, `/purge` | hold back, release or delete an outbox (admin, audited; purge needs `If-Match: <messages seen>`); see [store-and-forward](../northbound/index.md#store-and-forward) |
 | `GET /api/v1/events` | the engine's recent log lines, newest first. Query: `since` (RFC 3339), `severity` (`debug`, `info`, `warning`, `error`), `source`, `limit` (default 100, max 1000), `before` (the previous page's `next_before`) |
 | `GET /api/v1/drivers` · `GET /api/v1/drivers/{name}` | the drivers this build can poll: name, transport, `supports_identity`, `supports_browse`, `supports_discovery`; the entry adds the JSON Schema of the device's `params`, the dtypes and address examples. An unknown or not compiled-in driver is 404 |
+| `GET /api/v1/drivers/{name}/address-help` | how an address of the driver is written: `forms` (`area`, `form`, `example`, `dtype` to begin with), `examples` and `dtypes` |
+| `GET /api/v1/browse?path=` | what is directly at a path of the project: channels, then devices, tag groups and tags, derived tags where they appear. Take the `path` of an entry to go on. `q` or `all=true` lists the tags on all levels below instead; `include_system=true` adds the system tags; `limit` (default 500) and `offset` page. Any account; one with access by station sees its stations only. A level of a project with 250 000 tags takes less than 100 ms and a search less than 2 s, not counting the first request after a change of the project, which reads it |
+| `POST /api/v1/devices/{id}/tags/validate` | would the driver read this tag? Send a draft (`address`, `dtype`); the answer is `{"ok", "reason"}`. Nothing is written and the device is not asked (needs `project.edit`) |
 | `GET /api/v1/project/schema` | the JSON Schemas of `channel`, `device`, `tag` and `publish` (each with its `$defs`), the same documents as `schema/*.json` |
-| `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices |
-| `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`) and delete channels; a delete is refused (409, `detail` lists each) while something of the project names a tag of a device in the channel |
-| `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch and delete devices; a delete, or a `PUT`/`PATCH` that leaves out a tag, is refused (409, `detail` lists each) while an alarm, derived input, log column, exact `select` entry or interlock names the tag ([details](../configuration/index.md#deleting-a-device-or-a-channel-and-replacing-a-device)) |
+| `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices; a channel comes with its `description`, the `drivers` of its devices, `tags` (configured) and `tags_enabled` (on by their own switch and their groups) |
+| `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`, `name`, `description`) and delete channels; another `name` needs `project.edit` for the whole node, and [what names its tags follows](../configuration/index.md#renaming-a-channel-or-a-device-and-moving-a-device-to-another-channel), `?dry_run=true` shows what; a delete is refused (409, `detail` lists each) while something of the project names a tag of a device in the channel |
+| `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch, rename and move (`name`, `channel`; `?dry_run=true` shows what follows) and delete devices; a delete, or a `PUT`/`PATCH` that leaves out a tag, is refused (409, `detail` lists each) while an alarm, derived input, log column, exact `select` entry or interlock names the tag ([details](../configuration/index.md#deleting-a-device-or-a-channel-and-replacing-a-device)) |
 | `POST`, `GET`, `DELETE /api/v1/channels/{channel}/discover` | look for EtherNet/IP devices in a range of addresses: start a search, see how far it is and who has answered, end it (admin, also to read). [More below](#looking-for-devices) |
 | `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; admin, `If-Match`, audited. A tag name the device has is 409. A rename (`PATCH` with `name`) rewrites what names the tag literally (alarm `tag`, derived input, wide log group column, `select` entry) in the same audited write and lists it as `references_updated` next to `data`; a `select` pattern is not rewritten and a warning says when the new name enters or leaves it. A rename or delete that would leave a name dangling, or that touches a write grant, is 409 with `detail` as a list of `{loc, msg, type}` and nothing written; there is no `force` ([renaming and deleting one tag](../configuration/index.md#renaming-and-deleting-one-tag)). `DELETE /api/v1/devices/{id}/tags` with a list is checked the same way. The device's driver plans the tag first: an address or dtype it cannot read is 422 with its message and nothing is stored |
 | `GET`, `POST /api/v1/devices/{id}/groups` · `GET`, `PATCH`, `DELETE /api/v1/devices/{id}/groups/{path}` | [tag groups](../configuration/index.md#tag-groups) of a device. The list (any account) has every group, named by a tag or listed as an object, with `path`, `name`, `parent`, `description`, `explicit`, `enabled`, `scan_ms`, `effective_enabled` and `effective_scan_ms` (what the groups above make of it), and the counts `tags` (directly in it), `total_tags` and `groups`; `q`, `sort` (`path`, `name`, `tags`, `total_tags`, `groups`), `order`, `limit` and `offset` as on the other lists. `POST` creates a group object (`{"path": "Line1.Pumps"}` or `{"name": "Pumps", "parent": "Line1"}`, with an optional `description`, `enabled` and `scan_ms`); a path that is a tag or a group already is 409. `PATCH` sets the `description` (`null` clears it), `enabled` (`false` stops the tags in and below the group from being read, exactly as if each had `enabled: false`) and `scan_ms` (the rate of the tags in and below it that have none of their own; `null` or 0 clears it; negative is 422), and renames or moves the group (`name`, `parent` with `""` for the device level, or the whole `path`): every tag below it is renamed in the same change, what names those tags follows or the change is refused with the list (409). `DELETE` removes the group; one with tags or groups in it needs `?recursive=true`. Writes: admin, `If-Match`, one revision, one audit entry (`group.create`, `group.update`, `group.rename`, `group.delete`), applied by `POST /api/v1/reload`. There is no `PUT` |
@@ -96,7 +102,7 @@ removes a key).
 | `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
 | `GET /api/v1/history?tag=&from=&to=` | what the data logger wrote to a SQLite destination for one tag: its rows, or with `interval` buckets with `min`, `max`, `avg`, `first`, `last`, `count` and `quality`; `before=true` adds the last row before the range (any account; [data logger](../configuration/data-logger.md#reading-the-values-back-get-apiv1history)) |
 | `GET /api/v1/history/tags` | the tags that can be read back so, with `q`, `limit` and `offset` as on the other lists, `tag` for one tag and `all=true` for the tags nothing writes as well; each with its dtype, unit, description and log groups, and what each group does (`writes`, `every_ms`, `retain_days`) (any account) |
-| `GET`, `PUT`, `PATCH /api/v1/node/settings` | the settings of the node: all with their values and the text; replace the text (`{"text": "…"}`); change some by path (`{"mqtt.port": 8883, "log_level": null}`). `403` with type `locked` for one that changes on the computer of the engine only |
+| `GET`, `PUT`, `PATCH /api/v1/node/settings` | the settings of the node: all with their values and the text; replace the text (`{"text": "…"}`); change some by path (`{"mqtt.port": 8883, "log_level": null}`). `403` with type `locked` for one that changes on the computer of the engine only; the answer of a change lists in `restart_needed` the blocks that a reload does not put in force. A secret is named by the variable that holds it, never written out (422) |
 | `GET /api/v1/config/versions[?limit=&before=]`, `…/{id}`, `…/{id}/files/{name}` | who changed the configuration; what a version changed and what going back to it would change; its `project.json` or `node.yaml` |
 | `POST /api/v1/config/versions/{id}/restore` | go back to it, with `If-Match` (`current_revision` of the version). `409` when it allows other PLC writes than now and the body does not say `{"writes": "as_now"}` or `"as_then"` |
 | `GET`, `POST /api/v1/roles` · `PUT`, `DELETE /api/v1/roles/{name}` | the [roles](../configuration/users.md#roles) of the node (`users.manage`) |
@@ -154,3 +160,31 @@ A search adds nothing to the project. To add a device, send its `name`, `driver`
 not the active one of its pair, or that the engine is stopping. `503` means that the start could not be written to the audit log,
 or that the node keeps none (`api.audit_log` is empty). In all these cases nothing is sent. The audit log has `discovery.start`,
 and `discovery.cancel` when somebody ended a search.
+
+## Long actions: jobs
+
+A request that waits for a device can be asked not to wait. With the header `Prefer: respond-async` the answer is `202` at
+once, with a job and its address in `Location`. Today this is offered by the browse of a device:
+`POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse`. Without the header both answer as before.
+
+```bash
+curl -u anna -i -X POST -H 'Prefer: respond-async' http://127.0.0.1:8080/api/v1/devices/Plant%20A/PLC1/browse
+curl -u anna http://127.0.0.1:8080/api/v1/jobs/<id>
+```
+
+`GET /api/v1/jobs/{id}` answers `{id, href, action, device, started_by, ttl_s, state, error, result}`. `state` is `running`,
+`done` (then `result` is what the request would have answered) or `failed` (then `error` says why). A finished job is kept for
+`ttl_s` seconds (30 without it, at most 300; a number in the body or the query of the request), then it is `404`. Jobs are in
+memory: a restart forgets them. At most 4 browse jobs run at once, one more is `429` with `Retry-After`; of the finished ones
+the last 16 are held. A job is shown to whoever has `devices.probe` at the station of its device, and one about a device that is
+not saved only to whoever started it; everybody else gets `404`.
+
+The search for devices has its own start and `GET` ([above](#looking-for-devices)): there is one for the whole engine, it
+belongs to a channel, shows what it has found while it runs and can be ended.
+
+## Plug-ins
+
+`/api/v1/plugins/{kind}/{name}` is reserved for the settings of plug-ins. There is no kind yet, and nothing answers there.
+The north side of this node (MQTT, Sparkplug B, the OPC UA, Modbus, IEC 104 and DNP3 servers) is configured in the
+[settings of the node](#configuration-api-apiv1), output streams and their connections with their own routes.
+`/api/v1/north/{agent}/...` is what an agent does, not how it is set up.

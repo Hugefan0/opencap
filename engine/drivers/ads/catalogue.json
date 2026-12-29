@@ -12,11 +12,56 @@
     "M:100.2",
     "%MW50"
   ],
+  "address_help": [
+    {
+      "area": "Variable of a program",
+      "form": "PROGRAM.Variable",
+      "example": "MAIN.nCounter",
+      "dtype": "int16"
+    },
+    {
+      "area": "Global variable",
+      "form": "GVL.Variable",
+      "example": "GVL.rTemperature",
+      "dtype": "float32"
+    },
+    {
+      "area": "Structure member",
+      "form": "Variable.Member",
+      "example": "MAIN.stPump.rSpeed",
+      "dtype": "float32"
+    },
+    {
+      "area": "Array element",
+      "form": "Variable[index]",
+      "example": "MAIN.aLevels[2]",
+      "dtype": "float32"
+    },
+    {
+      "area": "One bit of a word",
+      "form": "Variable.bit",
+      "example": "MAIN.wStatus.3",
+      "dtype": "bool"
+    },
+    {
+      "area": "Index group and offset",
+      "form": "group:offset",
+      "example": "0x4020:100",
+      "dtype": "uint16"
+    },
+    {
+      "area": "Marker",
+      "form": "%MWn",
+      "example": "%MW50",
+      "dtype": "uint16"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. ADS has no password: the PLC needs a route for this client's AMS NetId. See docs/drivers/ads/index.md.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "ams_net_id": {
         "description": "the PLC's AMS NetId, six numbers such as 192.168.1.10.1.1 (null: the host's IPv4 address and .1.1)",
         "type": [

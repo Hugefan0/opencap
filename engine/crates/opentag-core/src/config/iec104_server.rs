@@ -3,8 +3,8 @@
 //! address and an information object address with an ASDU type. Served by `engine/north/iec104`; every command a
 //! master sends is answered with a negative confirmation.
 
-use std::collections::BTreeMap;
-use std::str::FromStr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,51 @@ fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 
+/// A control centre that connects more than once, over several networks or from a pair of computers (D-772): of its
+/// connections one at a time has data transfer, the one that was started last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Iec104RedundancyGroup {
+    /// For the log and the status.
+    pub name: String,
+    /// The addresses its connections come from (exact IPs).
+    pub clients: Vec<String>,
+}
+
+/// TLS with a certificate on both sides (IEC 62351-3, D-772). The three files are chosen on the computer of the engine
+/// (D-762), and what is in them is in no export.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Iec104ServerTls {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The authorities that sign the certificates of the clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    /// The certificate of the server, with the chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+}
+
+impl Iec104ServerTls {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The address as the settings and the socket both have it: a client over IPv4 on an IPv6 socket is `::ffff:192.0.2.5`.
+fn address(text: &str) -> Option<IpAddr> {
+    text.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+}
+
+impl Iec104RedundancyGroup {
+    pub fn has(&self, client: IpAddr) -> bool {
+        self.clients.iter().any(|c| address(c) == Some(client.to_canonical()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Iec104ServerCfg {
@@ -85,13 +130,18 @@ pub struct Iec104ServerCfg {
     /// 2404 is the registered port of IEC 60870-5-104.
     #[serde(default = "d_port")]
     pub port: i64,
-    /// IEC 104 has no authentication: a bind to anything but loopback needs this switch, and should be restricted by
-    /// `allowed_clients` and a firewall.
+    /// IEC 104 without `tls` has no authentication: a bind to anything but loopback needs this switch, and should be
+    /// restricted by `allowed_clients` and a firewall.
     #[serde(default)]
     pub allow_remote: bool,
     /// Client addresses (exact IPs) that may connect; empty: any.
     #[serde(default)]
     pub allowed_clients: Vec<String>,
+    /// Clients in no group are each on their own: every connection can have data transfer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redundancy_groups: Vec<Iec104RedundancyGroup>,
+    #[serde(default, skip_serializing_if = "Iec104ServerTls::is_default")]
+    pub tls: Iec104ServerTls,
     /// More connections than this are closed at once.
     #[serde(default = "d_max_conn")]
     pub max_connections: i64,
@@ -178,6 +228,8 @@ impl Default for Iec104ServerCfg {
             port: d_port(),
             allow_remote: false,
             allowed_clients: Vec::new(),
+            redundancy_groups: Vec::new(),
+            tls: Iec104ServerTls::default(),
             max_connections: d_max_conn(),
             common_address: d_ca(),
             k: d_k(),
@@ -204,6 +256,40 @@ impl Iec104ServerCfg {
         self.bind.parse::<std::net::IpAddr>().map(|a| a.is_loopback()).unwrap_or(false)
     }
 
+    fn check_groups(&self) -> Result<(), String> {
+        let allowed: BTreeSet<_> = self.allowed_clients.iter().filter_map(|c| address(c)).collect();
+        let (mut names, mut clients) = (BTreeSet::new(), BTreeSet::new());
+        for (i, g) in self.redundancy_groups.iter().enumerate() {
+            let at = format!("redundancy_groups.{i}");
+            if g.name.trim().is_empty() || !names.insert(&g.name) {
+                return Err(format!("{at}.name must be a name of its own (got {:?})", g.name));
+            }
+            if g.clients.is_empty() {
+                return Err(format!("{at}.clients needs the address of a client"));
+            }
+            for c in &g.clients {
+                let ip = address(c).ok_or_else(|| format!("{at}.clients must be IP addresses (got {c:?})"))?;
+                if !clients.insert(ip) {
+                    return Err(format!("{at}.clients: {c} is in a group already"));
+                }
+                if !allowed.is_empty() && !allowed.contains(&ip) {
+                    return Err(format!("{at}.clients: {c} is not in allowed_clients, so it could not connect"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_tls(&self) -> Result<(), String> {
+        let tls = &self.tls;
+        let files = [("ca_file", &tls.ca_file), ("certificate", &tls.certificate), ("private_key", &tls.private_key)];
+        let missing = files.iter().find(|(_, path)| path.as_ref().is_none_or(|p| p.trim().is_empty()));
+        match missing {
+            Some((name, _)) if tls.enabled => Err(format!("tls needs {name}, the path of a file")),
+            _ => Ok(()),
+        }
+    }
+
     /// The checks of a loaded node file. A disabled server is checked too: a mistake shows when it is written, not when
     /// somebody turns it on.
     pub fn validate(&self) -> Result<(), String> {
@@ -220,6 +306,8 @@ impl Iec104ServerCfg {
         if let Some(c) = self.allowed_clients.iter().find(|c| c.parse::<std::net::IpAddr>().is_err()) {
             return e(format!("allowed_clients must be IP addresses (got {c:?})"));
         }
+        self.check_groups().or_else(e)?;
+        self.check_tls().or_else(e)?;
         if !(1..=65534).contains(&self.common_address) {
             return e(format!("common_address must be between 1 and 65534 (got {})", self.common_address));
         }
@@ -238,7 +326,7 @@ impl Iec104ServerCfg {
         if self.t2_s >= self.t1_s {
             return e(format!("t2_s ({}) must be shorter than t1_s ({})", self.t2_s, self.t1_s));
         }
-        if chrono_tz::Tz::from_str(&self.time_zone).is_err() {
+        if !crate::config::models::is_known_zone(&self.time_zone) {
             return e(format!(
                 "time_zone must be an IANA zone name such as UTC or Europe/Berlin (got {:?})",
                 self.time_zone
@@ -254,7 +342,7 @@ impl Iec104ServerCfg {
         }
         if self.enabled && !self.is_loopback() && !self.allow_remote {
             return e(format!(
-                "bind {} is not a loopback address: IEC 104 has no authentication, set allow_remote: true to serve it on the network (and list allowed_clients)",
+                "bind {} is not a loopback address: set allow_remote: true to serve IEC 104 on the network, with tls or at least with allowed_clients, because the protocol has no authentication of its own",
                 self.bind
             ));
         }
@@ -390,6 +478,48 @@ mod tests {
         c.enabled = false;
         c.allow_remote = false;
         assert!(c.validate().is_ok(), "only an enabled server needs the switch");
+    }
+
+    #[test]
+    fn a_client_is_in_one_redundancy_group_and_may_connect() {
+        let with = |groups: serde_json::Value, allowed: serde_json::Value| {
+            let c = serde_json::json!({"redundancy_groups": groups, "allowed_clients": allowed});
+            serde_json::from_value::<Iec104ServerCfg>(c).unwrap().validate().err().unwrap_or_default()
+        };
+        let group = |name: &str, clients: &[&str]| serde_json::json!({"name": name, "clients": clients});
+        let none = serde_json::json!([]);
+        let two = serde_json::json!([group("A", &["192.0.2.1", "198.51.100.1"]), group("B", &["192.0.2.2"])]);
+        assert_eq!(with(two.clone(), none.clone()), "");
+        assert!(
+            with(two, serde_json::json!(["192.0.2.1", "192.0.2.2"])).contains("198.51.100.1 is not in allowed_clients")
+        );
+        let twice = serde_json::json!([group("A", &["192.0.2.1"]), group("B", &["::ffff:192.0.2.1"])]);
+        assert!(
+            with(twice, none.clone()).contains("redundancy_groups.1.clients: ::ffff:192.0.2.1 is in a group already")
+        );
+        for (groups, why) in [
+            (serde_json::json!([group("A", &["192.0.2.1"]), group("A", &["192.0.2.2"])]), "redundancy_groups.1.name"),
+            (serde_json::json!([group(" ", &["192.0.2.1"])]), "redundancy_groups.0.name"),
+            (serde_json::json!([group("A", &[])]), "needs the address of a client"),
+            (serde_json::json!([group("A", &["scada-1"])]), "must be IP addresses"),
+        ] {
+            assert!(with(groups.clone(), none.clone()).contains(why), "{groups}");
+        }
+        let g = Iec104RedundancyGroup { name: "A".into(), clients: vec!["192.0.2.1".into()] };
+        assert!(g.has("::ffff:192.0.2.1".parse().unwrap()) && !g.has("192.0.2.2".parse().unwrap()));
+    }
+
+    #[test]
+    fn tls_needs_the_three_files_once_it_is_on() {
+        let mut c = Iec104ServerCfg::default();
+        c.tls.enabled = true;
+        for (missing, file) in [("ca_file", 0), ("certificate", 1), ("private_key", 2)] {
+            assert!(c.validate().unwrap_err().contains(&format!("tls needs {missing}")));
+            *[&mut c.tls.ca_file, &mut c.tls.certificate, &mut c.tls.private_key][file] = Some("x.pem".into());
+        }
+        assert_eq!(c.validate(), Ok(()));
+        let off = Iec104ServerCfg { tls: Iec104ServerTls::default(), ..c };
+        assert!(serde_json::to_value(off).unwrap().get("tls").is_none(), "old settings are written as they were");
     }
 
     #[test]

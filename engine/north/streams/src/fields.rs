@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::streams::{ContentType, FieldRows, FieldSource, FieldSpec, FieldType};
 use opentag_core::text;
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Number, Value as Json};
 
 use crate::frame::iso;
@@ -53,8 +53,8 @@ fn as_f64(v: &Json) -> Option<f64> {
     }
 }
 
-fn as_time(v: &Json) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(v.as_str()?.trim()).ok().map(|t| t.with_timezone(&Utc))
+fn as_time(v: &Json) -> Option<Timestamp> {
+    Timestamp::parse(v.as_str()?.trim()).ok()
 }
 
 /// A value as a whole number: a number is rounded to the nearest, 64-bit integers stay exact.
@@ -131,7 +131,7 @@ fn name(sample: &Json, key: &str) -> Json {
 /// A time as the field wants it: ISO text, or milliseconds since 1970 for an integer.
 fn time(v: &Json, kind: Option<FieldType>) -> Cell {
     match (kind, as_time(v)) {
-        (Some(FieldType::Integer), Some(t)) => Ok(json!(t.timestamp_millis())),
+        (Some(FieldType::Integer), Some(t)) => Ok(json!(t.unix_millis())),
         _ => cast(v, kind),
     }
 }

@@ -1,9 +1,12 @@
 //! Changing the accounts, and what ends when one of them is another one (RFC 0005 sections 2 and 6).
 
+use std::cell::Cell;
 use std::sync::Arc;
 
-use opentag_core::accounts::{Account, Accounts, By, Edited, Note, Record, Refused};
+use opentag_core::accounts::{Account, Accounts, By, Edited, Note, Record, Refused, STATION_RENAME};
 use opentag_core::config::audit::{Actor, AuditLog, Change};
+use opentag_core::config::move_edit::StationAccess;
+use opentag_core::config::writes::WriteFailure;
 use opentag_core::config::{Role, Stations};
 use opentag_core::sync::lock;
 
@@ -21,7 +24,56 @@ pub(crate) fn record_in(audit: &AuditLog) -> impl Fn(&Actor, &Change) -> Result<
     |actor, change| audit.record(actor, change).map(drop).map_err(|e| e.to_string())
 }
 
+/// The access that goes with a channel to its new name.
+pub(crate) struct Access<'a> {
+    auth: &'a Auth,
+    audit: &'a AuditLog,
+}
+
+impl StationAccess for Access<'_> {
+    fn having(&self, old: &str, new: &str) -> Result<usize, WriteFailure> {
+        self.auth.accounts.having_station(old, new).map_err(cannot_follow)
+    }
+
+    fn follow(
+        &self,
+        actor: &Actor,
+        old: &str,
+        new: &str,
+        record: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), WriteFailure> {
+        // the entry of the channel is written once, whatever else this has to write
+        let is_recorded = Cell::new(false);
+        let both = |who: &Actor, change: &Change| {
+            record_in(self.audit)(who, change)?;
+            if change.action == STATION_RENAME {
+                record()?;
+                is_recorded.set(true);
+            }
+            Ok(())
+        };
+        let done = self.auth.accounts.rename_station(actor, old, new, &both).map_err(cannot_follow)?;
+        done.notes.iter().for_each(Note::log);
+        if !is_recorded.get() {
+            // the last account with access there is gone since it was counted
+            record().map_err(|why| cannot_follow(Refused::NotRecorded(why)))?;
+        }
+        self.auth.have_changed(&done.changed);
+        Ok(())
+    }
+}
+
+fn cannot_follow(refused: Refused) -> WriteFailure {
+    let status = if matches!(refused, Refused::StationTaken(_)) { 409 } else { 503 };
+    let message = format!("the access to the station cannot go with the channel, so nothing was changed: {refused}");
+    WriteFailure { status, message, errors: Vec::new() }
+}
+
 impl Auth {
+    pub(crate) fn access<'a>(&'a self, audit: &'a AuditLog) -> Access<'a> {
+        Access { auth: self, audit }
+    }
+
     /// `tell` hears of every account that is changed from now on. It may wait for the disk.
     #[cfg_attr(not(feature = "writes"), allow(dead_code))]
     pub(crate) fn when_an_account_changes(&self, tell: impl Fn(&str) + Send + Sync + 'static) {

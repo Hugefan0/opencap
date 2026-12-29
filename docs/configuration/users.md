@@ -105,6 +105,8 @@ Over the API, `stations` stands in the place of `role`: `{"stations": {"North": 
   exist. This holds for the web UI, the API and the live values.
 - **What belongs to the whole node stays with a role:** new and deleted channels, streams, the data logger, derived tags, the definitions of alarms,
   the servers, the import, the audit log, the settings and the accounts. The rules that make a tag writable are an admin's too.
+- **A station with another name** keeps its people: the access goes with the channel, and whoever is signed in signs in again. A device that is moved to another channel
+  belongs to that station from then on, and moving one takes Edit at both.
 - **A reload takes in everything that is saved,** also what somebody else has changed at another station. The answer names only the person's own stations.
 - **Make read-only** (the kill switch) can be pulled by whoever has Write somewhere. It stops the writes of the whole node.
 - **Edit is a position of trust.** The engine connects to whatever address a device has, also that of a PLC at another station, and a tag that is writable stays so

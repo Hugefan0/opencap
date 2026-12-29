@@ -17,13 +17,14 @@ futures-util.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# the codec of the OPC UA TCP stream, for the driver's own connect (D-781)
+tokio-util = { workspace = true, features = ["codec"] }
 
 [dev-dependencies]
 opentag-north.workspace = true
-opentag-core.workspace = true
+opentag-core = { workspace = true, features = ["test-hooks"] }
 opentag-north-opcua = { path = "../../north/opcua" }
 opentag-testkit = { path = "../../crates/opentag-testkit" }
-chrono.workspace = true
 indexmap.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
 tokio-util.workspace = true

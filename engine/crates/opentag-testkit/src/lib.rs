@@ -4,7 +4,10 @@
 //! - [`CountingProxy`] is there so that "no write frame left the engine" is **measured on the wire**, not inferred (RFC 0002
 //!   §12): put it between the engine and a simulator and read how many requests of each function code went through.
 //! - [`FakeBroker`] is a minimal MQTT broker whose acknowledgements the test controls.
+//! - [`events`] finds the lines the sources write to the log.
 //! - [`guard`] reads the sources: it fails when a crate names what is forbidden there (ADR-0008).
+//! - [`log`] keeps what a test logs.
+//! - [`pki`] makes certificates while a test runs.
 //! - [`wait`] waits for a condition instead of a fixed time.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -13,15 +16,21 @@ pub mod ads;
 pub mod bacnet;
 pub mod dnp3;
 pub mod enip;
+pub mod events;
 pub mod guard;
 pub mod iec104;
+pub mod log;
 pub mod logix;
 pub mod mc;
 pub mod modbus;
 pub mod mqtt;
+pub mod pki;
 pub mod proxy;
+pub mod relay;
 pub mod rtu;
 pub mod s7;
+#[cfg(unix)]
+pub mod serial;
 pub mod snmp;
 pub mod wait;
 

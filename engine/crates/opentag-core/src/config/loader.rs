@@ -307,6 +307,7 @@ fn node_model(path: &Path, settings: Map<String, Json>) -> Result<PollerConfig, 
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.derived.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.runtime.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::outbox_layout::validate_distinct(&poller).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::streams::validate_connections(&poller.connections)
         .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
@@ -519,7 +520,7 @@ pub fn finalize_project(
             }
             devices.push(new);
         }
-        channels.push(Channel { name: ch.name.clone(), enabled: ch.enabled, devices });
+        channels.push(Channel { devices, ..ch.settings() });
     }
     let all: Vec<&Device> = channels.iter().flat_map(|c| c.devices.iter()).collect();
     let unmapped: Vec<String> =
@@ -551,6 +552,7 @@ pub fn finalize_project(
         }
         warnings.push(shown);
     }
+    warnings.extend(super::scan_mode::warnings(&channels, &project.alarms));
     let validated = ProjectV2 { channels, ..project.clone() };
     validated.validate().map_err(invalid)?;
     Ok(LoadedConfig {

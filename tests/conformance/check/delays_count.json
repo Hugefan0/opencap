@@ -1,0 +1,84 @@
+{
+  "description": "The pauses are time the channel does not have: without them it would be at 60%",
+  "node": {
+    "instance": "t",
+    "check": {
+      "est_rtt_ms": 100
+    }
+  },
+  "channels": [
+    {
+      "name": "A",
+      "inter_device_delay_ms": 50,
+      "devices": [
+        {
+          "name": "Slow",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.10",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            }
+          ],
+          "inter_request_delay_ms": 100
+        },
+        {
+          "name": "Quick",
+          "driver": "modbus_tcp",
+          "host": "192.0.2.11",
+          "port": 502,
+          "scan_ms": 1000,
+          "tags": [
+            {
+              "name": "T0",
+              "address": "400001",
+              "dtype": "int16"
+            },
+            {
+              "name": "T1",
+              "address": "400201",
+              "dtype": "int16"
+            },
+            {
+              "name": "T2",
+              "address": "400401",
+              "dtype": "int16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hints": [
+    {
+      "kind": "own_channel",
+      "channel": "A",
+      "load": 1.2,
+      "move": [
+        {
+          "devices": [
+            "A/Slow"
+          ],
+          "load": 0.6
+        }
+      ],
+      "load_after": 0.3,
+      "too_slow": [],
+      "text": "channel A has an estimated load of 120%; move A/Slow to a channel of its own, which leaves 30%"
+    }
+  ]
+}

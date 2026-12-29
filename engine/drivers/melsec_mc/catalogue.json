@@ -11,11 +11,50 @@
     "DSH100.020",
     "ZR500"
   ],
+  "address_help": [
+    {
+      "area": "Data register",
+      "form": "Dn",
+      "example": "D100",
+      "dtype": "int16"
+    },
+    {
+      "area": "Relay",
+      "form": "Mn",
+      "example": "M10",
+      "dtype": "bool"
+    },
+    {
+      "area": "Input, hexadecimal",
+      "form": "Xn",
+      "example": "X1F",
+      "dtype": "bool"
+    },
+    {
+      "area": "One bit of a register",
+      "form": "Dn.bit",
+      "example": "D100.05",
+      "dtype": "bool"
+    },
+    {
+      "area": "Text in registers",
+      "form": "DSHn.length",
+      "example": "DSH100.020",
+      "dtype": "string"
+    },
+    {
+      "area": "File register",
+      "form": "ZRn",
+      "example": "ZR500",
+      "dtype": "int16"
+    }
+  ],
   "params_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
     "description": "Unknown keys are ignored by the driver; a null value means the default. See docs/drivers/.",
     "properties": {
+      "bind_address": {"type": "string", "description": "local IP address the connections of this device leave from, an address of this computer (empty: the operating system chooses)"},
       "dest_moduleio": {
         "default": 1023,
         "description": "3E header: destination module I/O (1023 = own CPU)",

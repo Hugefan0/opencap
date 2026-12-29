@@ -1,0 +1,6 @@
+{"opentag_trace":1,"filtered":false,"hidden_services":[],"entries":5}
+{"seq":1,"source":"north.opcua_server.trace","time":"2026-11-02T08:15:00.000100Z","kind":"request","service":"CreateSession","session":41,"user":null,"request_handle":1,"status":"Good","duration_ms":1.25}
+{"seq":2,"source":"north.opcua_server.trace","time":"2026-11-02T08:15:00.020000Z","kind":"request","service":"Browse","session":41,"user":"scada","request_handle":2,"status":"Good","duration_ms":0.42,"node_count":1,"nodes":[{"node":"ns=2;s=Example Site.Pumps"}]}
+{"seq":3,"source":"north.opcua_server.trace","time":"2026-11-02T08:15:00.050000Z","kind":"request","service":"Read","session":41,"user":"scada","request_handle":3,"status":"Good","duration_ms":0.31,"node_count":12,"nodes":[{"node":"ns=2;s=Example Site.Pumps.PumpA","status":"Good","value":"Float(3.5)"},{"node":"ns=2;s=Example Site.Pumps.PumpB","status":"BadNodeIdUnknown"}]}
+{"seq":4,"source":"north.opcua_server.trace","time":"2026-11-02T08:15:00.200000Z","kind":"request","service":"Publish","session":41,"user":"scada","request_handle":4,"status":null,"duration_ms":null,"note":"the answer to a Publish is not visible"}
+{"seq":5,"source":"north.opcua_server.trace","time":"2026-11-02T08:15:01.000000Z","kind":"dropped","dropped":17,"note":"17 entries dropped"}

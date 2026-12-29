@@ -1,5 +1,5 @@
 {
-  "description": "Time-window aggregates of derived tags (docs/spec/derived-tags.md section 2.5, D-570). Each case is one window tag fed by one input. `t` is the monotonic time of the evaluation in ms (the test injects it); a step's input is `v` (a number or a boolean) or `q` (a quality of the input: bad_comm, bad_config, bad_decode, stale, or never = a tag that was never read); its output is `expect` (a good value) or `expect_quality` (a bad one, and no value). Expected values were worked out by hand from the rules of the spec, not taken from the code.",
+  "description": "Time-window aggregates of derived tags (docs/spec/derived-tags.md section 2.5, D-570). Each case is one window tag fed by one input. `t` is the monotonic time of the evaluation in ms (the test injects it); a step's input is `v` (a number or a boolean) or `q` (a quality of the input: bad_comm, bad_config, bad_decode, stale, or never = a tag that was never read); a case with `wall` has a window on the clock (D-774): `wall` is the time of the clock at `t` 0, and it runs with `t`; its output is `expect` (a good value) or `expect_quality` (a bad one, and no value). Expected values were worked out by hand from the rules of the spec, not taken from the code.",
   "cases": [
     {
       "name": "sliding avg: a sample exactly one window old has left",
@@ -142,6 +142,43 @@
         {"t": 12000, "v": 8, "expect": 7},
         {"t": 13000, "v": 9, "expect": 7},
         {"t": 14000, "v": 1, "expect": 9}
+      ]
+    },
+    {
+      "name": "clock: a quarter of an hour ends at the quarter, in a zone that is half past the hours of UTC",
+      "window": {"aggregate": "avg", "window_ms": 900000, "window_mode": "tumbling", "window_align": "clock", "time_zone": "Asia/Kolkata"},
+      "wall": "2026-12-01T10:10:00+05:30",
+      "steps": [
+        {"t": 0, "v": 10, "expect_quality": "stale"},
+        {"t": 240000, "v": 20, "expect_quality": "stale"},
+        {"t": 300000, "v": 90, "expect": 15},
+        {"t": 1199000, "v": 30, "expect": 15},
+        {"t": 1200000, "v": 0, "expect": 60}
+      ]
+    },
+    {
+      "name": "clock: a day of 23 hours, when the clocks go forward",
+      "window": {"aggregate": "count", "window_ms": 86400000, "window_mode": "tumbling", "window_align": "clock", "time_zone": "Europe/Berlin", "trigger": {"kind": "interval", "every_ms": 3600000}},
+      "wall": "2026-03-29T00:00:00+01:00",
+      "steps": [
+        {"t": 0, "v": 1, "expect_quality": "stale"},
+        {"t": 39600000, "v": 1, "expect_quality": "stale"},
+        {"t": 82799000, "v": 1, "expect_quality": "stale"},
+        {"t": 82800000, "v": 1, "expect": 3},
+        {"t": 169199000, "v": 1, "expect": 3},
+        {"t": 169200000, "v": 1, "expect": 2}
+      ]
+    },
+    {
+      "name": "clock: the hour that comes twice is two windows, when the clocks go back",
+      "window": {"aggregate": "sum", "window_ms": 3600000, "window_mode": "tumbling", "window_align": "clock", "time_zone": "Europe/Berlin"},
+      "wall": "2026-10-25T02:00:00+02:00",
+      "steps": [
+        {"t": 0, "v": 1, "expect_quality": "stale"},
+        {"t": 1800000, "v": 2, "expect_quality": "stale"},
+        {"t": 3600000, "v": 4, "expect": 3},
+        {"t": 5400000, "v": 8, "expect": 3},
+        {"t": 7200000, "v": 16, "expect": 12}
       ]
     }
   ]

@@ -2,7 +2,7 @@
 //! of the API is one method of [`ConfigWriter`] and gives an [`Outcome`] or a [`WriteFailure`].
 //!
 //! How a change is made, checked, written and audited is in [`change`](super::change); the methods are with what they
-//! change: channels and devices in [`device_edit`](super::device_edit), tags in [`tag_edit`](super::tag_edit), tag
+//! change: channels and devices in [`device_edit`](super::device_edit) and [`move_edit`](super::move_edit), tags in [`tag_edit`](super::tag_edit), tag
 //! groups in [`group_edit`](super::group_edit), the lists of the project in [`list_edit`](super::list_edit), the limits
 //! of the OPC UA server in [`opcua_edit`](super::opcua_edit), an import in [`import_stage`](super::import_stage).
 
@@ -69,6 +69,8 @@ pub struct Outcome {
     /// What a rename of a tag rewrote elsewhere in the project (D-512): `{kind, id, field, from, to}` each. Empty
     /// (and left out of the answer) for every other change.
     pub references_updated: Vec<Json>,
+    /// It says what would be changed, and nothing was.
+    pub dry_run: bool,
 }
 
 impl Outcome {
@@ -83,6 +85,9 @@ impl Outcome {
         }
         if !self.references_updated.is_empty() {
             o["references_updated"] = json!(self.references_updated);
+        }
+        if self.dry_run {
+            o["dry_run"] = json!(true);
         }
         o
     }

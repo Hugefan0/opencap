@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use opentag_core::time::{Span, Timestamp};
 
 use opentag_core::config::{Channel, DType, Device, Scale, Tag};
 use opentag_core::driver::{
@@ -342,7 +342,7 @@ impl Rig {
         let devs = self.channels[channel].clone();
         let plans: IndexMap<String, Arc<DevicePlan>> =
             devs.iter().map(|d| (d.id.clone(), Arc::new(plan_device(d, &self.factory)))).collect();
-        let ch = Channel { name: channel.to_string(), enabled: true, devices: devs };
+        let ch = Channel::new(channel, devs);
         ChannelWorker::new(&ch, &plans, self.store.clone(), self.factory.clone(), opts)
     }
 
@@ -386,7 +386,7 @@ async fn status_when(
     w.device_status(id).unwrap()
 }
 
-fn good_at(v: i64, ts: DateTime<Utc>) -> TagValue {
+fn good_at(v: i64, ts: Timestamp) -> TagValue {
     TagValue::good(Value::Int(v), ts)
 }
 
@@ -422,8 +422,8 @@ async fn every_pushed_value_reaches_the_bus_in_order_with_its_own_timestamp_and_
     let mut rx = rig.store.subscribe("test");
     let before = METRICS.push_updates.with_label_values(&["S/Ord"]).get();
 
-    let t0 = now_utc() - chrono::Duration::seconds(30);
-    let at = |ms: i64| t0 + chrono::Duration::milliseconds(ms);
+    let t0 = now_utc() - Span::from_secs(30);
+    let at = |ms: i64| t0 + Span::from_millis(ms);
     let sink = rig.sink("S/Ord");
     // three changes of A well inside one scan period, and one of B
     assert!(sink.push("A", good_at(10, at(0))));
@@ -438,8 +438,7 @@ async fn every_pushed_value_reaches_the_bus_in_order_with_its_own_timestamp_and_
     eventually("the last value", 5.0, || rig.get("S/Ord", "A").value == Some(Value::Float(16.0))).await;
     let mut seen = Vec::new();
     changes_of(&mut rx, "A", &mut seen);
-    let got: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
-        seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
+    let got: Vec<(Option<Value>, Option<Timestamp>)> = seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
     assert_eq!(
         got,
         vec![
@@ -495,7 +494,7 @@ async fn a_quiet_tag_of_a_live_subscription_is_not_stale_and_a_silent_subscripti
     let w = started(&rig, "S/D", opts()).await;
     let mut rx = rig.store.subscribe("test");
     // one value, changed an hour ago at its source, and then nothing but keep-alives
-    let hour_ago = now_utc() - chrono::Duration::hours(1);
+    let hour_ago = now_utc() - Span::from_hours(1);
     rig.sink("S/D").push("A", good_at(7, hour_ago));
     eventually("the value", 5.0, || rig.get("S/D", "A").value == Some(Value::Int(7))).await;
     let mut seen = Vec::new();
@@ -676,10 +675,10 @@ async fn events_a_driver_pushes_during_a_read_come_before_the_value_of_that_read
     })
     .await;
     assert_eq!(rig.script("S/D").subscribes[0], vec![], "nothing to subscribe to: the request is empty");
-    let t0 = now_utc() - chrono::Duration::seconds(10);
+    let t0 = now_utc() - Span::from_secs(10);
     rig.script("S/D").events_in_read = vec![
         PushUpdate { tag: "P".into(), value: good_at(-1, t0) },
-        PushUpdate { tag: "P".into(), value: good_at(-2, t0 + chrono::Duration::milliseconds(3)) },
+        PushUpdate { tag: "P".into(), value: good_at(-2, t0 + Span::from_millis(3)) },
     ];
     let mut seen = Vec::new();
     eventually("both events and the read after them", 5.0, || {

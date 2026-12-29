@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use opentag_core::time::{days, Digits, Timestamp};
+
 use serde_json::{json, Value};
 
 mod common;
@@ -115,9 +117,9 @@ fn groups_are_made_through_the_api_and_the_status_and_backlog_show_them_run() {
     until("the broken destination to queue", 45, || destination(&node, "broken")["queued"].as_u64().unwrap_or(0) >= 6);
 
     // history: the rows the running logger wrote come back through the API, raw and in buckets, while it goes on writing
-    let now = chrono::Utc::now();
-    let stamp = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let (from, to) = (stamp(now - chrono::Duration::days(1)), stamp(now + chrono::Duration::days(1)));
+    let now = Timestamp::now();
+    let stamp = |t: Timestamp| t.rfc3339(Digits::Secs);
+    let (from, to) = (stamp(now - days(1)), stamp(now + days(1)));
     let raw = node.get(&format!("/api/v1/history?tag=Sim%2FS1%2FN&from={from}&to={to}&logger=counts&limit=100"));
     let rows = raw["rows"].as_array().unwrap();
     assert!(rows.len() >= 3, "{raw}");

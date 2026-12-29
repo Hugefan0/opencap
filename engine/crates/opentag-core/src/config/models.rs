@@ -18,8 +18,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use super::drivers::{driver_info, driver_name_error};
+use super::paths::HostPort;
 use super::roles::Role;
+use super::serialization::SerializationMode;
 use crate::pyfmt::{py_repr_list, py_repr_str};
+use crate::time::Zone;
+use crate::value::Value;
 
 /// Each device's diagnostics live under `<channel>.<device>._System` (OPC UA server, D-046), so
 /// no tag or tag group may use that name (compared without case).
@@ -136,7 +140,7 @@ pub fn name_rule_problems(channels: &[Channel]) -> Vec<String> {
 
 /// An IANA zone name the payload can use (`tests/conformance/timezones/zones.json` pins which).
 pub fn is_known_zone(name: &str) -> bool {
-    name.parse::<chrono_tz::Tz>().is_ok()
+    name.parse::<Zone>().is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -293,6 +297,9 @@ pub struct Scale {
     pub negate: bool,
     #[serde(default)]
     pub units: Option<String>,
+    /// The type of the scaled value (D-780), a number. Absent: `float64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtype: Option<DType>,
 }
 
 impl Default for Scale {
@@ -307,11 +314,26 @@ impl Default for Scale {
             clamp_hi: false,
             negate: false,
             units: None,
+            dtype: None,
         }
     }
 }
 
 impl Scale {
+    /// What [`apply`](Self::apply) gave, as the scale's type (D-780). A whole-number type rounds half to even; a value
+    /// the type cannot hold is an error, never clamped or wrapped.
+    pub fn typed(&self, value: f64) -> Result<Value, String> {
+        let Some(dtype) = self.dtype else { return Ok(Value::Float(value)) };
+        let Some((lo, hi)) = dtype.int_range() else { return crate::decode::float(value, dtype) };
+        let rounded = value.round_ties_even();
+        // the cast saturates, so a huge number stays out of range
+        let n = rounded as i128;
+        if !rounded.is_finite() || !(lo..=hi).contains(&n) {
+            return Err(format!("{value} does not fit {dtype}"));
+        }
+        Ok(i64::try_from(n).map_or(Value::UInt(n as u64), Value::Int))
+    }
+
     /// Raw value to engineering units. The order of the steps decides the last digits of the result, which the vectors
     /// in `tests/conformance/scaling/` pin. `Err`: the scale has no raw span to map from.
     pub fn apply(&self, raw: f64) -> Result<f64, String> {
@@ -361,6 +383,11 @@ pub struct Tag {
 }
 
 impl Tag {
+    /// `scale.dtype`: what consumers get is this type, where the scale names one (D-780).
+    pub fn scale_dtype(&self) -> Option<DType> {
+        self.scale.as_ref().and_then(|s| s.dtype)
+    }
+
     pub fn new(name: &str, address: &str, dtype: DType) -> Self {
         Self {
             name: name.into(),
@@ -502,17 +529,32 @@ pub struct Device {
     pub id: String,
     pub channel: String,
     pub name: String,
+    /// A note for people, nothing reads it but the API, the UI and `_System._Description` (#103, D-778).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub driver: String,
     pub host: String,
     pub port: i64,
+    /// Other addresses of the same device, taken in turn when it cannot be reached (DEV-18, D-767, `super::paths`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<HostPort>,
     #[serde(default)]
     pub params: Map<String, Json>,
     #[serde(default = "d_1000")]
     pub scan_ms: i64,
     #[serde(default = "d_1000")]
     pub min_scan_ms: i64,
+    /// Who decides when the device is read (#111, D-769). Left out of the file while it is `periodic`.
+    #[serde(default, skip_serializing_if = "super::scan_mode::ScanMode::is_periodic")]
+    pub scan_mode: super::scan_mode::ScanMode,
     #[serde(default = "d_3000")]
     pub timeout_ms: i64,
+    /// The most one connect attempt may take (DEV-16, D-766, `super::timing`); not set: what the driver needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_ms: Option<i64>,
+    /// The pause between the end of a request to this device and its next one, during which the channel waits (DEV-17, D-766).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inter_request_delay_ms: i64,
     #[serde(default = "d_2")]
     pub retries: i64,
     #[serde(default = "d_3")]
@@ -604,13 +646,18 @@ impl Device {
             id: id.into(),
             channel: channel.into(),
             name: name.into(),
+            description: None,
             driver: driver.into(),
             host: host.into(),
             port,
+            hosts: Vec::new(),
             params: Map::new(),
             scan_ms: 1000,
             min_scan_ms: 1000,
+            scan_mode: Default::default(),
             timeout_ms: 3000,
+            connect_timeout_ms: None,
+            inter_request_delay_ms: 0,
             retries: 2,
             demote_after: 3,
             demote_for_ms: 30_000,
@@ -635,6 +682,9 @@ impl Device {
         if let Some(d) = &self.dynamic_tags {
             d.validate(&self.id)?;
         }
+        super::timing::check_device(self)?;
+        super::paths::check_device(self)?;
+        self.check_scan_mode()?;
         crate::device_time::check_param(self.params.get("device_timezone"))
             .map_err(|e| format!("{}: params.device_timezone {e}", self.id))?;
         let mut seen = std::collections::HashSet::new();
@@ -649,6 +699,12 @@ impl Device {
         for t in &self.tags {
             super::arrays::tag_dims(&self.driver, t)
                 .map_err(|e| format!("{}: tag {}: {e}", self.id, py_repr_str(&t.name)))?;
+            if let Some(d) = t.scale_dtype() {
+                if !d.is_number() || !t.dtype.is_number() {
+                    let why = format!("scale.dtype {d} on a {} tag: both must be numbers", t.dtype);
+                    return Err(format!("{}: tag {}: {why}", self.id, py_repr_str(&t.name)));
+                }
+            }
         }
         if let Some(word) = reserved_word(&self.name, &RESERVED_DEVICE_NAMES) {
             return Err(format!(
@@ -702,13 +758,63 @@ impl Device {
     }
 }
 
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+fn d_one() -> i64 {
+    1
+}
+
+fn is_one(v: &i64) -> bool {
+    *v == 1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
     pub name: String,
     #[serde(default = "d_true")]
     pub enabled: bool,
+    /// As a device's (D-778).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// How long the wire stays idle before a request to another device than the last one (CH-05, D-766).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inter_device_delay_ms: i64,
+    /// Channels with the same group share one medium: one request at a time over all of them, in turns (CH-14, D-768).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialization_group: Option<String>,
+    /// Requests of one turn in the group.
+    #[serde(default = "d_one", skip_serializing_if = "is_one")]
+    pub transactions_per_turn: i64,
     pub devices: Vec<Device>,
+}
+
+impl Channel {
+    /// An enabled channel with the model defaults.
+    pub fn new(name: impl Into<String>, devices: Vec<Device>) -> Self {
+        Self {
+            name: name.into(),
+            enabled: true,
+            description: None,
+            inter_device_delay_ms: 0,
+            serialization_group: None,
+            transactions_per_turn: 1,
+            devices,
+        }
+    }
+
+    /// The channel's own settings, without its devices.
+    pub fn settings(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            serialization_group: self.serialization_group.clone(),
+            devices: Vec::new(),
+            ..*self
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -823,6 +929,7 @@ fn validate_channels(channels: &[Channel]) -> Result<(), String> {
                     py_repr_str(word)
                 ));
             }
+            super::timing::check_channel(ch)?;
             for dev in &ch.devices {
                 dev.validate()?;
                 if !seen.insert(dev.id.as_str()) {
@@ -1216,6 +1323,33 @@ pub struct CheckCfg {
 
 fn d_outage_hours() -> f64 {
     24.0
+}
+
+/// How the engine runs in its process (D-782).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeCfg {
+    /// Threads that poll and serve. Without it, as many as the CPUs the process may use. Read at the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_threads: Option<usize>,
+}
+
+/// More threads than this do nothing but cost memory.
+pub const MAX_WORKER_THREADS: usize = 1024;
+
+impl RuntimeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self.worker_threads {
+            Some(n) if !(1..=MAX_WORKER_THREADS).contains(&n) => {
+                Err(format!("runtime.worker_threads: {n} is not between 1 and {MAX_WORKER_THREADS}"))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The security policies and modes the OPC UA server can offer, as `opcua_server.security_policies` names them.
@@ -1623,6 +1757,9 @@ pub struct PollerConfig {
     pub log_level: String,
     #[serde(default = "d_stats")]
     pub stats_interval_s: f64,
+    /// Who has the next turn among the channels of a `serialization_group` (D-768).
+    #[serde(default, skip_serializing_if = "SerializationMode::is_default")]
+    pub serialization_mode: SerializationMode,
     #[serde(default = "d_obj")]
     pub mqtt: MqttCfg,
     #[serde(default = "d_obj")]
@@ -1670,6 +1807,9 @@ pub struct PollerConfig {
     /// RFC 0003: this node's place in an active and standby pair. Off by default.
     #[serde(default, skip_serializing_if = "super::redundancy::RedundancyCfg::is_default")]
     pub redundancy: super::redundancy::RedundancyCfg,
+    /// D-782: the threads of the runtime. A restart applies it.
+    #[serde(default, skip_serializing_if = "RuntimeCfg::is_default")]
+    pub runtime: RuntimeCfg,
 }
 
 impl Default for PollerConfig {

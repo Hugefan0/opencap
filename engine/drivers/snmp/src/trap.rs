@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use snmp2::{MessageType, Pdu};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
@@ -588,7 +588,7 @@ impl Listener {
 
     /// One datagram that arrived from `src`. Returns the acknowledgement to send, if the datagram was an inform that passed
     /// every test. `at` is the monotonic receive time and `now` the wall time the values get.
-    pub fn handle(&self, src: SocketAddr, datagram: &[u8], now: DateTime<Utc>, at: Instant) -> Option<Vec<u8>> {
+    pub fn handle(&self, src: SocketAddr, datagram: &[u8], now: Timestamp, at: Instant) -> Option<Vec<u8>> {
         let ip = src.ip().to_canonical();
         if datagram.len() > MAX_PACKET {
             self.stats.dropped(Event::Oversize, ip);
@@ -635,7 +635,7 @@ impl Listener {
         (n.kind == Kind::Inform).then(|| response_to_inform(datagram, &n))
     }
 
-    fn apply(&self, reg: &Reg, n: &Notification, now: DateTime<Utc>, at: Instant) {
+    fn apply(&self, reg: &Reg, n: &Notification, now: Timestamp, at: Instant) {
         let mut updates: Vec<PushUpdate> = Vec::new();
         let mut unmatched = 0u64;
         for (oid, raw) in &n.varbinds {

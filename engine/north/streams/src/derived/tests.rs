@@ -3,17 +3,17 @@
 
 use std::time::Duration;
 
-use chrono::{TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::{json, Value as Json};
 
 use super::*;
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()
+fn t0() -> Timestamp {
+    Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap()
 }
 
-fn secs(n: i64) -> DateTime<Utc> {
-    t0() + chrono::Duration::seconds(n)
+fn secs(n: i64) -> Timestamp {
+    t0() + Span::from_secs(n)
 }
 
 fn spec(v: Json) -> DerivedSpec {
@@ -33,7 +33,7 @@ fn build(specs: &[DerivedSpec]) -> DerivedSet {
     DerivedSet::build(specs, &float, &ScriptLimits::default(), Default::default())
 }
 
-fn good(v: f64, ts: DateTime<Utc>) -> Reading {
+fn good(v: f64, ts: Timestamp) -> Reading {
     Reading { value: Some(Value::Float(v)), quality: Quality::Good, ts: Some(ts) }
 }
 
@@ -432,13 +432,15 @@ async fn every_window_vector_gives_the_hand_worked_answer_with_an_injected_clock
         if extra.get("dtype").is_none() {
             extra["dtype"] = json!("float64");
         }
+        // a window that does not follow the clock gives the same answer whatever it says
+        let wall = case.get("wall").and_then(Json::as_str).map_or(secs(100), |w| Timestamp::parse(w).unwrap());
         let (state, mono) = clocked();
         let set = DerivedSet::build(&[window_spec(extra)], &float, &ScriptLimits::default(), state);
         assert!(set.problems().is_empty(), "{name}: {:?}", set.problems());
         for step in case["steps"].as_array().unwrap() {
             let t = step["t"].as_i64().unwrap();
             mono.store(t, Ordering::Relaxed);
-            let out = set.evaluate(0, &[input_of(step)], secs(100 + t / 1000)).await;
+            let out = set.evaluate(0, &[input_of(step)], wall + Span::from_millis(t)).await;
             let at = format!("{name} @ {t} ms");
             assert!(out.error.is_none(), "{at}: {out:?}");
             match (step.get("expect"), step.get("expect_quality")) {
@@ -528,6 +530,22 @@ async fn a_window_is_not_fooled_by_the_wall_clock() {
         let o = set.evaluate(0, &[good(1.0, secs(1))], wall).await;
         assert_eq!(o.value, Some(Value::Float((i + 1) as f64)), "step {i}");
     }
+}
+
+#[tokio::test]
+async fn a_clock_that_is_set_back_does_not_hold_up_a_tag_on_a_timer() {
+    let w = World::new();
+    w.set("a", 1.0);
+    let timer = window_spec(json!({"inputs": {"x": "P/D/a"}, "aggregate": "count", "window_ms": 60_000,
+                                   "trigger": {"kind": "interval", "every_ms": 50}}));
+    let (stop, h, _) = w.start(&[timer]);
+    let count = || w.get("D/C", "win").value.and_then(|v| v.as_f64()).unwrap_or(0.0);
+    eventually("the first samples", 10, || count() >= 2.0).await;
+    w.now.fetch_sub(3_600_000, Ordering::Relaxed);
+    let before = count();
+    eventually("samples after the step", 10, || count() >= before + 3.0).await;
+    stop.cancel();
+    h.await.unwrap();
 }
 
 #[tokio::test]
@@ -1050,12 +1068,12 @@ impl World {
             ["a", "b", "rst"].iter().map(|n| CfgTag::new(n, "400001", DType::Float64)).collect(),
         );
         let plc = store.register(&dev);
-        World { store, plc, now: Arc::new(std::sync::atomic::AtomicI64::new(t0().timestamp_millis())) }
+        World { store, plc, now: Arc::new(std::sync::atomic::AtomicI64::new(t0().unix_millis())) }
     }
 
     fn clock(&self) -> Clock {
         let now = self.now.clone();
-        Arc::new(move || Utc.timestamp_millis_opt(now.load(Ordering::Relaxed)).unwrap())
+        Arc::new(move || Timestamp::from_unix_millis(now.load(Ordering::Relaxed)).unwrap())
     }
 
     fn set(&self, tag: &str, v: f64) {

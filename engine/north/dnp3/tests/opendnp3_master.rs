@@ -19,7 +19,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{TimeZone, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +56,7 @@ impl Rig {
     }
 
     fn set_at(&self, tag: &str, v: Value, ms: i64) {
-        let tv = TagValue::new(Some(v), Quality::Good, Some(Utc.timestamp_millis_opt(ms).unwrap()));
+        let tv = TagValue::new(Some(v), Quality::Good, Some(Timestamp::from_unix_millis(ms).unwrap()));
         assert!(self.writer.update([(tag, &tv)]));
     }
 
@@ -356,9 +356,9 @@ async fn opendnp3_sees_quality_as_flags() {
     let mut peer = Peer::start(r.port, "quiet");
     peer.open();
     peer.scan("class 0"); // the connection is served: its events start from here
-    let tv = TagValue::bad(Quality::BadComm, Some(Utc.timestamp_millis_opt(T0 + 10).unwrap()));
+    let tv = TagValue::bad(Quality::BadComm, Some(Timestamp::from_unix_millis(T0 + 10).unwrap()));
     assert!(r.writer.update([("Level", &tv)]));
-    let tv = TagValue::new(Some(Value::Int(3)), Quality::Stale, Some(Utc.timestamp_millis_opt(T0 + 11).unwrap()));
+    let tv = TagValue::new(Some(Value::Int(3)), Quality::Stale, Some(Timestamp::from_unix_millis(T0 + 11).unwrap()));
     assert!(r.writer.update([("Temp", &tv)]));
     std::thread::sleep(Duration::from_millis(300));
     let pts = peer.scan("class 0");

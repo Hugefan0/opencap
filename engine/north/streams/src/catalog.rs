@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use opentag_core::config::streams::{QualityFilter, SelectSpec};
 use opentag_core::config::{Channel, DType, Device};
+use opentag_core::system_tags;
 
 use crate::pattern::Pattern;
 
@@ -28,6 +29,21 @@ pub struct CatalogTag {
     pub unit: Option<String>,
     /// A `_System.*` or `_Statistics.*` tag, or any tag of a device in a channel starting with `_`.
     pub system: bool,
+    /// Where the tag store has it when that is not `device_id` and `tag`: a system tag is in a virtual device of its own.
+    pub stored: Option<Box<Stored>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub device: String,
+    pub tag: String,
+}
+
+impl CatalogTag {
+    /// The device and the tag name in the tag store.
+    pub fn slot(&self) -> (&str, &str) {
+        self.stored.as_deref().map_or((&self.device_id, &self.tag), |s| (&s.device, &s.tag))
+    }
 }
 
 /// All the tags of the node, in a fixed order (an index into the catalog is a tag id for the stream engine).
@@ -35,6 +51,8 @@ pub struct CatalogTag {
 pub struct Catalog {
     tags: Vec<CatalogTag>,
     by_path: HashMap<String, usize>,
+    /// `slot device/slot tag` of the tags that are stored elsewhere.
+    by_slot: HashMap<String, usize>,
 }
 
 fn dtype_name(d: DType) -> &'static str {
@@ -70,11 +88,53 @@ impl Catalog {
                 device: dev.name.clone(),
                 tag: t.name.clone(),
                 path: format!("{device_id}/{}", t.name),
-                dtype: dtype_name(t.dtype).to_string(),
+                dtype: dtype_name(t.scale_dtype().unwrap_or(t.dtype)).to_string(),
                 unit: t.scale.as_ref().and_then(|s| s.units.clone()).filter(|u| !u.is_empty()),
                 system: ch.name.starts_with('_') || is_system_name(&t.name),
+                stored: None,
             });
         }
+    }
+
+    /// Add the system tags of the devices of `channels`: they are not in the configuration, but follow from it. Only a
+    /// selection that [wants](SelectSpec::wants_system) them needs them.
+    pub fn with_system_tags(mut self, channels: &[Channel]) -> Catalog {
+        for ch in channels.iter().filter(|c| c.enabled) {
+            for dev in ch.devices.iter().filter(|d| d.enabled) {
+                for t in system_tags::of_device(&ch.name, dev) {
+                    self.add_system(&ch.name, &dev.name, t);
+                }
+            }
+        }
+        self
+    }
+
+    /// Add the tags of the north agents and the streams (`_System/_North/mqtt._Connected`). `tags`: the path of each as the
+    /// system tags write it (`_System._North.mqtt._Connected`) and its dtype; what is of another folder is passed over.
+    pub fn with_node_tags<'a>(mut self, tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> Catalog {
+        for (path, dtype) in tags {
+            for folder in system_tags::NODE_FOLDERS {
+                if let Some(t) = system_tags::of_node(folder, path, dtype) {
+                    self.add_system("_System", folder, t);
+                }
+            }
+        }
+        self
+    }
+
+    fn add_system(&mut self, channel: &str, device: &str, t: system_tags::Listed) {
+        let device_id = format!("{channel}/{device}");
+        self.add(CatalogTag {
+            channel: channel.into(),
+            device: device.into(),
+            path: format!("{device_id}/{}", t.name),
+            device_id,
+            tag: t.name,
+            dtype: dtype_name(t.dtype).to_string(),
+            unit: None,
+            system: true,
+            stored: Some(Box::new(Stored { device: t.slot, tag: t.slot_tag })),
+        });
     }
 
     /// Add a tag that is not in the configuration (the `_System` / `_Statistics` tags of a device, the node's
@@ -84,6 +144,9 @@ impl Catalog {
             return;
         }
         self.by_path.insert(tag.path.clone(), self.tags.len());
+        if let Some(s) = &tag.stored {
+            self.by_slot.insert(format!("{}/{}", s.device, s.tag), self.tags.len());
+        }
         self.tags.push(tag);
     }
 
@@ -101,6 +164,12 @@ impl Catalog {
 
     pub fn find(&self, path: &str) -> Option<usize> {
         self.by_path.get(path).copied()
+    }
+
+    /// The tag that the tag store has as `tag` of `device`.
+    pub fn find_stored(&self, device: &str, tag: &str) -> Option<usize> {
+        let key = format!("{device}/{tag}");
+        self.by_slot.get(&key).or_else(|| self.by_path.get(&key)).copied()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (usize, &CatalogTag)> {
@@ -227,6 +296,7 @@ mod tests {
                 dtype: "float32".into(),
                 unit: None,
                 system,
+                stored: None,
             });
         };
         for t in ["FLOW_1", "FLOW_2", "Pumps.P1", "Pumps.P2", "_Debug1"] {
@@ -299,6 +369,51 @@ mod tests {
         assert_eq!(select(&["_System/_North/**"], &[], false), ["_System/_North/Mqtt.Connected"]);
         // exclude beats the flag
         assert_eq!(select(&["Plant A/PLC1/FLOW_1"], &["**/_Statistics.*"], true).len(), 2);
+    }
+
+    #[test]
+    fn the_system_tags_of_a_project_are_found_by_path_and_by_their_place_in_the_store() {
+        let tag = |name: &str| opentag_core::config::Tag::new(name, "a", DType::Float32);
+        let device = |name: &str, driver: &str| {
+            Device::new(&format!("Plant A/{name}"), "Plant A", name, driver, "192.0.2.1", 502, vec![tag("FLOW")])
+        };
+        let mut off = device("Off", "simulator");
+        off.enabled = false;
+        let derived = device("Calc", opentag_core::config::derived::DRIVER);
+        let channels = [Channel::new("Plant A", vec![device("PLC1", "modbus_tcp"), off, derived])];
+        let plain = Catalog::from_channels(&channels);
+        assert_eq!(plain.len(), 2);
+        let node = [
+            ("_System._North.mqtt._Connected", "bool"),
+            ("_System._Streams.s1._State", "string"),
+            ("_System._DateTime", "string"),
+        ];
+        let c = plain.with_system_tags(&channels).with_node_tags(node);
+
+        let error = c.find("Plant A/PLC1/_System._Error").expect("by its path");
+        assert_eq!(c.find_stored("Plant A.PLC1._System", "_Error"), Some(error));
+        let t = c.get(error).unwrap();
+        assert_eq!((t.slot(), t.dtype.as_str(), t.system), (("Plant A.PLC1._System", "_Error"), "bool", true));
+        assert_eq!(c.get(c.find("Plant A/PLC1/_System._LastGood").unwrap()).unwrap().dtype, "date");
+        assert_eq!(c.find_stored("Plant A/PLC1", "FLOW"), c.find("Plant A/PLC1/FLOW"));
+        assert!(!c.iter().any(|(_, t)| t.path.contains("/Off/") || t.path.starts_with("Plant A/Calc/_")));
+        assert!(c.find("Plant A/Calc/FLOW").is_some());
+        for (path, folder) in [
+            ("_System/_North/mqtt._Connected", "_System._North.mqtt"),
+            ("_System/_Streams/s1._State", "_System._Streams.s1"),
+        ] {
+            assert_eq!(c.get(c.find(path).unwrap()).unwrap().slot().0, folder);
+        }
+
+        let taken = |include: &str, system: bool| {
+            let spec = SelectSpec { include: vec![include.into()], system, ..Default::default() };
+            assert_eq!(spec.wants_system(), system || include.contains("/_"), "{include}");
+            Selector::new(&spec).unwrap().resolve(&c).len()
+        };
+        assert_eq!(taken("Plant A/**", false), 2);
+        assert!(taken("Plant A/**", true) > 30);
+        assert_eq!(taken("Plant A/*/_System._Error", false), 1);
+        assert_eq!(taken("_System/_Streams/**", false), 1);
     }
 
     #[test]

@@ -109,6 +109,7 @@ a tag's source time is when the reply or notification arrived.
 | `local_port` | int | 0 (any; `port` for a broadcast `discover`) | local UDP port; devices that name the same port share one socket |
 | `cov_lifetime` | int 10-86400 | 300 | SubscribeCOV lifetime of `COV` tags, s; renewed at half |
 | `cov_poll` | int 0-86400 | 60 | read a COV object anyway after this long without news, s; 0 = never |
+| `bind_address` | str \| null | null | local IP address to connect from (IPv4; not with `discover` without `bbmd`) ([more](../../driver_params.md#local-address-and-host-names)) |
 
 The ones you are most likely to need:
 
@@ -176,10 +177,10 @@ device, not a real one.
 
 ## Importing from KEPServerEX
 
-A KEPServerEX BACnet/IP device is named by its device instance and found with Who-Is, so the export holds
-no IP address. The importer writes `device_instance`, `discover: true` and the broadcast address
+A KEPServerEX BACnet/IP device is named by its network and device instance (`1.100`) and found with Who-Is, so the export holds
+no IP address. A network other than the channel's own becomes `params.network`. The importer writes `device_instance`, `discover: true` and the broadcast address
 `255.255.255.255`, and says so in the report: set your subnet's broadcast address, or the device's own
-address with `discover: false`. Tag addresses are kept as they are. Port, BBMD and network settings of the
+address with `discover: false`. Tag addresses are kept as they are. Port and BBMD settings of the
 channel are not converted (they are kept in the device's `source` for you to enter).
 
 ## Limits

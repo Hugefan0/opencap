@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::streams::{SinkSpec, StreamSpec};
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 use opentag_north::plugin::Outbox;
 use opentag_north::saf::OutMsg;
 use serde::{Deserialize, Serialize};
@@ -248,7 +248,7 @@ impl StreamOut {
         else {
             return;
         };
-        let at = DateTime::parse_from_rfc3339(&item.env.at).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
+        let at = Timestamp::parse(&item.env.at).unwrap_or_else(|_| Timestamp::now());
         let letter = Letter {
             stream: &item.env.stream,
             at,

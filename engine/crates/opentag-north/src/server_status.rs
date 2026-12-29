@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use prometheus::{IntCounter, IntCounterVec, IntGauge, Opts};
 use serde_json::{json, Map, Value as Json};
 use tracing::warn;
@@ -173,7 +173,7 @@ impl Default for ConnStats {
 
 struct ConnEntry {
     peer: SocketAddr,
-    since: DateTime<Utc>,
+    since: Timestamp,
     stats: Arc<ConnStats>,
 }
 
@@ -185,9 +185,9 @@ struct Core {
     max_connections: i64,
     running: AtomicBool,
     listen: Mutex<Option<String>>,
-    since: Mutex<Option<DateTime<Utc>>>,
+    since: Mutex<Option<Timestamp>>,
     /// The message, when, and whether it is why the server did not start (it is cleared when the server listens).
-    last_error: Mutex<Option<(String, DateTime<Utc>, bool)>>,
+    last_error: Mutex<Option<(String, Timestamp, bool)>>,
     mapped: AtomicU64,
     unresolved: Mutex<(u64, Vec<Unresolved>)>,
     conns: Mutex<BTreeMap<u64, ConnEntry>>,
@@ -316,7 +316,7 @@ impl ServerStatus {
     /// The server listens on `local` (the address the socket is really bound to).
     pub fn set_listening(&self, local: &str) {
         *lock(&self.0.listen) = Some(local.to_string());
-        *lock(&self.0.since) = Some(Utc::now());
+        *lock(&self.0.since) = Some(Timestamp::now());
         self.0.running.store(true, Relaxed);
         self.0.metrics.running.set(1);
         // the reason the server did not start (this one's or the one it replaced) is over; a runtime error stays
@@ -337,13 +337,13 @@ impl ServerStatus {
     /// Record the last thing that went wrong while the server ran (a client that sent a frame that is not the protocol, a
     /// link that failed). It stays until another error replaces it.
     pub fn set_error(&self, error: impl Into<String>) {
-        *lock(&self.0.last_error) = Some((error.into(), Utc::now(), false));
+        *lock(&self.0.last_error) = Some((error.into(), Timestamp::now(), false));
     }
 
     /// Record why the server did not start (the port is taken, the settings are refused). The error goes when the server
     /// listens, so a server whose port was freed and that was restarted shows no error.
     pub fn set_start_error(&self, error: impl Into<String>) {
-        *lock(&self.0.last_error) = Some((error.into(), Utc::now(), true));
+        *lock(&self.0.last_error) = Some((error.into(), Timestamp::now(), true));
     }
 
     /// A server that replaces one that failed shows that one's error until it has listened itself: the supervisor makes a
@@ -368,7 +368,7 @@ impl ServerStatus {
     pub fn open(&self, peer: SocketAddr) -> ConnGuard {
         let id = self.0.next_conn.fetch_add(1, Relaxed);
         let stats = Arc::new(ConnStats::default());
-        lock(&self.0.conns).insert(id, ConnEntry { peer, since: Utc::now(), stats: stats.clone() });
+        lock(&self.0.conns).insert(id, ConnEntry { peer, since: Timestamp::now(), stats: stats.clone() });
         let now = self.0.current.fetch_add(1, Relaxed) + 1;
         self.0.total.fetch_add(1, Relaxed);
         self.0.metrics.connections_total.inc();

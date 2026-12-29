@@ -24,6 +24,8 @@ pub mod plan;
 pub mod trap;
 pub mod value;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -221,6 +223,8 @@ fn refused(status: u32) -> DecodeError {
 impl SnmpDriver {
     /// Refuses bad params, so the device is refused when it is planned.
     pub fn new(device: &Device) -> Result<Self, String> {
+        // D-781: snmp2 opens its socket itself, on any local address
+        net::refuse_bind_address(&device.params, "snmp", "its SNMP library opens its own socket")?;
         Self::with_env(device, Arc::new(secrets::value))
     }
 
@@ -569,7 +573,7 @@ impl Driver for SnmpDriver {
             .expect("in the table")]);
         match self.exchange(&probe, "connect").await {
             Ok(_) => {
-                debug!(device = %self.device.id, version = self.params.version.as_str(), "snmp connect");
+                debug!(device = %self.device.id, version = self.params.version.as_str(), "snmp.connect");
                 Ok(())
             }
             Err(e) => {
@@ -586,7 +590,7 @@ impl Driver for SnmpDriver {
 
     async fn close(&mut self) {
         if self.conn.take().is_some() {
-            debug!(device = %self.device.id, "snmp close");
+            debug!(device = %self.device.id, "snmp.close");
         }
         self.sink = None;
         if let Some(lease) = self.lease.take() {
@@ -625,7 +629,7 @@ impl Driver for SnmpDriver {
         match self.open_listener(sink).await {
             Ok(()) => Ok(None),
             Err(why) => {
-                debug!(device = %self.device.id, reason = %why, "snmp.trap_listener_failed again");
+                debug!(device = %self.device.id, reason = %why, "snmp.trap_listener_failed_again");
                 Ok(Some(LISTENER_RETRY))
             }
         }
@@ -673,7 +677,7 @@ impl Driver for SnmpDriver {
             }
         }
         let mut out = tag_values(decoded, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "snmp read");
+            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "snmp.read");
         });
         if self.params.traps {
             // A notification that arrived while this poll was on the wire may be newer or older than what the agent

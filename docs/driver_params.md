@@ -11,6 +11,32 @@ them exactly), and an unknown key is ignored.
 
 KEPServer keys are shown without the driver prefix where obvious.
 
+## Local address and host names
+
+`host` may be an IP address or a name. A name is looked up **at every connect and reconnect**, and the engine keeps no
+resolved address in between, so a device that moves under a DNS or hosts-file name is followed
+([how long the operating system keeps a name](deployment.md#host-names-and-a-local-address)). The log line `device.connected`
+has the address that was reached in `address` (not for `ab_pccc` behind a name without an IPv4 address, and not for serial
+ports, SNMP and the simulator).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `bind_address` | str \| null | null | the local address the device's connections leave from: an IPv4 or IPv6 address of this computer, written as numbers. Empty or null: the operating system chooses |
+
+`modbus_tcp`, `modbus_rtu` and `ab_df1` (`transport: tcp`), `dnp3` (`tcp`, `udp`), `iec104` (all connections of a redundancy
+group), `ab_logix`, `enip`, `s7`, `melsec_mc`, `omron_fins`, `ads`, `bacnet_ip` and `opcua_client` take it. No adapter names and
+no zone index (`fe80::1%3`).
+
+- A value that is not an address, or a name of an adapter, is a configuration error. So is a value on a driver that cannot use
+  it: `ab_pccc` (libplctag opens its own socket), `snmp` (its library does) and a serial port.
+- The family must fit: an IPv4 `bind_address` reaches only IPv4 addresses. Of a name, only the addresses of that family are tried.
+- When this computer does not have the address, the device is not connected and nothing goes over another address:
+  `channel.bind_failed` is logged once, the device status shows why, the other devices go on, and it is tried again with the usual
+  backoff. `opentag-engine check` reports it as an error.
+- It sets the source address. Which network adapter carries the packets is still decided by the routing table of the computer.
+- `bacnet_ip` is IPv4 only, and `bind_address` cannot be combined with `discover` unless a `bbmd` is set (a socket bound to one
+  address does not hear the broadcast answers).
+
 ## modbus_tcp
 | key | type | default | KEPServer source |
 |---|---|---|---|
@@ -108,7 +134,7 @@ Addresses are KEPServerEX "Omron FINS Ethernet" syntax (docs/protocols/omron-fin
 dtypes: `bool` (bits and flags), `int16`/`uint16`, `int32`/`uint32`/`float32` (two words), 64-bit types (four words),
 `string`. KEPServerEX BCD and LBCD are `uint16`/`uint32` with the `D` suffix (Short/Long with `D` = signed BCD).
 
-## dnp3  (DNP3 / IEEE 1815 master over TCP; read-only)
+## dnp3  (DNP3 / IEEE 1815 master over TCP, serial lines and UDP; read-only)
 Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`) or KEPServerEX `OBJ.VAR.IDX.SUB`
 (`30.0.12.Value`). Port normally 20000. See docs/drivers/dnp3/index.md.
 
@@ -123,6 +149,9 @@ Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`
 | `event_poll_ms` | int 0 or 50-3600000 | 1000 | `subscribe`: ms between event polls; 0 needs `unsolicited` |
 | `analog_variation` | int 0-6 | 0 | also read g30 in this variation (5 float, 6 double); 0: the outstation's default |
 | `device_time` | `auto` \| `always` \| `never` | `auto` | time stamp of events: the outstation's or the arrival time |
+| `transport` | `tcp` \| `serial` \| `udp` \| `unmapped` | `tcp` | `serial`: `host` is the device path (`/dev/ttyUSB0`, `COM3`), `port` 0, with the [serial keys](#serial-lines-transport-modbus_rtu-ab_df1-dnp3) below; `udp`: datagrams to `host:port` |
+| `link_confirm` | bool | false | send user data with link-layer confirmation, and again when it is not acknowledged (any transport; meant for a serial line that loses frames) |
+| `local_port` | int 0-65535 | 0 | `udp`: the local port the outstation answers to; 0: any free one. Devices may share a port |
 
 dtypes: `bool`, the integer and float types; `string` only for `.TIME`.
 
@@ -209,8 +238,8 @@ AMS NetId or IP address, port 48898; the other properties are not read.
 
 ## iec104  (IEC 60870-5-104 controlling station over TCP; read-only)
 Addresses `[<CA>.]<IOA>[.<TYPE>][.<ATTRIBUTE>]` (`47.1001`, `47.1001.M_ME_NC_1`, `1001.SP`, `47.1001.NT`, `47.1001.TIME`;
-[driver page](drivers/iec104/index.md)). `host`/`port` are the station's TCP address (2404). There is no secret. Only
-interrogations are sent (general, counter with FRZ 0, read): never a command, set point, clock sync or reset.
+[driver page](drivers/iec104/index.md)). `host`/`port` are the station's TCP address (2404). There is no secret in the
+settings, only the paths of the TLS files. Only interrogations are sent (general, counter with FRZ 0, read): never a command, set point, clock sync or reset.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -227,10 +256,39 @@ interrogations are sent (general, counter with FRZ 0, read): never a command, se
 | `gi_timeout_s` | seconds | 30 | an interrogation must be confirmed and terminated within this time |
 | `time_zone` | IANA name | `UTC` | the zone of the station's CP24/CP56 time tags |
 | `use_device_time` | bool | true | the station's time tags become `source_ts` (false: arrival time) |
+| `standby_connections` | list of str | `[]` | more connections to the **same station**, `host` or `host:port` each (IPv6 as `[2001:db8::7]:2404`), at most 7: a [redundancy group](drivers/iec104/index.md#redundancy-group) |
+| `standby_retry_s` | seconds | 10 | how long after it failed a connection that is not in use is opened again |
+| `tls` | bool | false | speak [TLS](drivers/iec104/index.md#tls) with a certificate on both sides (IEC 62351-3; the usual port is 19998) |
+| `tls_server_name` | str \| null | null | the name or address in the station's certificate; null: the host of the connection |
+| `ca_file` | str \| null | null | path of the certificates of the authorities that sign the station's certificate; needed with `tls` |
+| `certificate`, `private_key` | str \| null | null | paths of OpenTag's certificate (with its chain) and key; needed with `tls` |
+
+`ca_file`, `certificate` and `private_key` are chosen on the computer of the engine only (`opentag-engine config import`, D-772): the
+API and the web UI refuse a path that the project does not have yet.
 
 Quality: IV, OV, an invalid counter or a non-finite float is `bad_decode`; NT is `stale`; SB and BL stay `good`. dtypes:
 `bool`, the integer and float types, `string` (for `.TIME`). KEPServerEX import: driver "IEC 60870-5-104 Client",
-properties read by key suffix and not verified; tag addresses are kept as they are.
+tag addresses are converted ([table](drivers/iec104/index.md#importing-from-kepserverex)). The property keys come from public clients of KEPServerEX's Configuration API, not from a real export (D-777).
+Each starts with `iec_60870_5_104_master.`:
+
+| KEPServerEX property | becomes |
+|---|---|
+| `CHANNEL_DESTINATION_HOST`, `CHANNEL_DESTINATION_PORT` | `host`, `port` |
+| `CHANNEL_CONNECT_TIMEOUT` | `t0_s` |
+| `CHANNEL_T1_SEC`, `CHANNEL_T2_SEC`, `CHANNEL_T3_SEC` | `t1_s`, `t2_s`, `t3_s` |
+| `CHANNEL_K`, `CHANNEL_W` | `k`, `w` |
+| `CHANNEL_ORIGINATOR_ADDRESS` | `originator_address` |
+| `CHANNEL_COT_SIZE` | nothing; 1 is reported, because OpenTag speaks the standard's two octets |
+| `CHANNEL_RX_BUFFER_SIZE`, `CHANNEL_INCREMENTAL_TIMEOUT`, `CHANNEL_FIRST_CHAR_WAIT` | nothing: the engine has no such setting |
+| `DEVICE_COMMON_ADDRESS` | `common_addresses` (0 is no station: reported) |
+| `DEVICE_PERIODIC_GI_INTERVAL`, `DEVICE_PERIODIC_CI_INTERVAL` | `gi_interval_s`, `counter_interval_s` (minutes become seconds) |
+| `DEVICE_GI_INITIALIZATION`, `DEVICE_CI_INITIALIZATION` | nothing; 0 (none) is reported, because OpenTag always asks once after it connects |
+| `DEVICE_TIME_SYNC_INITIALIZATION`, `DEVICE_TEST_PROCEDURE`, `DEVICE_TEST_PROCEDURE_PERIOD` | nothing: OpenTag never sends them; reported when they are on |
+| `DEVICE_POLLED_READS` | nothing: values come with interrogations and as the station sends them |
+| `DEVICE_REQUEST_TIMEOUT`, `DEVICE_ATTEMPT_COUNT`, `DEVICE_INTERROGATION_REQUEST_TIMEOUT`, `DEVICE_INTERROGATION_ATTEMPT_COUNT` | nothing: set `gi_timeout_s` if an interrogation takes longer than 30 s |
+| `DEVICE_PLAYBACK_EVENTS`, `DEVICE_PLAYBACK_BUFFER_SIZE`, `DEVICE_PLAYBACK_RATE` | nothing: OpenTag keeps the newest value |
+
+The time zone of the station is not read: the report asks to set `time_zone`.
 
 ## enip  (generic EtherNet/IP, CIP explicit messaging; read-only)
 Addresses `asm:<instance>`, `attr:<class>/<instance>/<attribute>` or `all:<class>/<instance>`, with `+<byte offset>`, `.<bit>` and
@@ -272,20 +330,21 @@ dtypes: `bool`, `int8`, `uint8`, the 16, 32 and 64 bit integers, `float32`, `flo
 
 Credentials are **never** copied from the KEPServer export into any generated file.
 
-opcua_client addresses are NodeIds (`ns=7;s=LTI002_PV`, `i=2258`, `ns=4;g=<guid>`,
-`ns=5;b=<base64>`, `nsu=<namespace uri>;s=...`). Params named `username`, `password` (or
+opcua_client addresses are NodeIds: `ns=7;s=LTI002_PV`, `i=2258`, `ns=4;g=<guid>`. The forms
+`b=<base64>` and `nsu=<namespace uri>` are refused. Params named `username`, `password` (or
 `user`, `passwd`, `private_key_password`) are rejected: put secrets in environment variables
 and name them in the `*_env` params. Security policy names: `None`, `Basic256Sha256`,
 `Aes128_Sha256_RsaOaep`, `Aes256_Sha256_RsaPss` (case and underscores do not matter); message
 mode `None`, `Sign` or `SignAndEncrypt`. See docs/decisions.md D-045.
 
-## Serial lines: `transport`  (modbus_rtu, ab_df1)
-A serial PLC is reached through `params.transport` (`engine/crates/opentag-serial`; [guide](drivers/serial/index.md)):
+## Serial lines: `transport`  (modbus_rtu, ab_df1, dnp3)
+A serial device is reached through `params.transport` (`engine/crates/opentag-serial`; [guide](drivers/serial/index.md)):
 
 | `transport` | reached at | notes |
 |---|---|---|
 | `tcp` (default) | `host:port` | raw TCP to a serial-over-TCP gateway / virtual COM server (TCP server mode): the socket carries the serial bytes, the gateway owns baud and parity |
 | `serial` | `host` = device path (`/dev/ttyUSB0`, `COM3`), `port` 0 | local port, opened exclusively with `baudrate`/`bytesize`/`parity`/`stopbits`. Mark or space parity and 1.5 stop bits cannot be opened: the connect error says so |
+| `udp` | `host:port` | `dnp3` only: datagrams to the outstation |
 | `rfc2217` | `host:port` | Telnet COM-port-control server (RFC 2217). **Not supported**: the device never connects and its last error says so |
 | `unmapped` | — | what `opentag-engine import-kep` writes for a KEPServer COM port: the device is **skipped with a warning** until it has a transport, host and port |
 

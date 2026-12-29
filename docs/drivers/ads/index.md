@@ -132,6 +132,7 @@ ads-client and pyads use (D-509); the 64-bit dates have no independent implement
 | `notify_max_bytes` | int 1-65536 | 4096 | subscribe: the most bytes one notification covers; a larger tag stays polled |
 | `keepalive_s` | int 0-86400 | 10 | subscribe: seconds between checks that the PLC answers and has not restarted (0: never) |
 | `notify_check_s` | int 0-86400 | 60 | subscribe: seconds between reads that compare the notified values with the last notification (0: never) |
+| `bind_address` | str \| null | null | local IP address to connect from ([more](../../driver_params.md#local-address-and-host-names)) |
 
 `timeout_ms` of the device applies to every request.
 

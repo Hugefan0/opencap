@@ -12,11 +12,12 @@
 
   function blank() {
     return { id: "", path: "Derived/Calc/", dtype: "float64", unit: "", description: "", enabled: true, kind: "expression", expression: "", script: "return a;\n",
-             rate: "", per: "hour", reset: "", persist: true, aggregate: "avg", window_s: "60", window_mode: "sliding",
+             rate: "", per: "hour", reset: "", persist: true, aggregate: "avg", window_s: "60", window_mode: "sliding", window_clock: false, time_zone: "", window_persist: false,
              quality: "propagate", trigger: "on_change", every: "1000" };
   }
 
   window.opentagMixins = window.opentagMixins || {};
+  var MOST_INPUTS = 64;   // as many as the engine takes
   window.opentagMixins.derived = function (ui) {
     var tr = ui.tr, call = ui.call, enc = ui.enc;
     var pvToken = 0, pvTimer = 0;
@@ -27,6 +28,7 @@
       f.kind = s.kind || "expression"; f.expression = s.expression || ""; f.script = s.script || (f.kind === "script" ? "" : f.script);
       f.rate = s.rate || ""; f.per = s.per || "hour"; f.reset = s.reset || ""; f.quality = s.quality || "propagate";
       f.persist = s.persist !== false; f.aggregate = s.aggregate || "avg"; f.window_mode = s.window_mode || "sliding";
+      f.window_clock = s.window_align === "clock"; f.time_zone = s.time_zone || (f.window_clock ? "UTC" : ""); f.window_persist = s.kind === "window" && s.persist === true;
       f.window_s = s.window_ms ? String(s.window_ms / 1000) : "60";
       var t = s.trigger;
       f.trigger = t && t.kind === "interval" ? "interval" : "on_change"; f.every = t && t.every_ms ? String(t.every_ms) : "1000";
@@ -58,6 +60,12 @@
         var secs = Number(f.window_s);
         if (!isFinite(secs) || secs < 1 || secs > 604800 || Math.round(secs * 1000) !== secs * 1000) errs.window_s = tr("derived.bad_window"); else s.window_ms = Math.round(secs * 1000);
         if (f.window_mode !== "sliding") s.window_mode = f.window_mode;
+        if (f.window_mode === "tumbling" && f.window_clock) {
+          s.window_align = "clock";
+          if (f.time_zone.trim()) s.time_zone = f.time_zone.trim();
+          if (s.window_ms && s.window_ms !== 604800000 && 86400000 % s.window_ms !== 0) errs.window_s = tr("derived.bad_clock_window");
+        }
+        if (f.window_persist) s.persist = true;
         if (f.aggregate === "rate") s.per = f.per;
         if (f.trigger !== "interval") errs.trigger = tr("derived.window_needs_interval");
       }
@@ -99,7 +107,7 @@
       drv: { loaded: false, list: [], revision: "", values: {}, state: { running: false, problems: [], tags: [] }, error: "", ask: "", busy: false,
              resetAsk: "", resetValue: "", resetError: "" },
       dd: { open: false, mode: "", orig: "", f: blank(), inputs: [], errors: {}, general: [], busy: false, problems: [], frameReady: false,
-            pv: { busy: false, data: null, note: "" }, pick: { device: "", tag: "", name: "", tags: [], loading: false } },
+            pv: { busy: false, data: null, note: "" } },
       drvDtypes: DTYPES,
       drvPers: PERS,
       drvAggs: AGGS,
@@ -194,7 +202,7 @@
       },
       drvOpenDialog: function () {
         var self = this;
-        this.dd.errors = {}; this.dd.general = []; this.dd.problems = []; this.dd.pv = { busy: false, data: null, note: "" }; this.dd.pick = { device: "", tag: "", name: "", tags: [], loading: false };
+        this.dd.errors = {}; this.dd.general = []; this.dd.problems = []; this.dd.pv = { busy: false, data: null, note: "" };
         this.dd.open = true;
         ui.focusDialog("drv-dlg");
         setTimeout(function () { ui.makeEditorFrame("drv-editor-host"); if (self.dd.frameReady) self.drvOpenEditor(); self.drvSchedule(); }, 0);
@@ -213,6 +221,13 @@
       drvIsRate: function () { return this.dd.f.kind === "window" && this.dd.f.aggregate === "rate"; },
       // a window is evaluated on a timer (an on_change window would not age while its input stays still)
       drvKindChanged: function () { if (this.dd.f.kind === "window") this.dd.f.trigger = "interval"; this.drvOpenEditor(); },
+      drvIsTumbling: function () { return this.dd.f.window_mode === "tumbling"; },
+      drvOnClock: function () { return this.drvIsTumbling() && this.dd.f.window_clock; },
+      // the first choice is the zone of whoever sits here, for them to see and change
+      drvClockChanged: function () {
+        var f = this.dd.f;
+        if (f.window_clock && !f.time_zone) f.time_zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      },
       drvIsInterval: function () { return this.dd.f.trigger === "interval"; },
       drvErr: function (k) { return this.dd.errors[k] || ""; },
       drvInputErr: function (i) { return this.dd.errors["inputs." + i] || this.dd.errors["input:" + i] || ""; },
@@ -226,36 +241,19 @@
       drvOk: function () { return tr(this.dd.busy ? "derived.saving" : "derived.save"); },
       drvFormat: function () { ui.toEditor({ type: "format" }); },
 
-      // ---- the input picker: device, then tag, then a name; the paths come from the configuration routes
-      // built only while the dialog is open (D-660): its 2,000 options were rebuilt at every status refresh of the tree
-      drvDevices: function () { return this.dd.open ? this.deviceList().map(function (d) { return d.id; }) : []; },
-      drvPickDevice: function () {
-        var self = this, p = this.dd.pick;
-        p.tag = ""; p.tags = [];
-        if (!p.device) return;
-        p.loading = true;
-        var derived = this.drv.list.filter(function (s) { return s.path.indexOf(p.device + "/") === 0; });
-        call("GET", "/api/v1/devices/" + enc(p.device) + "/tags").then(function (r) {
-          var items = Array.isArray(r) ? r : (r.tags || r.items || []);
-          p.tags = items.map(function (t) { return typeof t === "string" ? t : t.name; }).filter(Boolean).slice(0, 2000);
-          p.loading = false;
-        }).catch(function () { p.tags = derived.map(function (s) { return s.path.split("/").slice(2).join("/"); }); p.loading = false; });
-      },
-      drvDerivedPaths: function () { return this.drv.list.filter(function (s) { return s.id !== "" ; }).map(function (s) { return s.path; }); },
-      drvPickAdd: function () {
-        var p = this.dd.pick;
-        if (!p.device || !p.tag) return;
-        var path = p.device + "/" + p.tag, used = this.drvInputNames();
-        var name = p.name.trim() || "abcdefghijklmnopqrstuvwxyz".split("").filter(function (c) { return used.indexOf(c) === -1; })[0] || "x" + used.length;
-        var empty = this.dd.inputs.filter(function (r) { return !r.path.trim(); })[0];
-        if (empty) { empty.path = path; if (p.name.trim()) empty.name = name; } else this.dd.inputs.push({ name: name, path: path });
-        p.name = "";
-        this.drvOpenEditor();
-      },
-      drvPickDerived: function (path) {
-        if (!path) return;
-        var used = this.drvInputNames(), name = "abcdefghijklmnopqrstuvwxyz".split("").filter(function (c) { return used.indexOf(c) === -1; })[0] || "x" + used.length;
-        this.dd.inputs.push({ name: name, path: path });
+      // ---- tags of the project as inputs: into the empty lines first, each new one with the next letter for a name
+      drvPick: function () {
+        var self = this;
+        ui.pickTags({ title: tr("derived.pick_title"), multi: true, most: MOST_INPUTS, done: function (l) {
+          var dd = self.dd;
+          l.forEach(function (tag) {
+            var empty = dd.inputs.filter(function (r) { return !r.path.trim(); })[0];
+            if (dd.inputs.some(function (r) { return r.path.trim() === tag.path; })) return;
+            if (!empty) { self.drvAddInput(); empty = dd.inputs[dd.inputs.length - 1]; }
+            empty.path = tag.path;
+          });
+          self.drvOpenEditor();
+        } });
       },
       drvFunctions: function () { return "avg(a, b)  min()  max()  sum()  count()  abs()  sqrt()  pow()  round(x, 2)  floor()  ceil()  clamp(x, lo, hi)  scale(x, il, ih, ol, oh)  bit(x, n)  bits(x, lo, w)  between(x, lo, hi)  good(x)  ?:"; },
 

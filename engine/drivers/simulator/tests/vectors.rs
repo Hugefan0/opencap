@@ -2,6 +2,7 @@
 //! the Rust parser and value functions.
 
 use opentag_core::config::DType;
+use opentag_core::time::Timestamp;
 use opentag_core::value::Value;
 use opentag_driver_simulator::{compute, parse_address, SimParams};
 use serde_json::Value as Json;
@@ -34,7 +35,7 @@ fn valid_vectors() {
                 continue;
             }
         };
-        let now = chrono::DateTime::from_timestamp_millis(v["at_ms"].as_i64().unwrap()).unwrap();
+        let now = Timestamp::from_unix_millis(v["at_ms"].as_i64().unwrap()).unwrap();
         let reads = v["reads"].as_u64().unwrap_or(1);
         let got = compute(&parsed, dt, now, p.epoch_ms, reads);
         let want = &v["expected"];

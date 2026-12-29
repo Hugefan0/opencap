@@ -298,6 +298,7 @@ impl ConfigWriter {
             data: Json::Null,
             comments_lost: Vec::new(),
             references_updated: Vec::new(),
+            dry_run: false,
         };
         if new == old {
             return Ok(done);

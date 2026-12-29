@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 
 use opentag_api::{BrowseFailure, BrowseTarget, FieldCheckFailure, FieldCheckRequest};
+use opentag_core::config::device_files::check_unsaved;
 use opentag_core::config::loader::from_json;
 use opentag_core::config::{read_config, Channel, Device};
 use opentag_core::driver::{BrowseRequest, BrowseResult, DriverError};
@@ -26,6 +27,12 @@ fn device_from(value: Value) -> Result<Device, String> {
 }
 
 impl Poller {
+    /// The device of a request that is not in the project. It names no file that the project does not (D-772).
+    fn unsaved(&self, device: Value) -> Result<Device, String> {
+        check_unsaved(&self.config_dir, &device)?;
+        device_from(device)
+    }
+
     /// A worker for one device, apart from the project and the tag store: it does what it is asked and polls nothing. `Err`: the
     /// driver refuses the settings of the device.
     fn worker_apart(&self, device: Device) -> Result<Arc<ChannelWorker>, String> {
@@ -34,7 +41,7 @@ impl Poller {
             return Err(e);
         }
         let plans = [(device.id.clone(), Arc::new(plan))].into_iter().collect();
-        let channel = Channel { name: device.channel.clone(), enabled: true, devices: vec![device] };
+        let channel = Channel::new(device.channel.clone(), vec![device]);
         let store = Arc::new(TagStore::new());
         Ok(ChannelWorker::new(&channel, &plans, store, self.factory.clone(), WorkerOptions::default()))
     }
@@ -42,7 +49,7 @@ impl Poller {
     /// `POST /api/v1/devices/test`: read a device that need not be in the project. A device that does not answer is a result, not
     /// an error.
     pub(super) async fn test_device_json(&self, device: Value) -> Result<Value, String> {
-        let device = device_from(device)?;
+        let device = self.unsaved(device)?;
         let started = Instant::now();
         let failed = |stage: &str, error: String| {
             let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -124,7 +131,7 @@ impl Poller {
         };
         let (device, polled) = match target {
             BrowseTarget::Device(id) => (self.device_of_the_project(&id).await?, self.worker_for(&id)),
-            BrowseTarget::Unsaved(value) => (device_from(value).map_err(BrowseFailure::Invalid)?, None),
+            BrowseTarget::Unsaved(value) => (self.unsaved(value).map_err(BrowseFailure::Invalid)?, None),
         };
         // A protocol without a browse service says so before any connection is tried: a refused connection must not hide the
         // real reason.

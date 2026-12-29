@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "area": "scaling",
+ "description": "scale.dtype: the type of the value after scaling (round half to even, range check).",
+ "generated_by": "hand",
+ "vectors": [
+  {"id":"dtype-half-down","description":"2.5 rounds to the even 2.","input":{"scale":{"type":"linear","raw_lo":0.0,"raw_hi":10.0,"eng_lo":0.0,"eng_hi":5.0,"dtype":"int16"},"raw":{"t":"int","v":"5"}},"expected":{"value":{"t":"int","v":"2"}}},
+  {"id":"dtype-half-up","description":"1.5 rounds to the even 2.","input":{"scale":{"type":"linear","raw_lo":0.0,"raw_hi":10.0,"eng_lo":0.0,"eng_hi":5.0,"dtype":"int16"},"raw":{"t":"int","v":"3"}},"expected":{"value":{"t":"int","v":"2"}}},
+  {"id":"dtype-half-negative","description":"-2.5 rounds to the even -2.","input":{"scale":{"type":"linear","raw_lo":0.0,"raw_hi":10.0,"eng_lo":0.0,"eng_hi":5.0,"negate":true,"dtype":"int16"},"raw":{"t":"int","v":"5"}},"expected":{"value":{"t":"int","v":"-2"}}},
+  {"id":"dtype-top","description":"The top of the type.","input":{"scale":{"type":"linear","dtype":"uint8"},"raw":{"t":"int","v":"255"}},"expected":{"value":{"t":"int","v":"255"}}},
+  {"id":"dtype-above","description":"One above the type is an error (bad_decode).","input":{"scale":{"type":"linear","dtype":"uint8"},"raw":{"t":"int","v":"256"}},"expected":{"error":"256 does not fit uint8"}},
+  {"id":"dtype-below","description":"A negative value in an unsigned type is an error.","input":{"scale":{"type":"linear","dtype":"uint16"},"raw":{"t":"int","v":"-1"}},"expected":{"error":"-1 does not fit uint16"}},
+  {"id":"dtype-bcd","description":"A BCD type has the range of its digits.","input":{"scale":{"type":"linear","raw_hi":100000.0,"eng_hi":100000.0,"dtype":"bcd16"},"raw":{"t":"int","v":"10000"}},"expected":{"error":"10000 does not fit bcd16"}},
+  {"id":"dtype-float64","description":"float64 is what a scale without a dtype gives.","input":{"scale":{"type":"linear","raw_hi":10.0,"eng_hi":5.0,"dtype":"float64"},"raw":{"t":"int","v":"5"}},"expected":{"value":{"t":"float","v":"2.5"}}}
+ ]
+}

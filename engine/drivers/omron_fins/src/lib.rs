@@ -18,6 +18,8 @@ pub mod params;
 pub mod plan;
 pub mod wire;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -254,23 +256,29 @@ impl Driver for FinsDriver {
         Some(self.timeout() * 2 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let port = u16::try_from(self.device.port).unwrap_or(0);
         let p = &self.params;
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
         let opened = match p.transport {
-            Transport::Udp => Conn::udp(&self.device.host, port, p.local_port, self.route(), p.src_node).await,
-            Transport::Tcp => Conn::tcp(&self.device.host, port, self.route(), p.src_node, self.timeout()).await,
+            Transport::Udp => Conn::udp(&self.device.host, port, bind, p.local_port, self.route(), p.src_node).await,
+            Transport::Tcp => Conn::tcp(&self.device.host, port, bind, self.route(), p.src_node, self.timeout()).await,
         };
         match opened {
             Ok(conn) => {
-                debug!(device = %self.device.id, da1 = conn.route.da1, sa1 = conn.route.sa1, tcp = conn.is_tcp(), "omron_fins connect");
+                debug!(device = %self.device.id, da1 = conn.route.da1, sa1 = conn.route.sa1, tcp = conn.is_tcp(), "omron_fins.connect");
                 self.conn = Some(conn);
                 self.cpu_error_logged = false;
                 Ok(())
             }
             Err(reason) => {
-                debug!(device = %self.device.id, reason = %reason, "omron_fins connect failed");
+                debug!(device = %self.device.id, reason = %reason, "omron_fins.connect_failed");
                 Err(DriverError::ConnectionLost(format!("{}: connect failed: {reason}", self.where_())))
             }
         }
@@ -278,7 +286,7 @@ impl Driver for FinsDriver {
 
     async fn close(&mut self) {
         if self.conn.take().is_some() {
-            debug!(device = %self.device.id, "omron_fins close");
+            debug!(device = %self.device.id, "omron_fins.close");
         }
     }
 
@@ -359,7 +367,7 @@ impl Driver for FinsDriver {
             }
             let bytes = data[i].take().expect("read");
             out.extend(tag_values(decode_range(r, &bytes, &self.params), ts, |tag, e| {
-                debug!(device = %self.device.id, %tag, reason = %e, "omron_fins decode error");
+                debug!(device = %self.device.id, %tag, reason = %e, "omron_fins.decode_error");
             }));
         }
         Ok(out)

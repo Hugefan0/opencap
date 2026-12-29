@@ -29,6 +29,8 @@ mod subscribe;
 pub mod symbols;
 pub mod value;
 
+use opentag_core::net;
+
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -456,7 +458,7 @@ impl AdsDriver {
                     out.extend(span.slices.iter().map(|s| (s.tag.clone(), value(s))));
                 }
                 Asked::Code(code) if span.slices.len() > 1 => {
-                    debug!(code, "ads read refused; reading the parts one by one");
+                    debug!(code, "ads.read_refused");
                     for s in &span.slices {
                         let alone = plan::Slice { at: 0, ..s.clone() };
                         let value =
@@ -498,7 +500,7 @@ impl AdsDriver {
                 Ok(()) => {}
                 Err(DriverError::BlockConfig(m)) => {
                     // a device that has symbols and no data types: plain variables still read
-                    debug!(reason = %m, "ads: no data type table");
+                    debug!(reason = %m, "ads.no_data_types");
                     if let Some(t) = self.table.as_mut() {
                         t.set_types(Vec::new());
                     }
@@ -600,6 +602,10 @@ impl Driver for AdsDriver {
         Some(self.timeout() * 3 + Duration::from_secs(1))
     }
 
+    fn peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.conn.as_ref().map(|c| c.peer)
+    }
+
     async fn connect(&mut self) -> Result<(), DriverError> {
         self.close().await;
         let w = self.where_();
@@ -610,9 +616,12 @@ impl Driver for AdsDriver {
         let target = AmsAddr { net_id: target_net, port: self.params.ams_port };
         let port = u16::try_from(self.device.port).unwrap_or(DEFAULT_PORT);
         let frame_limit = self.params.max_upload_bytes + 4096;
+        let bind = net::bind_address(&self.device.params)
+            .map_err(|e| DriverError::ConnectionLost(format!("{}: {e}", self.where_())))?;
         let conn = Conn::open(
             &self.device.host,
             port,
+            bind,
             target,
             self.params.source_net_id,
             self.params.source_port,
@@ -631,7 +640,7 @@ impl Driver for AdsDriver {
         // TCP connects to a router; ask the device for its info to learn that the route and the port are right
         match self.ask(Request::ReadDeviceInfo, "connect").await {
             Ok(Ok(_)) => {
-                debug!(device = %self.device.id, target = %target.net_id, port = target.port, "ads connect");
+                debug!(device = %self.device.id, target = %target.net_id, port = target.port, "ads.connect");
                 Ok(())
             }
             Ok(Err(code)) => {
@@ -659,7 +668,7 @@ impl Driver for AdsDriver {
         self.version = None;
         self.checked = None;
         if self.conn.take().is_some() {
-            debug!(device = %self.device.id, "ads close");
+            debug!(device = %self.device.id, "ads.close");
         }
     }
 
@@ -680,7 +689,7 @@ impl Driver for AdsDriver {
             Work::Symbols(syms) => self.read_symbols(syms, &mut out).await?,
         }
         Ok(tag_values(out, ts, |tag, e| {
-            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "ads read");
+            debug!(device = %self.device.id, %tag, reason = %e, quality = e.quality.as_str(), "ads.read");
         }))
     }
 
