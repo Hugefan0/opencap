@@ -531,6 +531,22 @@ async fn subscribed(
     d.connect().await.unwrap();
     let block = plan(&d, &tags(list));
     assert!(block.subscribed());
+    // The outstation reports its start once, before the integrity poll of the connect is answered or just after it. In the
+    // second case the driver owes another integrity poll, which repeats the values: it is done before a test counts them.
+    let station = d.station();
+    let settled = || {
+        let s = station.lock().unwrap();
+        s.counters.unsolicited_responses > 0 && !s.need_integrity
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !settled() {
+            // a read right after a poll is answered from it, so one may not be enough
+            d.read(block.as_ref()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the outstation reports its start and answers the integrity poll");
     let request = opentag_core::driver::SubscribeRequest {
         groups: vec![opentag_core::driver::SubscribeGroup { rate_ms: 60_000, blocks: vec![block] }],
     };
