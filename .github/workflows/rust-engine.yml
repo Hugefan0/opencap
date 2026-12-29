@@ -358,8 +358,8 @@ jobs:
         run: |
           base=https://github.com/nats-io/nats-server/releases/download/v2.15.4
           file=nats-server-v2.15.4-linux-amd64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$file" "$base/$file"
-          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$file" "$base/$file"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
           (cd "$RUNNER_TEMP" && grep " $file\$" SHA256SUMS | sha256sum -c -)
           mkdir "$RUNNER_TEMP/nats" && tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/nats"
           echo "OPENTAG_TEST_NATS_SERVER=$RUNNER_TEMP/nats/nats-server-v2.15.4-linux-amd64/nats-server" >> "$GITHUB_ENV"
@@ -367,8 +367,8 @@ jobs:
         run: |
           java -version
           base=https://archive.apache.org/dist/kafka/3.9.2
-          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz" "$base/kafka_2.13-3.9.2.tgz"
-          curl -fsSL -o "$RUNNER_TEMP/kafka.tgz.sha512" "$base/kafka_2.13-3.9.2.tgz.sha512"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kafka.tgz" "$base/kafka_2.13-3.9.2.tgz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kafka.tgz.sha512" "$base/kafka_2.13-3.9.2.tgz.sha512"
           want="$(tr -d ' \n' < "$RUNNER_TEMP/kafka.tgz.sha512" | sed 's/.*://' | tr 'A-F' 'a-f')"
           have="$(sha512sum "$RUNNER_TEMP/kafka.tgz" | cut -d' ' -f1)"
           [ "$want" = "$have" ] || { echo "the Kafka download does not match its published SHA-512"; exit 1; }
