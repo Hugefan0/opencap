@@ -111,6 +111,7 @@ pub struct Proxy {
 
 struct ProxyState {
     target: SocketAddr,
+    other: Mutex<Option<SocketAddr>>,
     held: AtomicBool,
     refuse: AtomicBool,
     accepted: AtomicUsize,
@@ -130,6 +131,7 @@ impl Proxy {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(ProxyState {
             target,
+            other: Mutex::new(None),
             held: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             accepted: AtomicUsize::new(0),
@@ -145,8 +147,9 @@ impl Proxy {
                 if st.refuse.load(Relaxed) {
                     continue; // dropped: the client sees the connection close
                 }
-                st.accepted.fetch_add(1, Relaxed);
-                let Ok(server) = TcpStream::connect(st.target).await else {
+                let second = st.accepted.fetch_add(1, Relaxed) % 2 == 1;
+                let target = st.other.lock().unwrap().filter(|_| second).unwrap_or(st.target);
+                let Ok(server) = TcpStream::connect(target).await else {
                     continue;
                 };
                 let conn = token.child_token();
@@ -158,6 +161,12 @@ impl Proxy {
             }
         });
         Self { port, state, stop }
+    }
+
+    /// Every second connection goes to `other` from now on: a client that asks for the endpoints first gets those of one server and
+    /// opens its session at the other.
+    pub fn every_second_to(&self, other: SocketAddr) {
+        *self.state.other.lock().unwrap() = Some(other);
     }
 
     /// Connections accepted so far.

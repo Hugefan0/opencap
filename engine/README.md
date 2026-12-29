@@ -191,7 +191,7 @@ None of them is built with a driver.
 | Folder | What it is |
 |---|---|
 | `ui/` | The web UI: plain JavaScript without a build step, compiled into the program. `ui-vendor/` builds its script editor |
-| `vendor/` | libplctag as it is compiled in, and an empty list of root certificates in place of `webpki-roots` (D-602) |
+| `vendor/` | libplctag as it is compiled in, an empty list of root certificates in place of `webpki-roots` (D-602), and `async-opcua-crypto` with two functions more (D-802) |
 | `peers/bacnet/` | A workspace of its own: the BACnet driver against a second implementation, tests only (D-301) |
 | `spikes/`, `ui-spike/` | Experiments behind a decision. Not part of the engine |
 

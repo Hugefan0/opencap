@@ -433,9 +433,14 @@ impl Node {
         self.http("GET", &path, "vera", None).1[tag]["value"].clone()
     }
 
+    /// All that is in the engine's log.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("engine.log")).unwrap_or_default()
+    }
+
     /// The lines of the engine's log with this event.
     pub fn logged(&self, event: &str) -> Vec<Value> {
-        let log = std::fs::read_to_string(self.dir.join("engine.log")).unwrap_or_default();
+        let log = self.log();
         let lines = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
         lines.filter(|line| line["event"] == event).collect()
     }

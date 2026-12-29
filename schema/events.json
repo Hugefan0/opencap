@@ -3401,6 +3401,17 @@
       "fix": ""
     },
     {
+      "name": "opcua_client.private_key_not_encrypted",
+      "levels": ["warning"],
+      "source": "opcua_client",
+      "since": "3.2.0",
+      "required": {"device": "string"},
+      "optional": {},
+      "message": "The private key of {device} has no password, although a variable for one is named.",
+      "cause": "`private_key_password_env` is set and the file in `private_key` has the key as it is: whoever can read the file has the key.",
+      "fix": "Encrypt the key (`openssl pkcs8 -topk8 -v2 aes-256-cbc -in OLD.pem -out NEW.pem`), or remove `private_key_password_env`."
+    },
+    {
       "name": "s7.block_rejected",
       "levels": ["warning"],
       "source": "s7",

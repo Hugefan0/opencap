@@ -28,6 +28,10 @@ pub struct OpcUaParams {
     pub allow_insecure_password: bool,
     pub certificate: Option<String>,
     pub private_key: Option<String>,
+    /// the variable with the password of the encrypted private key (D-802)
+    pub private_key_password_env: Option<String>,
+    /// the one certificate the server must have, instead of `trusted/` (D-803)
+    pub server_certificate: Option<String>,
     /// client certificate store (own/, trusted/, rejected/); defaults to a folder of the user's own state directory
     /// (`pki::default_dir`, D-658)
     pub pki_dir: Option<String>,
@@ -149,6 +153,8 @@ impl OpcUaParams {
             allow_insecure_password: p.flag("allow_insecure_password", false)?,
             certificate,
             private_key,
+            private_key_password_env: string(&p, "private_key_password_env")?,
+            server_certificate: string(&p, "server_certificate")?,
             pki_dir: string(&p, "pki_dir")?,
             trust_server_certs: p.flag("trust_server_certs", false)?,
             application_uri: string(&p, "application_uri")?.unwrap_or_else(|| "urn:opentag:client".into()),

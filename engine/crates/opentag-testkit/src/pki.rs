@@ -110,6 +110,19 @@ impl Authority {
         Arc::new(config)
     }
 
+    /// The settings of a server that shows `own` and asks nobody for a certificate, with every version of TLS there is.
+    pub fn open_server(own: &Signed) -> Arc<ServerConfig> {
+        let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("the versions of TLS")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(&own.certificate).expect("a certificate")],
+                PrivateKeyDer::from_pem_file(&own.private_key).expect("a key"),
+            );
+        Arc::new(config.expect("a certificate with its key"))
+    }
+
     /// The settings of a client of the same kind; without `own` it shows no certificate.
     pub fn client(&self, own: Option<&Signed>, version: &'static SupportedProtocolVersion) -> Arc<ClientConfig> {
         let mut roots = RootCertStore::empty();

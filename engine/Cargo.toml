@@ -20,6 +20,7 @@ members = [
     "north/*",                        # one crate per north protocol (Sparkplug B: #51)
     "vendor/webpki-roots-empty",      # an empty trust-anchor list under the name webpki-roots (D-602), see [patch.crates-io]
 ]
+exclude = ["vendor/async-opcua-crypto"] # somebody else's source: not formatted and not checked by clippy
 
 [workspace.package]
 version = "3.1.0"          # FirmVersion in the payload is "opentag-<version>"
@@ -98,6 +99,8 @@ unicode-normalization = "0.1"
 # system's trust store or the connection's `ca_file`), so the crate is replaced by an empty list. See vendor/webpki-roots-empty.
 [patch.crates-io]
 webpki-roots = { path = "vendor/webpki-roots-empty" }
+# with a private key from memory and a pinned certificate, until async-opcua 0.20 (D-802). See vendor/async-opcua-crypto/VENDORED.md.
+async-opcua-crypto = { path = "vendor/async-opcua-crypto" }
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "tls: true",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "bus": {
+        "type": "nats",
+        "servers": [
+          "nats://nats.example"
+        ],
+        "certificate": "/etc/opentag/line.pem",
+        "private_key": "/etc/opentag/line.key"
+      }
+    }
+  }
+}

@@ -13,8 +13,9 @@
 //!   rarely unique, and the server would silently discard the second message of a pair).
 //! - What waits: a server that is away, a timeout, a refused login, a subject no stream stores, a full or failing stream.
 //!   What is rejected for good (a dead letter): a message the server's `max_payload` or the stream's `max_msg_size` cannot take.
-//! - TLS (rustls with ring, certificates verified against `ca_file` or the system's authorities), a token or a user and
-//!   password from environment variables. The credentials are read when the connection is opened and never stored or logged.
+//! - TLS (rustls with ring, certificates verified against `ca_file` or the system's authorities, a certificate of the engine's
+//!   own for a server that asks for one). The login is a token, a user and password or the seed of an NKey from environment
+//!   variables, or a credentials file, which is read when the connection is opened (D-801). None of it is stored or logged.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -22,12 +23,13 @@ use std::time::Duration;
 
 use async_nats::connection::State;
 use async_nats::jetstream::{self, context::PublishErrorKind, ErrorCode};
-use async_nats::{ConnectOptions, Event, HeaderMap};
+use async_nats::{ConnectErrorKind, ConnectOptions, Event, HeaderMap};
 use opentag_core::config::streams::{nats_subject_ok, NatsAuth, NatsConnection, SinkSpec};
 use opentag_core::sync::lock;
-use opentag_datalogger::sink::ca_file;
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use tokio::runtime::Handle;
 
+use super::tls::{explained, Tls};
 use super::{millis, wait, with_causes, Secrets};
 use crate::streams::out::{Item, SendError, Sender};
 
@@ -118,11 +120,7 @@ impl NatsSender {
                 std::future::ready(())
             });
         if cfg.encrypted() {
-            options = options.require_tls(true);
-            if let Some(ca) = &cfg.ca_file {
-                ca_file::certificates(ca).map_err(|why| format!("nats: {why}"))?; // the client would say what is in the file
-                options = options.add_root_certificates(PathBuf::from(ca));
-            }
+            options = with_tls(options.require_tls(true), cfg).map_err(|why| format!("nats: {why}"))?;
         }
         options = match cfg.auth {
             NatsAuth::None => options,
@@ -132,14 +130,41 @@ impl NatsSender {
                     (self.secrets.required(&cfg.user_env)?, self.secrets.required(&cfg.password_env)?);
                 options.user_and_password(user, password)
             }
+            NatsAuth::NkeyEnv => options.nkey(self.secrets.required(&cfg.nkey_env)?.trim().to_string()),
+            NatsAuth::CredsFile => {
+                let path = cfg.creds_file.as_deref().unwrap_or_default();
+                let creds = opentag_tls::secret_text("creds_file", path, "NATS credentials")
+                    .map_err(|why| format!("nats: {why}"))?;
+                // the error of the library may repeat what it could not read
+                options.credentials(&creds).map_err(|_| {
+                    format!("nats: creds_file {path}: not a credentials file (a user's JWT and the seed that belongs to it)")
+                })?
+            }
         };
         let connecting = options.connect(cfg.servers.clone());
         let client = tokio::time::timeout(self.timeout + Duration::from_secs(1), connecting)
             .await
             .map_err(|_| format!("nats: no connection to {} in time", self.servers()))?
-            .map_err(|e| format!("nats: cannot connect to {}: {}", self.servers(), with_causes(&e)))?;
+            .map_err(|e| match (e.kind(), &cfg.nkey_env) {
+                // the client could not sign: a server that refuses the login is an authorization violation
+                (ConnectErrorKind::Authentication, Some(name)) => {
+                    format!("nats: the value of {name} is not the seed of an NKey (SU...)")
+                }
+                _ => format!(
+                    "nats: cannot connect to {}: {}",
+                    self.servers(),
+                    explained(with_causes(&e), self.ended(&e))
+                ),
+            })?;
         let js = jetstream::ContextBuilder::new().timeout(self.timeout).build(client.clone());
         Ok(Session { client, js })
+    }
+
+    /// How the operating system says that an encrypted connection ended.
+    fn ended(&self, e: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
+        let causes = std::iter::successors(Some(e), |e| e.source());
+        let io = causes.filter_map(|e| e.downcast_ref::<std::io::Error>()).last();
+        io.filter(|_| self.cfg.encrypted()).map(std::io::Error::kind)
     }
 
     fn servers(&self) -> String {
@@ -181,6 +206,30 @@ impl Sender for NatsSender {
         };
         wait(limit, work).map_err(|why| self.with_what_the_server_said(why))?;
         Ok("the server answers and lets the engine in".into())
+    }
+}
+
+/// Whom the client trusts and the certificate it shows. The files are read here once before the client gets them: it would
+/// repeat in its error what it could not read.
+fn with_tls(options: ConnectOptions, cfg: &NatsConnection) -> Result<ConnectOptions, String> {
+    let tls = Tls {
+        ca_file: cfg.ca_file.clone(),
+        trust: cfg.trust_server_certificate,
+        certificate: cfg.certificate.clone(),
+        private_key: cfg.private_key.clone(),
+    };
+    let own = tls.identity()?.is_some();
+    tls.authorities()?;
+    if tls.trust || own {
+        return Ok(options.tls_client_config(tls.client_config()?));
+    }
+    let Some(ca) = &tls.ca_file else { return Ok(options) };
+    // with a finished configuration the client reads the authorities of the system too, and stops when one of them cannot be
+    // read: only where it is needed. It takes the names of PEM files.
+    if CertificateDer::pem_file_iter(ca).is_ok_and(|mut found| found.next().is_some()) {
+        Ok(options.add_root_certificates(PathBuf::from(ca)))
+    } else {
+        Ok(options.tls_client_config(tls.client_config()?))
     }
 }
 

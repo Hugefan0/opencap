@@ -15,7 +15,7 @@ use rustls::server::danger::ClientCertVerifier;
 use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
-pub use files::{certificates, check_key_is_private, private_key};
+pub use files::{certificates, check_key_is_private, identity, private_key, secret_text, Identity};
 pub use peer::Peer;
 pub use rustls::pki_types::ServerName;
 pub use tokio_rustls::{TlsAcceptor, TlsConnector};
