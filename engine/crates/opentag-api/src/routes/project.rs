@@ -33,10 +33,9 @@ pub(crate) fn routes() -> Router<App> {
 /// The whole project; `?download=true` as a file.
 async fn export(State(app): State<App>, params: Params) -> Answer {
     off_runtime(move || {
-        let project = app.reader()?.export()?;
-        let revision = project["revision"].as_str().unwrap_or_default();
+        let (revision, project) = app.reader()?.export()?;
         let name = format!("attachment; filename=\"opentag-config-{revision}.json\"");
-        let mut answer = answer::revised(project)?;
+        let mut answer = answer::with_revision(answer::written("application/json", project), &revision);
         if params.flag("download") {
             answer::put_header(&mut answer, header::CONTENT_DISPOSITION, &name);
         }

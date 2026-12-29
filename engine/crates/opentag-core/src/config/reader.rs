@@ -5,6 +5,7 @@
 //! Nothing here writes. `status` of an error is the HTTP status the API answers with.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use super::logger_edit::history_sources;
 use super::writes::WriteFailure;
 use super::{config_revision, groups, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
 use super::{Channel, DType, Device, ProjectV2};
+use crate::chunks::{Chunks, InJsonString};
 use crate::pyfmt::py_repr_str as r;
 use crate::time::{Digits, Zone};
 
@@ -339,18 +341,29 @@ impl ConfigReader {
         })
     }
 
-    /// The config files' texts: a backup, or a body for a later import.
-    pub fn export(&self) -> Result<Json, ReadError> {
-        let names: &[&str] = &V2_FILES;
-        let mut files = Map::new();
-        for name in names {
-            if let Ok(text) = store::text(&self.dir, name) {
-                files.insert((*name).to_string(), Json::String(text));
+    /// The config files' texts: a backup, or a body for a later import. The document as text, and its revision.
+    pub fn export(&self) -> Result<(String, Chunks), ReadError> {
+        let failed = |e: &dyn std::fmt::Display| ReadError::new(500, e.to_string());
+        let mut files = Chunks::new();
+        for name in V2_FILES {
+            // written apart: one that cannot be read is left out, and leaves nothing of itself behind
+            let mut text = Chunks::new();
+            if store::write_text(&self.dir, name, &mut InJsonString(&mut text)).is_ok() {
+                let comma = if files.is_empty() { "" } else { "," };
+                write!(files, "{comma}{}:\"", json!(name)).map_err(|e| failed(&e))?;
+                files.append(text);
+                write!(files, "\"").map_err(|e| failed(&e))?;
             }
         }
-        Ok(
-            json!({"format": "opentag-config", "version": 1, "opentag": crate::FIRM_VERSION, "revision": self.revision(), "files": files}),
-        )
+        let revision = self.revision();
+        let head =
+            json!({"format": "opentag-config", "version": 1, "opentag": crate::FIRM_VERSION, "revision": revision});
+        let head = head.to_string();
+        let mut document = Chunks::new();
+        write!(document, "{},\"files\":{{", &head[..head.len() - 1]).map_err(|e| failed(&e))?;
+        document.append(files);
+        write!(document, "}}}}").map_err(|e| failed(&e))?;
+        Ok((revision, document))
     }
 
     /// `GET /api/v1/project/status`: the files, whether they load, and the counts.
@@ -433,6 +446,38 @@ mod tests {
         let dev = rd.get_device("Site 2/PLC10").unwrap();
         assert!(dev.get("map_entry").is_none() && dev.get("override").is_none());
         assert!(rd.summary().unwrap()["files"].get(PROJECT_FILE).is_some());
+    }
+
+    /// From the database piece by piece, and from the files: always what the two texts are in one document.
+    #[test]
+    fn the_export_is_the_two_texts_in_a_document() {
+        let d = dir("export");
+        let mut p = devices();
+        p["version"] = json!(2);
+        p["title"] = json!("a \"quote\", a \\ and a\nline, é");
+        std::fs::write(d.join(PROJECT_FILE), p.to_string()).unwrap();
+        let export = || {
+            let (revision, document) = ConfigReader::new(&d).export().unwrap();
+            let mut files = Map::new();
+            for name in V2_FILES {
+                if let Ok(text) = store::text(&d, name) {
+                    files.insert(name.to_string(), json!(text));
+                }
+            }
+            let expected = json!({"format": "opentag-config", "version": 1, "opentag": crate::FIRM_VERSION,
+                                  "revision": config_revision(&d), "files": files});
+            assert_eq!(String::from_utf8(document.into_vec()).unwrap(), expected.to_string());
+            assert_eq!(revision, config_revision(&d));
+            files.len()
+        };
+        assert_eq!(export(), 1, "a project and no settings");
+        std::fs::write(d.join("node.yaml"), "instance: \"n\"   # a comment\n").unwrap();
+        assert_eq!(export(), 2);
+        store::move_in(&d).unwrap();
+        assert!(store::is_there(&d));
+        assert_eq!(export(), 2, "from the database");
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(export(), 0, "nothing at all");
     }
 
     #[test]

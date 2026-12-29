@@ -1,5 +1,6 @@
 //! An engine that polls one device, for the tests that do not need one of their own.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use serde_json::{json, Map, Value};
 use opentag_api::{
     BrowseFailure, BrowseTarget, DerivedFailure, EngineView, FieldCheckFailure, FieldCheckRequest, ReadOnceError,
 };
+use opentag_core::chunks::Chunks;
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::DType;
 use opentag_core::driver::{BrowseNode, BrowseRequest, BrowseResult};
@@ -40,8 +42,10 @@ impl EngineView for Engine {
         json!({"status": "ok", "mqtt_connected": true})
     }
 
-    fn metrics(&self) -> String {
-        "# HELP poll_requests_total x\n".into()
+    fn metrics(&self) -> Chunks {
+        let mut text = Chunks::new();
+        text.write_all(b"# HELP poll_requests_total x\n").unwrap();
+        text
     }
 
     /// Ready after the first reload.
