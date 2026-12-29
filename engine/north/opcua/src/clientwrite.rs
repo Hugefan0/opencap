@@ -333,7 +333,10 @@ impl ClientWrites {
                 let (session, token) = (context.session.clone(), context.token.clone());
                 move || {
                     let session = session.read();
-                    session.user_token() == Some(&token) && session.deadline() >= Instant::now()
+                    // a session that was closed keeps its token
+                    session.is_activated()
+                        && session.user_token() == Some(&token)
+                        && session.deadline() >= Instant::now()
                 }
             }),
             certificate: certificate.and_then(|c| self.trusted_file(c)),
@@ -451,4 +454,91 @@ fn value_of(data_type: DataTypeId, item: &Asked) -> Result<Json, Refused> {
         return wrong("it is not a value that can be written".into());
     }
     Ok(json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(value: Variant) -> Asked {
+        Asked { node: NodeId::null(), value: DataValue::value_only(value), in_part: false }
+    }
+
+    #[test]
+    fn a_value_is_taken_when_it_has_the_type_of_the_variable() {
+        let long = "x".repeat(300);
+        let cases = [
+            (DataTypeId::Boolean, Variant::from(true), json!(true)),
+            (DataTypeId::SByte, Variant::from(-8i8), json!(-8)),
+            (DataTypeId::Byte, Variant::from(200u8), json!(200)),
+            (DataTypeId::Int16, Variant::from(i16::MIN), json!(i16::MIN)),
+            (DataTypeId::UInt16, Variant::from(u16::MAX), json!(u16::MAX)),
+            (DataTypeId::Int32, Variant::from(i32::MIN), json!(i32::MIN)),
+            (DataTypeId::UInt32, Variant::from(u32::MAX), json!(u32::MAX)),
+            (DataTypeId::Int64, Variant::from(i64::MIN), json!(i64::MIN)),
+            (DataTypeId::UInt64, Variant::from(u64::MAX), json!(u64::MAX)),
+            (DataTypeId::Float, Variant::from(0.1f32), json!(0.1)),
+            (DataTypeId::Double, Variant::from(0.1f64), json!(0.1)),
+            (DataTypeId::String, Variant::from(long.as_str()), json!(long)),
+        ];
+        for (data_type, value, json) in &cases {
+            assert_eq!(value_of(*data_type, &asked(value.clone())), Ok(json.clone()), "{data_type:?}");
+            for (other, ..) in cases.iter().filter(|(other, ..)| other != data_type) {
+                let refused = value_of(*other, &asked(value.clone())).unwrap_err();
+                assert_eq!(refused.why, Why::Type, "{value:?} as {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_value_is_refused() {
+        let none = Variant::String(opcua::types::UAString::null());
+        for (data_type, value) in [
+            (DataTypeId::Double, Variant::from(f64::NAN)),
+            (DataTypeId::Double, Variant::from(f64::INFINITY)),
+            (DataTypeId::Float, Variant::from(f32::NAN)),
+            (DataTypeId::Float, Variant::from(f32::NEG_INFINITY)),
+            (DataTypeId::String, none),
+            (DataTypeId::Int16, Variant::from(vec![1i16])),
+            (DataTypeId::Int16, Variant::Empty),
+        ] {
+            assert_eq!(value_of(data_type, &asked(value.clone())).unwrap_err().why, Why::Type, "{value:?}");
+        }
+        let empty = Asked { value: DataValue::default(), ..asked(Variant::Empty) };
+        assert_eq!(value_of(DataTypeId::Int16, &empty).unwrap_err().why, Why::Type);
+        let good = DataValue { status: Some(StatusCode::Good), ..DataValue::value_only(1i16) };
+        assert_eq!(value_of(DataTypeId::Int16, &Asked { value: good, ..asked(Variant::Empty) }), Ok(json!(1)));
+    }
+
+    #[test]
+    fn only_the_token_of_a_user_who_may_write_over_an_encrypted_connection_says_so() {
+        struct No;
+        #[async_trait]
+        impl TagWriter for No {
+            fn is_writable(&self, _: &Device, _: &Tag) -> bool {
+                false
+            }
+            fn may_write(&self, _: &str, _: &Device, _: &Tag) -> bool {
+                false
+            }
+            async fn write(&self, _: Arc<Client>, _: &str, _: &str, _: Result<Json, Refused>) -> Result<(), Refused> {
+                Ok(())
+            }
+        }
+        let user = |role: Option<&str>| User { name: "u".into(), role: role.map(String::from) };
+        let users = BTreeMap::from([("user0".into(), user(Some("operator"))), ("user1".into(), user(None))]);
+        let pki = std::path::Path::new("pki");
+        let writes = ClientWrites::new(Arc::new(No), users, Arc::default(), pki, CancellationToken::new());
+        let secure = MessageSecurityMode::SignAndEncrypt;
+        for (id, mode, marked) in [
+            ("user0", secure, true),
+            ("user0", MessageSecurityMode::Sign, false),
+            ("user0", MessageSecurityMode::None, false),
+            ("user1", secure, false),
+            ("ANONYMOUS", secure, false),
+        ] {
+            let token = writes.token(UserToken(id.into()), mode);
+            assert_eq!((user_id(&token), token.0.ends_with(ENCRYPTED)), (id, marked), "{id} {mode:?}");
+        }
+    }
 }

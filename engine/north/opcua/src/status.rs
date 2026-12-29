@@ -227,6 +227,8 @@ pub fn describe(cfg: &OpcUaServerCfg) -> Json {
             "dynamic_tags_anonymous": cfg.dynamic_tags_anonymous,
             "users": users,
             "x509_users": cfg.x509_users,
+            // with a role that is worth something once the node lets this server write (RFC 0002)
+            "writers": cfg.write_roles().count(),
             "allow_insecure_remote": cfg.allow_insecure_remote,
             "pki_dir": cfg.pki_dir,
             "certificate": cfg.certificate,

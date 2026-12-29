@@ -23,6 +23,7 @@ use std::time::Duration;
 use opcua::client::ClientBuilder;
 use serde_json::{json, Value as Json};
 
+use common::writer::{Plant, CLIENT_URI, WRITES};
 use common::*;
 use opentag_core::value::Value;
 
@@ -89,6 +90,8 @@ enum Login<'a> {
     Plain,
     /// Basic256Sha256 SignAndEncrypt, the user, the certificate in this client PKI folder
     Secure(&'a Path, &'a str),
+    /// this security mode, this user of [`Plant`], the certificate in this folder
+    User(&'a str, &'a str, &'a Path),
 }
 
 impl Login<'_> {
@@ -112,6 +115,12 @@ impl Login<'_> {
                 (*uri).into(),
             ]
             .to_vec(),
+            Login::User(mode, user, pki) => {
+                let mut args = Login::Secure(pki, CLIENT_URI).args();
+                args[3] = (*mode).into();
+                (args[5], args[7]) = ((*user).into(), "pw".into());
+                args
+            }
         }
     }
 }
@@ -507,4 +516,18 @@ async fn milo_gets_an_alarm_that_went_active_before_it_connected_by_condition_re
     for d in [cpki, spki] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// A tag with a write grant (RFC 0002 phase 2) through Milo, the stack of Ignition's OPC UA connection: the user with the role writes
+/// it over an encrypted connection. Without the role, without the encryption and on every other tag it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn milo_writes_a_granted_tag_and_is_refused_elsewhere() {
+    let Some(m) = milo() else { return };
+    let plant = Plant::start("milo", true).await;
+    for (mode, user, tag, status) in WRITES {
+        let login = if mode == "None" { Login::Plain } else { Login::User(mode, user, &plant.keys) };
+        let r = run(&m, plant.rig.port, "write", &login, &[("node", format!("ns=2;s=SITE.PLC.{tag}"))]).await;
+        plant.judge(&r, (mode, user, tag, status));
+    }
+    plant.rig.stop().await;
 }

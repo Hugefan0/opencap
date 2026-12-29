@@ -1132,6 +1132,26 @@ Fields: `identity` (string), `user` (string), `endpoint` (string).
 
 Fields: `removed` (integer), `keep` (integer).
 
+### `opcua_server.write_abandoned`
+
+`warning`, since 3.3.0. The client of `user` did not wait for the answer to a write: of `asked` values `begun` were begun, and the rest was not sent.
+
+**Why:** The time that the client gives a request was over, or its connection broke, while a PLC took its time.
+
+**What to do:** See the audit log for what became of each value that was begun. Give the client a longer request timeout, or let it write fewer values at once.
+
+Fields: `user` (string), `begun` (integer), `asked` (integer).
+
+### `opcua_server.write_failed`
+
+`error`, since 3.3.0. A write of an OPC UA client ended with an error in opentag: `error`
+
+**Why:** A defect of opentag.
+
+**What to do:** See the audit log for whether the value was sent, and report the event.
+
+Fields: `error` (string).
+
 ### `opcua_server.x509_user_unreadable`
 
 `warning`, since 2.0.1. The user certificate `file` cannot be read; its user cannot sign in.
@@ -2314,7 +2334,7 @@ Fields: `error` (string); sometimes `action` (string), `request` (string).
 
 **What to do:** See in the audit log what was refused and correct that program or person. The suspension ends by itself after `writes.limits.suspension_minutes`.
 
-Fields: `who` (string), `until` (string).
+Fields: `who` (string), `until` (string); sometimes `via` (string).
 
 ### `write.read_back_mismatch`
 

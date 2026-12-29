@@ -3480,6 +3480,11 @@
               <template x-for="r in gr.roles" :key="r.name"><label class="check"><input type="checkbox" :name="r.name" x-model="r.on"> <span><span x-text="r.name"></span> <span class="muted small" x-text="r.hint"></span></span></label></template>
               <label><span x-text="t('writes.row_confirm')"></span> <select name="confirm" x-model="gr.confirm">
                 <option value="single" x-text="t('writes.confirm_single')"></option><option value="two_person" x-text="t('writes.confirm_two_person')"></option><option value="none" x-text="t('writes.confirm_none')"></option></select></label>
+              <div class="stack" id="wr-grant-ways" x-show="gr.ways.length">
+                <span x-text="t('writes.grant_ways')"></span>
+                <template x-for="w in gr.ways" :key="w.name"><label class="check"><input type="checkbox" :name="'way-' + w.name" x-model="w.on"> <span x-text="w.label"></span></label></template>
+                <p class="muted small" x-show="grOverUa()" x-text="t('writes.grant_way_opcua_hint')"></p>
+              </div>
             </fieldset>
             <fieldset id="wr-grant-device-switch">
               <legend x-text="t('writes.row_device')"></legend>

@@ -103,7 +103,7 @@ impl TagWriter for Writer {
             // who has none may do nothing with it: the server has refused them, or the check below does
             role: role.unwrap_or(Role::Viewer),
             client: client.application().into(),
-            via: Via::OpcUa(Arc::new(Asking { client: client.clone(), role: role, role_of })),
+            via: Via::OpcUa(Arc::new(Asking { client: client.clone(), role, role_of })),
         };
         let value = match (value, &role) {
             (Ok(_), None) => {

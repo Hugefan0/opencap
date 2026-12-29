@@ -103,6 +103,7 @@ async function main() {
       const policies = await page.locator("#ua-security-table tr[data-id=policies] td").innerText();
       check(policies.includes("None") && policies.includes("Basic256Sha256_SignAndEncrypt"), "the policies are listed: " + policies);
       if (!pseudo) check((await page.locator("#ua-security-table tr[data-id=anonymous] td").innerText()).trim() === "yes", "anonymous is shown");
+      if (!pseudo) check((await page.locator("#ua-security-table tr[data-id=writers] td").innerText()).trim() === "nobody", "and that nobody writes");
       check(await page.locator("#ua-none-warning").isVisible(), "a server offering policy None says so");
       check((await page.locator("#ua-security-table input").count()) === 0, "nothing on the security tab can be edited");
       await translated("#view-opcua", "security");

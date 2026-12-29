@@ -3004,6 +3004,7 @@ version = "3.2.0"
 dependencies = [
  "async-opcua",
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "opentag-alarms",
  "opentag-core",
