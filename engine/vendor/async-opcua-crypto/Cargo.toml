@@ -1,0 +1,33 @@
+# async-opcua-crypto 0.19.0 as published, with one addition: see VENDORED.md. `[patch.crates-io]` of the workspace selects it.
+[package]
+name = "async-opcua-crypto"
+version = "0.19.0"
+description = "OPC UA cryptography library"
+authors = ["Adam Lock <locka99@gmail.com>", "Einar Omang <einar@omang.com>"]
+homepage = "https://github.com/freeopcua/async-opcua"
+repository = "https://github.com/freeopcua/async-opcua"
+license = "MPL-2.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "opcua_crypto"
+test = false
+doctest = false
+
+[dependencies]
+aes = "0.8"
+async-opcua-types = "0.19.0"
+cbc = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+const-oid = { version = "0.9", features = ["db"] }
+gethostname = "0.5"
+hmac = "0.12"
+num-bigint-dig = "0.8.6"
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2", "sha1", "pem"] }
+serde = { version = "1", features = ["derive"] }
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.10", features = ["oid"] }
+tracing = { version = "0.1", features = ["log"] }
+x509-cert = { version = "0.2", features = ["builder", "hazmat"] }

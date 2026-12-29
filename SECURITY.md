@@ -76,7 +76,8 @@ contained, and tell the maintainers so the history can be cleaned.
 - **Least privilege.** The container image runs as a non-root user. The systemd unit runs
   as a dedicated user with a hardened sandbox, the Windows service as LocalService. None needs
   inbound access except the admin API port, the ports of the SCADA servers you switch on and, for a redundant pair, the
-  redundancy port (4850, UDP and TCP, from the peer only) and UDP 4851 on the witness host.
+  redundancy port (4850, UDP and TCP, from the peer only) and UDP 4851 on the witness host. The standby copies the project over that port
+  signed but readable, unless [`redundancy.tls`](docs/configuration/redundancy.md#copy-the-project-over-tls) is on.
 - **Network placement.** Run OpenTag on the OT side of the firewall or VPN. PLC protocols
   (Modbus, EtherNet/IP, S7) have no authentication, and neither have the Modbus TCP, IEC 104 and
   DNP3 servers OpenTag can run: limit their clients with `allowed_clients` and the firewall. OpenTag should

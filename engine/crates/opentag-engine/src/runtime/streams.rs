@@ -561,7 +561,8 @@ impl Poller {
         let (subdevice, iotgw, has_sparkplug) = {
             let loaded = rlock(&self.loaded);
             let devices = loaded.channels.iter().filter(|c| self.runs(c)).flat_map(|c| &c.devices);
-            let formats: Vec<PublishFormat> = devices.filter(|d| d.enabled).map(|d| d.publish.format).collect();
+            let formats: Vec<PublishFormat> =
+                devices.filter(|d| d.enabled && d.publish.enabled).map(|d| d.publish.format).collect();
             let count = |format: PublishFormat| formats.iter().filter(|f| **f == format).count();
             let sparkplug = loaded.poller.sparkplug.enabled;
             (count(PublishFormat::SubdeviceJson), count(PublishFormat::IotgwJson), sparkplug)

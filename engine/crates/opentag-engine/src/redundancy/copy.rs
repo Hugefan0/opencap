@@ -8,7 +8,7 @@
 //! project that does not load here never replaces the one that runs.
 //!
 //! Over the wire (TCP, the redundancy port): one request and one answer with the same nonce, each a `u32` length and a signed
-//! message ([`super::wire`]). Only the active node answers.
+//! message ([`super::wire`]). Only the active node answers. With `redundancy.tls` all of it goes over TLS ([`super::link`]).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -23,7 +23,7 @@ use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -33,6 +33,7 @@ use opentag_core::files;
 use opentag_core::sync::lock;
 use opentag_core::text::hex;
 
+use super::link::{read_frame, write_frame, Broken, Stream, Tls};
 use super::machine::Role;
 use super::wire::{self, open, seal, Member};
 use super::RoleInfo;
@@ -314,6 +315,8 @@ pub fn alarm_revision(records: &[serde_json::Value]) -> String {
 // ----------------------------------------------------------------------------------------------------- the wire
 
 const ALARMS: &str = "alarms";
+/// Nothing is asked for: whether a connection can be made.
+const NOTHING: &str = "nothing";
 const NOT_ACTIVE: &str = "this node is not the active one";
 /// The pause after an accept that failed (too many open files, say).
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -324,7 +327,7 @@ struct Request {
     pair: String,
     node: String,
     nonce: u64,
-    /// The project unless it says `alarms`.
+    /// The project unless it says `alarms` or, with TLS only, `nothing`.
     #[serde(default)]
     what: String,
 }
@@ -348,26 +351,18 @@ struct Records {
     records: AlarmRecords,
 }
 
-async fn read_frame(s: &mut TcpStream, max: usize) -> Result<Vec<u8>, String> {
-    let mut len = [0u8; 4];
-    s.read_exact(&mut len).await.map_err(|e| e.to_string())?;
-    let n = u32::from_be_bytes(len) as usize;
-    if n > max {
-        return Err(format!("a frame of {n} bytes, more than {max}"));
-    }
-    let mut buf = vec![0u8; n];
-    s.read_exact(&mut buf).await.map_err(|e| e.to_string())?;
-    Ok(buf)
-}
+#[derive(Serialize, Deserialize)]
+struct Nothing {}
 
-async fn write_frame(s: &mut TcpStream, body: &[u8]) -> Result<(), String> {
-    s.write_all(&(body.len() as u32).to_be_bytes()).await.map_err(|e| e.to_string())?;
-    s.write_all(body).await.map_err(|e| e.to_string())?;
-    s.flush().await.map_err(|e| e.to_string())
-}
-
-/// Answer the standby's requests on `listener` until the task is dropped; `role` says whether this node is the active one.
-pub async fn serve(listener: TcpListener, me: Member, hooks: SyncHooks, role: watch::Receiver<RoleInfo>) {
+/// Answer the standby's requests on `listener` until the task is dropped; `role` says whether this node is the active one. Each
+/// connection has a task of its own, so one that stands still holds nobody up.
+pub async fn serve(
+    listener: TcpListener,
+    me: Member,
+    tls: Option<Tls>,
+    hooks: SyncHooks,
+    role: watch::Receiver<RoleInfo>,
+) {
     loop {
         let (stream, from) = match listener.accept().await {
             Ok(got) => got,
@@ -377,10 +372,15 @@ pub async fn serve(listener: TcpListener, me: Member, hooks: SyncHooks, role: wa
                 continue;
             }
         };
-        let (me, hooks, role) = (me.clone(), hooks.clone(), role.clone());
+        let (me, tls, hooks, role) = (me.clone(), tls.clone(), hooks.clone(), role.clone());
         tokio::spawn(async move {
-            let work = answer(stream, &me, &hooks, &role);
-            let done = tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err("timed out".into()));
+            let done = match tls {
+                None => answer_in_time(stream, &me, &hooks, &role).await,
+                Some(tls) => match tls.accept(stream).await {
+                    Ok(stream) => answer_in_time(stream, &me, &hooks, &role).await,
+                    Err(e) => return warn!(from = %from, error = %e, "pair.tls_refused"),
+                },
+            };
             if let Err(e) = done {
                 warn!(from = %from, error = %e, "pair.project_request_refused");
             }
@@ -388,13 +388,26 @@ pub async fn serve(listener: TcpListener, me: Member, hooks: SyncHooks, role: wa
     }
 }
 
-async fn answer(
-    mut stream: TcpStream,
+async fn answer_in_time(
+    mut stream: impl Stream,
     me: &Member,
     hooks: &SyncHooks,
     role: &watch::Receiver<RoleInfo>,
 ) -> Result<(), String> {
-    let frame = read_frame(&mut stream, REQUEST_MAX).await?;
+    let work = answer(&mut stream, me, hooks, role);
+    let done = tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err("timed out".into()));
+    // the end of a TLS connection is a message of its own
+    let _ = tokio::time::timeout(Duration::from_secs(1), stream.shutdown()).await;
+    done
+}
+
+async fn answer(
+    stream: &mut impl Stream,
+    me: &Member,
+    hooks: &SyncHooks,
+    role: &watch::Receiver<RoleInfo>,
+) -> Result<(), String> {
+    let frame = read_frame(stream, REQUEST_MAX).await.map_err(|e| e.why)?;
     let req: Request = open(&frame, &me.secret).map_err(|e| e.of("a request"))?;
     if req.v != wire::VERSION || req.pair != me.pair {
         return Err("another pair".to_string());
@@ -405,62 +418,101 @@ async fn answer(
     if req.what == ALARMS {
         let records = (hooks.alarms.as_ref().ok_or("this node has no alarms")?.snapshot)();
         let answer = Answer { nonce: req.nonce, revision: alarm_revision(&records), body: Records { records } };
-        return write_frame(&mut stream, &seal(&answer, &me.secret)).await;
+        return write_frame(stream, &seal(&answer, &me.secret)).await.map_err(|e| e.why);
+    }
+    if req.what == NOTHING {
+        let answer = Answer { nonce: req.nonce, revision: String::new(), body: Nothing {} };
+        return write_frame(stream, &seal(&answer, &me.secret)).await.map_err(|e| e.why);
     }
     let bundle = Bundle::collect(&hooks.dir)?;
     let (revision, count) = (bundle.revision(), bundle.files.len());
     let files = bundle.files.into_iter().map(|(path, bytes)| (path, BASE64.encode(bytes))).collect();
     let answer = Answer { nonce: req.nonce, revision, body: Files { files } };
-    write_frame(&mut stream, &seal(&answer, &me.secret)).await?;
+    write_frame(stream, &seal(&answer, &me.secret)).await.map_err(|e| e.why)?;
     info!(to = %req.node, revision = %answer.revision, files = count, "pair.project_served");
     Ok(())
 }
 
-/// Ask the active node at `peer` for `what`; the answer has at most `max` bytes.
-async fn ask<T: DeserializeOwned>(peer: SocketAddr, me: &Member, what: &str, max: usize) -> Result<Answer<T>, String> {
-    let mut stream = TcpStream::connect(peer).await.map_err(|e| format!("connect {peer}: {e}"))?;
-    let nonce: u64 = rand::random();
-    let req = Request { v: wire::VERSION, pair: me.pair.clone(), node: me.node.clone(), nonce, what: what.to_string() };
-    write_frame(&mut stream, &seal(&req, &me.secret)).await?;
-    // a refusal is a closed connection: the read fails
-    let wanted = if what == ALARMS { "alarm state" } else { "project" };
-    let frame = read_frame(&mut stream, max).await.map_err(|e| format!("no {wanted} from {peer}: {e}"))?;
-    let answer: Answer<T> = open(&frame, &me.secret).map_err(|e| e.of("an answer"))?;
-    if answer.nonce != nonce {
-        return Err("an answer to another request".to_string());
+/// Where a standby copies from, and how.
+#[derive(Clone)]
+pub struct Source {
+    pub addr: SocketAddr,
+    pub me: Member,
+    pub tls: Option<Tls>,
+}
+
+impl Source {
+    /// Ask the active node for `what`; the answer has at most `max` bytes.
+    async fn ask<T: DeserializeOwned>(&self, what: &str, max: usize) -> Result<Answer<T>, String> {
+        let (peer, me, begun) = (self.addr, &self.me, Instant::now());
+        let stream = TcpStream::connect(peer).await.map_err(|e| format!("connect {peer}: {e}"))?;
+        let nonce: u64 = rand::random();
+        let (pair, node, what) = (me.pair.clone(), me.node.clone(), what.to_string());
+        let wanted = match &*what {
+            ALARMS => "alarm state",
+            NOTHING => "answer",
+            _ => "project",
+        };
+        let request = seal(&Request { v: wire::VERSION, pair, node, nonce, what }, &me.secret);
+        let frame = match &self.tls {
+            None => exchange(stream, &request, max).await,
+            Some(tls) => {
+                let frame = exchange(tls.connect(begun, stream).await?, &request, max).await;
+                tls.ended(begun, &frame);
+                frame
+            }
+        };
+        // a refusal is a closed connection: the read fails
+        let frame = frame.map_err(|e| format!("no {wanted} from {peer}: {}", e.why))?;
+        let answer: Answer<T> = open(&frame, &me.secret).map_err(|e| e.of("an answer"))?;
+        if answer.nonce != nonce {
+            return Err("an answer to another request".to_string());
+        }
+        Ok(answer)
     }
-    Ok(answer)
+
+    /// Whether the active node lets this one in: a connection over which nothing is copied.
+    pub async fn try_out(&self) -> Result<(), String> {
+        let work = self.ask::<Nothing>(NOTHING, REQUEST_MAX);
+        tokio::time::timeout(Duration::from_secs(30), work).await.unwrap_or(Err("no answer in time".into())).map(drop)
+    }
+
+    /// Fetch the project of the active node, with its revision.
+    pub async fn project(&self) -> Result<(String, Bundle), String> {
+        let work = async {
+            let answer: Answer<Files> = self.ask("", MAX_TOTAL_BYTES * 2).await?;
+            let mut files = BTreeMap::new();
+            for (path, text) in answer.body.files {
+                let bytes = BASE64.decode(text).map_err(|e| format!("{path}: {e}"))?;
+                files.insert(path, bytes);
+            }
+            let bundle = Bundle { files };
+            bundle.check_size()?;
+            if bundle.revision() != answer.revision {
+                return Err("the revision of the project does not match its files".into());
+            }
+            Ok((answer.revision, bundle))
+        };
+        tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err("the transfer timed out".into()))
+    }
+
+    /// Fetch the alarm state of the active node, with its revision.
+    pub async fn alarms(&self) -> Result<(String, AlarmRecords), String> {
+        let work = async {
+            let answer: Answer<Records> = self.ask(ALARMS, MAX_TOTAL_BYTES).await?;
+            if alarm_revision(&answer.body.records) != answer.revision {
+                return Err("the revision of the alarm state does not match its records".to_string());
+            }
+            Ok((answer.revision, answer.body.records))
+        };
+        tokio::time::timeout(Duration::from_secs(30), work).await.unwrap_or(Err("the transfer timed out".into()))
+    }
 }
 
-/// Fetch the project of the active node at `peer`, with its revision.
-pub async fn pull_project(peer: SocketAddr, me: &Member) -> Result<(String, Bundle), String> {
-    let work = async {
-        let answer: Answer<Files> = ask(peer, me, "", MAX_TOTAL_BYTES * 2).await?;
-        let mut files = BTreeMap::new();
-        for (path, text) in answer.body.files {
-            let bytes = BASE64.decode(text).map_err(|e| format!("{path}: {e}"))?;
-            files.insert(path, bytes);
-        }
-        let bundle = Bundle { files };
-        bundle.check_size()?;
-        if bundle.revision() != answer.revision {
-            return Err("the revision of the project does not match its files".into());
-        }
-        Ok((answer.revision, bundle))
-    };
-    tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err("the transfer timed out".into()))
-}
-
-/// Fetch the alarm state of the active node at `peer`, with its revision.
-pub async fn pull_alarms(peer: SocketAddr, me: &Member) -> Result<(String, AlarmRecords), String> {
-    let work = async {
-        let answer: Answer<Records> = ask(peer, me, ALARMS, MAX_TOTAL_BYTES).await?;
-        if alarm_revision(&answer.body.records) != answer.revision {
-            return Err("the revision of the alarm state does not match its records".to_string());
-        }
-        Ok((answer.revision, answer.body.records))
-    };
-    tokio::time::timeout(Duration::from_secs(30), work).await.unwrap_or(Err("the transfer timed out".into()))
+/// One request and its answer.
+async fn exchange(mut stream: impl Stream, request: &[u8], max: usize) -> Result<Vec<u8>, Broken> {
+    write_frame(&mut stream, request).await?;
+    read_frame(&mut stream, max).await
 }
 
 #[cfg(test)]
@@ -578,6 +630,10 @@ mod tests {
         Member { pair: pair.into(), node: node.into(), secret: secret.as_bytes().to_vec() }
     }
 
+    fn from(addr: SocketAddr, me: Member) -> Source {
+        Source { addr, me, tls: None }
+    }
+
     fn of_the_active_node(dir: &Path) -> SyncHooks {
         let apply: ApplyProject = Arc::new(|_| Box::pin(async { Err("only the standby copies".to_string()) }));
         SyncHooks { dir: dir.to_path_buf(), apply, alarms: None }
@@ -594,10 +650,11 @@ mod tests {
         let addr = same.local_addr().unwrap();
         let (_role, now) = watch::channel(RoleInfo { role: Role::Active, epoch: 1 });
         let hooks = of_the_active_node(&project_dir("accept", PROJECT_OK));
-        let server = tokio::spawn(serve(TcpListener::from_std(same).unwrap(), member("secret", "p", "a"), hooks, now));
-        let standby = member("secret", "p", "b");
+        let server =
+            tokio::spawn(serve(TcpListener::from_std(same).unwrap(), member("secret", "p", "a"), None, hooks, now));
+        let standby = from(addr, member("secret", "p", "b"));
         for _ in 0..2 {
-            assert!(pull_project(addr, &standby).await.unwrap_err().contains("connect"));
+            assert!(standby.project().await.unwrap_err().contains("connect"));
         }
         assert!(!server.is_finished());
         server.abort();
@@ -618,26 +675,26 @@ mod tests {
             alarms: Some(AlarmHooks { snapshot: Arc::new(move || snapshot.clone()), apply: Arc::new(|_| Ok(())) }),
             ..of_the_active_node(&active)
         };
-        let standby = member("secret", "p", "b");
-        let server = tokio::spawn(serve(listener, member("secret", "p", "a"), hooks, now));
-        let (rev, bundle) = pull_project(addr, &standby).await.unwrap();
+        let standby = from(addr, member("secret", "p", "b"));
+        let server = tokio::spawn(serve(listener, member("secret", "p", "a"), None, hooks, now));
+        let (rev, bundle) = standby.project().await.unwrap();
         assert_eq!(bundle, Bundle::collect(&active).unwrap());
         assert_eq!(rev, bundle.revision());
         // the wrong secret, the wrong pair, and a node that is not active get nothing
-        assert!(pull_project(addr, &member("other", "p", "b")).await.is_err());
-        assert!(pull_project(addr, &member("secret", "q", "b")).await.is_err());
+        assert!(from(addr, member("other", "p", "b")).project().await.is_err());
+        assert!(from(addr, member("secret", "q", "b")).project().await.is_err());
         // the alarm state: the same rules, and a revision that does not depend on the order of the records
-        let (rev, got) = pull_alarms(addr, &standby).await.unwrap();
+        let (rev, got) = standby.alarms().await.unwrap();
         assert_eq!(got, records);
         let mut reversed = records.clone();
         reversed.reverse();
         assert_eq!(rev, alarm_revision(&reversed));
         assert_ne!(rev, alarm_revision(&records[..1]));
-        assert!(pull_alarms(addr, &member("other", "p", "b")).await.is_err());
+        assert!(from(addr, member("other", "p", "b")).alarms().await.is_err());
         role.send(RoleInfo { role: Role::Standby, epoch: 1 }).unwrap();
-        let e = pull_project(addr, &standby).await.unwrap_err();
+        let e = standby.project().await.unwrap_err();
         assert!(e.contains("no project"), "{e}");
-        assert!(pull_alarms(addr, &standby).await.unwrap_err().contains("no alarm state"));
+        assert!(standby.alarms().await.unwrap_err().contains("no alarm state"));
         server.abort();
     }
 

@@ -143,7 +143,8 @@ pub fn build(stream: &str, at: Timestamp, fired: &Fired, catalog: &Catalog, filt
         if !keep {
             continue;
         }
-        if fired.lists_changes && !changed.contains(&t.path) {
+        let moved = fired.moved.as_ref().is_none_or(|moved| moved.contains(&o.tag));
+        if fired.lists_changes && moved && !changed.contains(&t.path) {
             changed.push(t.path.clone());
         }
         samples.push(Sample {
@@ -219,6 +220,7 @@ mod tests {
             kind: "on_change",
             resync: false,
             lists_changes: true,
+            moved: None,
             event: None,
             samples: vec![Obs {
                 tag: 0,
@@ -263,6 +265,7 @@ mod tests {
             kind: "interval",
             resync: false,
             lists_changes: false,
+            moved: None,
             event: None,
             samples: vec![Obs { tag: 0, cur: tv(v, q, 0), prev: None }],
         };
@@ -289,6 +292,7 @@ mod tests {
             kind: "event",
             resync: false,
             lists_changes: false,
+            moved: None,
             samples: vec![],
             event: Some(EventObs {
                 name: "device_status_changed".into(),
@@ -309,6 +313,7 @@ mod tests {
             kind: "on_change",
             resync: false,
             lists_changes: true,
+            moved: None,
             event: None,
             samples: vec![Obs { tag: 99, cur: tv(Some(Value::Int(1)), Quality::Good, 0), prev: None }],
         };

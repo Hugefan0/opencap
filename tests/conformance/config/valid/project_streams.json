@@ -20,7 +20,10 @@
                 "address": "400001",
                 "dtype": "float32"
               }
-            ]
+            ],
+            "publish": {
+              "enabled": false
+            }
           }
         ]
       }
@@ -193,6 +196,55 @@
           },
           "max_files": 10,
           "header": "ts,value"
+        }
+      },
+      {
+        "id": "device-minute",
+        "select": {
+          "include": [
+            "device:Plant A/PLC1"
+          ],
+          "system": true
+        },
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 60000,
+          "per": "device"
+        },
+        "shape": {
+          "kind": "script",
+          "source": "export default (frame, ctx) => ({ at: ctx.time.local(frame.at, \"Asia/Kolkata\") });"
+        },
+        "sink": {
+          "type": "mqtt",
+          "connection": "historian",
+          "topic": "opentag/{{channel | topic_level}}/{{device | topic_level}}/data"
+        }
+      },
+      {
+        "id": "device-changes",
+        "select": {
+          "include": [
+            "device:Plant A/PLC1"
+          ],
+          "system": true
+        },
+        "trigger": {
+          "kind": "on_change",
+          "deadband": {
+            "absolute": 0.5
+          },
+          "per": "device",
+          "heartbeat_ms": 60000
+        },
+        "shape": {
+          "kind": "script",
+          "source": "export default (frame, ctx) => ({ at: ctx.time.local(frame.at, \"Asia/Kolkata\") });"
+        },
+        "sink": {
+          "type": "mqtt",
+          "connection": "historian",
+          "topic": "opentag/{{channel | topic_level}}/{{device | topic_level}}/data"
         }
       }
     ]

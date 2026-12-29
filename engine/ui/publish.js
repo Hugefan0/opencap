@@ -1,5 +1,5 @@
 /* opentag web UI: the publishing settings of a device in the Edit device dialog (`publish` in project.json: SubDeviceId, topic, env,
- * mode, interval, heartbeat, deadband, message format, system tags). A mixin of the project tree page (`treeView` in app.js), in its
+ * mode, interval, heartbeat, deadband, message format, system tags, whether it sends data at all). A mixin of the project tree page (`treeView` in app.js), in its
  * own file so the page file stays readable. The dialog keeps the settings as text fields (`pub_*` of the form),
  * turns them into the `publish` object of the device, and into a merge patch against what the device has now: a field left empty
  * takes the default, which removes the key from the file when it was set. The page refuses what is not a number or is below the publisher's floor; the server checks the rest, and its message names the field.
@@ -10,8 +10,8 @@
   window.opentagMixins.publish = function (ui) {
     var tr = ui.tr;
     // the values the engine uses for a key that is not in the file
-    var DEFAULTS = { env: "prod", mode: "interval", interval_ms: 10000, heartbeat_ms: 300000, deadband: 0, format: "subdevice_json", include_system_tags: false };
-    var KEYS = ["sub_device_id", "topic", "env", "mode", "interval_ms", "heartbeat_ms", "deadband", "format", "include_system_tags"];
+    var DEFAULTS = { env: "prod", mode: "interval", interval_ms: 10000, heartbeat_ms: 300000, deadband: 0, format: "subdevice_json", include_system_tags: false, enabled: true };
+    var KEYS = ["sub_device_id", "topic", "env", "mode", "interval_ms", "heartbeat_ms", "deadband", "format", "include_system_tags", "enabled"];
     var TEXT = ["sub_device_id", "topic", "env"];
     var WHOLE = ["interval_ms", "heartbeat_ms"];
     var MIN_MS = 50;                    // the publisher never goes faster than this (MIN_PERIOD_MS), so a smaller value would only mislead
@@ -22,7 +22,7 @@
       // the form's publishing fields, empty (the placeholders show the defaults)
       pbBlank: function (f) {
         KEYS.forEach(function (k) { f["pub_" + k] = ""; });
-        f.pub_mode = DEFAULTS.mode; f.pub_format = DEFAULTS.format; f.pub_include_system_tags = false;
+        f.pub_mode = DEFAULTS.mode; f.pub_format = DEFAULTS.format; f.pub_include_system_tags = false; f.pub_enabled = true;
         return f;
       },
       // the fields from a device's `publish` object: only what the file sets, so an untouched default stays out of the file
@@ -33,6 +33,7 @@
         if (p.mode) f.pub_mode = p.mode;
         if (p.format) f.pub_format = p.format;
         f.pub_include_system_tags = p.include_system_tags === true;
+        f.pub_enabled = p.enabled !== false;
         return f;
       },
       pbDefault: function (k) { return String(DEFAULTS[k]); },
@@ -56,6 +57,7 @@
         if (f.pub_mode && f.pub_mode !== DEFAULTS.mode) out.mode = f.pub_mode;
         if (f.pub_format && f.pub_format !== DEFAULTS.format) out.format = f.pub_format;
         if (f.pub_include_system_tags) out.include_system_tags = true;
+        if (f.pub_enabled === false) out.enabled = false;
         return out;
       },
       // a merge patch of `publish` against what the device has now: a key that differs, null where the user went back to the default

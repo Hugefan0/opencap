@@ -58,6 +58,10 @@ impl ConnectionCfg {
     /// The secrets that a connection of this kind can have, each with the variable that holds it. The field of a secret in the
     /// file is its name here with `_env` behind it.
     pub fn secrets(&self) -> Vec<(&'static str, Option<&str>)> {
+        let nkey = match self {
+            ConnectionCfg::Nats(c) => Some(c.nkey_env.as_ref()),
+            _ => None,
+        };
         let (user, password, token) = match self {
             ConnectionCfg::Mqtt(c) => (None, Some(&c.password_env), None),
             ConnectionCfg::Http(c) => (None, Some(&c.password_env), Some(&c.token_env)),
@@ -68,8 +72,12 @@ impl ConnectionCfg {
             ConnectionCfg::Nats(c) => (Some(c.user_env.as_ref()), Some(&c.password_env), Some(&c.token_env)),
             ConnectionCfg::File(_) => (None, None, None),
         };
-        let secrets =
-            [("user", user), ("password", password.map(Option::as_ref)), ("token", token.map(Option::as_ref))];
+        let secrets = [
+            ("user", user),
+            ("password", password.map(Option::as_ref)),
+            ("token", token.map(Option::as_ref)),
+            ("nkey", nkey),
+        ];
         secrets.into_iter().filter_map(|(field, name)| Some((field, name?.map(String::as_str)))).collect()
     }
 
@@ -127,10 +135,31 @@ fn check_env(at: &str, field: &str, name: &Option<String>) -> Result<(), String>
     }
 }
 
-fn check_ca_path(at: &str, ca_file: &Option<String>) -> Result<(), String> {
-    match ca_file {
-        Some(file) if file.is_empty() || file.contains('\0') => Err(format!("{at}.ca_file: must be a file path")),
+fn check_path(at: &str, field: &str, file: &Option<String>) -> Result<(), String> {
+    match file {
+        Some(file) if file.is_empty() || file.contains('\0') => Err(format!("{at}.{field}: must be a file path")),
         _ => Ok(()),
+    }
+}
+
+/// The certificate that the engine shows to a server that asks for one: a file with it and one with its key, or neither.
+fn check_own_certificate(
+    at: &str,
+    certificate: &Option<String>,
+    private_key: &Option<String>,
+    encrypted: bool,
+    how: &str,
+) -> Result<(), String> {
+    check_path(at, "certificate", certificate)?;
+    check_path(at, "private_key", private_key)?;
+    match (certificate, private_key) {
+        (None, None) => Ok(()),
+        (Some(_), None) => {
+            Err(format!("{at}.certificate: needs private_key, the file with the key that belongs to it"))
+        }
+        (None, Some(_)) => Err(format!("{at}.private_key: needs certificate, the file with the certificate it is for")),
+        (Some(_), Some(_)) if !encrypted => Err(format!("{at}.certificate: needs {how}")),
+        (Some(_), Some(_)) => Ok(()),
     }
 }
 
@@ -156,8 +185,13 @@ fn check_database(at: &str, name: &str, user_env: &str, password_env: &Option<St
 
 /// `ca_file` verifies the server and `trust_server_certificate` does not: at most one of the two, and only with TLS.
 fn check_trust(at: &str, tls: bool, ca_file: &Option<String>, trust: bool) -> Result<(), String> {
-    if (ca_file.is_some() || trust) && !tls {
-        return Err(format!("{at}: ca_file and trust_server_certificate need tls: true"));
+    check_trust_with(at, tls, ca_file, trust, "tls: true")
+}
+
+/// [`check_trust`] where something else than `tls: true` encrypts the connection too: `how` says what.
+fn check_trust_with(at: &str, encrypted: bool, ca_file: &Option<String>, trust: bool, how: &str) -> Result<(), String> {
+    if (ca_file.is_some() || trust) && !encrypted {
+        return Err(format!("{at}: ca_file and trust_server_certificate need {how}"));
     }
     if ca_file.is_some() && trust {
         return Err(format!("{at}: ca_file verifies the server, trust_server_certificate does not: choose one"));
@@ -252,6 +286,20 @@ pub struct HttpConnection {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_env: Option<String>,
+    /// A PEM or DER file of the authorities that may have signed the server's certificate, and nobody else then; the
+    /// system's are used without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    /// Accept any certificate the server shows (a self-signed one): the connection is encrypted but the server is not
+    /// verified. A test server; never a plant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_server_certificate: bool,
+    /// The certificate of this engine, for a server that asks for one, and the ones between it and the authority (PEM), with
+    /// the file of its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
     #[serde(default = "d_http_timeout")]
     pub timeout_ms: i64,
 }
@@ -270,6 +318,10 @@ fn d_http_timeout() -> i64 {
 }
 
 impl HttpConnection {
+    pub fn encrypted(&self) -> bool {
+        self.base_url.starts_with("https://")
+    }
+
     fn check(&self, at: &str) -> Result<(), String> {
         let base_url = &self.base_url;
         let rest = base_url.strip_prefix("https://").or_else(|| base_url.strip_prefix("http://"));
@@ -306,6 +358,10 @@ impl HttpConnection {
                 }
             }
         }
+        let how = "a base_url with https://";
+        check_path(at, "ca_file", &self.ca_file)?;
+        check_trust_with(at, self.encrypted(), &self.ca_file, self.trust_server_certificate, how)?;
+        check_own_certificate(at, &self.certificate, &self.private_key, self.encrypted(), how)?;
         check_timeout(at, self.timeout_ms)
     }
 }
@@ -387,7 +443,7 @@ impl MysqlConnection {
     fn check(&self, at: &str) -> Result<(), String> {
         check_server(at, &self.host, self.port)?;
         check_database(at, &self.database, &self.user_env, &self.password_env)?;
-        check_ca_path(at, &self.ca_file)?;
+        check_path(at, "ca_file", &self.ca_file)?;
         check_trust(at, self.tls, &self.ca_file, self.trust_server_certificate)?;
         check_statement_timeout(at, self.statement_timeout_ms)
     }
@@ -492,7 +548,7 @@ impl KafkaConnection {
                 return Err(format!("{at}.brokers[{i}]: must be host or host:port, without scheme or path"));
             }
         }
-        check_ca_path(at, &self.ca_file)?;
+        check_path(at, "ca_file", &self.ca_file)?;
         check_ca_needs_tls(at, &self.ca_file, self.tls)?;
         check_env(at, "user_env", &self.user_env)?;
         check_env(at, "password_env", &self.password_env)?;
@@ -528,12 +584,23 @@ pub struct NatsConnection {
     /// or password in the address.
     pub servers: Vec<String>,
     /// Require TLS and verify the server's certificate (against `ca_file`, else the system's authorities). Also on
-    /// when every address is `tls://`. A token or a password needs it.
+    /// when every address is `tls://`. Every login needs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tls: bool,
-    /// A PEM file of certificate authorities for TLS.
+    /// A PEM or DER file of the authorities that may have signed the server's certificate, and nobody else then; the
+    /// system's are used without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<String>,
+    /// Accept any certificate the server shows (a self-signed one): the connection is encrypted but the server is not
+    /// verified. A test server; never a plant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_server_certificate: bool,
+    /// The certificate of this engine, for a server that asks for one, and the ones between it and the authority (PEM), with
+    /// the file of its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
     #[serde(default)]
     pub auth: NatsAuth,
     /// `auth: token_env`: the environment variable that holds the token.
@@ -544,6 +611,12 @@ pub struct NatsConnection {
     pub user_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_env: Option<String>,
+    /// `auth: creds_file`: the credentials file of a NATS user (`.creds`: a JWT and the seed that signs for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creds_file: Option<String>,
+    /// `auth: nkey_env`: the environment variable that holds the seed of a user's NKey (`SU...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nkey_env: Option<String>,
     /// Connecting and one publish with its acknowledgement each wait at most this long, then are tried again.
     #[serde(default = "d_nats_timeout")]
     pub timeout_ms: i64,
@@ -557,6 +630,8 @@ pub enum NatsAuth {
     None,
     TokenEnv,
     UserEnv,
+    CredsFile,
+    NkeyEnv,
 }
 
 fn d_nats_timeout() -> i64 {
@@ -568,10 +643,48 @@ fn nats_address_ok(a: &str) -> bool {
     a.strip_prefix("nats://").or_else(|| a.strip_prefix("tls://")).is_some_and(broker_address_ok)
 }
 
+impl NatsAuth {
+    /// Its name in the file, and the fields it needs. No other login takes them.
+    fn needs(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            NatsAuth::None => ("none", &[]),
+            NatsAuth::TokenEnv => ("token_env", &["token_env"]),
+            NatsAuth::UserEnv => ("user_env", &["user_env", "password_env"]),
+            NatsAuth::CredsFile => ("creds_file", &["creds_file"]),
+            NatsAuth::NkeyEnv => ("nkey_env", &["nkey_env"]),
+        }
+    }
+}
+
 impl NatsConnection {
     /// Is every connection of the client encrypted?
     pub fn encrypted(&self) -> bool {
         self.tls || self.servers.iter().all(|a| a.starts_with("tls://"))
+    }
+
+    /// The fields of the login that `auth` says, all of them and no other.
+    fn check_login(&self, at: &str) -> Result<(), String> {
+        let (auth, needs) = self.auth.needs();
+        for (field, value) in [
+            ("token_env", &self.token_env),
+            ("user_env", &self.user_env),
+            ("password_env", &self.password_env),
+            ("creds_file", &self.creds_file),
+            ("nkey_env", &self.nkey_env),
+        ] {
+            if value.is_none() && needs.contains(&field) {
+                return Err(format!("{at}: auth {auth} needs {}", needs.join(" and ")));
+            }
+            if value.is_some() && !needs.contains(&field) {
+                return Err(format!("{at}.{field}: auth {auth} does not use it (one login for a connection)"));
+            }
+        }
+        if self.auth != NatsAuth::None && !self.encrypted() {
+            return Err(format!(
+                "{at}.auth: somebody on the way could read or use the login: set tls: true (or use tls:// addresses)"
+            ));
+        }
+        Ok(())
     }
 
     fn check(&self, at: &str) -> Result<(), String> {
@@ -585,31 +698,16 @@ impl NatsConnection {
                 ));
             }
         }
-        check_ca_path(at, &self.ca_file)?;
-        check_ca_needs_tls(at, &self.ca_file, self.encrypted())?;
+        check_path(at, "ca_file", &self.ca_file)?;
+        let how = "tls: true (or tls:// addresses only)";
+        check_trust_with(at, self.encrypted(), &self.ca_file, self.trust_server_certificate, how)?;
+        check_own_certificate(at, &self.certificate, &self.private_key, self.encrypted(), how)?;
         check_env(at, "token_env", &self.token_env)?;
         check_env(at, "user_env", &self.user_env)?;
         check_env(at, "password_env", &self.password_env)?;
-        let named = (self.token_env.is_some(), self.user_env.is_some(), self.password_env.is_some());
-        match (self.auth, named) {
-            (NatsAuth::None, (false, false, false))
-            | (NatsAuth::TokenEnv, (true, false, false))
-            | (NatsAuth::UserEnv, (false, true, true)) => {}
-            (NatsAuth::None, _) => {
-                return Err(format!("{at}: token_env, user_env and password_env need auth: token_env or user_env"));
-            }
-            (NatsAuth::TokenEnv, _) => {
-                return Err(format!("{at}: auth token_env needs token_env (and no user_env or password_env)"));
-            }
-            (NatsAuth::UserEnv, _) => {
-                return Err(format!("{at}: auth user_env needs user_env and password_env (and no token_env)"));
-            }
-        }
-        if self.auth != NatsAuth::None && !self.encrypted() {
-            return Err(format!(
-                "{at}.auth: the server would get the token or password as it is: set tls: true (or use tls:// addresses)"
-            ));
-        }
+        check_env(at, "nkey_env", &self.nkey_env)?;
+        check_path(at, "creds_file", &self.creds_file)?;
+        self.check_login(at)?;
         check_timeout(at, self.timeout_ms)
     }
 }
@@ -855,13 +953,13 @@ mod tests {
         assert!(connection(user(json!({"user_env": "U", "password_env": "P", "token_env": "T"}))).is_err());
         let mut c = ok.clone();
         c["token_env"] = "T".into();
-        assert!(connection(c).unwrap_err().contains("need auth"));
+        assert!(connection(c).unwrap_err().contains("token_env: auth none does not use it"));
         assert!(
             serde_json::from_value::<ConnectionCfg>(with("token", "s3cret".into())).is_err(),
             "no field for a token"
         );
         assert!(serde_json::from_value::<ConnectionCfg>(with("password", "s3cret".into())).is_err());
-        assert!(connection(with("ca_file", "/etc/ca.pem".into())).unwrap_err().contains("ca_file: needs tls"));
+        assert!(connection(with("ca_file", "/etc/ca.pem".into())).unwrap_err().contains("need tls: true (or tls://"));
         let mut c = with("servers", json!(["tls://a"]));
         c["ca_file"] = "/etc/ca.pem".into();
         assert!(connection(c).is_ok());
@@ -872,6 +970,69 @@ mod tests {
         assert_eq!(c.kind(), "nats");
         let back: ConnectionCfg = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_nats_user_logs_in_with_a_credentials_file_or_an_nkey_and_only_with_one_of_them() {
+        let with = |settings: serde_json::Value| {
+            let mut c = json!({"type": "nats", "servers": ["tls://nats.example"]});
+            c.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+            connection(c)
+        };
+        with(json!({"auth": "creds_file", "creds_file": "/etc/opentag/line.creds"})).unwrap();
+        with(json!({"auth": "nkey_env", "nkey_env": "NATS_NKEY"})).unwrap();
+        for (settings, want) in [
+            (json!({"auth": "creds_file"}), "auth creds_file needs creds_file"),
+            (json!({"auth": "nkey_env"}), "auth nkey_env needs nkey_env"),
+            (json!({"creds_file": "/a.creds"}), "creds_file: auth none does not use it"),
+            (json!({"auth": "nkey_env", "nkey_env": "N", "creds_file": "/a.creds"}), "creds_file: auth nkey_env does"),
+            (
+                json!({"auth": "creds_file", "nkey_env": "N", "creds_file": "/a.creds"}),
+                "nkey_env: auth creds_file does",
+            ),
+            (json!({"auth": "creds_file", "creds_file": ""}), "creds_file: must be a file path"),
+            (json!({"auth": "nkey_env", "nkey_env": "SU not a name"}), "NAME of an environment variable"),
+            (json!({"auth": "nkey_env", "nkey_env": "N", "servers": ["nats://a"]}), "set tls: true"),
+            (json!({"auth": "creds_file", "creds_file": "/a", "servers": ["nats://a"]}), "set tls: true"),
+        ] {
+            let e = with(settings.clone()).unwrap_err();
+            assert!(e.contains(want), "{settings}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_certificates_of_a_web_service_and_of_nats_follow_the_same_rules() {
+        let secure = json!({"type": "http", "base_url": "https://erp.example"});
+        let open = json!({"type": "http", "base_url": "http://erp.example"});
+        let nats = json!({"type": "nats", "servers": ["nats://n.example"], "tls": true});
+        let plain = json!({"type": "nats", "servers": ["tls://n.example", "nats://m.example"]});
+        let with = |c: &serde_json::Value, settings: &serde_json::Value| {
+            let mut c = c.clone();
+            c.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+            connection(c)
+        };
+        let own = json!({"certificate": "/etc/opentag/line.pem", "private_key": "/etc/opentag/line.key"});
+        for fits in [json!({"ca_file": "/etc/ca.pem"}), json!({"trust_server_certificate": true}), own.clone()] {
+            for c in [&secure, &nats] {
+                with(c, &fits).unwrap();
+            }
+            let e = with(&open, &fits).unwrap_err();
+            assert!(e.contains("a base_url with https://"), "{fits}: {e}");
+            let e = with(&plain, &fits).unwrap_err();
+            assert!(e.contains("tls: true (or tls:// addresses only)"), "{fits}: {e}");
+        }
+        for (settings, want) in [
+            (json!({"ca_file": "/etc/ca.pem", "trust_server_certificate": true}), "choose one"),
+            (json!({"ca_file": ""}), "ca_file: must be a file path"),
+            (json!({"certificate": "/a.pem"}), "certificate: needs private_key"),
+            (json!({"private_key": "/a.key"}), "private_key: needs certificate"),
+            (json!({"certificate": "", "private_key": "/a.key"}), "certificate: must be a file path"),
+        ] {
+            for c in [&secure, &nats] {
+                let e = with(c, &settings).unwrap_err();
+                assert!(e.contains(want), "{settings}: {e}");
+            }
+        }
     }
 
     #[test]

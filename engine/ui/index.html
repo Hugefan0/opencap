@@ -15,10 +15,6 @@
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
-<script src="trendmath.js" defer></script>
-<script src="trendplot.js" defer></script>
-<script src="trendcharts.js" defer></script>
-<script src="trends.js" defer></script>
 <script src="opcuaserver.js" defer></script>
 <script src="northservers.js" defer></script>
 <script src="connections.js" defer></script>
@@ -26,7 +22,6 @@
 <script src="signin.js" defer></script>
 <script src="config.js" defer></script>
 <script src="roles.js" defer></script>
-<script src="users.js" defer></script>
 <script src="writes.js" defer></script>
 <script src="longlist.js" defer></script>
 <script src="app.js" defer></script>
@@ -81,6 +76,7 @@
 </div>
 <div :class="pairClass()" id="pair-banner" x-show="pairShown()" x-cloak>
   <span id="pair-text" x-text="pairText()"></span>
+  <span id="pair-tls" x-show="pairTlsText()" x-text="pairTlsText()"></span>
   <button class="primary small" id="pair-switch" x-show="canSwitch()" @click="switchover()" x-text="t('pair.switch_over')"></button>
 </div>
 <div id="flash" x-show="flashText()" x-cloak>
@@ -570,6 +566,7 @@
         </fieldset>
         <fieldset class="wide pub-settings" id="dv-publish">
           <legend x-text="t('edit.publishing')"></legend>
+          <label class="field check"><span x-text="t('ws.pub_enabled')"></span> <input type="checkbox" name="device-pub-enabled" x-model="devDlg.f.pub_enabled"></label>
           <label class="field"><span x-text="t('common.subdeviceid')"></span> <input type="text" name="device-pub-sub-device-id" autocomplete="off" x-model="devDlg.f.pub_sub_device_id"></label>
           <label class="field"><span x-text="t('edit.topic')"></span> <input type="text" name="device-pub-topic" autocomplete="off" :placeholder="t('edit.default_data')" x-model="devDlg.f.pub_topic"></label>
           <label class="field"><span x-text="t('edit.env')"></span> <input type="text" name="device-pub-env" autocomplete="off" :placeholder="t('edit.default')" x-model="devDlg.f.pub_env"></label>
@@ -1701,7 +1698,7 @@
     <h2 x-text="t('streams.builtin_title')"></h2>
     <p class="muted" x-text="t('streams.builtin_intro')"></p>
     <div class="table-wrap"><table class="grid" id="streams-builtin-table">
-      <thead><tr><th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th></tr></thead>
+      <thead><tr><th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th><th x-show="mayEdit()"></th></tr></thead>
       <tbody>
         <template x-for="b in builtin" :key="b.id">
           <tr :data-id="b.id">
@@ -1710,12 +1707,46 @@
               <div class="muted small run-counters" x-text="builtinCounters(b)"></div></td>
             <td><span x-text="builtinShape(b)"></span><div class="muted small" x-show="builtinMix(b)" x-text="builtinMix(b)"></div></td>
             <td><code x-text="b.sink + ' · ' + b.connection"></code></td>
+            <td class="actions" x-show="mayEdit()"><button type="button" class="builtin-copy" @click="customise(b)" x-text="t('scopy.open')"></button></td>
           </tr>
         </template>
       </tbody>
     </table></div>
   </div>
   </div>
+
+  <!-- a built-in output as a stream (streamcopy.js) -->
+  <template x-if="copying">
+  <div class="ws-modal" x-data="copyDialog" x-show="sc.open" x-cloak @keydown.escape.window="sc.open && scClose()">
+    <div id="sc-dlg" class="ws-dlg" role="dialog" aria-modal="true" :aria-label="scTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="scTitle()"></h2><button type="button" class="link close" @click="scClose()" :aria-label="t('shell.close')">×</button></div>
+      <form id="sc-form" class="ws-dlg-body" @submit.prevent="scCreate()">
+        <p class="muted" x-show="!sc.plan && !sc.error" x-text="t('scopy.looking')"></p>
+        <p class="error" role="alert" id="sc-error" x-show="sc.error" x-text="sc.error"></p>
+        <div class="stack" x-show="sc.plan">
+          <p x-text="t('scopy.intro')"></p>
+          <label x-show="scHasChoice()"><span x-text="t('scopy.part')"></span> <select name="sc-part" x-model="sc.part"><template x-for="p in scParts()" :key="p.value"><option :value="p.value" x-text="p.text" :selected="p.value === sc.part"></option></template></select>
+            <span class="muted small" x-text="t('scopy.part_note')"></span></label>
+          <p id="sc-devices" class="small" x-text="scDevices()"></p>
+          <label><span x-text="t('streams.id')"></span> <input type="text" name="sc-id" autocomplete="off" spellcheck="false" maxlength="40" x-model="sc.id"></label>
+          <div><h3 x-text="t('scopy.differences')"></h3>
+            <ul id="sc-differences" class="small"><template x-for="d in scDifferences()" :key="d.code"><li :data-code="d.code" x-text="d.text"></li></template></ul></div>
+          <div x-show="scLeft().length"><h3 x-text="t('scopy.left_out')"></h3>
+            <ul id="sc-left" class="small"><template x-for="l in scLeft()" :key="l.device"><li x-text="l.device + ': ' + l.why"></li></template></ul></div>
+        </div>
+        <div class="stack">
+          <label x-show="scHasOthers()"><span x-text="t('streams.connection')"></span> <select name="sc-over" x-model="sc.over" @change="scOver()"><option value="" x-text="t('scopy.connection_same')"></option><template x-for="c in sc.others" :key="c"><option :value="c" x-text="c"></option></template></select></label>
+          <p id="sc-connection" class="small" x-show="sc.plan" x-text="scConnection()"></p>
+          <p class="banner info" id="sc-switch" x-show="sc.plan" x-text="t('scopy.switch')"></p>
+        </div>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="scClose()" x-text="t(sc.plan ? 'ws.cancel' : 'shell.close')"></button>
+        <button type="submit" form="sc-form" class="primary" id="sc-create" x-show="sc.plan" :disabled="scDisabled()" x-text="t('scopy.create')"></button>
+      </div>
+    </div>
+  </div>
+  </template>
 
   <!-- where the streams send to (connections.js) -->
   <div id="connections-tab" x-show="cnTab()">
@@ -1833,7 +1864,7 @@
       <label x-show="!keptTrigger()"><span x-text="t('streams.trigger')"></span>
         <select name="tkind" x-model="form.tkind"><option value="on_change" x-text="t('streams.kind_on_change')"></option><option value="interval" x-text="t('streams.kind_interval')"></option><option value="quality_change" x-text="t('streams.kind_quality')"></option><option value="event" x-text="t('streams.kind_event')"></option><option value="batch" x-text="t('streams.kind_batch')"></option></select></label>
       <template x-if="trig('on_change')"><div class="grid-form wide">
-        <label><span x-text="t('streams.per')"></span><select name="per" x-model="form.per"><option value="tag" x-text="t('streams.per_tag')"></option><option value="stream" x-text="t('streams.per_stream')"></option></select></label>
+        <label><span x-text="t('streams.per')"></span><select name="per" x-model="form.per"><option value="tag" x-text="t('streams.per_tag')"></option><option value="device" x-text="t('streams.per_device')"></option><option value="stream" x-text="t('streams.per_stream')"></option></select></label>
         <label><span x-text="t('streams.deadband')"></span><select name="db_kind" x-model="form.db_kind"><option value="none" x-text="t('streams.deadband_none')"></option><option value="absolute" x-text="t('streams.deadband_absolute')"></option><option value="percent" x-text="t('streams.deadband_percent')"></option></select></label>
         <label x-show="deadbandOn()"><span x-text="t('streams.deadband_value')"></span><input name="db_val" x-model="form.db_val" inputmode="decimal"><span class="field-error" x-show="err('trigger.deadband')" x-text="err('trigger.deadband')"></span></label>
         <label><span x-text="t('streams.heartbeat_ms')"></span><input name="heartbeat" x-model="form.heartbeat" inputmode="numeric" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('trigger.heartbeat_ms')" x-text="err('trigger.heartbeat_ms')"></span></label>
@@ -1841,6 +1872,7 @@
       <template x-if="trig('interval')"><div class="grid-form wide">
         <label><span x-text="t('streams.every_ms')"></span><input name="every" x-model="form.every" inputmode="numeric"><span class="field-error" x-show="err('trigger.every_ms')" x-text="err('trigger.every_ms')"></span></label>
         <label><span x-text="t('streams.align')"></span><select name="align" x-model="form.align"><option value="none" x-text="t('streams.align_none')"></option><option value="wall_clock" x-text="t('streams.align_wall')"></option></select></label>
+        <label><span x-text="t('streams.per')"></span><select name="frame_per" x-model="form.frame_per"><option value="stream" x-text="t('streams.per_stream')"></option><option value="device" x-text="t('streams.per_device')"></option></select></label>
         <label><span x-text="t('streams.offset_ms')"></span><input name="offset" x-model="form.offset" inputmode="numeric"><span class="field-error" x-show="err('trigger.offset_ms')" x-text="err('trigger.offset_ms')"></span></label>
       </div></template>
       <template x-if="trig('quality_change')"><div class="grid-form wide">
@@ -2351,7 +2383,7 @@
 </template>
 
 <!-- ============================================================ data logger (docs/spec/data-logger.md) -->
-<template x-if="viewWith('datalogger.js', 'logger')">
+<template x-if="view('logger') && loaded('datalogger.js')">
 <section x-data="loggerView" id="view-logger">
   <div class="toolbar">
     <h1 x-text="t('logger.title')"></h1>
@@ -2619,7 +2651,7 @@
 </template>
 
 <!-- ============================================================ trends (trends.js) -->
-<template x-if="view('trends')">
+<template x-if="view('trends') && loaded('trendmath.js trendplot.js trendcharts.js trends.js')">
 <section x-data="trendsView" id="view-trends">
   <div class="toolbar">
     <h1><span x-text="t('trends.title')"></span> <span id="trend-mode" :class="modeClass()" x-text="modeText()"></span></h1>
@@ -2952,7 +2984,7 @@
 </template>
 
 <!-- ============================================================ users (users.js) -->
-<template x-if="view('users')">
+<template x-if="view('users') && loaded('users.js')">
 <section x-data="usersView" id="view-users">
   <div class="toolbar">
     <h1 x-text="t('users.title')"></h1>

@@ -57,6 +57,27 @@
         "auth": "user_env",
         "user_env": "NATS_USER",
         "password_env": "NATS_PASSWORD"
+      },
+      "creds-bus": {
+        "type": "nats",
+        "servers": [
+          "tls://nats.example:4222"
+        ],
+        "ca_file": "/etc/opentag/nats-ca.pem",
+        "certificate": "/etc/opentag/line.pem",
+        "private_key": "/etc/opentag/line.key",
+        "auth": "creds_file",
+        "creds_file": "/etc/opentag/line.creds"
+      },
+      "nkey-bus": {
+        "type": "nats",
+        "servers": [
+          "nats://nats.example"
+        ],
+        "tls": true,
+        "trust_server_certificate": true,
+        "auth": "nkey_env",
+        "nkey_env": "NATS_NKEY"
       }
     }
   }

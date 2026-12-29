@@ -1,12 +1,19 @@
 //! The HTTP sink (RFC 0006 §6): a request per message to the connection's `base_url` and the rendered path.
+//!
+//! The certificates that a connection names are read when its client is made, and again after a request that did not go
+//! through: a renewed file is used without a restart, and one that cannot be used lets the messages wait (D-800).
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use opentag_core::config::streams::{http_header_reserved, HttpAuth, HttpConnection, HttpSink, SinkSpec};
+use opentag_core::sync::lock;
 use opentag_shared::https;
 use tracing::warn;
+use ureq::tls::{Certificate, ClientCert, PrivateKey, RootCerts, TlsConfig};
 
+use super::tls::{explained, key_as_pem, Tls};
 use super::{millis, no_answer, Secrets};
 use crate::streams::out::{Item, SendError, Sender};
 
@@ -14,14 +21,38 @@ pub struct HttpSender {
     cfg: HttpConnection,
     /// `base_url` without a `/` at its end.
     base: String,
-    agent: ureq::Agent,
+    /// The client with the connections that it keeps open; `None` until it is needed.
+    agent: Mutex<Option<ureq::Agent>>,
     secrets: Secrets,
 }
 
 impl HttpSender {
     pub fn new(cfg: &HttpConnection, secrets: Secrets) -> HttpSender {
-        let agent = agent(cfg, millis(cfg.timeout_ms));
-        HttpSender { base: cfg.base_url.trim_end_matches('/').to_string(), cfg: cfg.clone(), agent, secrets }
+        let base = cfg.base_url.trim_end_matches('/').to_string();
+        HttpSender { base, cfg: cfg.clone(), agent: Mutex::default(), secrets }
+    }
+
+    fn agent(&self) -> Result<ureq::Agent, String> {
+        let mut kept = lock(&self.agent);
+        if kept.is_none() {
+            *kept = Some(agent(&self.cfg, millis(self.cfg.timeout_ms))?);
+        }
+        Ok(kept.clone().expect("it was made"))
+    }
+
+    /// The next request reads the files of the connection again: one of them can be the reason that this one failed.
+    fn read_files_again(&self) {
+        if self.cfg.ca_file.is_some() || self.cfg.certificate.is_some() {
+            *lock(&self.agent) = None;
+        }
+    }
+
+    fn explained(&self, e: &ureq::Error) -> String {
+        let ended = match e {
+            ureq::Error::Io(e) if self.cfg.encrypted() => Some(e.kind()),
+            _ => None,
+        };
+        explained(e.to_string(), ended)
     }
 
     fn authorization(&self) -> Result<Option<String>, String> {
@@ -38,9 +69,45 @@ impl HttpSender {
 }
 
 /// A client that waits for a whole answer as long as `limit`.
-fn agent(cfg: &HttpConnection, limit: Duration) -> ureq::Agent {
-    https::agent(&cfg.base_url, limit, |errors| warn!(errors, "stream.no_system_roots"))
+fn agent(cfg: &HttpConnection, limit: Duration) -> Result<ureq::Agent, String> {
+    let tls = Tls {
+        ca_file: cfg.ca_file.clone(),
+        trust: cfg.trust_server_certificate,
+        certificate: cfg.certificate.clone(),
+        private_key: cfg.private_key.clone(),
+    };
+    if !cfg.encrypted() {
+        return Ok(https::agent_with(limit, TlsConfig::default()));
+    }
+    let owned = |c: &rustls::pki_types::CertificateDer<'_>| Certificate::from_der(c).to_owned();
+    let mut config = TlsConfig::builder();
+    config = match tls.authorities()? {
+        Some(authorities) => config.root_certs(RootCerts::Specific(Arc::new(authorities.iter().map(owned).collect()))),
+        None if tls.trust => config.disable_verification(true),
+        None => config.root_certs(https::system_roots(|errors| warn!(errors, "stream.no_system_roots"))),
+    };
+    if let Some((chain, key)) = tls.identity()? {
+        let key = PrivateKey::from_pem(key_as_pem(&key)?.as_bytes())
+            .map_err(|_| "private_key: the key cannot be used".to_string())?;
+        config =
+            config.client_cert(Some(ClientCert::new_with_certs(&chain.iter().map(owned).collect::<Vec<_>>(), key)));
+    }
+    Ok(https::agent_with(limit, config.build()))
 }
+
+/// nginx answers a client whose certificate is missing or has run out with a 400, the status of a bad message. It is known by
+/// the page that comes with it.
+fn wants_a_certificate(answer: &mut ureq::http::Response<ureq::Body>) -> bool {
+    const PAGES: [&str; 2] =
+        ["<title>400 The SSL certificate error</title>", "<title>400 No required SSL certificate was sent</title>"];
+    answer.status() == 400 && {
+        let page = answer.body_mut().with_config().limit(16 * 1024).read_to_string().unwrap_or_default();
+        PAGES.iter().any(|title| page.contains(title))
+    }
+}
+
+const WANTS_A_CERTIFICATE: &str =
+    "HTTP 400: the web server does not accept the certificate that this connection shows, or wants one";
 
 /// What an answer means (RFC 0006 §6): 2xx accepted; 401, 403, 408, 425, 429 and 5xx wait (a wrong token or a busy
 /// service is not the message's fault); any other 4xx and a redirect reject the message for good.
@@ -77,9 +144,18 @@ impl Sender for HttpSender {
         let request = request
             .body(item.payload.clone())
             .map_err(|e| SendError::Reject(format!("not a valid request ({url}): {e}")))?;
-        match self.agent.run(request) {
-            Ok(answer) => classify(answer.status().as_u16()),
-            Err(e) => Err(SendError::Retry(e.to_string())),
+        match self.agent().map_err(SendError::Retry)?.run(request) {
+            Ok(mut answer) => {
+                if self.cfg.encrypted() && wants_a_certificate(&mut answer) {
+                    self.read_files_again();
+                    return Err(SendError::Retry(WANTS_A_CERTIFICATE.into()));
+                }
+                classify(answer.status().as_u16())
+            }
+            Err(e) => {
+                self.read_files_again();
+                Err(SendError::Retry(self.explained(&e)))
+            }
         }
     }
 
@@ -92,11 +168,20 @@ impl Sender for HttpSender {
             request = request.header("Authorization", authorization);
         }
         let request = request.body(()).map_err(|e| format!("not a valid request: {e}"))?;
-        let status = match agent(&self.cfg, limit).run(request) {
+        let agent = agent(&self.cfg, limit)?;
+        let status = match agent.run(request) {
             Ok(answer) => answer.status().as_u16(),
             Err(ureq::Error::Timeout(_)) => return Err(no_answer(limit)),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(self.explained(&e)),
         };
+        // an answer to HEAD has no text, and that is what tells this 400 from another
+        if status == 400 && self.cfg.encrypted() {
+            if let Ok(mut answer) = agent.get(&self.cfg.base_url).call() {
+                if wants_a_certificate(&mut answer) {
+                    return Err(WANTS_A_CERTIFICATE.into());
+                }
+            }
+        }
         match status {
             401 | 403 if logs_in => Err(format!("the server is there and refuses the login (HTTP {status})")),
             401 | 403 => Err(format!("the server is there and wants a login (HTTP {status})")),

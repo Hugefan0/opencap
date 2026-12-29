@@ -451,8 +451,8 @@
   function period(ms) { return ms % 1000 === 0 ? (ms / 1000) + " s" : ms + " ms"; }
   function triggerSummary(t) {
     if (!t) return "";
-    if (t.kind === "on_change") return tr("streams.sum_on_change", { per: t.per === "stream" ? tr("streams.per_stream") : tr("streams.per_tag") });
-    if (t.kind === "interval") return tr("streams.sum_interval", { every: period(t.every_ms) });
+    if (t.kind === "on_change") return tr("streams.sum_on_change", { per: tr("streams.per_" + (t.per || "tag")) });
+    if (t.kind === "interval") return tr(t.per === "device" ? "streams.sum_interval_device" : "streams.sum_interval", { every: period(t.every_ms) });
     if (t.kind === "quality_change") return tr("streams.sum_quality", { to: tr("streams.quality_to_" + (t.to || "any")) });
     if (t.kind === "event") return tr("streams.sum_event", { n: (t.events || []).length });
     if (t.kind === "batch") return tr("streams.sum_batch", { flush: tr("streams.flush_" + (t.flush || "window")) });
@@ -543,7 +543,7 @@
     return {
       id: "", name: "", enabled: true,
       include: "", exclude: "", quality: "any", system: false,
-      tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
+      tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", frame_per: "stream", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "fields", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
       rows: "per_tag", ftype: "json", fields: firstFields("per_tag"), smode: "table", table: "", key_column: "",
@@ -558,7 +558,7 @@
     f.id = s.id; f.name = s.name || ""; f.enabled = s.enabled !== false;
     f.include = (sel.include || []).join("\n"); f.exclude = (sel.exclude || []).join("\n"); f.quality = sel.quality || "any"; f.system = !!sel.system;
     f.tkind = t.kind || "on_change";
-    f.per = t.per || "tag";
+    if (t.kind === "interval") f.frame_per = t.per || "stream"; else f.per = t.per || "tag";
     if (t.deadband && t.deadband.absolute !== undefined) { f.db_kind = "absolute"; f.db_val = String(t.deadband.absolute); }
     else if (t.deadband && t.deadband.percent !== undefined) { f.db_kind = "percent"; f.db_val = String(t.deadband.percent); }
     if (t.heartbeat_ms) f.heartbeat = String(t.heartbeat_ms);
@@ -616,7 +616,7 @@
       var hb = numberField(f.heartbeat, "trigger.heartbeat_ms", errs, { optional: true, int: true, min: 50, max: 604800000 });
       if (hb) t.heartbeat_ms = hb;
     } else if (f.tkind === "interval") {
-      t = { kind: "interval", align: f.align };
+      t = { kind: "interval", align: f.align, per: f.frame_per };
       var ev = numberField(f.every, "trigger.every_ms", errs, { int: true, min: 50, max: 604800000 });
       if (ev !== undefined) t.every_ms = ev;
       var of = numberField(f.offset, "trigger.offset_ms", errs, { int: true, min: 0 });
@@ -869,17 +869,16 @@
         },
         app: function () { return Alpine.store("app"); },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
-        // a page with a script that is fetched when the page is opened for the first time
-        scripts: {},
-        viewWith: function (src, name) {
-          var self = this;
-          if (!this.view(name)) return false;
-          if (!this.scripts[src]) {
-            loadScript(src).then(function () { self.scripts[src] = true; }, function () { Alpine.store("app").flash = { message: tr("shell.page_not_loaded"), level: "error" }; });
-          }
-          return !!this.scripts[src];
-        },
         active: function (names) { return Alpine.store("app").ready && names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
+        // the script of a view that few open: it is fetched when the view is first shown, which stands once it is there. Several of them
+        // ("a.js b.js") run one after the other: each may use those before it
+        scripts: {},
+        loaded: function (src) {
+          var self = this;
+          if (this.scripts[src]) return true;
+          src.split(" ").reduce(function (before, one) { return before.then(function () { return loadScript(one); }); }, Promise.resolve()).then(function () { self.scripts[src] = true; }, function () { shellFlash(tr("shell.not_loaded"), "error"); });
+          return false;
+        },
         // language picker (shown when i18n/languages.json lists more than English)
         language: "",
         languageList: function () {
@@ -917,7 +916,14 @@
         },
         pairShown: function () { return !!Alpine.store("app").pair; },
         pairRole: function () { var p = Alpine.store("app").pair; return p && p.status && p.status.role ? p.status.role : "starting"; },
-        pairClass: function () { return this.pairRole() === "active" ? "banner info" : "banner warn"; },
+        pairClass: function () { return this.pairRole() === "active" && !this.pairTls().error ? "banner info" : "banner warn"; },
+        // what became of the copy over TLS, when one of the two nodes has it on
+        pairTls: function () {
+          var p = Alpine.store("app").pair, st = (p && p.status) || {};
+          if (st.tls_error) return { error: true, text: tr("pair.tls_failed", { error: st.tls_error }) };
+          return { error: false, text: st.tls && st.tls_ok_at ? tr("pair.tls_ok") : "" };
+        },
+        pairTlsText: function () { return this.pairTls().text; },
         pairText: function () {
           var p = Alpine.store("app").pair;
           if (!p) return "";
@@ -980,6 +986,13 @@
       if (level === "ok") setTimeout(function () { if (s.flash && s.flash.message === message) s.flash = null; }, 8000);
     }
 
+    // what the engine says about this stream in the answer to a change of it (it sends where something else sends): it stays until it is closed
+    function warnOfStream(r, id) {
+      var said = ((r && r.warnings) || []).filter(function (w) { return w.indexOf("stream " + id + ": ") === 0; });
+      if (said.length) shellFlash(said.join(" "), "warn");
+      return said.length > 0;
+    }
+
     // the desktop app says where it put a file (desktop/src-tauri/src/windows.rs); a browser shows that itself
     document.addEventListener("opentag-saved", function (ev) {
       if (ev.detail) shellFlash(tr("shell.saved", { path: ev.detail }), "ok"); else shellFlash(tr("shell.not_saved"), "error");
@@ -1040,6 +1053,7 @@
     Alpine.data("usersView", function () { return Object.assign({}, helpers, mixin("users", { routed: routed, unrouted: unrouted, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ the page Writes, and the dialogs of the write path (writes.js)
+    Alpine.data("copyDialog", function () { return Object.assign({}, helpers, mixin("streamcopy", { shellFlash: shellFlash })); });
     Alpine.data("moveDialog", function () { return Object.assign({}, helpers, mixin("move")); });
     Alpine.data("channelDialog", function () { return Object.assign({}, helpers, mixin("line")); });
     Alpine.data("traceView", function () { return Object.assign({}, helpers, mixin("trace", {})); });
@@ -3559,7 +3573,14 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("timing"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"), mixin("trendsTree"));
+        // the trend of the tag selected in the project tree ("" when no tag is selected)
+        trTagHref: function () {
+          var s = this.sel;
+          if (s.kind === "tag" && s.id && s.tag) return this.trendHref(s.id, s.tag);
+          var d = s.kind === "advanced" && s.derived ? this.drv.list.filter(function (x) { return x.id === s.derived; })[0] : null;
+          return d ? "#/trends?tag=" + enc(d.path) : "";
+        },
+      }, mixin("browse", { parseArrayShape: parseArrayShape }), mixin("fieldcheck"), mixin("timing"), mixin("discover"), mixin("publish"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
     });
 
     // ------------------------------------------------------------ the dialog of a connection (connections.js)
@@ -3920,6 +3941,13 @@
           var p = b.presets || {};
           return b.id === "_default" && (p.iotgw_json || 0) > 0 ? tr("streams.builtin_mix", { subdevice: p.subdevice_json || 0, iotgw: p.iotgw_json || 0 }) : "";
         },
+        // a copy as an ordinary stream: the script of the dialog is fetched when it is first opened, which stands while `copying` is set
+        copying: "",
+        customise: function (b) {
+          var self = this;
+          this.error = "";
+          loadScript("streamcopy.js").then(function () { self.copying = b.id; }).catch(function () { self.error = tr("shell.not_loaded"); });
+        },
         // ---- the status of one stream: its state, its counters and what its sink did not deliver
         runOf: function (s) { return this.runById[s.id] || null; },
         runState: function (s) { var r = this.runOf(s); return r ? tr("streams.run_" + r.state) : tr("streams.run_unknown"); },
@@ -3985,7 +4013,7 @@
           var self = this, body = JSON.parse(JSON.stringify(s));
           body.enabled = s.enabled === false;
           this.busy = true; this.error = "";
-          call("PUT", "/api/v1/streams/" + enc(s.id), { body: body, rev: this.revision }).then(function () { self.busy = false; changed(); self.load(); })
+          call("PUT", "/api/v1/streams/" + enc(s.id), { body: body, rev: this.revision }).then(function (r) { self.busy = false; changed(); warnOfStream(r, s.id); self.load(); })
             .catch(function (e) { self.busy = false; self.error = e.status === 412 || e.status === 428 ? tr("streams.stale") : streamErrors(e).general.join(" "); if (e.status === 412 || e.status === 428) self.load(); });
         },
         ask: function (s) { this.askDelete = s.id; },
@@ -4289,9 +4317,9 @@
               self.revision = r.revision;
               return send();
             });
-          }).then(function () {
+          }).then(function (r) {
             self.busy = false; changed();
-            shellFlash(tr(self.isNew ? "streams.created" : "streams.saved", { id: body.id }), "ok");
+            if (!warnOfStream(r, body.id)) shellFlash(tr(self.isNew ? "streams.created" : "streams.saved", { id: body.id }), "ok");
             go("streams");
           }).catch(function (e) {
             self.busy = false;

@@ -1,0 +1,23 @@
+{
+  "document": "node",
+  "data": {
+    "redundancy": {
+      "enabled": true,
+      "pair": "plant-a",
+      "priority": "primary",
+      "peer": "192.0.2.12:4850",
+      "secret_env": "OPENTAG_PAIR_SECRET",
+      "witness": {
+        "kind": "host",
+        "host": "192.0.2.30:4851"
+      },
+      "tls": {
+        "enabled": true,
+        "ca_file": "/etc/opentag/pair/ca.pem",
+        "certificate": "/etc/opentag/pair/node-a.pem",
+        "private_key": "/etc/opentag/pair/node-a.key",
+        "peer_name": "node-b.example.com"
+      }
+    }
+  }
+}

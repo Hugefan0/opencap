@@ -105,6 +105,13 @@ export interface Ctx {
     /** Convert between units of the built-in table (temperature, pressure, flow, volume, length, speed, energy). Throws on an unknown pair. */
     convert(value: number, from: string, to: string): number;
   };
+  readonly time: {
+    /**
+     * A time (a sample's `ts`, `frame.at` or a Date) in a time zone, ISO 8601 with milliseconds and the offset:
+     * `ctx.time.local(frame.at, "Europe/Paris")` is "2026-12-01T11:00:00.250+01:00". Throws on an unknown zone.
+     */
+    local(time: string | Date, zone: string): string;
+  };
   /** Text and byte helpers (the engine has no TextEncoder, structuredClone or Intl). */
   readonly text: {
     utf8Encode(s: string): Uint8Array;

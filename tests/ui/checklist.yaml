@@ -232,6 +232,18 @@ checks:
         - see: [Block plan, Speed_FB, "100"]
         - click: Read once
         - see: Speed_SP
+    - check: A page whose script is fetched when it is needed opens by its address, in a browser that has not been there
+      as: ada
+      steps:
+        - open: "#/trends?tag=Water Plant/Tank1/Level_pct&range=5m"
+        - reload_page:
+        - see: {in: "#trend-charts", text: Water Plant/Tank1/Level_pct}
+        - open: "#/logger"
+        - reload_page:
+        - see: ["#view-logger", Log groups]
+        - open: "#/users"
+        - reload_page:
+        - see: {in: "#users-table", text: vera}
     - check: The Quick Client shows live values
       as: vera
       steps:

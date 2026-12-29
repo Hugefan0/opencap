@@ -1622,6 +1622,12 @@
             "title": "Deadband",
             "type": "number"
           },
+          "enabled": {
+            "default": true,
+            "description": "Off: the MQTT output sends no data message of this device; its status message goes on",
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "env": {
             "default": "prod",
             "title": "Env",
@@ -1640,6 +1646,11 @@
             "default": 300000,
             "title": "Heartbeat Ms",
             "type": "integer"
+          },
+          "include_system_tags": {
+            "default": false,
+            "title": "Include System Tags",
+            "type": "boolean"
           },
           "interval_ms": {
             "default": 10000,
@@ -4875,6 +4886,9 @@
             ],
             "title": "Comments Lost"
           },
+          "copy": {
+            "$ref": "#/components/schemas/StreamCopyResult"
+          },
           "data": {
             "title": "Data"
           },
@@ -5190,6 +5204,221 @@
         "title": "WsValues",
         "type": "object"
       },
+      "StreamCopyConnection": {
+        "additionalProperties": false,
+        "description": "The connection a copy sends over. No secret, and no name of the variable that has one.",
+        "properties": {
+          "address": {
+            "description": "of a connection that is made; null for one that is there",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "new": {
+            "description": "the node has no connection with the address and login of the output: the copy makes this one, which needs `node.settings` too",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "new",
+          "address"
+        ],
+        "title": "StreamCopyConnection",
+        "type": "object"
+      },
+      "StreamCopyDifference": {
+        "additionalProperties": false,
+        "description": "Something a copy does not do as the built-in output does.",
+        "properties": {
+          "code": {
+            "description": "a stable name of the difference",
+            "type": "string"
+          },
+          "text": {
+            "description": "the difference in plain words (English)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "text"
+        ],
+        "title": "StreamCopyDifference",
+        "type": "object"
+      },
+      "StreamCopyLeftOut": {
+        "additionalProperties": false,
+        "description": "A device that a stream cannot send as the built-in output does, or that the output does not send.",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "why"
+        ],
+        "title": "StreamCopyLeftOut",
+        "type": "object"
+      },
+      "StreamCopyPart": {
+        "additionalProperties": false,
+        "description": "The devices that send in the same way, as one stream.",
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "differences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamCopyDifference"
+            }
+          },
+          "stream": {
+            "$ref": "#/components/schemas/StreamSpec"
+          }
+        },
+        "required": [
+          "devices",
+          "stream",
+          "differences"
+        ],
+        "title": "StreamCopyPart",
+        "type": "object"
+      },
+      "StreamCopyPlan": {
+        "additionalProperties": false,
+        "description": "What a copy of a built-in output would be.",
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/StreamCopyConnection"
+          },
+          "copy_of": {
+            "type": "string"
+          },
+          "left_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamCopyLeftOut"
+            }
+          },
+          "note": {
+            "description": "how the copy takes over from the original",
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamCopyPart"
+            }
+          },
+          "revision": {
+            "description": "the config revision the plan was made of",
+            "type": "string"
+          }
+        },
+        "required": [
+          "copy_of",
+          "connection",
+          "parts",
+          "left_out",
+          "note",
+          "revision"
+        ],
+        "title": "StreamCopyPlan",
+        "type": "object"
+      },
+      "StreamCopyRequest": {
+        "additionalProperties": false,
+        "description": "A copy of a built-in output as a new stream (RFC 0006 §8). It is created disabled.",
+        "properties": {
+          "connection": {
+            "description": "an MQTT connection of the node; without one the connection with the address and login of the output is used, or made (which needs `node.settings` too)",
+            "type": "string"
+          },
+          "copy_of": {
+            "const": "_default",
+            "description": "the built-in output; `_sparkplug` cannot be copied",
+            "type": "string"
+          },
+          "device": {
+            "description": "the id of a device: its part is copied. Needed when the devices send in different ways",
+            "type": "string"
+          },
+          "id": {
+            "description": "the id of the new stream; without one the first free `mqtt-copy`",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "copy_of"
+        ],
+        "title": "StreamCopyRequest",
+        "type": "object"
+      },
+      "StreamCopyResult": {
+        "additionalProperties": false,
+        "description": "What a stream made with `copy_of` does not do as the original does.",
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/StreamCopyConnection"
+          },
+          "copy_of": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "differences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamCopyDifference"
+            }
+          },
+          "left_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamCopyLeftOut"
+            }
+          },
+          "note": {
+            "description": "how the copy takes over from the original",
+            "type": "string"
+          },
+          "other_parts": {
+            "description": "how many other streams the output needs, for the devices that send in another way",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "copy_of",
+          "devices",
+          "connection",
+          "differences",
+          "left_out",
+          "other_parts",
+          "note"
+        ],
+        "title": "StreamCopyResult",
+        "type": "object"
+      },
       "StreamSpec": {
         "additionalProperties": false,
         "properties": {
@@ -5357,7 +5586,8 @@
                 "default": "tag",
                 "enum": [
                   "tag",
-                  "stream"
+                  "stream",
+                  "device"
                 ],
                 "type": "string"
               }
@@ -5390,6 +5620,14 @@
                 "default": 0,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "per": {
+                "default": "stream",
+                "enum": [
+                  "stream",
+                  "device"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -6303,7 +6541,7 @@
       "ConnectionBody": {
         "title": "ConnectionBody",
         "type": "object",
-        "description": "The settings of one kind of connection as `node.yaml` has them (`schema/node.schema.json`), with the secrets in plain text in place of the names of variables. A `user_env`, `password_env` or `token_env` is refused. A secret that is left out is kept only while the address and the protection of the connection stay what they are; else it has to be typed in again (422).",
+        "description": "The settings of one kind of connection as `node.yaml` has them (`schema/node.schema.json`), with the secrets in plain text in place of the names of variables. A `user_env`, `password_env`, `token_env` or `nkey_env` is refused. Certificates, keys and credentials files are named by their path on the node; what is in them is in no answer. A secret that is left out is kept only while the address and the protection of the connection stay what they are; else it has to be typed in again (422).",
         "required": [
           "type"
         ],
@@ -6366,7 +6604,7 @@
           },
           "auth": {
             "type": "string",
-            "description": "http: `none`, `bearer_env` (a token), `basic_env` (`username` and a password); nats: `none`, `token_env`, `user_env` (a user name and a password)"
+            "description": "http: `none`, `bearer_env` (a token), `basic_env` (`username` and a password); nats: `none`, `token_env`, `user_env` (a user name and a password), and since 3.2.0 `creds_file` and `nkey_env` (the seed of an NKey)"
           },
           "sasl": {
             "type": "string",
@@ -6392,11 +6630,23 @@
           },
           "ca_file": {
             "type": "string",
-            "description": "postgres, mysql, sqlserver, kafka, nats: a file on the node with the authorities to verify the server with"
+            "description": "postgres, mysql, sqlserver, kafka, nats, http (since 3.2.0): a file on the node with the authorities to verify the server with, in the place of those the system trusts"
           },
           "trust_server_certificate": {
             "type": "boolean",
-            "description": "mysql, sqlserver"
+            "description": "mysql, sqlserver, http and nats (since 3.2.0): encrypted, but the server is not verified; not together with `ca_file`"
+          },
+          "certificate": {
+            "type": "string",
+            "description": "http, nats: a PEM file on the node with the certificate the engine shows to the server; together with `private_key` (since 3.2.0)"
+          },
+          "private_key": {
+            "type": "string",
+            "description": "http, nats: the file on the node with the key of `certificate`, without a passphrase (since 3.2.0)"
+          },
+          "creds_file": {
+            "type": "string",
+            "description": "nats, `auth: creds_file`: the credentials file of a NATS user on the node (since 3.2.0)"
           },
           "timeout_ms": {
             "type": "integer",
@@ -6429,6 +6679,14 @@
             ],
             "writeOnly": true,
             "description": "the token itself (http, nats). It is stored apart from the settings and never answered. Left out or empty: the one there is stays; null: it is taken away"
+          },
+          "nkey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true,
+            "description": "the seed of an NKey itself (nats; since 3.2.0). It is stored apart from the settings and never answered. Left out or empty: the one there is stays; null: it is taken away"
           }
         }
       },
@@ -6499,7 +6757,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ConnectionSecret"
             },
-            "description": "for each secret the connection can have (`user`, `password`, `token`)"
+            "description": "for each secret the connection can have (`user`, `password`, `token`, `nkey`)"
           },
           "used_by": {
             "type": "array",
@@ -12880,7 +13138,7 @@
       "post": {
         "operationId": "create_stream_api_v1_streams_post",
         "summary": "Create Stream",
-        "description": "Add a stream. Needs `project.edit`; atomic write of `project.json` (the old file is kept as `.bak`), audited as `stream.create`, validated with the loader's rules including the node's connections and limits. The change takes effect at the next reload (`/api/v1/project/status` shows it pending).",
+        "description": "Add a stream. Needs `project.edit`; atomic write of `project.json` (the old file is kept as `.bak`), audited as `stream.create`, validated with the loader's rules including the node's connections and limits. The change takes effect at the next reload (`/api/v1/project/status` shows it pending). With `copy_of` in the body in place of a stream, a built-in output is copied into a new stream, which is disabled: the answer has `copy` with everything the stream does not do as the original does. What cannot be copied (Sparkplug B, a node whose devices send in different ways and no `device` in the body) is a 422 with the reason; a connection that has to be made for it needs `node.settings` too.",
         "parameters": [
           {
             "in": "header",
@@ -12898,7 +13156,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StreamSpec"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StreamSpec"
+                  },
+                  {
+                    "$ref": "#/components/schemas/StreamCopyRequest"
+                  }
+                ]
               }
             }
           }
@@ -12938,7 +13203,7 @@
             }
           },
           "403": {
-            "description": "`role`: this needs `project.edit`; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
+            "description": "`role`: this needs `project.edit`, and `node.settings` where a copy has to make a connection; `change_password`: the account has to choose its password first; `no_accounts`: there is no account yet; `origin`: HTTP Basic from a page of another site",
             "content": {
               "application/json": {
                 "schema": {
@@ -27583,7 +27848,7 @@
       "get": {
         "operationId": "redundancy_status_api_v1_redundancy_get",
         "summary": "Redundancy Status",
-        "description": "This node's place in its active and standby pair (RFC 0003): `{enabled, pair, priority, status: {role, epoch, peer_role, peer_up, counters}}`; `{enabled: false, role: \"active\"}` without a pair. Any role. `/health` also carries `role`, `epoch` and `pair_ok`.",
+        "description": "This node's place in its active and standby pair (RFC 0003): `{enabled, pair, priority, status: {role, epoch, peer_role, peer_up, counters}}`; `{enabled: false, role: \"active\"}` without a pair. `status.tls` says whether the project is copied over TLS and `peer_tls` whether the other node wants that too; `tls_ok_at` is the last connection both nodes accepted, and `tls_error` why there was none since. Any role. `/health` also carries `role`, `epoch` and `pair_ok`.",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -28103,6 +28368,111 @@
         },
         "x-permission": [
           "node.settings"
+        ]
+      }
+    },
+    "/api/v1/streams/_copy": {
+      "get": {
+        "operationId": "stream_copy_plan_api_v1_streams__copy_get",
+        "summary": "Stream Copy Plan",
+        "description": "What a copy of a built-in output would be (`POST /api/v1/streams` with `copy_of`): one stream for each way in which the devices send, each with its differences from the original, the connection it would send over, and the devices that cannot be copied with the reason. Any role. Changes nothing, and has no secret.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "copy_of",
+            "required": false,
+            "description": "the built-in output, `_default` when left out",
+            "schema": {
+              "type": "string",
+              "title": "Copy Of"
+            }
+          },
+          {
+            "in": "query",
+            "name": "connection",
+            "required": false,
+            "description": "an MQTT connection of the node to send over",
+            "schema": {
+              "type": "string",
+              "title": "Connection"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamCopyPlan"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "nobody is signed in: `sign_in`, `session_ended`, `wrong_password` or `tokens_are_gone` (`Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost"
+          },
+          "409": {
+            "description": "the configuration on disk cannot be loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "this output cannot be copied (Sparkplug B), or not over this connection; `detail` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TryLater"
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": [
+          "read"
         ]
       }
     },

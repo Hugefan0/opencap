@@ -16,7 +16,10 @@ use crate::config::streams::{validate_connections, ConnectionCfg};
 use crate::config::writes::WriteFailure;
 
 /// The secrets of all kinds, by their field in a body.
-pub(super) const SECRETS: [&str; 3] = ["user", "password", "token"];
+pub(super) const SECRETS: [&str; 4] = ["user", "password", "token", "nkey"];
+
+/// The settings that name a file of this computer.
+const FILES: [&str; 4] = ["ca_file", "certificate", "private_key", "creds_file"];
 
 pub(super) struct Draft {
     /// What `node.yaml` gets.
@@ -50,6 +53,7 @@ fn logins(settings: &Map<String, Json>) -> &'static [(&'static str, bool)] {
         ("http", "bearer_env", _) | ("nats", "token_env", _) => &[("token", true)],
         ("http", "basic_env", _) => &[("password", true)],
         ("postgres" | "mysql" | "sqlserver", ..) => &[("user", true), ("password", false)],
+        ("nats", "nkey_env", _) => &[("nkey", true)],
         ("nats", "user_env", _) => &[("user", true), ("password", true)],
         ("kafka", _, sasl) if sasl != "none" => &[("user", true), ("password", true)],
         _ => &[],
@@ -125,13 +129,15 @@ impl Draft {
         if let Some(saved) = saved {
             stays(saved, &connection, &kept)?;
         }
-        if let Some(ca_file) = settings.get("ca_file").and_then(Json::as_str) {
-            let saved = json!(saved);
-            let known: Vec<String> = saved["ca_file"].as_str().map(String::from).into_iter().collect();
-            if file_dirs::on_a_new_server(ca_file, &known) {
-                let what =
-                    "ca_file: must be a file of this computer; one of another computer can be named in node.yaml";
-                return Err(WriteFailure::invalid(what, &["body", "ca_file"]));
+        let before = json!(saved);
+        for field in FILES {
+            let Some(file) = settings.get(field).and_then(Json::as_str) else { continue };
+            let known: Vec<String> = before[field].as_str().map(String::from).into_iter().collect();
+            if file_dirs::on_a_new_server(file, &known) {
+                let what = format!(
+                    "{field}: must be a file of this computer; one of another computer can be named in node.yaml"
+                );
+                return Err(WriteFailure::invalid(what, &["body", field]));
             }
         }
         if let ConnectionCfg::File(file) = &connection {
@@ -184,8 +190,18 @@ fn stays(old: &ConnectionCfg, new: &ConnectionCfg, kept: &[(&'static str, &str)]
 /// The setting that sends a secret somewhere else or protects it less. Every setting counts but those that are known to do
 /// neither.
 fn moved(old: &ConnectionCfg, new: &ConnectionCfg) -> Option<String> {
-    const HARMLESS: [&str; 7] =
-        ["auth", "client_id", "database", "statement_timeout_ms", "timeout_ms", "type", "username"];
+    const HARMLESS: [&str; 10] = [
+        "auth",
+        "certificate",
+        "client_id",
+        "creds_file",
+        "database",
+        "private_key",
+        "statement_timeout_ms",
+        "timeout_ms",
+        "type",
+        "username",
+    ];
     let (old, new) = (json!(old), json!(new));
     let mut keys = [&old, &new].into_iter().filter_map(Json::as_object).flat_map(Map::keys);
     let found = keys.find(|key| {
@@ -259,6 +275,11 @@ mod tests {
             (json!({"type": "nats", "servers": ["tls://n.example"]}), vec![]),
             (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "token_env"}), vec!["token"]),
             (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "user_env"}), vec!["user", "password"]),
+            (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "nkey_env"}), vec!["nkey"]),
+            (
+                json!({"type": "nats", "servers": ["tls://n.example"], "auth": "creds_file", "creds_file": "/n.creds"}),
+                vec![],
+            ),
             (json!({"type": "file", "directory": "data/exports/a"}), vec![]),
         ] {
             let typed: Map<String, Json> = secrets.iter().map(|s| (s.to_string(), json!(format!("the {s}")))).collect();
@@ -356,11 +377,20 @@ mod tests {
                 ],
                 vec![json!({"sasl": "scram_sha_512"}), json!({"timeout_ms": 500})],
             ),
-            (nats, vec![json!({"servers": ["tls://x"]}), json!({"tls": null})], vec![json!({"timeout_ms": 500})]),
+            (
+                nats,
+                vec![json!({"servers": ["tls://x"]}), json!({"tls": null}), json!({"trust_server_certificate": true})],
+                vec![json!({"timeout_ms": 500}), json!({"certificate": "/a.pem", "private_key": "/a.key"})],
+            ),
             (
                 http,
-                vec![json!({"base_url": "https://x"}), json!({"base_url": "http://a"})],
-                vec![json!({"timeout_ms": 500})],
+                vec![
+                    json!({"base_url": "https://x"}),
+                    json!({"base_url": "http://a"}),
+                    json!({"ca_file": "/x"}),
+                    json!({"trust_server_certificate": true}),
+                ],
+                vec![json!({"timeout_ms": 500}), json!({"certificate": "/a.pem", "private_key": "/a.key"})],
             ),
         ] {
             let mut saved = map(body.clone());
