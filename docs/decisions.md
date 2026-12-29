@@ -8512,6 +8512,8 @@ One tokio runtime did everything, so a request that kept a thread busy, or a hun
 - **`engine_worker_threads` means what it meant,** the threads that poll. `engine_runtime_threads{runtime}` has all three.
 - **The end:** the API closes first, then the engine stops as before; what is left of the runtimes goes in the order `api`, `engine`, `polls` within the two seconds there were for one.
 - **The systemd watchdog** asks each runtime to run a task, so one that hangs still restarts the engine.
+- **Without enough CPU something still waits,** and it is no longer the polls. Before, scans were skipped and nobody could have the values later. Now they are read and the MQTT backlog grows in the outbox
+  (`north_backlog_messages`) until there is CPU again; an outbox at its size limit drops the oldest.
 - **Not solved by it:** the locks they share. The tag store holds one per device for microseconds.
 
 ### D-790 On Linux the threads of the API give way
