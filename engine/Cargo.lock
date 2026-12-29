@@ -2876,6 +2876,7 @@ dependencies = [
  "opentag-shared",
  "opentag-streams",
  "opentag-testkit",
+ "opentag-tls",
  "rand 0.9.5",
  "rpassword",
  "rskafka",

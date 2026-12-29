@@ -59,3 +59,22 @@ pub fn private_key(setting: &str, path: &str) -> Result<PrivateKeyDer<'static>, 
         PrivateKeyDer::try_from(bytes).map_err(|_| bad("not a private key"))
     }
 }
+
+/// An error when any user of the computer may read or change the key in the file at `path`. Its group may: that is how a key of
+/// root is given to a service. On Windows the access of a file is not a mode, and nothing is checked.
+pub fn check_key_is_private(setting: &str, path: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bad = |why: &str| format!("{setting} {path}: {why}");
+        let mode = std::fs::metadata(path).map_err(|e| bad(&e.to_string()))?.permissions().mode() & 0o777;
+        if mode & 0o007 != 0 {
+            let why =
+                format!("every user of this computer can use it (mode {mode:o}); take that away, as with chmod 600");
+            return Err(bad(&why));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (setting, path);
+    Ok(())
+}

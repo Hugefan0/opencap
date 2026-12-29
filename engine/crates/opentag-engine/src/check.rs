@@ -2,6 +2,7 @@
 
 mod accounts;
 mod advice;
+mod pair;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -360,6 +361,13 @@ pub fn run_check(
     if let Some(e) = &accounts.error {
         err(format!("accounts error: {e}"));
     }
+    let pair = pair::check(&loaded.poller.redundancy);
+    if let Some(w) = &pair.warning {
+        out(format!("WARNING: {w}"));
+    }
+    if let Some(e) = &pair.error {
+        err(format!("pair error: {e}"));
+    }
     if !loaded.warnings.is_empty() {
         out(format!("\n{} config warning(s):", loaded.warnings.len()));
         for w in loaded.warnings.iter().take(MAX_WARNINGS_SHOWN) {
@@ -369,7 +377,11 @@ pub fn run_check(
             out(format!("  … {} more", loaded.warnings.len() - MAX_WARNINGS_SHOWN));
         }
     }
-    let failed = !unbound.is_empty() || !outboxes.errors.is_empty() || !scripts.is_empty() || accounts.error.is_some();
+    let failed = !unbound.is_empty()
+        || !outboxes.errors.is_empty()
+        || !scripts.is_empty()
+        || accounts.error.is_some()
+        || pair.error.is_some();
     i32::from(failed)
 }
 
@@ -451,6 +463,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
     let outboxes = outbox_check(&loaded, &channels);
     errors.extend(outboxes.errors.iter().map(|e| format!("outbox: {e}")));
     errors.extend(script_file_problems(config_dir, &loaded).into_iter().map(|e| format!("script: {e}")));
+    errors.extend(pair::check(&loaded.poller.redundancy).error.map(|e| format!("pair: {e}")));
     let mut warnings = loaded.warnings.clone();
     warnings.extend(outboxes.warnings.iter().cloned());
     let hints: Vec<Value> =

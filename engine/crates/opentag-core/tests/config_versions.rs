@@ -319,3 +319,18 @@ fn the_certificate_files_of_the_iec104_server_do_not_change_over_the_api() {
     n.change(ADMIN, json!({"iec104_server.redundancy_groups": groups})).unwrap();
     n.change(Rights::COMMAND_LINE, json!({"iec104_server.tls.private_key": "d"})).unwrap();
 }
+
+/// The same for the TLS of a redundant pair (D-807). That it is on, and the name of the other node, are settings like the others.
+#[test]
+fn the_certificate_files_of_a_pair_do_not_change_over_the_api() {
+    let n = Node::new("pair-tls", "redundancy:\n  tls: {enabled: true, ca_file: a, certificate: b, private_key: c}\n");
+    for file in ["ca_file", "certificate", "private_key"] {
+        let path = format!("redundancy.tls.{file}");
+        let refused = n.change(ADMIN, json!({ &path: "/etc/shadow" })).unwrap_err();
+        assert_eq!(refused.status, 403, "{refused:?}");
+        assert!(refused.message.contains(&path) && refused.message.contains("a file or a folder"), "{refused:?}");
+    }
+    n.change(ADMIN, json!({"redundancy.tls.peer_name": "node-b.example.com"})).unwrap();
+    assert!(n.node().contains("node-b.example.com"), "{}", n.node());
+    n.change(Rights::COMMAND_LINE, json!({"redundancy.tls.private_key": "d"})).unwrap();
+}

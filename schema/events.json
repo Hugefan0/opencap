@@ -2536,6 +2536,50 @@
       "fix": "Raise the limit of open files of the service (`LimitNOFILE` in the systemd unit)."
     },
     {
+      "name": "pair.tls_files_unusable",
+      "levels": ["warning"],
+      "source": "pair",
+      "since": "3.2.0",
+      "required": {"error": "string"},
+      "optional": {},
+      "message": "The certificate files of the pair cannot be used, so nothing is copied: {error}",
+      "cause": "A file of `redundancy.tls` is missing, cannot be read, is not what the setting says, or its key is open to every user of the computer. The heartbeats and a takeover go on.",
+      "fix": "Correct the file that `error` names. The files are read again for each connection, so no restart is needed."
+    },
+    {
+      "name": "pair.tls_mismatch",
+      "levels": ["warning"],
+      "source": "pair",
+      "since": "3.2.0",
+      "required": {"peer": "string", "here": "boolean"},
+      "optional": {},
+      "message": "Only one node of the pair copies over TLS, so nothing is copied. The other node is {peer}.",
+      "cause": "`redundancy.tls.enabled` is on at one node and off at the other. `here` says whether it is on at this one. The heartbeats and a takeover go on, with the last project that was copied.",
+      "fix": "Turn `redundancy.tls` on at both nodes, or off at both, and restart the engine whose settings were changed."
+    },
+    {
+      "name": "pair.tls_refused",
+      "levels": ["warning"],
+      "source": "pair",
+      "since": "3.2.0",
+      "required": {"from": "string", "error": "string"},
+      "optional": {},
+      "message": "A connection from {from} was refused, because its TLS handshake failed: {error}",
+      "cause": "The other node showed no certificate, one of another authority, for another name or that ran out, or it does not speak TLS. Or something else connected to this port.",
+      "fix": "If `from` is the other node, correct its certificate, `redundancy.tls.ca_file` or `redundancy.tls.peer_name`. If not, let the firewall allow only the pair."
+    },
+    {
+      "name": "pair.link_failed",
+      "levels": ["warning"],
+      "source": "pair",
+      "since": "3.2.0",
+      "required": {"error": "string"},
+      "optional": {},
+      "message": "This node could not connect to the active one to copy from it: {error}",
+      "cause": "One of the two nodes does not accept the certificate of the other, or the port is closed for TCP. The standby tries it at its start, every hour and, after a failure, every 30 seconds.",
+      "fix": "Correct what `error` names: the files of `redundancy.tls`, or `redundancy.tls.peer_name`. The log of the active node has the reason as `pair.tls_refused` when it was that one that refused."
+    },
+    {
       "name": "pair.project_request_refused",
       "levels": ["warning"],
       "source": "pair",

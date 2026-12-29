@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    date_time_ymd, BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
 };
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
@@ -57,12 +58,24 @@ impl Authority {
 
     /// A certificate for the `hosts`.
     pub fn sign_for(&self, name: &str, hosts: &[&str]) -> Signed {
+        self.sign_with(name, hosts, |_| ())
+    }
+
+    /// A certificate for the `hosts` that was good until some years ago.
+    pub fn sign_expired(&self, name: &str, hosts: &[&str]) -> Signed {
+        self.sign_with(name, hosts, |params| {
+            (params.not_before, params.not_after) = (date_time_ymd(2020, 1, 1), date_time_ymd(2021, 1, 1));
+        })
+    }
+
+    fn sign_with(&self, name: &str, hosts: &[&str], change: impl FnOnce(&mut CertificateParams)) -> Signed {
         let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
         let mut params = CertificateParams::new(hosts).expect("names of hosts");
         params.distinguished_name.push(DnType::CommonName, name);
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth];
         params.use_authority_key_identifier_extension = true;
+        change(&mut params);
         let key = KeyPair::generate().expect("a key");
         let cert = params.signed_by(&key, &self.issuer).expect("a certificate");
         let write = |ending: &str, text: String| {
@@ -70,7 +83,12 @@ impl Authority {
             std::fs::write(&path, text).expect("a file of the certificate");
             path.display().to_string()
         };
-        Signed { certificate: write("pem", cert.pem()), private_key: write("key", key.serialize_pem()) }
+        let private_key = write("key", key.serialize_pem());
+        // as an administrator would keep it: some users of the files want it that way
+        #[cfg(unix)]
+        std::fs::set_permissions(&private_key, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .expect("a private key");
+        Signed { certificate: write("pem", cert.pem()), private_key }
     }
 
     /// The settings of a simulated device that shows `own` and wants a certificate of this authority, with one version of TLS.
