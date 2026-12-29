@@ -19645,6 +19645,30 @@
               "title": "Device Id",
               "type": "string"
             }
+          },
+          {
+            "description": "with the system tags of the device",
+            "in": "query",
+            "name": "include_system",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "description": "only this tag; once for each. A name the device does not have is left out",
+            "in": "query",
+            "name": "tag",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true,
+            "style": "form"
           }
         ],
         "responses": {
@@ -21700,8 +21724,62 @@
     },
     "/api/v1/system/tags": {
       "get": {
-        "description": "Viewer. `_System.*` of the node and `<Channel>._System.*`, `<Channel>._Statistics.*`, `<Channel>.<Device>._System.*` and `._Statistics.*`.",
+        "description": "Viewer. `_System.*` of the node and `<Channel>._System.*`, `<Channel>._Statistics.*`, `<Channel>.<Device>._System.*` and `._Statistics.*`. Without `q`, `limit`, `offset` and `at` the answer is the whole list, in no particular order; with one of them it is a page of the list sorted by path, and has `total`, `limit` and `offset` (D-796).",
         "operationId": "system_tags_api_v1_system_tags_get",
+        "parameters": [
+          {
+            "description": "what the path begins with, such as `Channel.Device._`",
+            "in": "query",
+            "name": "prefix",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          {
+            "description": "part of the path, whatever the case",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "description": "entries of a page",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 500
+            }
+          },
+          {
+            "description": "entries to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "description": "the path of a tag: the page of `limit` entries that has it. `offset` in the answer says where that page begins; for a path that is not in the list it is the `offset` of the request",
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -21731,6 +21809,18 @@
                     },
                     "revision": {
                       "type": "string"
+                    },
+                    "limit": {
+                      "description": "the size of the page; only with one of `q`, `limit`, `offset`, `at`",
+                      "type": "integer"
+                    },
+                    "offset": {
+                      "description": "where the page begins; only with one of `q`, `limit`, `offset`, `at`",
+                      "type": "integer"
+                    },
+                    "total": {
+                      "description": "how many there are on all pages; only with one of `q`, `limit`, `offset`, `at`",
+                      "type": "integer"
                     }
                   },
                   "title": "SystemTags",
@@ -21759,6 +21849,16 @@
               }
             },
             "description": "`change_password`: the account has to choose its password first; `no_accounts`: there is no account yet, and this is not a request to localhost"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/TryLater"

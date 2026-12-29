@@ -69,6 +69,10 @@ impl EngineView for Poller {
         json!({"items": self.systags.items(prefix), "revision": config_revision(&self.config_dir)})
     }
 
+    fn system_tags_at(&self, paths: &[String]) -> Value {
+        json!({"items": self.systags.items_at(paths), "revision": config_revision(&self.config_dir)})
+    }
+
     fn system_tag_names(&self, prefix: &str) -> Vec<(String, &'static str)> {
         self.systags.names(prefix)
     }
@@ -182,6 +186,14 @@ impl EngineView for Poller {
 
     fn device_values(&self, device_id: &str) -> Option<Value> {
         self.has_values(device_id).then(|| Value::Object(values_json(&self.store.snapshot(device_id))))
+    }
+
+    fn device_values_of(&self, device_id: &str, tags: &[&str]) -> Option<Value> {
+        self.has_values(device_id).then(|| {
+            let values = self.store.snapshot(device_id);
+            let one = |name: &&str| Some(((*name).to_string(), values.get(name)?.to_api_json()));
+            Value::Object(tags.iter().filter_map(one).collect())
+        })
     }
 
     fn device_system_values(&self, device_id: &str) -> Option<Value> {

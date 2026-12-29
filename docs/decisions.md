@@ -8546,6 +8546,38 @@ engine may have saved them, or the settings may have come from outside.
 - **`/metrics`** gathers and writes one metric at a time. `prometheus::Registry` collects the samples of all of them first, so the engine keeps its own list of them; a test compares the text with that of the registry.
 - **`/api/v1/project`** is written a device at a time.
 - **Not changed:** answers that are made as a document in memory first are still made that way, only their text is in pieces.
+### D-795 Long lists in the web UI: only the rows in view are in the page
+D-660 stopped the tree at 300 devices of a channel, a table at 500 tags and the Quick Client at 1,000 values, and said "use the filter". Other pages had no limit: the editor of a device with 20,000 tags
+held 620,000 elements, and `_System` of 2,000 devices stopped the browser. Every one of these lists now goes to its end.
+
+- **One piece of our own, `engine/ui/longlist.js`,** as an Alpine directive (`x-long`) and as a function for the tag picker. No library: what there is brings a framework, sets styles that our
+  Content-Security-Policy refuses, or knows neither tables nor trees.
+- **A list of at most 100 rows is drawn whole,** without any of this. A longer one has the rows in view and 30 on either side; two empty rows, hidden from a screen reader, are as high as the others. Heights
+  are measured, not assumed, and the rows in view stay where they are when the guess for the others was wrong.
+- **The list gives the rows, the page still decides what they are.** Selection, filter and order work on the whole list and never on rows of the page, so Ctrl+A, Shift and "disable the selected tags" include
+  what is not drawn.
+- **The row with the keyboard stays in the page** wherever the list is scrolled to, also across a refresh, and a cell that is being edited with it. The arrows go through all rows, in the tree and the
+  picker Home and End too; in a table these two scroll to its ends, as before. Text that is selected keeps its rows, up to 1,000.
+- **A screen reader is told the number of all rows and the place of each** (`aria-rowcount` and `aria-rowindex`; in a tree `aria-setsize` and `aria-posinset`, by level).
+- **Where:** the project tree, its tables of channels, devices, tags and system tags, the dashboard, the Quick Client, the pages of a channel, a device and its editor, the check page, and the tag picker.
+  Not where a list is paged by the engine (audit, history), stops with a note by design (browsing a device, active alarms), or is written by hand and stays short (users, roles, streams, log groups).
+- **Only what is drawn is asked for.** The values of a device with more than 500 tags are asked for by name (D-797), the system tags by page (D-796), and "Expand all" reads a device when it comes into view.
+- **The price:** the search of the browser (Ctrl+F) finds only rows that are drawn. The filter above each list goes through all of them.
+- **The scripts of the pages Data Logger and Trends are loaded when the page is opened,** like that of Users, to make room: what the web UI loads at first is 271 kB of the 300 kB it may be.
+
+### D-796 System tags a page at a time
+`GET /api/v1/system/tags` was one answer with everything: 8.5 MB at 2,000 devices, for a page of the web UI that shows forty rows.
+
+- **`q`, `limit`, `offset` as on the other lists,** and `prefix` as before. With one of the first three (or `at`) the answer is a page of the list sorted by path and has `total`, `limit` and
+  `offset`. Without them it is what it was, byte for byte: scripts read it.
+- **`at=<path>` gives the page that has this tag.** A link to one tag could not be followed otherwise: only the engine knows how many come before it.
+- **Only the values of the page are read.** The paths are listed and sorted for each request (about 62,000 of them in that project), which costs less than writing out one value for each.
+- **Accounts with access by station stay refused** (D-764), pages and totals included: these tags are about the node, and a total would say how large it is.
+
+### D-797 The values of some tags of a device
+`GET /api/v1/devices/{id}/values?tag=A&tag=B` answers for these tags only. The project tree asks every two seconds for the values of the devices that are open; of a device with 20,000 tags that was
+2.2 MB each time, for the rows in view. The name of a tag can hold a comma, so the parameter is repeated and not a list in one. A name the device does not have is left out and is no error: a tag may go
+between two requests.
 ### D-807 Redundancy: mutual TLS for the copy, and the certificate has to be the peer's
 The standby copied the project over TCP signed and readable. `redundancy.tls` has the names and the rules of `iec104_server.tls` (D-772) and one more setting.
 

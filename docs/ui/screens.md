@@ -102,6 +102,12 @@ admin can change this.").
 - **Polling cadence:** REST polling runs only while the tab is visible: dashboard 5 s, device page
   2 s, pending banner 30 s. Live values come from the WebSocket.
 
+### Long lists
+A list of more than 100 rows has only the rows in view in the page (`engine/ui/longlist.js`, D-795, `tests/ui/long_lists.js`): the project tree, the tables
+of channels, devices, tags and system tags, the dashboard, the Quick Client, the pages of a channel and a device, the device editor, the check page and the tag picker. It
+looks and works like a short one: the scrollbar, Home, End and the arrows, a selection, a link to one row, and what a screen reader says all count every row. A new page that shows a row for each device or
+tag uses `x-long` and works on its own list, never on the rows in the page. The search of the browser (Ctrl+F) finds only the rows that are drawn; the filter of the list finds all.
+
 ### The shell
 
 ```text
@@ -172,7 +178,8 @@ the selected row, not a right-click menu (keyboard and touch).
   `GET /api/v1/status` (states), `GET /api/v1/project/status` (counts).
 - ✓ `POST/PATCH/DELETE` on channels and devices.
 - ✓ `GET /api/v1/browse?path=&include_system=` (one level at a time, for 250k-tag projects; UI-08, D-775). The [tag picker](#tag-picker)
-  uses it. The project tree itself loads the device's tags when the device is opened.
+  uses it. The project tree itself loads the device's tags when the device is opened, the values of the rows in view (D-797) and the
+  system tags a page at a time (D-796).
 - ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
   menu uses them (New Tag, New Tag Group, Rename or move, Properties with the group's Enabled switch and scan rate, Delete; D-486,
   D-511, D-512). A tag's menu has Rename tag…, and a tag delete lists what refuses it (D-513); a device or channel delete lists what refuses it the same way (D-515).
@@ -374,8 +381,8 @@ API-21 (a POSTed list is all-or-nothing), UI-07 (address help, done). TAG-06 (re
 scope.
 
 **Data shown.** Name, group, address, dtype, scan rate (and the effective rate), enabled, scaling
-summary, description, `bad_config` marker with the planner's reason. Large devices
-are paged (100 rows) with a filter and sortable columns.
+summary, description, `bad_config` marker with the planner's reason. All tags are in one table with a
+filter, however many there are ([long lists](#long-lists)).
 
 **Actions.**
 - **Inline edit** a row (done): Save and Cancel per row; field errors under the cell.
@@ -488,8 +495,7 @@ last error and the ADR-0006 status code north protocols report; `_System` tags (
 
 **Empty and error states.** No device chosen: "Choose a device on the left." Device not polled: a
 banner with the reason; it reappears with a snapshot when polled again. No enabled tags: "This
-device has no enabled tags." More than 1,000 matching rows: the first 1,000 and "filter to see the
-others". Socket closed: "connecting…" with backoff; after three failures without ever connecting,
+device has no enabled tags." Socket closed: "connecting…" with backoff; after three failures without ever connecting,
 REST polling.
 
 ```text

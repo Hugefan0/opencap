@@ -204,6 +204,11 @@ impl SystemTags {
         lock(&self.inner).writer.items(prefix)
     }
 
+    /// The items at these paths, in this order.
+    pub fn items_at(&self, paths: &[String]) -> Vec<serde_json::Value> {
+        lock(&self.inner).writer.items_at(paths)
+    }
+
     /// The path and dtype of every tag whose path starts with `prefix`.
     pub fn names(&self, prefix: &str) -> Vec<(String, &'static str)> {
         lock(&self.inner).writer.names(prefix)

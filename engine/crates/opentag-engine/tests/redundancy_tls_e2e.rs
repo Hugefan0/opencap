@@ -105,7 +105,9 @@ fn a_pair_copies_over_tls_and_a_certificate_that_is_refused_stops_the_copy_and_n
     add_channel(&p.a, "NotForNodeC");
     until("b to say that it is refused", 20, || error(&status(&p.b)).contains("the other node refused"));
     until("a to say why", 20, || error(&status(&p.a)).contains("not valid for name"));
-    assert!(status(&p.b)["project_sync_error"].as_str().unwrap().contains("TLS"), "{}", status(&p.b));
+    until("b to say that nothing was copied", 20, || {
+        status(&p.b)["project_sync_error"].as_str().is_some_and(|why| why.contains("TLS"))
+    });
     let refused = p.a.logged("pair.tls_refused");
     assert!(refused[0]["error"].as_str().unwrap().contains("node-c"), "{refused:?}");
     assert!(!p.b.logged("pair.project_sync_failed").is_empty());
@@ -118,7 +120,7 @@ fn a_pair_copies_over_tls_and_a_certificate_that_is_refused_stops_the_copy_and_n
     assert_eq!(p.ca.sign_for("node-b", &["node-b"]).certificate, certificate.certificate);
     until("b to have the project after all", 60, || project(&p.b).contains("NotForNodeC"));
     until("both to be content", 60, || [&p.a, &p.b].iter().all(|n| status(n)["tls_error"].is_null()));
-    assert!(status(&p.b)["project_sync_error"].is_null());
+    until("b to have no error of the copy", 20, || status(&p.b)["project_sync_error"].is_null());
 
     // refused once more, and then the active node dies: b takes over with what it copied last
     p.ca.sign_expired("node-b", &["node-b"]);

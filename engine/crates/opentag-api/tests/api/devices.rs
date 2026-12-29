@@ -59,6 +59,14 @@ async fn the_values_have_their_dtype_and_the_system_tags_on_request() {
     assert!(values.get("_System._Error").is_none());
     let values = a.read(&format!("/api/v1/devices/{DEV}/values?include_system=true")).await;
     assert_eq!((&values["FLOW_1"]["dtype"], &values["_System._Error"]["dtype"]), (&json!("float32"), &json!("bool")));
+    // `tag`, once for each: only these, and a name that is not there is left out
+    let names = async |query: &str| {
+        let values = a.read(&format!("/api/v1/devices/{DEV}/values?{query}")).await;
+        values.as_object().unwrap().iter().map(|(name, v)| format!("{name}:{}", v["dtype"])).collect::<Vec<_>>()
+    };
+    assert_eq!(names("tag=FLOW_1&tag=NONE").await, ["FLOW_1:\"float32\""]);
+    assert!(names("tag=NONE&tag=_System._Error").await.is_empty());
+    assert_eq!(names("tag=_System._Error&include_system=true").await, ["_System._Error:\"bool\""]);
     // the older route never had the dtype
     let values = a.read(&format!("/devices/{DEV}/values?include_system=true")).await;
     assert!(values["FLOW_1"].get("dtype").is_none() && values.get("_System._Error").is_some(), "{values}");

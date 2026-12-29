@@ -78,6 +78,8 @@ everything when the accounts are changed on the command line only or their file 
   collapse. The filter box searches channels, devices and tags.
 - **Right, a table for the selected node:** channels, devices, or the tags of a device (name, address, data type, scan rate,
   scaling, description, value, with a quality icon).
+- **Large projects:** every list goes to its end, with thousands of devices or tags too. Home and End, Ctrl+A and Shift+click count the rows that
+  are out of view as well. To find one, use the filter above the list: the search of the browser (Ctrl+F) sees only the rows around the ones in view.
 - **Properties:** double-click a row, press **Enter** or **F2**. Channel, device and tag properties are shown in tabs.
 - **Bottom, the Event Log** with a severity filter, and a **status bar** with engine, version, device and tag counts and
   the connection state.

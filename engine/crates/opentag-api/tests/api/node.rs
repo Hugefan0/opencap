@@ -92,3 +92,51 @@ async fn a_standby_refuses_every_change_of_the_project_and_names_the_active_node
     // a question to a device, and what only this node has, is its own affair
     api.post("/api/v1/devices/Line 1/PLC/read-once").by(ADMIN).await.expect(404);
 }
+
+/// It has many system tags, and lists them in no order.
+struct Large;
+
+impl EngineView for Large {
+    fn system_tags(&self, prefix: &str) -> Value {
+        let item = |(path, dtype): (String, &str)| json!({"path": path, "dtype": dtype, "value": 1});
+        json!({"items": self.system_tag_names(prefix).into_iter().map(item).collect::<Vec<_>>(), "revision": "r"})
+    }
+
+    fn system_tag_names(&self, prefix: &str) -> Vec<(String, &'static str)> {
+        let all = (0..700).rev().map(|n| format!("Line.D{n:03}._System._Error")).chain(["_System._Time".to_string()]);
+        all.filter(|path| path.starts_with(prefix)).map(|path| (path, "bool")).collect()
+    }
+}
+
+#[tokio::test]
+async fn the_system_tags_come_whole_or_a_page_at_a_time() {
+    let d = Dir::with_project(&empty_project(), "instance: t\n");
+    let a = Api::of(Arc::new(Large), &d);
+    let get = async |query: &str| a.read(&format!("/api/v1/system/tags{query}")).await;
+    let paths = |page: &Value| -> Vec<String> {
+        page["items"].as_array().unwrap().iter().map(|i| i["path"].as_str().unwrap().to_string()).collect()
+    };
+    // as it always was: all of them, and nothing about pages
+    for (query, n) in [("", 701), ("?prefix=", 701), ("?prefix=Line.D00", 10), ("?sort=path", 701)] {
+        let whole = get(query).await;
+        assert_eq!((paths(&whole).len(), whole.as_object().unwrap().len()), (n, 2), "{query}");
+    }
+    let page = get("?limit=2&offset=699").await;
+    assert_eq!(paths(&page), ["Line.D699._System._Error", "_System._Time"], "sorted by path");
+    let numbers = |page: &Value| ["total", "limit", "offset"].map(|name| page[name].as_u64().unwrap());
+    assert_eq!((numbers(&page), &page["revision"]), ([701, 2, 699], &json!("r")));
+    assert_eq!(page["items"][0], json!({"path": "Line.D699._System._Error", "dtype": "bool", "value": 1}));
+    assert_eq!(numbers(&get("?offset=0").await), [701, 500, 0], "a page has 500 by default");
+    let page = get("?q=D01&prefix=Line.&limit=3").await;
+    assert_eq!((numbers(&page), paths(&page)[0].as_str()), ([10, 3, 0], "Line.D010._System._Error"));
+    assert_eq!(numbers(&get("?q=_TIME").await)[0], 1, "whatever the case");
+    assert_eq!(numbers(&get("?q=nothing").await), [0, 500, 0]);
+    // the page where a tag is
+    let page = get("?limit=100&at=Line.D345._System._Error").await;
+    assert_eq!((numbers(&page), paths(&page)[45].as_str()), ([701, 100, 300], "Line.D345._System._Error"));
+    assert_eq!(numbers(&get("?limit=100&offset=200&at=Line.Gone").await), [701, 100, 200]);
+    assert!(paths(&get("?offset=5000").await).is_empty());
+    for query in ["?limit=0", "?limit=10001", "?limit=x", "?offset=-1", &format!("?q={}", "x".repeat(201))] {
+        a.get(&format!("/api/v1/system/tags{query}")).by(VIEWER).await.expect(422);
+    }
+}

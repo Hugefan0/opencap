@@ -436,7 +436,7 @@ instead of `BadNodeIdUnknown`.
 | MQTT status topics | Unchanged. |
 | Sparkplug B (#51) | Node and channel tags are node metrics named with `/` for `.` (`_System/_DateTime`, `Plant A/_Statistics/_FailedReads`); device tags are device metrics (`_System/_Error`). Types per §4. |
 | Modbus TCP server (#52) | A system tag can be mapped by path like any tag; read-only by construction. |
-| Config API | `GET /api/v1/system/tags[?prefix=<path prefix>]` (viewer) returns `{items: [{path, dtype, value, quality, source_ts}], revision}`; `GET /api/v1/devices/{id}/values?include_system=true` adds the device's system and statistics tags. |
+| Config API | `GET /api/v1/system/tags[?prefix=<path prefix>]` (viewer) returns `{items: [{path, dtype, value, quality, source_ts}], revision}`; with `q`, `limit`, `offset` or `at` a page of the list sorted by path, with `total`, `limit` and `offset` as well (D-796); `GET /api/v1/devices/{id}/values?include_system=true` adds the device's system and statistics tags. |
 
 ### 10.1 Config schema change
 

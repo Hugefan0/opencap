@@ -17,7 +17,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
 use crate::config::{Channel, DType, Device, HostPort, ScanMode};
-use crate::store::{DeviceWriter, TagLayout, TagStore};
+use crate::store::{DeviceWriter, Snapshot, TagLayout, TagStore};
 use crate::time::{Digits, Timestamp, Zone};
 use crate::value::{iso_utc, Quality, TagValue, Value};
 
@@ -992,6 +992,14 @@ pub fn folder_of(path: &str) -> &str {
     path.rsplit_once('.').map(|(f, _)| f).unwrap_or(path)
 }
 
+/// `{path, dtype, value, quality, source_ts}`.
+fn item(path: String, last: &SysValue, value: &TagValue) -> serde_json::Value {
+    let mut item = value.to_api_json();
+    item["path"] = path.into();
+    item["dtype"] = last.dtype().into();
+    item
+}
+
 struct Folder {
     writer: DeviceWriter,
     names: Vec<String>,
@@ -1075,12 +1083,27 @@ impl SystemTagWriter {
                 let path = format!("{folder}.{name}");
                 let (Some(sv), Some(tv)) = (f.last.get(name), snap.get(name)) else { continue };
                 if path.starts_with(prefix) {
-                    let mut item = tv.to_api_json();
-                    item["path"] = path.into();
-                    item["dtype"] = sv.dtype().into();
-                    out.push(item);
+                    out.push(item(path, sv, tv));
                 }
             }
+        }
+        out
+    }
+
+    /// The items at `paths`, in this order; a path where nothing is has none. Neighbours are read from one snapshot.
+    pub fn items_at(&self, paths: &[String]) -> Vec<serde_json::Value> {
+        let mut read: Option<(&str, Snapshot)> = None;
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let folder = folder_of(path);
+            let Some(f) = self.folders.get(folder) else { continue };
+            if read.as_ref().is_none_or(|(name, _)| *name != folder) {
+                read = Some((folder, self.store.snapshot(folder)));
+            }
+            let name = path.get(folder.len() + 1..).unwrap_or_default();
+            let values = &read.as_ref().expect("read above").1;
+            let (Some(sv), Some(tv)) = (f.last.get(name), values.get(name)) else { continue };
+            out.push(item(path.clone(), sv, tv));
         }
         out
     }
@@ -1241,6 +1264,13 @@ mod tests {
         assert!(paths("P.D1._System._ErrorX").is_empty());
         assert!(paths("P.D1._SystemX").is_empty());
         assert_eq!(paths("_System"), vec!["_System._UptimeS"]);
+        let at =
+            ["P.D1._System._Error", "P.D1._System._Nothing", "_System._UptimeS", "P.D1", "", "P.D1._Statistics._Reads"];
+        let items = w.items_at(&at.map(String::from));
+        assert_eq!(
+            items,
+            [w.items("P.D1._System")[0].clone(), w.items("_System")[0].clone(), w.items("P.D1._St")[0].clone()]
+        );
     }
 
     #[test]

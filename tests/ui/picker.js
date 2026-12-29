@@ -135,10 +135,19 @@ async function run(page, base) {
   await openTo(page, "North/Many");
   asked.length = 0;
   await page.click(row("North/Many") + " .br-chev");
-  await page.waitForSelector(row("North/Many/T199"));
+  // of a long tree only the rows in view are drawn (D-795): somebody scrolls down with the wheel until the row is there
+  const scrollTo = async (name) => {
+    await page.hover("#pick-tree");
+    for (const end = Date.now() + 15000; !(await page.locator(row(name)).count());) {
+      if (Date.now() > end) throw new Error("the wheel does not get to " + name);
+      await page.mouse.wheel(0, 400);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    }
+  };
+  await scrollTo("North/Many/T199");
   check((await page.locator(row("North/Many/T200")).count()) === 0 && /250/.test(await page.textContent(".pick-more")), "a long level comes a page at a time and says what is left");
   await page.click(".pick-more");
-  await page.waitForSelector(row("North/Many/T399"));
+  await scrollTo("North/Many/T399");
   check(same(asked.map((q) => q.get("offset")), ["0", "200"]), "the next page is asked for, not the level again");
   await page.fill("input[name=pick-search]", "height of the");
   await until(page, ["North/P1/Level", "South/P1/Level"], "a search finds tags on every level, by their description too");

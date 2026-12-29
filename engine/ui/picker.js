@@ -77,7 +77,7 @@
     // ---- the rows
     function flat(node, out) {
       node.below.forEach(function (n) { out.push(n); if (n.open) flat(n, out); });
-      if (node.loading || node.total > node.below.length) out.push({ more: node, level: node.level + 1 });
+      if (node.loading || node.total > node.below.length) out.push(node.rest || (node.rest = { more: node, level: node.level + 1 }));
       else if (node.asked && !node.total) out.push({ none: true, level: node.level + 1 });
       return out;
     }
@@ -102,11 +102,21 @@
       if (item.description) row.append(make("span", { "class": "br-desc muted small" }, item.description));
       return row;
     }
+    // of a long tree the rows in view (longlist.js), and the one that the keyboard is at
+    var list = window.opentagLongList(tree, {
+      key: function (n) { return n; },
+      keep: function () { return rows[at]; },
+      draw: function (part, places) {
+        Array.prototype.slice.call(tree.querySelectorAll(".br-row")).forEach(function (row) { row.remove(); });
+        var last = tree.querySelector(".long-gap:last-child");
+        part.forEach(function (n, k) { tree.insertBefore(drawRow(n, places[k]), last); });
+        if (at >= 0) tree.setAttribute("aria-activedescendant", "pick-row-" + at); else tree.removeAttribute("aria-activedescendant");
+      },
+    });
     function draw() {
       rows = flat(root, []);
       if (at >= rows.length) at = rows.length - 1;
-      tree.replaceChildren.apply(tree, rows.map(drawRow));
-      if (at >= 0) tree.setAttribute("aria-activedescendant", "pick-row-" + at); else tree.removeAttribute("aria-activedescendant");
+      list.set(rows);
       count.textContent = o.multi ? tr("pick.selected", { n: picked.size }) : Array.from(picked.keys()).join("");
       ok.disabled = !picked.size;   // not while it asks: a button that is switched off loses the keyboard
     }
@@ -160,6 +170,7 @@
     function shut() {
       if (closed) return;
       closed = true;
+      list.stop();
       clearTimeout(wait);
       window.removeEventListener("hashchange", shut);
       ui.uncover("pick-dlg");
@@ -178,7 +189,7 @@
       if (!rows.length) return;
       to = Math.max(0, Math.min(rows.length - 1, to));
       if (extend && o.multi) { if (from < 0) from = Math.max(at, 0); pick(to, false, true); } else { at = to; draw(); }
-      tree.children[at].scrollIntoView({ block: "nearest" });
+      list.go(at);
     }
     function parentOf(i) { for (var k = i - 1; k >= 0; k -= 1) if (rows[k].level < rows[i].level) return k; return i; }
     tree.addEventListener("keydown", function (ev) {
