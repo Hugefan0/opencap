@@ -17,7 +17,6 @@ New features since 3.1.0, for 3.2.0. The configuration files, the MQTT payload a
   the first two, each, and the API has half of it.
 - **On a computer that is too small** the web UI gets slower and MQTT messages wait in the outbox, while the polling goes on. An outbox at its size limit drops the oldest messages. Watch
   `north_backlog_messages` as well as `poll_overrun_total` ([how](deployment.md#priority-and-cpu-pinning)).
-
 - **Memory:** under the heaviest load of our test (200,000 tags, 64 API clients, 100 live feeds, four browsers) the engine took 4.3 to 4.7 GB at most, and 3.1.0 took 3.3 to 3.8 GB; without clients it is about 0.1 GB more.
 
 **What is new**
