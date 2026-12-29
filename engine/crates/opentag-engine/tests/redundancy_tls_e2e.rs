@@ -183,8 +183,10 @@ fn tls_is_turned_on_node_by_node_while_the_pair_goes_on() {
     until("a to know that b has none either", 10, || status(&p.a)["peer_tls"] == json!(false));
 
     // the standby first
-    p.b.terminate();
     p.with_tls(&p.b, "node-b", "node-a");
+    let pending = p.b.http("GET", "/api/v1/project/pending", "ada", None).1;
+    assert_eq!(pending["restart_needed"], json!(["redundancy"]), "a reload would not turn it on: {pending}");
+    p.b.terminate();
     p.b.start();
     until("b to stand by", 20, || role(&p.b) == "standby");
     until("both to say that only one has it", 20, || {

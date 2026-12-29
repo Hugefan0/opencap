@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 /// The entries of `event_catalogue/untested.txt`. Lower it with the list. It never goes up: a new event comes with a test that
 /// expects its line.
-const UNTESTED: usize = 262;
+const UNTESTED: usize = 260;
 
 /// The last version that could bring a name that breaks the rule for names.
 const LAST_WITH_LEGACY_NAMES: [u32; 3] = [3, 0, 0];

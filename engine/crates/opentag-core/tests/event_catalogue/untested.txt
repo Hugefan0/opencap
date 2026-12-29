@@ -167,8 +167,6 @@ pair.epoch_not_saved
 pair.isolated
 pair.no_witness: a cut between the nodes can leave both of them polling until it heals
 pair.project_request_refused
-pair.project_served
-pair.project_sync_failed
 pair.receive_failed
 pair.send_failed
 pair.standby
