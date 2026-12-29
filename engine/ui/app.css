@@ -247,6 +247,10 @@ main:has(> .ws) { max-width: none; padding: 0; }
 .ws-tree { flex: 0 0 var(--ws-tree); width: var(--ws-tree); min-width: 0; overflow: auto; padding: 4px; background: var(--panel); }
 .ws-tree input[type=search] { width: 100%; margin-bottom: 4px; font-size: 12px; padding: 2px 6px; }
 .ws-tree ul { list-style: none; margin: 0; padding: 0; }
+/* the filter stays in reach at the end of a list of thousands; what is scrolled to does not end below it */
+.ws-tree input[type=search], .quick-tree input[type=search] { position: sticky; top: -4px; z-index: 1; }
+.quick-tree input[type=search] { top: -8px; }
+.ws-tree, .quick-tree { scroll-padding-top: 36px; }
 .ws-tree .tree-row { min-height: 22px; }
 .ws-split { flex: 0 0 5px; background: var(--line); cursor: col-resize; touch-action: none; }
 .ws-split.h { cursor: row-resize; flex-basis: 5px; }

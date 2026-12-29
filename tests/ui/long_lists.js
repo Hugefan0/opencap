@@ -79,6 +79,9 @@ async function run(page, base) {
   await page.keyboard.press("ArrowDown");
   await focused(page, 'li[data-key="dev:Plant/D0149"]', "the next key goes on from there");
   await seen(page, '#tree-list li[data-key="dev:Plant/D0149"]', "and brings it back on the screen");
+  for (let i = 0; i < 40; i += 1) await page.keyboard.press("ArrowUp");
+  await seen(page, '#tree-list li[data-key="dev:Plant/D0109"]', "a row that is reached upwards is not below the filter");
+  check(await page.evaluate(onScreen, ".ws-tree input[type=search]"), "which stays in reach");
   await page.fill(".ws-tree input[type=search]", "D1999");
   await seen(page, '#tree-list li[data-key="dev:Plant/D1999"]', "the filter finds a device that was not drawn");
   await page.waitForFunction(() => [...document.querySelectorAll("#tree-list > li")].some((li) => /D1999\._System/.test(li.textContent)));
