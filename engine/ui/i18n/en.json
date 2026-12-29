@@ -1479,6 +1479,8 @@
  "pair.starting": "This node is starting in its pair and polls nothing yet. The other node: {peer}.",
  "pair.switch_over": "Switch over",
  "pair.switched": "The switchover was asked: the other node takes over.",
+ "pair.tls_failed": "The project is not copied to the standby, which would take over with the last copy: {error}",
+ "pair.tls_ok": "The project is copied over TLS.",
  "password.again": "Password again",
  "password.change": "Change password",
  "password.changed": "Your password is changed.",

@@ -907,7 +907,14 @@
         },
         pairShown: function () { return !!Alpine.store("app").pair; },
         pairRole: function () { var p = Alpine.store("app").pair; return p && p.status && p.status.role ? p.status.role : "starting"; },
-        pairClass: function () { return this.pairRole() === "active" ? "banner info" : "banner warn"; },
+        pairClass: function () { return this.pairRole() === "active" && !this.pairTls().error ? "banner info" : "banner warn"; },
+        // what became of the copy over TLS, when one of the two nodes has it on
+        pairTls: function () {
+          var p = Alpine.store("app").pair, st = (p && p.status) || {};
+          if (st.tls_error) return { error: true, text: tr("pair.tls_failed", { error: st.tls_error }) };
+          return { error: false, text: st.tls && st.tls_ok_at ? tr("pair.tls_ok") : "" };
+        },
+        pairTlsText: function () { return this.pairTls().text; },
         pairText: function () {
           var p = Alpine.store("app").pair;
           if (!p) return "";

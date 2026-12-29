@@ -81,6 +81,7 @@
 </div>
 <div :class="pairClass()" id="pair-banner" x-show="pairShown()" x-cloak>
   <span id="pair-text" x-text="pairText()"></span>
+  <span id="pair-tls" x-show="pairTlsText()" x-text="pairTlsText()"></span>
   <button class="primary small" id="pair-switch" x-show="canSwitch()" @click="switchover()" x-text="t('pair.switch_over')"></button>
 </div>
 <div id="flash" x-show="flashText()" x-cloak>
