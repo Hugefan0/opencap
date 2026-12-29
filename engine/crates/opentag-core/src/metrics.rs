@@ -83,8 +83,10 @@ pub struct Metrics {
     /// messages the broker may get twice, per agent.
     pub mqtt_resent: IntCounterVec,
     pub saf_queue: IntGauge,
-    /// Threads of the async runtime (D-782), set once when the engine starts.
+    /// Threads that poll the devices (D-782), set once when the engine starts.
     pub engine_worker_threads: IntGauge,
+    /// Threads of each of the three runtimes (D-789): `polls`, `engine` and `api`.
+    pub engine_runtime_threads: IntGaugeVec,
     pub saf_dropped: IntCounter,
     /// Device loops restarted after a panic (03 section 3.4).
     pub driver_panics: IntCounterVec,
@@ -251,8 +253,14 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     )
     .expect("metric");
     let engine_worker_threads =
-        IntGauge::new("engine_worker_threads", "Threads of the engine's async runtime").expect("metric");
+        IntGauge::new("engine_worker_threads", "Threads that poll the devices").expect("metric");
     registry.register(Box::new(engine_worker_threads.clone())).expect("register");
+    let engine_runtime_threads = IntGaugeVec::new(
+        Opts::new("engine_runtime_threads", "Threads of each of the engine's async runtimes"),
+        &["runtime"],
+    )
+    .expect("metric");
+    registry.register(Box::new(engine_runtime_threads.clone())).expect("register");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
     let saf_dropped =
         IntCounter::new("saf_dropped_total", "Messages dropped from store-and-forward because of the size cap")
@@ -388,6 +396,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         mqtt_resent,
         saf_queue,
         engine_worker_threads,
+        engine_runtime_threads,
         saf_dropped,
         driver_panics,
         north_lagged,

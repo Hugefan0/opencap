@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::{middleware, Router};
+use tokio::runtime::Handle;
 
 use opentag_core::config::audit::AuditLog;
 use opentag_core::config::reader::ConfigReader;
@@ -42,6 +43,8 @@ pub(crate) struct AppState {
     pub identities: Identities,
     /// The long actions that were asked for with `Prefer: respond-async` (D-784).
     pub jobs: Jobs,
+    /// Where the requests run that change something; `None`: where the API does.
+    pub engine: Option<Handle>,
     /// The write pipeline (RFC 0002); `None` when the engine gave none.
     #[cfg(feature = "writes")]
     pub writes: Option<Arc<WriteService>>,
@@ -100,6 +103,9 @@ pub struct ApiOptions {
     pub live: LiveCfg,
     /// Where refused requests are logged (a test gives it a clock).
     pub refusals: RefusalLog,
+    /// The runtime of the engine, when the API has one of its own (D-789): requests that change something run there. `None`: they run
+    /// where the API does.
+    pub engine: Option<Handle>,
     /// The write pipeline (RFC 0002). `None`: its routes do not exist.
     #[cfg(feature = "writes")]
     pub writes: Option<Arc<WriteService>>,
@@ -123,6 +129,7 @@ pub fn router(view: Arc<dyn EngineView>, auth: Arc<Auth>, options: ApiOptions) -
         cors_origins: options.cors_origins,
         identities: Identities::default(),
         jobs: Jobs::default(),
+        engine: options.engine,
         #[cfg(feature = "writes")]
         writes: options.writes,
         view,

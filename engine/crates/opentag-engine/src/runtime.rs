@@ -33,13 +33,12 @@ mod write_tests;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-#[cfg(feature = "writes")]
-use std::sync::OnceLock;
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use anyhow::Result;
 use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
+use tokio::runtime::Handle;
 use tokio::task::{spawn_blocking, JoinHandle};
 use tracing::{error, info, warn};
 
@@ -75,6 +74,8 @@ pub struct Poller {
     reload_lock: tokio::sync::Mutex<()>,
 
     store: Arc<TagStore>,
+    /// Where the devices are polled ([`Poller::poll_on`]); unset, that is where the rest of the engine runs.
+    polls: OnceLock<Handle>,
     channels: RwLock<Channels>,
     /// Dynamic tags (TAG-13, D-650): what OPC UA clients hold, per device with the feature on. The workers poll them.
     dynamic: Arc<DynamicTags>,
@@ -135,6 +136,7 @@ impl Poller {
             systags: SystemTags::new(store.clone(), me.clone() as Weak<dyn Source>, None),
             systags_task: Default::default(),
             store,
+            polls: OnceLock::new(),
             channels: RwLock::new(Channels::none(&factory)),
             dynamic: DynamicTags::new(factory.clone()),
             turns: Arc::default(),
@@ -159,6 +161,11 @@ impl Poller {
             #[cfg(feature = "writes")]
             write_service: OnceLock::new(),
         })
+    }
+
+    /// Poll the devices on a runtime of their own (D-789). Said once, before the start.
+    pub fn poll_on(&self, runtime: Handle) {
+        let _ = self.polls.set(runtime);
     }
 
     /// The revision of the config files when the configuration that runs was loaded.
