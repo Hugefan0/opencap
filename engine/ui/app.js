@@ -869,6 +869,16 @@
         },
         app: function () { return Alpine.store("app"); },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
+        // a page with a script that is fetched when the page is opened for the first time
+        scripts: {},
+        viewWith: function (src, name) {
+          var self = this;
+          if (!this.view(name)) return false;
+          if (!this.scripts[src]) {
+            loadScript(src).then(function () { self.scripts[src] = true; }, function () { Alpine.store("app").flash = { message: tr("shell.page_not_loaded"), level: "error" }; });
+          }
+          return !!this.scripts[src];
+        },
         active: function (names) { return Alpine.store("app").ready && names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         // language picker (shown when i18n/languages.json lists more than English)
         language: "",

@@ -15,7 +15,6 @@
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
-<script src="datalogger.js" defer></script>
 <script src="trendmath.js" defer></script>
 <script src="trendplot.js" defer></script>
 <script src="trendcharts.js" defer></script>
@@ -2358,7 +2357,7 @@
 </template>
 
 <!-- ============================================================ data logger (docs/spec/data-logger.md) -->
-<template x-if="view('logger')">
+<template x-if="viewWith('datalogger.js', 'logger')">
 <section x-data="loggerView" id="view-logger">
   <div class="toolbar">
     <h1 x-text="t('logger.title')"></h1>

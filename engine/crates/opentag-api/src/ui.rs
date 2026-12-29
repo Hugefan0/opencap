@@ -129,7 +129,7 @@ macro_rules! gz {
 
 /// Our scripts that the page asks for only when somebody uses them: they are no part of opening the web UI.
 #[cfg(test)]
-const LATER: [&str; 5] = ["check.js", "line.js", "move.js", "picker.js", "trace.js"];
+const LATER: [&str; 6] = ["check.js", "datalogger.js", "line.js", "move.js", "picker.js", "trace.js"];
 
 static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
     vec![

@@ -1569,6 +1569,7 @@
  "shell.language": "Language",
  "shell.not_saved": "The file could not be saved.",
  "shell.open_mode": "There are no user accounts yet: whoever is on this computer can look at everything, and nobody can change anything.",
+ "shell.page_not_loaded": "A part of this page could not be loaded. Load the page again.",
  "shell.readonly_config": "Configuration editing is off: {reason}. See docs/deployment.md (the config directory must be writable by opentag).",
  "shell.reload_now": "Reload now",
  "shell.saved": "Saved as {path}",
