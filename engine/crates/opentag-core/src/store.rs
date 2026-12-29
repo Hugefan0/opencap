@@ -47,7 +47,7 @@
 //! [ADR-0005]: ../../../../docs/adr/0005-north-plugins-tag-store-event-bus.md
 //! [ADR-0006]: ../../../../docs/adr/0006-quality-and-timestamps.md
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Index;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -500,6 +500,15 @@ impl TagStore {
         self.slot(device)?.current(tag)
     }
 
+    /// How many tags of the device have each quality; those that none has are left out.
+    pub fn qualities(&self, device: &str) -> BTreeMap<&'static str, usize> {
+        let mut counts = BTreeMap::new();
+        if let Some(slot) = self.slot(device) {
+            slot.lock().values.iter().for_each(|v| *counts.entry(v.quality.as_str()).or_default() += 1);
+        }
+        counts
+    }
+
     pub fn version(&self, device: &str) -> u64 {
         self.slot(device).map(|s| s.lock().version).unwrap_or(0)
     }
@@ -930,6 +939,8 @@ mod tests {
         same(Some(a.clone()), good(Value::Float(1.5), t0()));
         assert_eq!(a.server_ts, Some(t0() + Span::from_hours(1)), "server_ts is the store's clock");
         assert_eq!(c.snapshot("S/D")["B"].quality, Quality::Stale);
+        assert_eq!(c.qualities("S/D"), [("good", 1), ("stale", 1)].into());
+        assert!(c.qualities("S/other").is_empty());
         assert_eq!(c.snapshot("S/D")["B"].server_ts, None);
         assert_eq!(c.last_good("S/D"), Some(t0()));
     }

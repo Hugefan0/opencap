@@ -229,6 +229,21 @@ async function run(page, base) {
     }, [row, end], "the end of " + what);
     check(true, "the last row can be scrolled to: " + end);
   }
+
+  // ---- the page of a device reads the values of the rows in view, and the counts from the status (D-817)
+  await go("dashboard");
+  await page.waitForSelector("#view-dashboard .dash-grid tbody tr:not(.long-gap)");
+  await go("device/Main/Big");
+  const live = "#view-device table.values tbody tr:not(.long-gap)";
+  await page.waitForFunction((row) => { const r = document.querySelector(row); return r && r.cells[1].textContent === "0"; }, live);
+  check(await page.locator("#view-device h2 small").first().textContent().then((t) => t.includes(`${TAGS} good`)), "the page of a device counts all its tags");
+  const mark = asked.length;
+  for (let i = 0; i < 2; i += 1) await refreshed(page);
+  const reads = asked.slice(mark).filter((u) => u.startsWith("devices/Main/Big/values"));
+  check(reads.length > 0 && reads.every((u) => u.includes("tag=T")), "after the first time it asks for the values in view only");
+  await wheel(page, "main", 9000, (row) => { const all = document.querySelectorAll(row); return all[all.length - 1].cells[0].textContent.trim() === "T999"; }, live, "the last value of the device");
+  await page.waitForFunction((row) => [...document.querySelectorAll(row)].every((r) => Number(r.cells[1].textContent.replace(/[^0-9.]/g, "")) === Number(r.cells[0].textContent.trim().slice(1)) && r.cells[2].textContent === "good" && /^\d{4}-/.test(r.cells[3].textContent)), live, { timeout: 15000 });
+  check(true, "and the rows that came into view have their values");
   await go("edit/Main/Big");
   await page.locator("#tags-body button").first().click();
   await page.fill("#tags-body input[name=description]", "Typed");

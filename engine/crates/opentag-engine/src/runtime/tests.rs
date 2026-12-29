@@ -120,6 +120,11 @@ async fn system_tags_follow_a_killed_device() {
     eventually("_DevicesOk", 20, || tag("_System", "_DevicesOk") == Some(V::Int(1))).await;
     assert_eq!(tag(sys, "_SecondsInError"), Some(V::Int(0)));
 
+    // the counts of the status are those of the values
+    let detail = EngineView::device_detail(&*poller, "Plant A/PLC1").unwrap();
+    let values = EngineView::device_values(&*poller, "Plant A/PLC1").unwrap();
+    assert_eq!(detail["qualities"], json!({"good": values.as_object().unwrap().len()}));
+
     // system tags are read-only by construction and listed by the API view
     let items = EngineView::system_tags(&*poller, "Plant A.PLC1._System._Err");
     assert!(items["items"].as_array().unwrap().iter().any(|i| i["path"] == "Plant A.PLC1._System._Error"));

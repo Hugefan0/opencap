@@ -787,6 +787,11 @@ fn drivers_json() -> serde_json::Value {
     serde_json::json!({"implemented": implemented, "not_compiled_in": off, "not_implemented": []})
 }
 
+/// The allocator of glibc keeps what a thread has freed for that thread: after some large answers of the API there were 3 GB that
+/// nothing used (D-818).
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let mut cli = Cli::parse();
     // for `run --child` only. Nothing the engine starts, and no setting that names a variable, gets to see it

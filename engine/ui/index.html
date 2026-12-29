@@ -1274,9 +1274,9 @@
     <div class="table-wrap">
       <table class="values">
         <thead><tr><th x-text="t('common.tag')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th x-text="t('common.source_time')"></th><th></th></tr></thead>
-        <tbody x-long:name="values">
-          <template x-for="v in part" :key="v.name">
-            <tr><td><code x-text="v.name"></code></td><td class="num" x-text="fmt(v.value)"></td><td><span :class="qualityClass(v.quality)" x-text="v.quality"></span></td><td class="muted small" x-text="v.ts || ''"></td><td class="small"><a :href="trendHref(id, v.name)" :aria-label="t('trends.of_tag', {tag: v.name})" x-text="t('trends.tag_button')"></a></td></tr>
+        <tbody x-long="names">
+          <template x-for="n in drawn(part)" :key="n">
+            <tr><td><code x-text="n"></code></td><td class="num" x-text="values[n] ? fmt(values[n].value) : ''"></td><td><span :class="qualityClass(liveOf(n).quality)" x-text="liveOf(n).quality || ''"></span></td><td class="muted small" x-text="liveOf(n).source_ts || ''"></td><td class="small"><a :href="trendHref(id, n)" :aria-label="t('trends.of_tag', {tag: n})" x-text="t('trends.tag_button')"></a></td></tr>
           </template>
         </tbody>
       </table>

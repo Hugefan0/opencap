@@ -8737,3 +8737,29 @@ Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both
 - **Its own client id** (`<instance>-<connection>`): two sessions with the same one throw each other out. A name whose client id would be that of the original is not used.
 
 **Not done.** `ca_file` for MQTT connections of the streams; `keepalive_s` and `max_inflight` (the answer says when they differ).
+
+### D-817 The page of a device counts from its status and reads the rows in view
+
+**Decision.** The status of a device has `qualities`: how many of its tags have each quality now. For a device with more than 500 tags the page reads all values when it opens, every 15th time after that and when the number of tags changes; in between only those of the rows in view (`?tag=`, D-797).
+
+- **Why all of them now and then:** the list of the values is also the list of the tags. A tag that took the place of another (same number of tags) shows after half a minute at the latest.
+- **A quality that no tag has is left out**, so `qualities` stays small and a new quality needs no new field.
+
+**Check.** `opentag-core` `store` (`qualities`), `runtime::tests` (the counts are those of the values), `derived_e2e`, `tests/ui/long_lists.js`.
+
+### D-818 The engine uses mimalloc
+
+**Decision.** The global allocator of `opentag-engine` is mimalloc (crate 0.1.52, its v3 code), on every platform.
+
+- **Why:** the allocator of glibc keeps a pool for each of up to 8 threads per CPU, and what a thread frees stays in its pool. With 200,000 tags and heavy API load that was some 3 GB that nothing used: with two pools (`MALLOC_ARENA_MAX=2`) the peak was 1.6 GB instead of 4.6, but the threads waited for each other and half of the scans were lost.
+- **Compared** in the load test of `docs/stress-test.md`, 40 s each, memory at most: glibc 4.6 GB, jemalloc 5.3 2.2 GB, mimalloc v2 1.8 to 2.1 GB, **mimalloc v3 1.4 GB**. Polling and MQTT kept up with all of these.
+- **Not jemalloc:** more memory here, and it does not support a build with MSVC. **Not mimalloc 3.7.3:** released six days before this; to be looked at again.
+- **Cost:** C code in the build (the build needs a C compiler already, for SQLite and ring). A small idle project takes a little more: 3.9 instead of 3.6 KB per tag at 50,000 tags.
+- **Only the binary** has it. The libraries and their tests run with the allocator of the system.
+
+### D-819 All system tags are written a page at a time
+
+**Decision.** `GET /api/v1/system/tags` without a page reads and writes 500 entries at a time. The answer is the same.
+
+- **Why:** the 62,000 entries of a node with 2,000 devices were all there as JSON values before the first byte was written, which takes many times the 8.5 MB of the text, and the writer of the system tags waited for all of it.
+- **Cost:** the values of the answer are not of one moment; those of one folder on one page are.

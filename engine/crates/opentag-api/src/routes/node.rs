@@ -2,6 +2,7 @@
 //! `/system/tags`, `/reload`, and its place in a pair, `/redundancy`.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -10,6 +11,7 @@ use axum::{Extension, Router};
 use opentag_core::time::{Digits, Timestamp};
 use serde_json::{json, Value};
 
+use opentag_core::chunks::Chunks;
 use opentag_core::config::{Permission, Role, Stations};
 use opentag_core::eventlog::{rank, EventQuery};
 
@@ -189,7 +191,12 @@ const SYSTEM_PAGE: usize = 500;
 async fn system_tags(State(app): State<App>, params: Params) -> Answer {
     let prefix = params.get("prefix").unwrap_or_default().to_string();
     if !["q", "limit", "offset", "at"].iter().any(|name| params.get(name).is_some()) {
-        return off_runtime(move || answer::json(app.view.system_tags(&prefix))).await;
+        return off_runtime(move || {
+            let text = all_system_tags(&app, &prefix)
+                .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(answer::written("application/json", text))
+        })
+        .await;
     }
     let list = params.collection()?;
     let at = params.text("at").map(str::to_string);
@@ -210,6 +217,27 @@ async fn system_tags(State(app): State<App>, params: Params) -> Answer {
         answer::json(body)
     })
     .await
+}
+
+/// `{"items", "revision"}` of all of them as text. A large node has tens of thousands, which as values take many times the room
+/// of their text, so there are only those of one page at a time (D-819).
+fn all_system_tags(app: &AppState, prefix: &str) -> std::io::Result<Chunks> {
+    let paths: Vec<String> = app.view.system_tag_names(prefix).into_iter().map(|(path, _)| path).collect();
+    let mut text = Chunks::new();
+    text.write_all(b"{\"items\":[")?;
+    let mut first = true;
+    for page in paths.chunks(SYSTEM_PAGE) {
+        for item in app.view.system_tags_at(page)["items"].as_array().into_iter().flatten() {
+            if !std::mem::take(&mut first) {
+                text.write_all(b",")?;
+            }
+            serde_json::to_writer(&mut text, item)?;
+        }
+    }
+    text.write_all(b"],\"revision\":")?;
+    serde_json::to_writer(&mut text, &app.view.system_tags_at(&[])["revision"])?;
+    text.write_all(b"}")?;
+    Ok(text)
 }
 
 /// Load the configuration on disk. One that does not load leaves the running one as it is.

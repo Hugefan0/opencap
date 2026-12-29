@@ -120,7 +120,9 @@ async fn the_system_tags_come_whole_or_a_page_at_a_time() {
     for (query, n) in [("", 701), ("?prefix=", 701), ("?prefix=Line.D00", 10), ("?sort=path", 701)] {
         let whole = get(query).await;
         assert_eq!((paths(&whole).len(), whole.as_object().unwrap().len()), (n, 2), "{query}");
+        assert_eq!((&whole["items"][0]["value"], &whole["revision"]), (&json!(1), &json!("r")));
     }
+    assert_eq!(get("?prefix=nothing").await, json!({"items": [], "revision": "r"}));
     let page = get("?limit=2&offset=699").await;
     assert_eq!(paths(&page), ["Line.D699._System._Error", "_System._Time"], "sorted by path");
     let numbers = |page: &Value| ["total", "limit", "offset"].map(|name| page[name].as_u64().unwrap());

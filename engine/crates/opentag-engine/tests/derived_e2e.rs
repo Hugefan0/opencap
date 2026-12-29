@@ -70,6 +70,8 @@ fn derived_tags_follow_simulator_inputs_over_the_api_and_into_the_mqtt_payload()
     // the device is a device: detail, status and the system-less read all answer
     let (code, detail) = n.http("GET", "/api/v1/devices/Derived%2FCalc/status", "vera", None);
     assert_eq!((code, detail["driver"].clone(), detail["tags"].clone()), (200, json!("derived"), json!(7)), "{detail}");
+    let qualities = detail["qualities"].as_object().unwrap();
+    assert_eq!(qualities.values().filter_map(|n| n.as_u64()).sum::<u64>(), 7, "each tag has one quality: {detail}");
 
     // derived tags are read-only for clients: no route writes to them
     let (code, _) = n

@@ -176,10 +176,20 @@ against the version after it. Expected are 2,200 cycles/s and about 2,100 MQTT m
 3.1.0 is slower here than in the table above, which has one run of 2026-12-19; only runs of the same day are compared. When other programs took most of the CPU as well (compilers, during development), the polling
 held but MQTT fell behind and caught up afterwards: without enough CPU something has to wait (D-789).
 
-**Not solved yet:**
-- Under heavy API load the engine grows to more than 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB for who asks for all of it, `/metrics` 2.4 MB, `/api/v1/project` 16 MB and more)
-  and gives part of it back slowly. Writing `/metrics` and `/api/v1/project` in pieces (D-793) did not lower that peak.
-- The page of one device reads all its values every 2 s, because it counts them by quality: 2.2 MB each time at 20,000 tags.
+**With another memory allocator (D-817 to D-819, 2026-12-29).** The same run, 60 s, three times each and in turns: 3.2.0 against the version after it.
+
+| Everything at once, 60 s, 200,000 tags | 3.2.0 | With D-817 to D-819 |
+|---|---|---|
+| Memory, most | 4.6 to 5.0 GB | **1.5 GB** |
+| Memory 15 s after the load | 3.1 to 3.5 GB | **1.0 to 1.1 GB** |
+| Memory before the load | 1.4 to 1.5 GB | 0.9 to 1.0 GB |
+| Poll cycles/s (2,200 expected), scan overruns | 2,185 to 2,228, 0 | 2,151 to 2,155, 0 |
+| MQTT msg/s | 2,114 to 2,156 | 2,050 to 2,084 |
+| REST requests/s | 30 to 40 | 41 to 65 |
+| WebSocket messages/s (lag p50, p99) | 1,947 to 2,117 (388 to 496 ms, 1.0 to 1.2 s) | 2,236 to 2,330 (162 to 247 ms, 0.6 to 0.8 s) |
+
+Most of the 4.6 GB was memory that had been freed and that the allocator of glibc kept (D-818). A small project gains nothing: 50,000 tags without clients take 3.9 KB per tag instead of 3.6.
+The page of one device no longer reads all its values every 2 s (2.2 MB at 20,000 tags), but those in view (D-817).
 
 **Solved since:** a tag addition at 200,000 tags read and checked the whole project (2.8 s with no load, D-659). It now reads and checks one
 device, the settings of the others and the tags that alarms and the like name (D-760, D-792); the first change after an import still takes the whole project.
