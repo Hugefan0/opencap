@@ -41,12 +41,7 @@ impl Web {
                 while !request.windows(4).any(|w| w == b"\r\n\r\n") {
                     match client.read(&mut chunk) {
                         Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
-                        _ => {
-                            // the alert arrives when the client can still send: a connection that is closed under it loses the reason
-                            let _ = client.sock.shutdown(Shutdown::Write);
-                            while client.sock.read(&mut chunk).is_ok_and(|n| n > 0) {}
-                            break;
-                        }
+                        _ => break,
                     }
                 }
                 let text = String::from_utf8_lossy(&request).into_owned();
@@ -58,6 +53,10 @@ impl Web {
                     client.conn.send_close_notify();
                     let _ = client.flush();
                 }
+                // what the client still sends is read until it has gone: a connection that is closed under it loses the answer on
+                // Windows, and the alert that says why everywhere
+                let _ = client.sock.shutdown(Shutdown::Write);
+                while client.sock.read(&mut chunk).is_ok_and(|n| n > 0) {}
             }
         });
         web
