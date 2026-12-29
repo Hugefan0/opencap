@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use opentag_core::time::Timestamp;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -227,7 +227,7 @@ impl Publisher {
 
     fn publish_data(&self, dev: &Device, snapshot: &Snapshot, store: &TagStoreReader) {
         let body = if dev.publish.format == PublishFormat::IotgwJson {
-            build_iotgw(dev, snapshot, &self.cfg, Utc::now())
+            build_iotgw(dev, snapshot, &self.cfg, Timestamp::now())
         } else {
             match build_payload(dev, snapshot, &self.cfg, self.sink.is_secure(), None) {
                 Ok(mut p) => {
@@ -345,7 +345,6 @@ impl Publisher {
 mod tests {
     use super::*;
     use crate::plugin::{spawn, NorthHandle};
-    use chrono::{TimeZone, Utc};
     use opentag_core::config::{DType, Tag};
     use opentag_core::health::{HealthStatus, State};
     use opentag_core::metrics::METRICS;
@@ -392,7 +391,7 @@ mod tests {
     }
 
     fn snap(a: Option<f64>, b: bool) -> Snapshot {
-        let ts = Utc.with_ymd_and_hms(2026, 11, 16, 10, 0, 0).unwrap();
+        let ts = Timestamp::utc(2026, 11, 16, 10, 0, 0).unwrap();
         let a = match a {
             Some(v) => TagValue::good(Value::Float(v), ts),
             None => TagValue::bad(Quality::BadComm, Some(ts)),

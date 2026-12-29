@@ -26,6 +26,7 @@ use crate::view::{StreamFailure, StreamOp};
 use crate::work::{blocking, off_runtime};
 
 use super::lists;
+use opentag_core::time::Timestamp;
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -96,7 +97,7 @@ async fn make(app: App, spec: StreamSpec, supplied_frame: Option<Value>) -> Resu
             connections: &connections,
             supplied_frame,
             live: &live,
-            now: chrono::Utc::now(),
+            now: Timestamp::now(),
             limits: ShapeLimits::from_node(&loaded.poller.streams.script),
             project_dir: Some(dir),
         }))

@@ -15,10 +15,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use chrono::{DateTime, Utc};
-
 use crate::config::DType;
 use crate::dtypes::{bcd_decode, bcd_digits, date_value, NonNormal};
+use crate::time::Timestamp;
 use crate::value::{Quality, TagValue, Value};
 
 /// Why a tag has no value: the quality it gets instead, and the reason for the log.
@@ -63,7 +62,7 @@ impl fmt::Display for DecodeError {
 /// quality and no value. `failed` writes the driver's log line for a failure.
 pub fn tag_values(
     decoded: impl IntoIterator<Item = (String, Result<Value, DecodeError>)>,
-    ts: DateTime<Utc>,
+    ts: Timestamp,
     mut failed: impl FnMut(&str, &DecodeError),
 ) -> HashMap<String, TagValue> {
     decoded
@@ -130,11 +129,11 @@ pub fn float(f: f64, dtype: DType) -> Result<Value, String> {
 }
 
 /// A time a device reports, as a value of `dtype`: the text of a `date`, or the milliseconds since 1970-01-01 UTC.
-pub fn instant(t: DateTime<Utc>, dtype: DType) -> Result<Value, String> {
+pub fn instant(t: Timestamp, dtype: DType) -> Result<Value, String> {
     match dtype {
         DType::Date | DType::String => Ok(date_value(t)),
-        DType::Float32 | DType::Float64 => float(t.timestamp_millis() as f64, dtype),
-        _ => integer(t.timestamp_millis().into(), dtype),
+        DType::Float32 | DType::Float64 => float(t.unix_millis() as f64, dtype),
+        _ => integer(t.unix_millis().into(), dtype),
     }
 }
 

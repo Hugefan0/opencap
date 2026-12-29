@@ -1,7 +1,7 @@
 //! Property test of the alarm state machine (`docs/spec/alarms.md` sections 3 to 6): random readings, bad periods,
 //! waits, acknowledgements and restarts against a second, separately written model of the spec's table and delays.
 
-use chrono::Utc;
+use opentag_core::time::Timestamp;
 use proptest::prelude::*;
 
 use opentag_alarms::{AlarmState, Event, Monitor, Transition};
@@ -174,9 +174,9 @@ impl World {
             Op::Reading { dt, value, good } => {
                 self.now += dt;
                 let reading = if good {
-                    TagValue::good(Value::Int(value), Utc::now())
+                    TagValue::good(Value::Int(value), Timestamp::now())
                 } else {
-                    TagValue::bad(Quality::BadComm, Some(Utc::now()))
+                    TagValue::bad(Quality::BadComm, Some(Timestamp::now()))
                 };
                 let before = self.monitor.condition(ConditionKind::Hi).unwrap().state();
                 let hi_due = self.models[0].since.is_some();

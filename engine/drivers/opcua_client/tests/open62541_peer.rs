@@ -23,6 +23,7 @@ use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::{Driver, SubscribeGroup, SubscribeRequest};
 use opentag_core::health::State;
 use opentag_core::push::PushQueue;
+use opentag_core::time::Span;
 use opentag_core::value::{mono, now_utc, Quality, Value};
 use opentag_driver_opcua_client::{keys, EnvFn, OpcUaClientDriver};
 use opentag_testkit::wait::eventually;
@@ -275,8 +276,8 @@ async fn changes_arrive_in_order_with_the_servers_own_source_timestamps_and_arra
     for (tv, (_, before, after)) in seen.iter().zip(&sent) {
         // the server's time for the change, written by its own clock inside the interval of the command
         let ts = tv.source_ts.expect("a source timestamp");
-        let slack = chrono::Duration::milliseconds(2);
-        assert!(ts >= *before - slack && ts <= *after + slack, "{ts} is outside [{before}, {after}]");
+        let slack = Span::from_millis(2);
+        assert!(ts >= *before - slack && ts <= *after + slack, "{ts:?} is outside [{before:?}, {after:?}]");
     }
     peer.cmd("sets Text Pumpe 8: ok");
     peer.cmd("seta Ints 4,3,2,1");

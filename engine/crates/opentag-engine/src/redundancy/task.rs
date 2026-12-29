@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, Utc};
 use opentag_core::config::redundancy::PairPriority;
 use opentag_core::sync::lock;
+use opentag_core::time::{Digits, Timestamp};
 use opentag_core::worker::{fence_in, Fence};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -355,7 +355,7 @@ impl Running {
         mirror.end(&result, Instant::now());
         match (&result, what) {
             (Ok(_), _) => {
-                *at = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
+                *at = Some(Timestamp::now().rfc3339(Digits::Secs));
                 *count += 1;
             }
             (Err(e), What::Project) => warn!(error = %e, "pair.project_sync_failed"),

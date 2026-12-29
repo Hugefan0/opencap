@@ -12,9 +12,8 @@
 
 use std::num::FpCategory;
 
-use chrono::{DateTime, TimeZone, Utc};
-
 use crate::config::DType;
+use crate::time::Timestamp;
 use crate::value::{iso_utc, Value};
 
 /// Decode `digits` packed BCD digits (4 for `bcd16`, 8 for `bcd32`) from the low bits of `raw`.
@@ -44,13 +43,13 @@ pub fn bcd_digits(dtype: DType) -> Option<u32> {
 }
 
 /// The value of a `date` tag for the instant `ts`.
-pub fn date_value(ts: DateTime<Utc>) -> Value {
+pub fn date_value(ts: Timestamp) -> Value {
     Value::Str(iso_utc(ts))
 }
 
 /// The instant a `date` tag's value names, `None` when the text is not one.
-pub fn parse_date(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text).ok().map(|t| t.to_utc())
+pub fn parse_date(text: &str) -> Option<Timestamp> {
+    Timestamp::parse(text).ok()
 }
 
 /// The parameter `nonnormal_float`: what a NaN, an infinity or a denormal number reads as.
@@ -83,9 +82,9 @@ impl NonNormal {
     }
 }
 
-/// Milliseconds since 1970-01-01 UTC as an instant, `None` outside chrono's range.
-pub fn from_unix_millis(ms: i64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_millis_opt(ms).single()
+/// Milliseconds since 1970-01-01 UTC as an instant, `None` outside the calendar of [`Timestamp`].
+pub fn from_unix_millis(ms: i64) -> Option<Timestamp> {
+    Timestamp::from_unix_millis(ms)
 }
 
 #[cfg(test)]
@@ -114,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_date_value_is_iso_utc_text_and_reads_back() {
-        let t = Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let t = Timestamp::utc(2026, 11, 16, 10, 15, 0).unwrap();
         assert_eq!(date_value(t), Value::Str("2026-11-16T10:15:00.000Z".into()));
         assert_eq!(parse_date("2026-11-16T10:15:00.000Z"), Some(t));
         assert_eq!(parse_date("2026-11-16T15:45:00+05:30"), Some(t));

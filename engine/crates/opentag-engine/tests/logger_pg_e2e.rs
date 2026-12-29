@@ -7,6 +7,7 @@
 
 #![cfg(unix)]
 
+use opentag_core::time::{Digits, Timestamp};
 use std::time::Duration;
 
 use serde_json::json;
@@ -76,18 +77,18 @@ fn no_row_is_lost_and_order_is_kept_across_a_database_outage_and_a_killed_engine
     // the database goes away; the engine goes on
     let before = number(&server, &format!("SELECT count(*) FROM {COUNTS}"));
     server.stop();
-    let down = chrono::Utc::now();
+    let down = Timestamp::now();
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(node.http("GET", "/health", "vera", None).0, 200, "polling goes on without the database");
     // and the engine is killed during the outage: what was queued is on disk
     node.stop();
     node.start();
     std::thread::sleep(Duration::from_secs(4));
-    let up = chrono::Utc::now();
+    let up = Timestamp::now();
     server.start();
 
     until("the backlog to be written", 60, || {
-        number(&server, &format!("SELECT count(*) FROM {COUNTS} WHERE time > '{}'", up.to_rfc3339())) >= 5
+        number(&server, &format!("SELECT count(*) FROM {COUNTS} WHERE time > '{}'", up.rfc3339(Digits::Micros))) >= 5
     });
     node.stop();
 
@@ -124,7 +125,11 @@ fn no_row_is_lost_and_order_is_kept_across_a_database_outage_and_a_killed_engine
     // the interval group: rows from during the outage arrived, none twice
     let during = number(
         &server,
-        &format!("SELECT count(*) FROM {ROWS} WHERE time > '{}' AND time < '{}'", down.to_rfc3339(), up.to_rfc3339()),
+        &format!(
+            "SELECT count(*) FROM {ROWS} WHERE time > '{}' AND time < '{}'",
+            down.rfc3339(Digits::Micros),
+            up.rfc3339(Digits::Micros)
+        ),
     );
     assert!(during >= 40, "rows made while the database was down: {during}");
     assert_eq!(

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use opentag_core::time::{Digits, Span, Timestamp};
 use serde_json::{json, Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
@@ -148,8 +148,8 @@ fn capped(args: fmt::Arguments<'_>) -> String {
     capped.out
 }
 
-fn stamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Micros, true)
+fn stamp(at: Timestamp) -> String {
+    at.rfc3339(Digits::Micros)
 }
 
 /// A request as the span of the stack shows it.
@@ -158,7 +158,7 @@ struct Request {
     capture: u64,
     service: String,
     handle: u64,
-    time: DateTime<Utc>,
+    time: Timestamp,
     started: Instant,
     session: Option<u32>,
     user: Option<String>,
@@ -178,8 +178,8 @@ struct InFlight {
 
 struct Running {
     options: TraceOptions,
-    started_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    started_at: Timestamp,
+    ends_at: Timestamp,
     ends: Instant,
     by: String,
 }
@@ -230,7 +230,7 @@ impl State {
             return;
         }
         let mut entry = Map::new();
-        entry.insert("time".into(), stamp(Utc::now()).into());
+        entry.insert("time".into(), stamp(Timestamp::now()).into());
         entry.insert("kind".into(), "dropped".into());
         entry.insert("dropped".into(), n.into());
         entry.insert("note".into(), format!("{n} entries dropped").into());
@@ -257,7 +257,7 @@ impl State {
         }
         let size = detail.size();
         let mut entry = Map::new();
-        entry.insert("time".into(), stamp(Utc::now()).into());
+        entry.insert("time".into(), stamp(Timestamp::now()).into());
         entry.insert("kind".into(), "nodes".into());
         entry.insert("service".into(), service.into());
         entry.insert("session".into(), session.into());
@@ -389,7 +389,7 @@ impl Tracer {
             if s.running.is_some() {
                 return Err("a trace runs already: stop it first");
             }
-            let started_at = Utc::now();
+            let started_at = Timestamp::now();
             let length = Duration::from_secs(options.duration_s);
             s.capture += 1;
             s.entries.clear();
@@ -403,7 +403,7 @@ impl Tracer {
             s.running = Some(Running {
                 options,
                 started_at,
-                ends_at: started_at + length,
+                ends_at: started_at + Span::from_secs(options.duration_s as i64),
                 ends: now + length,
                 by: by.to_string(),
             });
@@ -739,7 +739,7 @@ where
             capture,
             service: fields.request_type,
             handle: fields.request_handle,
-            time: Utc::now(),
+            time: Timestamp::now(),
             started: Instant::now(),
             session: None,
             user: None,
@@ -785,7 +785,7 @@ mod tests {
             capture: tracer.capture_number().unwrap(),
             service: service.into(),
             handle: 1,
-            time: Utc::now(),
+            time: Timestamp::now(),
             started: Instant::now(),
             session: None,
             user: None,
@@ -885,7 +885,7 @@ mod tests {
             capture: 0,
             service: "Read".into(),
             handle: 0,
-            time: Utc::now(),
+            time: Timestamp::now(),
             started: Instant::now(),
             session: None,
             user: None,

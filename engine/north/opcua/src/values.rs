@@ -1,7 +1,7 @@
 //! Tag values as OPC UA variants and status codes.
 
-use chrono::{DateTime as ChronoDateTime, Utc};
 use opcua::types::{Array, DataTypeId, DataValue, DateTime, StatusCode, Variant, VariantTypeId};
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::{DType, Tag};
 use opentag_core::value::{Quality, TagValue, Value};
@@ -104,7 +104,7 @@ pub fn coerce(t: DataTypeId, v: &Value) -> Result<Variant, String> {
         // a date tag's value is ISO 8601 text (D-470)
         DataTypeId::DateTime => match v {
             Value::Str(s) => opentag_core::dtypes::parse_date(s)
-                .map(|t| Variant::from(DateTime::from(t)))
+                .map(|t| Variant::from(DateTime::from(t.filetime())))
                 .ok_or_else(|| "not an ISO 8601 date and time".to_string()),
             _ => Err("not a date".into()),
         },
@@ -180,8 +180,8 @@ pub fn status_code(tv: &TagValue) -> StatusCode {
     }
 }
 
-fn to_opc_time(ts: Option<ChronoDateTime<Utc>>) -> Option<DateTime> {
-    ts.map(DateTime::from)
+fn to_opc_time(ts: Option<Timestamp>) -> Option<DateTime> {
+    ts.map(|t| DateTime::from(t.filetime()))
 }
 
 /// The DataValue for a store entry of a variable of shape `dims` (`None` is a single value, `Some` an array tag, D-471): the
@@ -279,7 +279,7 @@ mod unit_tests {
         else {
             panic!("a date is a DateTime")
         };
-        assert_eq!(t.as_chrono().to_rfc3339(), "2026-11-16T10:15:00.250+00:00");
+        assert_eq!(t.to_rfc3339(), "2026-11-16T10:15:00.250Z");
         assert!(coerce(DataTypeId::DateTime, &Value::Str("soon".into())).is_err());
         assert!(coerce(DataTypeId::DateTime, &Value::Int(5)).is_err());
         assert_eq!(default_variant(DataTypeId::DateTime), Variant::from(DateTime::null()));
@@ -310,7 +310,7 @@ mod unit_tests {
         let Variant::Array(d) = default_array(DataTypeId::Float, &[2, 2]) else { panic!("an array") };
         assert_eq!((d.values.len(), d.dimensions.clone()), (4, Some(vec![2, 2])));
         // a value that is not the declared shape is bad_decode with the default array, not a guess
-        let tv = TagValue::good(list(&[1]), Utc::now());
+        let tv = TagValue::good(list(&[1]), Timestamp::now());
         let dv = shaped_value(DataTypeId::Int16, Some(&[3]), &tv);
         assert_eq!(dv.status, Some(StatusCode::BadDataEncodingInvalid));
         assert_eq!(dv.value, Some(default_array(DataTypeId::Int16, &[3])));

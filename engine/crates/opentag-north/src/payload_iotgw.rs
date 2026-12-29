@@ -10,7 +10,7 @@
 //! good tag with a value, `t` is the tag's `source_ts` (the message `timestamp` when it has none).
 //! Epoch times are UTC milliseconds, floored; `payload.timezone` and `bad_tags_field` do not apply.
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::{Device, PayloadCfg};
 use opentag_core::pyfmt::write_json_str;
@@ -20,8 +20,8 @@ use opentag_core::value::Quality;
 use crate::payload::{clean_value, write_value};
 
 /// Milliseconds since the Unix epoch, floored.
-pub fn epoch_ms(ts: DateTime<Utc>) -> i64 {
-    ts.timestamp_millis()
+pub fn epoch_ms(ts: Timestamp) -> i64 {
+    ts.unix_millis()
 }
 
 /// `<channel>.<device>.<tag name>`.
@@ -31,7 +31,7 @@ pub fn tag_id(device: &Device, tag_name: &str) -> String {
 
 /// The message for one device from a store snapshot, as the UTF-8 bytes to publish. `now` is
 /// the publish time.
-pub fn build_iotgw(device: &Device, values: &Snapshot, cfg: &PayloadCfg, now: DateTime<Utc>) -> Vec<u8> {
+pub fn build_iotgw(device: &Device, values: &Snapshot, cfg: &PayloadCfg, now: Timestamp) -> Vec<u8> {
     let when = epoch_ms(now);
     let mut out = String::with_capacity(48 + device.tags.len() * 64);
     out.push_str(&format!("{{\"timestamp\":{when},\"values\":["));

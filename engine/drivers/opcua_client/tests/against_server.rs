@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use opentag_core::time::{Span, Timestamp};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -23,11 +23,8 @@ use opentag_north_opcua::OpcUaNorth;
 use opentag_testkit::relay::Relay;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uaclient-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d =
+        std::env::temp_dir().join(format!("opentag-uaclient-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -55,7 +52,7 @@ async fn start_changed_at(
     listener: tokio::net::TcpListener,
     edit: &dyn Fn(&mut OpcUaServerCfg),
     env: &dyn Fn(&str) -> Option<String>,
-    changed: DateTime<Utc>,
+    changed: Timestamp,
 ) -> Server {
     let port = listener.local_addr().unwrap().port();
     let tags = vec![
@@ -309,7 +306,7 @@ async fn a_lost_server_is_connection_lost_and_a_returning_one_reconnects() {
 /// "no good read within 3 x rate" is met, and the server's time is still what is published as `source_ts`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
-    let changed = now_utc() - chrono::Duration::hours(1);
+    let changed = now_utc() - Span::from_hours(1);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let s = start_changed_at(listener, &|_| {}, &|_| None, changed).await;
     let mut dev = client_device(s.port, vec![Tag::new("pv", "ns=2;s=SITE.PLC.Pv", DType::Float64)]);
@@ -346,7 +343,7 @@ async fn a_value_with_an_old_source_timestamp_stays_good_while_it_is_read() {
     assert_eq!(last.quality, Quality::Good);
     assert_eq!(last.value, Some(Value::Float(12.5)));
     let published = last.source_ts.unwrap();
-    assert!((published - changed).num_milliseconds().abs() < 1, "source_ts {published} is not the server's {changed}");
+    assert!((published - changed).as_millis().abs() < 1, "source_ts {published:?} is not the server's {changed:?}");
     // and it does not stay good once the reads stop
     s.stop().await;
     let deadline = mono() + 15.0;

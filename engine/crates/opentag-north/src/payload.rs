@@ -16,10 +16,7 @@
 //!   `%Y-%m-%d %H:%M:%S`; with no good tag it is the current time.
 //! - A missing SubDeviceId is JSON `null`.
 
-use std::str::FromStr;
-
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use opentag_core::time::{Timestamp, Zone};
 
 use opentag_core::config::{slug, Device, PayloadCfg};
 use opentag_core::health::HealthStatus;
@@ -50,12 +47,12 @@ pub fn clean_value(value: Option<&Value>, decimals: i64) -> Option<Value> {
     }
 }
 
-pub fn zone(name: &str) -> Result<Tz, String> {
-    Tz::from_str(name).map_err(|_| format!("No time zone found with key {name}"))
+pub fn zone(name: &str) -> Result<Zone, String> {
+    name.parse().map_err(|_| format!("No time zone found with key {name}"))
 }
 
-pub fn format_datetime(ts: DateTime<Utc>, tz_name: &str) -> Result<String, String> {
-    Ok(ts.with_timezone(&zone(tz_name)?).format(DATETIME_FORMAT).to_string())
+pub fn format_datetime(ts: Timestamp, tz_name: &str) -> Result<String, String> {
+    Ok(zone(tz_name)?.at(ts).date_time())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,11 +78,11 @@ pub fn build_payload(
     values: &Snapshot,
     cfg: &PayloadCfg,
     is_secure: bool,
-    now: Option<DateTime<Utc>>,
+    now: Option<Timestamp>,
 ) -> Result<Payload, String> {
     let mut data = Vec::new();
     let mut bad = Vec::new();
-    let mut newest: Option<DateTime<Utc>> = None;
+    let mut newest: Option<Timestamp> = None;
     for tag in device.tags.iter().filter(|t| t.enabled) {
         let Some(tv) = values.get(&tag.name).filter(|tv| tv.quality == Quality::Good) else {
             bad.push(tag.name.clone());
@@ -102,7 +99,7 @@ pub fn build_payload(
             }
         }
     }
-    let when = newest.or(now).unwrap_or_else(Utc::now);
+    let when = newest.or(now).unwrap_or_else(Timestamp::now);
     let pub_ = &device.publish;
     bad.sort();
     Ok(Payload {
@@ -222,13 +219,13 @@ pub fn encode_status(status: &HealthStatus) -> Vec<u8> {
 #[allow(clippy::excessive_precision)] // float32 values widened to f64, written out exactly
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
     use opentag_core::config::{DType, PublishCfg, Tag};
     use opentag_core::health::State;
+    use opentag_core::time::Span;
     use opentag_core::value::TagValue;
 
-    fn t0() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 1).unwrap() // 15:45:01 IST
+    fn t0() -> Timestamp {
+        Timestamp::utc(2026, 11, 16, 10, 15, 1).unwrap() // 15:45:01 IST
     }
 
     fn dev(tags: Vec<Tag>, env: &str) -> Device {
@@ -293,10 +290,10 @@ mod tests {
             "prod",
         );
         let values = snap(vec![
-            ("FLOW_1", TagValue::good(Value::Float(123.40000152587891), t0() - Duration::seconds(3))),
+            ("FLOW_1", TagValue::good(Value::Float(123.40000152587891), t0() - Span::from_secs(3))),
             ("LEVEL_1", TagValue::good(Value::Float(2.5600000381469727), t0())),
-            ("PUMP_1_RUN", TagValue::good(Value::Bool(true), t0() - Duration::seconds(1))),
-            ("TOTAL", TagValue::good(Value::Int(4000000123), t0() - Duration::seconds(1))),
+            ("PUMP_1_RUN", TagValue::good(Value::Bool(true), t0() - Span::from_secs(1))),
+            ("TOTAL", TagValue::good(Value::Int(4000000123), t0() - Span::from_secs(1))),
             ("PUMP_1_CURRENT_R", TagValue::new(Some(Value::Float(41.2)), Quality::BadComm, Some(t0()))),
             ("LEVEL_2", TagValue::bad(Quality::Stale, None)),
             ("SPARE", TagValue::good(Value::Float(1.0), t0())),
@@ -313,21 +310,21 @@ mod tests {
 
     #[test]
     fn datetime_ist_across_midnight_and_fallback() {
-        let late = Utc.with_ymd_and_hms(2026, 11, 16, 20, 0, 0).unwrap();
+        let late = Timestamp::utc(2026, 11, 16, 20, 0, 0).unwrap();
         let d = dev(vec![tag("A", DType::Float32), tag("B", DType::Float32)], "prod");
         let v = snap(vec![
-            ("A", TagValue::good(Value::Float(1.0), late - Duration::hours(1))),
+            ("A", TagValue::good(Value::Float(1.0), late - Span::from_hours(1))),
             ("B", TagValue::good(Value::Float(2.0), late)),
         ]);
         assert_eq!(
             build_payload(&d, &v, &PayloadCfg::default(), false, None).unwrap().date_time,
             "2026-11-17 01:30:00"
         );
-        let edge = |h, m, s| Utc.with_ymd_and_hms(2026, 12, 31, h, m, s).unwrap();
+        let edge = |h, m, s| Timestamp::utc(2026, 12, 31, h, m, s).unwrap();
         assert_eq!(format_datetime(edge(18, 29, 59), "Asia/Kolkata").unwrap(), "2026-12-31 23:59:59");
         assert_eq!(format_datetime(edge(18, 30, 0), "Asia/Kolkata").unwrap(), "2027-01-01 00:00:00");
         let v = snap(vec![("A", TagValue::bad(Quality::Stale, None))]);
-        let fixed = Utc.with_ymd_and_hms(2026, 11, 16, 23, 0, 0).unwrap();
+        let fixed = Timestamp::utc(2026, 11, 16, 23, 0, 0).unwrap();
         let p = build_payload(&d, &v, &PayloadCfg::default(), false, Some(fixed)).unwrap();
         assert_eq!(p.date_time, "2026-11-17 04:30:00");
         assert!(p.data.is_empty() && !p.data_valid);

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use tokio::sync::Notify;
 
 use opentag_core::store::TagStore;
@@ -114,7 +114,7 @@ impl SystemTags {
         channel.devices = devices;
     }
 
-    fn all_tags(state: &State, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+    fn all_tags(state: &State, now: Timestamp, out: &mut Tags) -> Result<(), String> {
         node_tags(state, now, out)?;
         for agent in &state.north {
             north_tags(agent, now, out)?;
@@ -269,7 +269,7 @@ impl SystemTags {
     }
 
     fn until_next_second(&self) -> Duration {
-        let ms = u64::from((self.clock)().timestamp_subsec_millis());
+        let ms = u64::from((self.clock)().nanos() / 1_000_000);
         Duration::from_millis(1000 - ms)
     }
 }

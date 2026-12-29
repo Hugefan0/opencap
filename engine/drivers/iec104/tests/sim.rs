@@ -1,6 +1,7 @@
 //! The iec104 driver against the testkit station: every monitor type, quality and time, several common addresses,
 //! the windows and timers, and the faults (D-342).
 
+use opentag_core::time::{Digits, Timestamp};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -184,12 +185,12 @@ async fn time_tags_become_source_ts_in_the_devices_zone() {
         Iec104Driver::new(&device(sim.port(), json!({"time_zone": "Europe/Berlin"}), tags.clone())).unwrap();
     berlin.connect().await.unwrap();
     let v = read(&mut berlin, &tags).await.unwrap();
-    assert_eq!(v["a"].source_ts.unwrap().to_rfc3339(), "2026-06-15T10:30:01.500+00:00");
+    assert_eq!(v["a"].source_ts.unwrap().rfc3339(Digits::Millis), "2026-06-15T10:30:01.500Z");
     assert_eq!(v["t"].value, Some(Value::Str("2026-06-15T10:30:01.500Z".into())));
     assert_eq!(v["td"].value, Some(Value::Str("2026-06-15T10:30:01.500Z".into())), "a date tag (D-470)");
     assert_eq!(v["a8"].value, Some(Value::Int(1)));
-    let now = chrono::Utc::now();
-    let age = |t: &TagValue| (now - t.source_ts.unwrap()).num_seconds().abs();
+    let now = Timestamp::now();
+    let age = |t: &TagValue| (now - t.source_ts.unwrap()).as_secs().abs();
     assert!(age(&v["b"]) < 30, "an invalid time tag is replaced by the arrival time");
     assert!(age(&v["c"]) < 3700 && v["c"].value == Some(Value::Bool(true)), "CP24 takes the hour nearest now");
     let mut plain = Iec104Driver::new(&device(sim.port(), json!({"use_device_time": false}), tags.clone())).unwrap();

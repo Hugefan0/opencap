@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -327,7 +326,7 @@ impl Iec104ServerCfg {
         if self.t2_s >= self.t1_s {
             return e(format!("t2_s ({}) must be shorter than t1_s ({})", self.t2_s, self.t1_s));
         }
-        if chrono_tz::Tz::from_str(&self.time_zone).is_err() {
+        if !crate::config::models::is_known_zone(&self.time_zone) {
             return e(format!(
                 "time_zone must be an IANA zone name such as UTC or Europe/Berlin (got {:?})",
                 self.time_zone

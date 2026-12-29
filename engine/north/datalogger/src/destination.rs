@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use opentag_core::time::Timestamp;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value as Json};
 use tokio::sync::Notify;
@@ -274,7 +274,7 @@ impl Destination {
     fn reject(&self, id: i64, why: &str, payload: &[u8]) {
         let record: Json = serde_json::from_slice(payload)
             .unwrap_or_else(|_| Json::String(String::from_utf8_lossy(payload).into_owned()));
-        let line = json!({"time": iso_utc(Utc::now()), "outbox_id": id, "error": why, "record": record});
+        let line = json!({"time": iso_utc(Timestamp::now()), "outbox_id": id, "error": why, "record": record});
         let kept = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -296,7 +296,7 @@ impl Destination {
             info!(destination = %self.name, queued = lock(&self.outbox).count(), "logger.connected");
         }
         h.connected = Some(true);
-        h.last_write = Some(iso_utc(Utc::now()));
+        h.last_write = Some(iso_utc(Timestamp::now()));
     }
 
     fn failed(&self, message: &str) {
@@ -306,7 +306,7 @@ impl Destination {
             warn!(destination = %self.name, error = message, "logger.disconnected");
         }
         h.connected = Some(false);
-        h.last_error = Some((iso_utc(Utc::now()), message.to_string()));
+        h.last_error = Some((iso_utc(Timestamp::now()), message.to_string()));
     }
 
     /// The oldest records, up to a transaction's worth; those that cannot be read are put aside.

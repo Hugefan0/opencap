@@ -14,6 +14,7 @@ use odbc_api::sys::TransactionCapable;
 use odbc_api::{BindParamDesc, Connection, ConnectionOptions, Cursor, Error as OdbcError, IntoParameter};
 
 use opentag_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
+use opentag_core::time::{days, Timestamp};
 
 use super::odbc_dialect::{self as sql, Create};
 use super::{blocking, Entry, Env, Pruner, Retention, Sink, SinkError};
@@ -395,8 +396,8 @@ impl Writer {
         result
     }
 
-    fn prune_table(&self, link: &Link, r: &Retention, now: chrono::DateTime<chrono::Utc>) -> Result<u64, SinkError> {
-        let cutoff = sql::cutoff(link.dialect, now - chrono::Duration::days(i64::from(r.days)));
+    fn prune_table(&self, link: &Link, r: &Retention, now: Timestamp) -> Result<u64, SinkError> {
+        let cutoff = sql::cutoff(link.dialect, now - days(i64::from(r.days)));
         let delete = sql::prune_sql(link.dialect, &r.table, &r.time_column, super::PRUNE_CHUNK);
         let mut total = 0u64;
         for _ in 0..super::PRUNE_MAX_CHUNKS {

@@ -23,7 +23,6 @@ opentag-tls.workspace = true
 opentag-north.workspace = true
 opentag-streams.workspace = true
 async-trait.workspace = true
-chrono.workspace = true
 odbc-api = { workspace = true, optional = true }
 rand.workspace = true
 rusqlite.workspace = true

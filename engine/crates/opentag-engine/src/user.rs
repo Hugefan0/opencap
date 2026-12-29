@@ -16,6 +16,7 @@ use opentag_core::config::loader::{load_node, NODE_FILE, PROJECT_FILE};
 use opentag_core::config::reader::ConfigReader;
 use opentag_core::config::store;
 use opentag_core::config::{Permission, Permissions, Right, Role, Stations};
+use opentag_core::time::Timestamp;
 
 /// More than any password has, so that a wrong file does not fill the memory.
 const MAX_INPUT_BYTES: u64 = 64 * 1024;
@@ -178,7 +179,7 @@ impl After {
 fn run(config_dir: &Path, cmd: UserCmd) -> Result<()> {
     let (accounts, after) = open(config_dir)?;
     let user = os_user();
-    let shell = Shell { accounts, by: By::CommandLine { user: &user, now: chrono::Utc::now() } };
+    let shell = Shell { accounts, by: By::CommandLine { user: &user, now: Timestamp::now() } };
     let done = match cmd {
         UserCmd::List => return shell.list(),
         UserCmd::Add { name, role, access, password } => {
@@ -288,7 +289,7 @@ fn run_role(config_dir: &Path, cmd: RoleCmd) -> Result<()> {
     }
     let (accounts, after) = open(config_dir)?;
     let user = os_user();
-    let by = By::CommandLine { user: &user, now: chrono::Utc::now() };
+    let by = By::CommandLine { user: &user, now: Timestamp::now() };
     let done = match cmd {
         RoleCmd::List | RoleCmd::Permissions => {
             println!("{:<20} {:<9} PERMISSIONS", "NAME", "ACCOUNTS");

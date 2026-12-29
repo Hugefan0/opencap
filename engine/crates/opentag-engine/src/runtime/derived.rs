@@ -23,6 +23,7 @@ use opentag_streams::derived::{DerivedShared, DerivedState, DerivedTask};
 
 use super::agent::STOP_GRACE;
 use super::Poller;
+use opentag_core::time::Timestamp;
 
 #[derive(Default)]
 pub(super) struct Derived {
@@ -269,7 +270,7 @@ impl Derived {
         // and the state file has it before the answer: a crash a moment later must not bring the old total back
         let file = lock(&self.writer).as_ref().map(|w| w.file.clone()).filter(|_| persists);
         if let Some(file) = &file {
-            file.save(chrono::Utc::now()).map_err(|e| Fail::Persist(format!("{}: {e}", file.path().display())))?;
+            file.save(Timestamp::now()).map_err(|e| Fail::Persist(format!("{}: {e}", file.path().display())))?;
         }
         let saved = file.is_some();
         info!(derived = %id, previous = done.previous, value = done.total, saved, "derived.total_reset");

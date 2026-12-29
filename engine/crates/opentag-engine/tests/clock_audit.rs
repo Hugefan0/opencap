@@ -2,7 +2,7 @@
 //! is the next best thing: a source audit that fails when wall-clock time enters the code whose timing must not follow it.
 //!
 //! The rule: leases, heartbeats, takeover, give-back, the witness table and the alarm delays and rate windows run on the
-//! monotonic clock (`Instant`, `tokio::time`, `opentag_core::value::mono`). The wall clock (`Utc::now`, `now_utc`,
+//! monotonic clock (`Instant`, `tokio::time`, `opentag_core::value::mono`). The wall clock (`Timestamp::now`, `now_utc`,
 //! `SystemTime`) may label a record or a status, never decide a duration. Each use below is a label; a new one fails this
 //! test until it is read and added, with the reason, to the list.
 
@@ -20,7 +20,8 @@ fn audit(files: &[Source], prefix: &str, labels: &[(&str, &[&str])]) {
         let known = labels.iter().filter(|(name, _)| f.name == format!("{prefix}{name}")).flat_map(|(_, lines)| *lines);
         let known: Vec<&&str> = known.collect();
         for (n, line) in f.code.lines().enumerate() {
-            let reads = ["Utc::now", "now_utc()", "SystemTime", "UNIX_EPOCH"].iter().any(|clock| line.contains(clock));
+            let reads =
+                ["Timestamp::now", "now_utc()", "SystemTime", "UNIX_EPOCH"].iter().any(|clock| line.contains(clock));
             if reads && !known.iter().any(|k| line.contains(**k)) {
                 unexpected.push(format!("  {}:{}: {}", f.name, n + 1, line.trim()));
             }
@@ -40,7 +41,7 @@ fn the_redundancy_pair_keeps_time_with_the_monotonic_clock() {
         "redundancy",
         &[
             // shown on the status page: when the standby last copied the project and the alarms
-            ("/task.rs", &["*at = Some(Utc::now()"]),
+            ("/task.rs", &["*at = Some(Timestamp::now()"]),
             // the time a file of the project was written, to see whether it changed
             ("/copy.rs", &["type Stamp = ", "use std::time::", "SystemTime::UNIX_EPOCH"]),
         ],
@@ -63,11 +64,18 @@ fn derived_tags_are_due_and_windows_age_by_the_monotonic_clock() {
         "north/streams/src/derived",
         &[
             // the time of an error, and the time of the dummy inputs of a draft
-            (".rs", &["stats.fail(Utc::now(), ", "ts: Some(Utc::now()) }", "set.evaluate(0, &probe, Utc::now())"]),
+            (
+                ".rs",
+                &[
+                    "stats.fail(Timestamp::now(), ",
+                    "ts: Some(Timestamp::now()) }",
+                    "set.evaluate(0, &probe, Timestamp::now())",
+                ],
+            ),
             // the time in the file and in the status
-            ("/state.rs", &["me.save(Utc::now())"]),
+            ("/state.rs", &["me.save(Timestamp::now())"]),
             // the same; it is also the only way to know how long the engine was off
-            ("/window_file.rs", &["me.save(Utc::now())"]),
+            ("/window_file.rs", &["me.save(Timestamp::now())"]),
         ],
     );
 }
@@ -82,20 +90,20 @@ fn the_data_logger_stamps_records_with_the_wall_clock_and_the_retention_cutoff_g
             (
                 "engine.rs",
                 &[
-                    "c.last_row = Some(iso_utc(Utc::now()))",
-                    "running.group.changed(d, &values, now, Utc::now())",
-                    "running.group.tick(&values, now, Utc::now())",
+                    "c.last_row = Some(iso_utc(Timestamp::now()))",
+                    "running.group.changed(d, &values, now, Timestamp::now())",
+                    "running.group.tick(&values, now, Timestamp::now())",
                 ],
             ),
-            ("destination.rs", &["iso_utc(Utc::now())"]),
+            ("destination.rs", &["iso_utc(Timestamp::now())"]),
             // the retention cutoff (`retain_days`) was the one wall-clock decision (docs/known-gaps.md, "Clock steps"): it is
             // now `now - days` with `now` from `sink::prune`, which refuses a pass when the wall clock has moved against the
             // monotonic clock by more than `logger.prune_step_limit_s`. `SystemClock::wall` is the only place the wall clock
             // is read for it; no sink reads it for a cutoff.
-            ("sink/prune.rs", &["Utc::now()"]),
+            ("sink/prune.rs", &["Timestamp::now()"]),
             // a CSV file is closed after `max_age_s` by the wall clock: a step closes it early or late and deletes nothing;
             // its retention is the guard's
-            ("sink/csv.rs", &["Self::with_clock(dir, rotation, Utc::now)"]),
+            ("sink/csv.rs", &["Self::with_clock(dir, rotation, Timestamp::now)"]),
         ],
     );
 }
@@ -107,34 +115,31 @@ async fn a_forward_jump_of_the_wall_clock_does_not_make_the_logger_delete_young_
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use chrono::{DateTime, TimeZone, Utc};
+    use opentag_core::time::{days, Digits, Span, Timestamp};
     use opentag_datalogger::sink::sqlite::SqliteSink;
     use opentag_datalogger::sink::{Clock, Entry, PruneControl, PruneGuard, PruneStats, Retention, Sink};
     use opentag_datalogger::{ColType, Column, Record};
 
-    struct Injected(Mutex<(DateTime<Utc>, Duration)>);
+    struct Injected(Mutex<(Timestamp, Duration)>);
     impl Clock for Injected {
-        fn wall(&self) -> DateTime<Utc> {
+        fn wall(&self) -> Timestamp {
             self.0.lock().unwrap().0
         }
         fn mono(&self) -> Duration {
             self.0.lock().unwrap().1
         }
     }
-    let t0 = Utc.with_ymd_and_hms(2026, 12, 3, 12, 0, 0).unwrap();
+    let t0 = Timestamp::utc(2026, 12, 3, 12, 0, 0).unwrap();
     let clock = Arc::new(Injected(Mutex::new((t0, Duration::from_secs(1000)))));
     let hour = Duration::from_secs(3600);
-    let row = |id: i64, name: &str, ago: chrono::Duration| Entry {
+    let row = |id: i64, name: &str, ago: Span| Entry {
         id,
         record: Record {
             group: "g".into(),
             table: "t".into(),
             create: true,
             columns: vec![Column::new("time", ColType::Time), Column::new("tag", ColType::Text)],
-            rows: vec![vec![
-                Some((t0 - ago).to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
-                Some(name.to_string()),
-            ]],
+            rows: vec![vec![Some((t0 - ago).rfc3339(Digits::Micros)), Some(name.to_string())]],
         },
     };
     let dir = std::env::temp_dir().join(format!("opentag-clock-audit-{}", std::process::id()));
@@ -152,16 +157,14 @@ async fn a_forward_jump_of_the_wall_clock_does_not_make_the_logger_delete_young_
     let mut sink = SqliteSink::new(db.clone());
     sink.set_retention(vec![Retention { table: "t".into(), time_column: "time".into(), days: 1 }]);
     sink.set_prune_control(PruneControl::new(PruneGuard::new(clock.clone(), hour), stats.clone()));
-    sink.write("w", &[row(1, "old", chrono::Duration::days(5)), row(2, "young", chrono::Duration::hours(10))])
-        .await
-        .unwrap();
+    sink.write("w", &[row(1, "old", days(5)), row(2, "young", Span::from_hours(10))]).await.unwrap();
     sink.idle().await.unwrap();
     assert_eq!(left(), ["young"], "a pass on a steady clock deletes what is older than retain_days");
 
     // the clock jumps three days forward while an hour goes by on the monotonic clock
     {
         let mut c = clock.0.lock().unwrap();
-        c.0 += chrono::Duration::days(3) + chrono::Duration::hours(1);
+        c.0 += days(3) + Span::from_hours(1);
         c.1 += hour;
     }
     sink.idle().await.unwrap();

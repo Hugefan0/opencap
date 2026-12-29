@@ -53,13 +53,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use tokio::sync::broadcast;
 use tracing::warn;
 
 use crate::config::Device;
 use crate::metrics::METRICS;
 use crate::sync::{lock, rlock, wlock};
+use crate::time::Timestamp;
 use crate::value::{now_utc, Clock, Quality, TagValue, Value};
 
 /// Bus capacity in batches (03 §3.2). tokio rounds it up to a power of two.
@@ -258,7 +258,7 @@ struct SlotState {
     /// Which of the values the present writer has read. The others are from the one before it.
     read: Vec<bool>,
     version: u64,
-    last_good: Option<DateTime<Utc>>,
+    last_good: Option<Timestamp>,
     /// Generation of the only writer allowed to write.
     writer: u64,
     /// Replaced (new layout) or unregistered: nobody may write any more.
@@ -505,7 +505,7 @@ impl TagStore {
     }
 
     /// Newest good `source_ts` seen on the device.
-    pub fn last_good(&self, device: &str) -> Option<DateTime<Utc>> {
+    pub fn last_good(&self, device: &str) -> Option<Timestamp> {
         self.slot(device).and_then(|s| s.lock().last_good)
     }
 
@@ -565,8 +565,8 @@ pub struct DeviceWriter {
 /// One write under the device lock.
 struct Txn<'a> {
     st: MutexGuard<'a, SlotState>,
-    now: DateTime<Utc>,
-    newest: Option<DateTime<Utc>>,
+    now: Timestamp,
+    newest: Option<Timestamp>,
     /// `None` when nobody listens: no batch is built.
     changes: Option<Vec<(TagIndex, TagValue)>>,
 }
@@ -589,7 +589,7 @@ fn same_value(a: &Option<Value>, b: &Option<Value>) -> bool {
 }
 
 impl Txn<'_> {
-    fn good(&mut self, i: usize, value: Option<Value>, source_ts: Option<DateTime<Utc>>) {
+    fn good(&mut self, i: usize, value: Option<Value>, source_ts: Option<Timestamp>) {
         self.st.read[i] = true;
         let e = &mut self.st.values[i];
         let changed = e.quality != Quality::Good || e.source_ts != source_ts || !same_value(&e.value, &value);
@@ -744,14 +744,14 @@ impl DeviceWriter {
     /// version bumped).
     pub fn expire(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         max_age_s: &HashMap<String, f64>,
-        read_at: Option<&HashMap<String, DateTime<Utc>>>,
+        read_at: Option<&HashMap<String, Timestamp>>,
     ) -> bool {
         let layout = &self.slot.layout;
         let ages: Vec<(TagIndex, f64)> =
             max_age_s.iter().filter_map(|(n, a)| layout.index_of(n).map(|i| (i, *a))).collect();
-        let read_at: Option<Vec<Option<DateTime<Utc>>>> =
+        let read_at: Option<Vec<Option<Timestamp>>> =
             read_at.map(|r| layout.names().map(|n| r.get(n).copied()).collect());
         self.expire_indexed(now, &ages, read_at.as_deref())
     }
@@ -759,9 +759,9 @@ impl DeviceWriter {
     /// [`expire`](Self::expire) by tag index; `read_at` is indexed like the layout.
     pub fn expire_indexed(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         max_age_s: &[(TagIndex, f64)],
-        read_at: Option<&[Option<DateTime<Utc>>]>,
+        read_at: Option<&[Option<Timestamp>]>,
     ) -> bool {
         let Some(mut t) = self.begin() else { return false };
         let mut changed = false;
@@ -772,7 +772,7 @@ impl DeviceWriter {
                 continue;
             }
             let Some(since) = read_at.and_then(|r| r.get(i).copied().flatten()).or(e.source_ts) else { continue };
-            let age = (now - since).num_microseconds().map(|us| us as f64 / 1e6).unwrap_or(f64::MAX);
+            let age = (now - since).as_micros() as f64 / 1e6;
             if age > max_age {
                 t.bad(i, Quality::Stale);
                 changed = true;
@@ -865,14 +865,14 @@ mod tests {
 
     use super::*;
     use crate::config::{DType, Tag};
-    use chrono::{Duration as Td, TimeZone};
+    use crate::time::Span;
 
-    fn t0() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 16, 10, 0, 0).unwrap()
+    fn t0() -> Timestamp {
+        Timestamp::utc(2026, 11, 16, 10, 0, 0).unwrap()
     }
 
-    fn secs(s: i64) -> DateTime<Utc> {
-        t0() + Td::seconds(s)
+    fn secs(s: i64) -> Timestamp {
+        t0() + Span::from_secs(s)
     }
 
     fn dev(names: &[&str], disabled: &[&str]) -> Device {
@@ -883,10 +883,10 @@ mod tests {
 
     /// Store whose clock (server_ts) is fixed at `t0() + 1 h`.
     fn store() -> TagStore {
-        TagStore::with_options(64, Some(Arc::new(|| t0() + Td::hours(1))))
+        TagStore::with_options(64, Some(Arc::new(|| t0() + Span::from_hours(1))))
     }
 
-    fn good(v: Value, ts: DateTime<Utc>) -> TagValue {
+    fn good(v: Value, ts: Timestamp) -> TagValue {
         TagValue::good(v, ts)
     }
 
@@ -894,7 +894,7 @@ mod tests {
         Value::Int(i)
     }
 
-    fn tv(value: Option<Value>, q: Quality, ts: Option<DateTime<Utc>>) -> TagValue {
+    fn tv(value: Option<Value>, q: Quality, ts: Option<Timestamp>) -> TagValue {
         TagValue::new(value, q, ts)
     }
 
@@ -928,7 +928,7 @@ mod tests {
         upd(&w, &[("A", good(Value::Float(1.5), t0()))]);
         let a = c.get("S/D", "A").unwrap();
         same(Some(a.clone()), good(Value::Float(1.5), t0()));
-        assert_eq!(a.server_ts, Some(t0() + Td::hours(1)), "server_ts is the store's clock");
+        assert_eq!(a.server_ts, Some(t0() + Span::from_hours(1)), "server_ts is the store's clock");
         assert_eq!(c.snapshot("S/D")["B"].quality, Quality::Stale);
         assert_eq!(c.snapshot("S/D")["B"].server_ts, None);
         assert_eq!(c.last_good("S/D"), Some(t0()));
@@ -1089,7 +1089,7 @@ mod tests {
         upd(&w, &[("A", good(int(1), t0()))]);
         w.expire(secs(3), &ages(&[("A", 3.0)]), None);
         assert_eq!(c.get("S/D", "A").unwrap().quality, Quality::Good);
-        w.expire(secs(3) + Td::milliseconds(1), &ages(&[("A", 3.0)]), None);
+        w.expire(secs(3) + Span::from_millis(1), &ages(&[("A", 3.0)]), None);
         assert_eq!(c.get("S/D", "A").unwrap().quality, Quality::Stale);
     }
 
@@ -1097,7 +1097,7 @@ mod tests {
     fn expire_by_read_time_ignores_an_old_source_ts() {
         let c = store();
         let w = c.register(&dev(&["UNCHANGED", "STOPPED", "UNTRACKED"], &[]));
-        let hour_ago = t0() - Td::hours(1);
+        let hour_ago = t0() - Span::from_hours(1);
         upd(
             &w,
             &[
@@ -1106,7 +1106,7 @@ mod tests {
                 ("UNTRACKED", good(int(1), hour_ago)),
             ],
         );
-        let read_at: HashMap<String, DateTime<Utc>> =
+        let read_at: HashMap<String, Timestamp> =
             [("UNCHANGED".to_string(), secs(9)), ("STOPPED".to_string(), t0())].into();
         w.expire(secs(10), &ages(&[("UNCHANGED", 3.0), ("STOPPED", 3.0), ("UNTRACKED", 3.0)]), Some(&read_at));
         let snap = c.snapshot("S/D");
@@ -1230,7 +1230,7 @@ mod tests {
         assert_eq!(b.device_name(), "S/D");
         let got: Vec<(&str, Option<Value>, Quality)> = b.iter().map(|(n, v)| (n, v.value.clone(), v.quality)).collect();
         assert_eq!(got, vec![("A", Some(int(1)), Quality::Good), ("B", None, Quality::BadComm)]);
-        assert_eq!(b.changes[0].1.server_ts, Some(t0() + Td::hours(1)));
+        assert_eq!(b.changes[0].1.server_ts, Some(t0() + Span::from_hours(1)));
 
         // Same bad quality again and a good read with an unchanged value and source_ts:
         // nothing changed, the version bumps but no batch is published.

@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use opentag_core::config::streams::StreamSpec;
 use opentag_core::config::{Channel, DType, Device, Tag};
 use opentag_core::store::{DeviceWriter, TagStore};
+use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
 use opentag_streams::catalog::Catalog;
@@ -14,13 +14,13 @@ use opentag_streams::engine::{parse_event_line, BuildProblem, Clock, CollectingS
 use serde_json::{json, Value as Json};
 use tokio::sync::broadcast;
 
-fn base() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()
+fn base() -> Timestamp {
+    Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap()
 }
 
 fn clock() -> Clock {
     let start = tokio::time::Instant::now();
-    Arc::new(move || base() + chrono::Duration::from_std(tokio::time::Instant::now() - start).unwrap())
+    Arc::new(move || base() + Span::try_from(tokio::time::Instant::now() - start).unwrap())
 }
 
 fn channel() -> Channel {

@@ -489,6 +489,15 @@ impl Packages {
         self.all().iter().filter(part).filter_map(|p| p["name"].as_str()).filter(|n| *n != name).collect()
     }
 
+    /// The crates of the workspace that name `dependency` in their `Cargo.toml`, for tests and for one platform included.
+    pub fn that_name(&self, dependency: &str) -> Vec<&str> {
+        let names = |krate: &str| {
+            let dependencies = self.package(krate)["dependencies"].as_array().expect("dependencies");
+            dependencies.iter().any(|d| d["name"] == dependency)
+        };
+        self.crates().into_iter().map(|(krate, _)| krate).filter(|krate| names(krate)).collect()
+    }
+
     /// The features the crate `name` has, each with what it switches on.
     pub fn features(&self, name: &str) -> Vec<(&str, Vec<&str>)> {
         let features = self.package(name)["features"].as_object().expect("features").iter();

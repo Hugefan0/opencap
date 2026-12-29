@@ -22,7 +22,6 @@ opentag-driver-melsec-mc.workspace = true
 opentag-driver-s7.workspace = true
 opentag-driver-ab-pccc.workspace = true
 opentag-driver-ab-df1.workspace = true
-chrono.workspace = true
 
 [lints]
 workspace = true

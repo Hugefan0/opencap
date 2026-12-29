@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use opentag_core::time::{days, Digits, Timestamp};
 use serde_json::{json, Value};
 
 use opentag_core::config::history_tags::HistoryTagQuery;
@@ -55,15 +55,15 @@ async fn tags(State(app): State<App>, caller: Caller, params: Params) -> Answer 
     };
     off_runtime(move || {
         let mut page = app.reader()?.history_tags()?.page(&query);
-        page["now"] = time_shown(Utc::now());
+        page["now"] = time_shown(Timestamp::now());
         answer::revised(page)
     })
     .await
 }
 
 /// A time as the logger writes it.
-fn time_shown(t: DateTime<Utc>) -> Value {
-    json!(t.to_rfc3339_opts(SecondsFormat::Micros, true))
+fn time_shown(t: Timestamp) -> Value {
+    json!(t.rfc3339(Digits::Micros))
 }
 
 fn bad(text: impl Into<String>) -> Problem {
@@ -88,8 +88,8 @@ impl From<HistoryFailure> for Problem {
 /// What is asked for, before it is known which log group has it.
 struct Asked {
     tag: String,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     /// The length of a bucket; `None`: the rows as they were written.
     interval_s: Option<i64>,
     aggs: Vec<String>,
@@ -161,7 +161,7 @@ fn asked(params: &Params) -> Result<Asked, Problem> {
     if from >= to {
         return Err(bad("from must be earlier than to"));
     }
-    if to - from > Duration::days(MAX_RANGE_DAYS) {
+    if to - from > days(MAX_RANGE_DAYS) {
         return Err(bad(format!("the range from..to is at most {MAX_RANGE_DAYS} days; ask for a shorter range")));
     }
     let interval_s = params.text("interval").map(|text| duration("interval", text)).transpose()?;
@@ -173,7 +173,7 @@ fn asked(params: &Params) -> Result<Asked, Problem> {
         (Some(names), Some(_)) => aggregates(names)?,
     };
     if let Some(interval_s) = interval_s {
-        let buckets = ((to - from).num_seconds() + 1) / interval_s + 1;
+        let buckets = ((to - from).as_secs() + 1) / interval_s + 1;
         if buckets > MAX_BUCKETS_IN_RANGE {
             return Err(bad(format!(
                 "from..to at interval={interval_s}s is about {buckets} buckets; at most {MAX_BUCKETS_IN_RANGE} are \
@@ -182,7 +182,7 @@ fn asked(params: &Params) -> Result<Asked, Problem> {
         }
     }
     let silent_s = params.text("silent").map(|text| duration("silent", text)).transpose()?;
-    if silent_s.is_some_and(|silent_s| (to - from).num_seconds() / silent_s > MAX_SILENT) {
+    if silent_s.is_some_and(|silent_s| (to - from).as_secs() / silent_s > MAX_SILENT) {
         return Err(bad(format!(
             "silent: from..to may hold at most {MAX_SILENT} stretches of this length: use a longer one or a shorter range"
         )));
@@ -201,13 +201,12 @@ fn asked(params: &Params) -> Result<Asked, Problem> {
     })
 }
 
-fn time(params: &Params, name: &str) -> Result<DateTime<Utc>, Problem> {
+fn time(params: &Params, name: &str) -> Result<Timestamp, Problem> {
     let Some(text) = params.text(name) else {
         return Err(bad(format!("{name} is required: an RFC 3339 time such as 2026-01-01T00:00:00Z")));
     };
-    let time = DateTime::parse_from_rfc3339(text);
-    time.map(|t| t.with_timezone(&Utc))
-        .map_err(|_| bad(format!("{name}: {text:?} is not an RFC 3339 time such as 2026-01-01T00:00:00Z")))
+    let time = Timestamp::parse(text);
+    time.map_err(|_| bad(format!("{name}: {text:?} is not an RFC 3339 time such as 2026-01-01T00:00:00Z")))
 }
 
 /// `30s`, `5m`, `1h`, `1d`: in whole seconds, from one second to a year.

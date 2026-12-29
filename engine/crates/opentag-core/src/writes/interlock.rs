@@ -2,12 +2,12 @@
 //! on values that are **good and fresh** (at most 2 x their scan rate). Unknown, stale or bad means refused
 //! (§14.8). Interlocks protect against mistakes, not against an attacker who controls the PLC.
 
-use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
 
 use super::{Code, Refusal};
 use crate::config::grants::parse_interlock;
 use crate::config::{Device, Tag};
+use crate::time::Timestamp;
 use crate::value::{Quality, TagValue, Value};
 
 /// How old a good value may be: twice the tag's effective scan period.
@@ -16,10 +16,10 @@ pub fn max_age_s(device: &Device, tag: &Tag) -> f64 {
 }
 
 /// Is `tv` a good value no older than `max_age_s` at `now`?
-pub fn fresh_good(tv: &TagValue, now: DateTime<Utc>, max_age_s: f64) -> bool {
+pub fn fresh_good(tv: &TagValue, now: Timestamp, max_age_s: f64) -> bool {
     tv.quality == Quality::Good
         && tv.value.is_some()
-        && tv.source_ts.is_some_and(|t| (now - t).num_milliseconds() as f64 / 1000.0 <= max_age_s)
+        && tv.source_ts.is_some_and(|t| (now - t).as_millis() as f64 / 1000.0 <= max_age_s)
 }
 
 fn equals(value: &Value, expected: &Json) -> bool {
@@ -36,7 +36,7 @@ fn equals(value: &Value, expected: &Json) -> bool {
 pub fn evaluate(
     device: &Device,
     interlocks: &[String],
-    now: DateTime<Utc>,
+    now: Timestamp,
     lookup: &dyn Fn(&str) -> Option<TagValue>,
 ) -> Result<Vec<String>, Refusal> {
     let mut report = Vec::new();
@@ -79,7 +79,7 @@ pub fn evaluate(
 mod tests {
     use super::*;
     use crate::config::DType;
-    use chrono::Duration;
+    use crate::time::Span;
 
     fn dev() -> Device {
         let mut d = Device::new(
@@ -100,14 +100,14 @@ mod tests {
         d
     }
 
-    fn good(v: Value, at: DateTime<Utc>) -> TagValue {
+    fn good(v: Value, at: Timestamp) -> TagValue {
         TagValue::good(v, at)
     }
 
     #[test]
     fn true_false_unknown_and_stale() {
         let d = dev();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let il = vec!["REMOTE == true && FAULT == false".to_string()];
         let vals = |remote: Option<TagValue>, fault: Option<TagValue>| {
             move |n: &str| match n {
@@ -122,11 +122,11 @@ mod tests {
         assert_eq!(f.unwrap_err().code, Code::Interlock);
         let missing = evaluate(&d, &il, now, &vals(Some(good(Value::Bool(true), now)), None));
         assert_eq!(missing.unwrap_err().code, Code::InterlockUnknown);
-        let old = now - Duration::milliseconds(2100);
+        let old = now - Span::from_millis(2100);
         let stale =
             evaluate(&d, &il, now, &vals(Some(good(Value::Bool(true), old)), Some(good(Value::Bool(false), now))));
         assert_eq!(stale.unwrap_err().code, Code::InterlockUnknown, "older than 2 x its scan");
-        let just = now - Duration::milliseconds(1900);
+        let just = now - Span::from_millis(1900);
         assert!(evaluate(
             &d,
             &il,
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn not_equal_numbers_and_unknown_tags() {
         let d = dev();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mode = |v: i64| move |n: &str| (n == "MODE").then(|| good(Value::Int(v), now));
         let il = vec!["MODE != 3".to_string()];
         assert!(evaluate(&d, &il, now, &mode(2)).is_ok());

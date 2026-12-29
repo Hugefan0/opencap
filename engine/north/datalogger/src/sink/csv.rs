@@ -9,9 +9,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDateTime, Utc};
 use opentag_core::files;
 use opentag_core::text::csv_field;
+use opentag_core::time::{days, Timestamp};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -19,7 +19,6 @@ use super::{blocking, Entry, Pruner, Sink, SinkError};
 use crate::record::Cell;
 
 const STATE_FILE: &str = ".state.json";
-const STAMP: &str = "%Y%m%dT%H%M%SZ";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rotation {
@@ -50,7 +49,7 @@ pub struct Writer {
     rotation: Rotation,
     /// `None`: read from disk (and repair the files) before the next use.
     state: Option<State>,
-    clock: fn() -> DateTime<Utc>,
+    clock: fn() -> Timestamp,
     /// `retain_days`: which rotated files may be deleted, and when (never the current file).
     pruner: Pruner,
     /// The time of the last record of a finished file, by path and size: a finished file never changes, so it is read
@@ -62,7 +61,7 @@ pub struct Writer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dated {
     /// The time of its last record.
-    At(DateTime<Utc>),
+    At(Timestamp),
     /// A header and no record.
     NoRecords,
     /// Not read: kept, whatever its name says.
@@ -71,7 +70,7 @@ enum Dated {
 
 /// The start of a finished file `<table>-<UTC start>[-<n>].csv` of `table`: the stamp of its name. `None` for the current
 /// file, a file of another table and anything else; table names hold no `-`.
-fn finished_start(name: &str, table: &str) -> Option<DateTime<Utc>> {
+fn finished_start(name: &str, table: &str) -> Option<Timestamp> {
     let rest = name.strip_prefix(table)?.strip_prefix('-')?.strip_suffix(".csv")?;
     let stamp = match rest.split_once('-') {
         Some((stamp, n)) => {
@@ -80,10 +79,12 @@ fn finished_start(name: &str, table: &str) -> Option<DateTime<Utc>> {
         }
         None => rest,
     };
-    if stamp.len() != 16 || !stamp.ends_with('Z') {
+    if stamp.len() != 16 || !stamp.is_ascii() || &stamp[8..9] != "T" || !stamp.ends_with('Z') {
         return None;
     }
-    NaiveDateTime::parse_from_str(stamp, STAMP).ok().map(|t| t.and_utc())
+    let part = |from: usize| &stamp[from..from + 2];
+    let date = format!("{}-{}-{}", &stamp[..4], part(4), part(6));
+    Timestamp::parse(&format!("{date}T{}:{}:{}Z", part(9), part(11), part(13))).ok()
 }
 
 /// The time of the last record of a finished CSV file: the first cell of its last line (the time column is always first).
@@ -133,10 +134,7 @@ fn last_record_time(path: &Path) -> std::io::Result<Dated> {
     }
     // a line without its newline was never finished: it is not a record
     let Some(cell) = last else { return Ok(if header_done { Dated::NoRecords } else { Dated::Unreadable }) };
-    Ok(std::str::from_utf8(&cell)
-        .ok()
-        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-        .map_or(Dated::Unreadable, |t| Dated::At(t.with_timezone(&Utc))))
+    Ok(std::str::from_utf8(&cell).ok().and_then(|t| Timestamp::parse(t).ok()).map_or(Dated::Unreadable, Dated::At))
 }
 
 /// One CSV line (RFC 4180 quoting), with its newline.
@@ -209,7 +207,7 @@ impl Writer {
 
     /// A name for a finished file that nothing has.
     fn finished_name(&self, table: &str, started: i64) -> PathBuf {
-        let stamp = DateTime::from_timestamp(started, 0).unwrap_or_default().format(STAMP);
+        let stamp = format!("{}Z", Timestamp::from_unix(started, 0).unwrap_or_default().compact());
         let mut path = self.dir.join(format!("{table}-{stamp}.csv"));
         let mut n = 1;
         while path.exists() {
@@ -267,7 +265,7 @@ impl Writer {
     }
 
     fn too_old(&self, f: &FileState) -> bool {
-        self.rotation.max_age_s > 0 && (self.clock)().timestamp() - f.started >= self.rotation.max_age_s
+        self.rotation.max_age_s > 0 && (self.clock)().unix_secs() - f.started >= self.rotation.max_age_s
     }
 
     fn append(&mut self, state: &mut State, writer: &str, entries: &[Entry]) -> Result<(), SinkError> {
@@ -296,7 +294,7 @@ impl Writer {
             }
             let current = self.current(&table);
             if !state.files.contains_key(&table) {
-                let started = (self.clock)().timestamp();
+                let started = (self.clock)().unix_secs();
                 self.rename_aside(&table, started)?; // a file nothing recorded: kept, under another name
                 let mut file = File::create_new(&current).map_err(|e| io(&current, e))?;
                 file.write_all(header.as_bytes()).map_err(|e| io(&current, e))?;
@@ -373,7 +371,7 @@ impl Writer {
         };
         let mut keep = std::mem::take(&mut self.dated);
         for rule in self.pruner.rules() {
-            let cutoff = now - chrono::Duration::days(i64::from(rule.days));
+            let cutoff = now - days(i64::from(rule.days));
             let mut deleted = 0u64;
             for (name, path) in &listing {
                 let Some(start) = finished_start(name, &rule.table) else { continue };
@@ -428,11 +426,11 @@ pub struct CsvSink(Option<Writer>);
 
 impl CsvSink {
     pub fn new(dir: PathBuf, rotation: Rotation) -> Self {
-        Self::with_clock(dir, rotation, Utc::now)
+        Self::with_clock(dir, rotation, Timestamp::now)
     }
 
     /// Time from somewhere else (tests).
-    pub fn with_clock(dir: PathBuf, rotation: Rotation, clock: fn() -> DateTime<Utc>) -> Self {
+    pub fn with_clock(dir: PathBuf, rotation: Rotation, clock: fn() -> Timestamp) -> Self {
         Self(Some(Writer { dir, rotation, state: None, clock, pruner: Pruner::default(), dated: HashMap::new() }))
     }
 }

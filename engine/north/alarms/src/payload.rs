@@ -1,7 +1,7 @@
 //! The MQTT messages of the alarms (`docs/spec/alarms.md` section 9): the envelope of the SubDevice JSON payload
 //! (`SubDeviceId`, `FirmVersion`, `Env`, `isSecure`, `DateTime` in `payload.timezone`) around the alarms of one device.
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Timestamp, Zone};
 use serde_json::Value as Json;
 
 use opentag_core::config::alarms::split_tag_path;
@@ -28,9 +28,9 @@ pub struct Envelope<'a> {
 }
 
 impl Envelope<'_> {
-    fn time(&self, ts: DateTime<Utc>) -> String {
+    fn time(&self, ts: Timestamp) -> String {
         // the zone was checked when the node settings were loaded
-        format_datetime(ts, &self.cfg.timezone).unwrap_or_else(|_| ts.format("%Y-%m-%d %H:%M:%S").to_string())
+        format_datetime(ts, &self.cfg.timezone).unwrap_or_else(|_| Zone::UTC.at(ts).date_time())
     }
 
     fn open(&self, out: &mut String) {
@@ -45,7 +45,7 @@ impl Envelope<'_> {
         out.push_str(if self.secure { "true" } else { "false" });
     }
 
-    fn close(&self, mut out: String, at: DateTime<Utc>) -> Vec<u8> {
+    fn close(&self, mut out: String, at: Timestamp) -> Vec<u8> {
         out.push_str(",\"DateTime\":");
         write_json_str(&mut out, &self.time(at));
         out.push('}');
@@ -55,7 +55,7 @@ impl Envelope<'_> {
     /// The fields of one condition, without the braces.
     fn alarm(&self, out: &mut String, r: &Record) {
         let stamp = |out: &mut String, t: Option<&str>| {
-            let local = t.and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| self.time(t.with_timezone(&Utc)));
+            let local = t.and_then(|t| Timestamp::parse(t).ok()).map(|t| self.time(t));
             write_json_opt_str(out, local.as_deref());
         };
         out.push_str("\"Id\":");
@@ -103,7 +103,7 @@ impl Envelope<'_> {
     }
 
     /// The retained state message; `list` is [`Envelope::list`].
-    pub fn state(&self, list: &str, now: DateTime<Utc>) -> Vec<u8> {
+    pub fn state(&self, list: &str, now: Timestamp) -> Vec<u8> {
         let mut out = String::new();
         self.open(&mut out);
         out.push_str(",\"Alarms\":");
@@ -112,7 +112,7 @@ impl Envelope<'_> {
     }
 
     /// One event message; its `DateTime` is the time of the change.
-    pub fn event(&self, row: &HistoryRow, now: DateTime<Utc>) -> Vec<u8> {
+    pub fn event(&self, row: &HistoryRow, now: Timestamp) -> Vec<u8> {
         let mut out = String::new();
         self.open(&mut out);
         out.push_str(",\"Alarm\":{");
@@ -120,7 +120,7 @@ impl Envelope<'_> {
         out.push_str(",\"Event\":");
         write_json_str(&mut out, row.event.as_str());
         out.push_str(&format!(",\"Seq\":{}}}", row.seq));
-        let at = DateTime::parse_from_rfc3339(&row.record.last_change).map(|t| t.with_timezone(&Utc)).unwrap_or(now);
+        let at = Timestamp::parse(&row.record.last_change).unwrap_or(now);
         self.close(out, at)
     }
 }
@@ -144,7 +144,6 @@ fn value(v: &Json) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::machine::{AlarmState, Event};
-    use chrono::TimeZone;
     use opentag_core::config::alarms::ConditionKind;
     use opentag_core::config::PublishCfg;
 
@@ -180,7 +179,7 @@ mod tests {
         let cfg = PayloadCfg::default(); // Asia/Kolkata
         let d = device();
         let env = Envelope { device: Some(&d), cfg: &cfg, secure: false };
-        let now = Utc.with_ymd_and_hms(2026, 12, 3, 10, 15, 0).unwrap();
+        let now = Timestamp::utc(2026, 12, 3, 10, 15, 0).unwrap();
         let r = record();
         let alarm = concat!(
             r#""Id":"tank1-level:hi","Tag":"LEVEL","Condition":"hi","State":"active","Severity":600,"#,
@@ -205,7 +204,7 @@ mod tests {
     fn a_device_that_is_gone_still_gets_a_message_and_topics_are_slugs() {
         let cfg = PayloadCfg::default();
         let env = Envelope { device: None, cfg: &cfg, secure: true };
-        let body: Json = serde_json::from_slice(&env.state("[]", Utc::now())).unwrap();
+        let body: Json = serde_json::from_slice(&env.state("[]", Timestamp::now())).unwrap();
         assert_eq!((body["SubDeviceId"].clone(), body["isSecure"].clone()), (Json::Null, Json::Bool(true)));
         assert_eq!(topic("Plant A/PLC 1", "opentag", "state"), "opentag/plant_a/plc_1/alarms/state");
     }

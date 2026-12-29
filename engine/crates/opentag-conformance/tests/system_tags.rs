@@ -61,7 +61,7 @@ fn sequence(input: &Json) -> Result<Json, String> {
     let mut steps = serde_json::Map::new();
     for (i, step) in input["steps"].as_array().ok_or("steps")?.iter().enumerate() {
         let at = parse_ts(step["at"].as_str().ok_or("at")?)?;
-        let mono = (at - start).num_microseconds().ok_or("range")? as f64 / 1e6;
+        let mono = (at - start).as_micros() as f64 / 1e6;
         let error = step["error"].as_str().map(str::to_string);
         let ms = step["cycle_ms"].as_f64().unwrap_or(0.0);
         match step["event"].as_str().ok_or("event")? {

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use opentag_core::time::{Digits, Timestamp};
 
 use opentag_core::config::logger::{CmpOp, CondMode, CondTerm, CondValue, Condition, Layout, LogGroup, LogTrigger};
 use opentag_core::config::streams::QualityFilter;
@@ -191,8 +191,8 @@ fn column_type(dtype: DType, scaled: bool) -> ColType {
     }
 }
 
-pub fn time_cell(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+pub fn time_cell(t: Timestamp) -> String {
+    t.rfc3339(Digits::Micros)
 }
 
 /// Never read since the start: there is nothing to say yet.
@@ -492,7 +492,7 @@ impl Group {
     }
 
     /// Every tag of the group (an interval firing or a heartbeat). `None` while none of them has ever been read.
-    pub fn fire(&mut self, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn fire(&mut self, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         let read: Vec<Option<TagValue>> = self.items.iter().map(|it| read_item(it, values)).collect();
         if !read.iter().flatten().any(|v| !never_read(v)) {
             return None;
@@ -502,23 +502,17 @@ impl Group {
     }
 
     /// Time has passed: the group's timers (an interval, a `while_true` period, a heartbeat) are looked at.
-    pub fn tick(&mut self, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn tick(&mut self, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         self.step(None, values, now_ms, now)
     }
 
     /// Readings of `device` changed: an on_change group logs what moved, a condition is looked at again, and the window of
     /// the group may open or close.
-    pub fn changed(&mut self, device: &str, values: &impl Readings, now_ms: i64, now: DateTime<Utc>) -> Option<Record> {
+    pub fn changed(&mut self, device: &str, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         self.step(Some(device), values, now_ms, now)
     }
 
-    fn step(
-        &mut self,
-        device: Option<&str>,
-        values: &impl Readings,
-        now_ms: i64,
-        now: DateTime<Utc>,
-    ) -> Option<Record> {
+    fn step(&mut self, device: Option<&str>, values: &impl Readings, now_ms: i64, now: Timestamp) -> Option<Record> {
         let gate = self.look_at_window(values, now_ms);
         let open = gate != Gate::Closed;
         match self.kind {
@@ -574,7 +568,7 @@ impl Group {
         deadband: f64,
         values: &impl Readings,
         now_ms: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Option<Record> {
         let mine: Vec<usize> = match device {
             Some(d) => self.by_device.get(d)?.clone(),
@@ -601,13 +595,7 @@ impl Group {
         self.record(&logged, &read, now_ms, now)
     }
 
-    fn record(
-        &mut self,
-        logged: &[usize],
-        read: &[Option<TagValue>],
-        now_ms: i64,
-        now: DateTime<Utc>,
-    ) -> Option<Record> {
+    fn record(&mut self, logged: &[usize], read: &[Option<TagValue>], now_ms: i64, now: Timestamp) -> Option<Record> {
         let time = Some(time_cell(now));
         let (columns, rows) = match self.spec.layout {
             Layout::Narrow => {
@@ -672,7 +660,6 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use opentag_core::config::{Device, Scale, Tag};
     use serde_json::json;
     use std::cell::RefCell;
@@ -720,8 +707,8 @@ mod tests {
         }
     }
 
-    fn at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap()
+    fn at() -> Timestamp {
+        Timestamp::utc(2026, 12, 3, 10, 0, 0).unwrap()
     }
 
     fn row(cells: &[Option<&str>]) -> Vec<Cell> {

@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use regex::Regex;
 use serde_json::{Map, Value as Json};
 
@@ -41,7 +41,7 @@ static NUMBER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$").expect("regex"));
 static INT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?[0-9]+$").expect("regex"));
 
-pub type SimClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type SimClock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 // --- numbers and literals -------------------------------------------------------------------
 
@@ -236,9 +236,7 @@ pub struct SimParams {
 fn epoch(p: &Params) -> Result<i64, String> {
     let found = match p.get("epoch") {
         None => Some(0),
-        Some(Json::String(s)) => {
-            DateTime::parse_from_rfc3339(&s.trim().replace('z', "Z")).ok().map(|t| t.timestamp_millis())
-        }
+        Some(Json::String(s)) => Timestamp::parse(&s.trim().replace('z', "Z")).ok().map(|t| t.unix_millis()),
         Some(v) => v.as_i64(),
     };
     found.ok_or_else(|| {
@@ -566,18 +564,18 @@ fn static_value(addr: &SimAddress, dtype: DType) -> Value {
 }
 
 /// The value of `addr` at `now`. `reads` is the 1-based read count (COUNTER only).
-pub fn compute(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64) -> Value {
+pub fn compute(addr: &SimAddress, dtype: DType, now: Timestamp, epoch_ms: i64, reads: u64) -> Value {
     compute_at(addr, dtype, now, epoch_ms, reads, 0)
 }
 
 /// [`compute`] with the waveform's clock `shift_ms` ahead.
-fn compute_at(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64, shift_ms: i128) -> Value {
+fn compute_at(addr: &SimAddress, dtype: DType, now: Timestamp, epoch_ms: i64, reads: u64, shift_ms: i128) -> Value {
     match addr.func {
         Func::Const | Func::K => static_value(addr, dtype),
         Func::Time => Value::Str(iso_utc(now)),
         Func::Counter if dtype.int_range().is_some() => int_value(wrap(reads, dtype)),
         Func::Counter => coerce(Num::Int(i128::from(reads)), dtype),
-        _ => waveform(addr, dtype, i128::from(now.timestamp_millis()) - i128::from(epoch_ms) + shift_ms),
+        _ => waveform(addr, dtype, i128::from(now.unix_millis()) - i128::from(epoch_ms) + shift_ms),
     }
 }
 
@@ -589,7 +587,7 @@ pub fn compute_array(
     addr: &SimAddress,
     dtype: DType,
     dims: &[u32],
-    now: DateTime<Utc>,
+    now: Timestamp,
     epoch_ms: i64,
     reads: u64,
 ) -> Value {

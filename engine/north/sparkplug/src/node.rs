@@ -22,12 +22,12 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use opentag_core::config::{Device, MqttCfg, PollerConfig, SPARKPLUG_REPLAY_RATE_MAX};
 use opentag_core::health::State;
 use opentag_core::metrics::METRICS;
 use opentag_core::store::{Change, Snapshot};
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_north::mqtt::{client_options, password_of, set_nodelay};
 use opentag_north::pipe::{LinkEvent, Pipe};
@@ -212,11 +212,11 @@ impl SparkplugNode {
 }
 
 fn now_ms() -> u64 {
-    Utc::now().timestamp_millis().max(0) as u64
+    Timestamp::now().unix_millis().max(0) as u64
 }
 
 fn ts_ms(tv: &TagValue) -> u64 {
-    tv.source_ts.or(tv.server_ts).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or_else(now_ms)
+    tv.source_ts.or(tv.server_ts).map(|t| t.unix_millis().max(0) as u64).unwrap_or_else(now_ms)
 }
 
 /// The value last reported for a metric (the report-by-exception baseline).
@@ -866,7 +866,7 @@ mod tests {
     use super::*;
 
     fn tv(v: Value, q: Quality) -> TagValue {
-        TagValue::new(Some(v), q, Some(Utc::now()))
+        TagValue::new(Some(v), q, Some(Timestamp::now()))
     }
 
     #[test]

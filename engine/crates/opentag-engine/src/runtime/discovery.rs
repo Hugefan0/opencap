@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -46,7 +46,7 @@ struct Searches {
 /// One search, from the moment when its start is about to be recorded.
 struct Run {
     request: DiscoveryRequest,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     started: Instant,
     /// Tells the loop that it has to end.
     cancel: CancellationToken,
@@ -192,7 +192,7 @@ impl Run {
             Now { state: DiscoveryState::Running, asks: false, asked: 0, devices: Vec::new(), took: None, by: None };
         Self {
             request,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             started: Instant::now(),
             cancel: CancellationToken::new(),
             over: CancellationToken::new(),

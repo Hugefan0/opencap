@@ -35,12 +35,11 @@ unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]
-# Known vulnerabilities fail the build. "Unmaintained" notices do not (`none`): chrono and
-# chrono-tz (RUSTSEC-2026-0543/0555, no fix available) are direct dependencies, and blocking
-# every PR on them would stall unrelated work. The migration (jiff or time) is a follow-up;
-# until then unmaintained status is reviewed by hand when the dependency table in RFC 0001
-# changes. Yanked releases warn. Decision: docs/decisions.md D-061 (#66).
-unmaintained = "none"
+# Known vulnerabilities fail the build, and so does an unmaintained crate that one of ours depends on
+# directly (`workspace`). The others are not for us to replace: chrono comes with async-opcua and
+# rskafka (RUSTSEC-2026-0543), rustls-pemfile, atomic-polyfill and unsafe-libyaml with other libraries.
+# Yanked releases warn. Decision: docs/decisions.md D-785 (#80), before it D-061.
+unmaintained = "workspace"
 yanked = "warn"
 
 [[advisories.ignore]]

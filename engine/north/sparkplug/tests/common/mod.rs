@@ -175,7 +175,7 @@ impl Rig {
 
     pub fn state(&self, online: bool) -> bool {
         let topic = Topic::state(HOST).unwrap().to_string();
-        let body = format!(r#"{{"online":{online},"timestamp":{}}}"#, now_utc().timestamp_millis());
+        let body = format!(r#"{{"online":{online},"timestamp":{}}}"#, now_utc().unix_millis());
         self.broker.push(&topic, body.as_bytes())
     }
 }

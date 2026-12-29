@@ -13,8 +13,7 @@
 //! `demoted` (after `demote_after` consecutive failed cycles; `demote_after <= 0`
 //! disables demotion; one probe after `demote_for_ms`).
 
-use chrono::{DateTime, Utc};
-
+use crate::time::Timestamp;
 use crate::value::iso_utc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +71,10 @@ pub struct DeviceHealth {
     pub state: State,
     pub errors: u64,
     pub consecutive_failures: i64,
-    pub last_good: Option<DateTime<Utc>>,
+    pub last_good: Option<Timestamp>,
     /// UTC time of the cycle that took `consecutive_failures` from 0 to 1; cleared by a good cycle
     /// (system-tag spec section 9). A neutral cycle changes nothing.
-    pub error_since: Option<DateTime<Utc>>,
+    pub error_since: Option<Timestamp>,
     pub demoted_until: Option<f64>,
     pub demotions: u64,
 }
@@ -99,7 +98,7 @@ impl DeviceHealth {
         self.demote_after > 0
     }
 
-    pub fn record_good(&mut self, _now: f64, at: DateTime<Utc>) -> Option<HealthEvent> {
+    pub fn record_good(&mut self, _now: f64, at: Timestamp) -> Option<HealthEvent> {
         let prev = self.state;
         self.state = State::Ok;
         self.consecutive_failures = 0;
@@ -113,7 +112,7 @@ impl DeviceHealth {
         }
     }
 
-    pub fn record_failure(&mut self, now: f64, at: DateTime<Utc>) -> Option<HealthEvent> {
+    pub fn record_failure(&mut self, now: f64, at: Timestamp) -> Option<HealthEvent> {
         let prev = self.state;
         self.errors += 1;
         if self.consecutive_failures == 0 {
@@ -199,10 +198,10 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::time::Span;
 
-    fn at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap()
+    fn at() -> Timestamp {
+        Timestamp::utc(2026, 11, 16, 10, 15, 0).unwrap()
     }
 
     #[test]
@@ -238,7 +237,7 @@ mod tests {
 
     #[test]
     fn error_since_marks_the_start_of_a_failure_run() {
-        let t = |s| at() + chrono::Duration::seconds(s);
+        let t = |s| at() + Span::from_secs(s);
         let mut h = DeviceHealth::new(3, 30_000);
         assert_eq!(h.error_since, None);
         h.record_failure(1.0, t(1));

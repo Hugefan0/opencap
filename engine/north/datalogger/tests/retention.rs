@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{days, Digits, Span, Timestamp};
 use serde_json::json;
 
 use opentag_core::config::logger::{LogGroup, LoggerNodeCfg};
@@ -43,12 +43,12 @@ impl Drop for Dir {
     }
 }
 
-fn time_cell(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+fn time_cell(t: Timestamp) -> String {
+    t.rfc3339(Digits::Micros)
 }
 
 /// A one-row entry of `table` made `ago` before `t0`.
-fn entry(id: i64, table: &str, name: &str, ago: chrono::Duration) -> Entry {
+fn entry(id: i64, table: &str, name: &str, ago: Span) -> Entry {
     let cell = |s: String| -> Cell { Some(s) };
     Entry {
         id,
@@ -85,21 +85,21 @@ fn the_guard_allows_the_first_look_and_the_ordinary_passing_of_time() {
     clock.pass(HOUR * 5);
     assert!(matches!(guard.check(), Verdict::Allowed { accepted_step: None, .. }));
     // a step inside the limit (an NTP correction of half an hour) is not a step
-    clock.step_wall(chrono::Duration::minutes(30));
+    clock.step_wall(Span::from_mins(30));
     clock.pass(HOUR);
     assert!(matches!(guard.check(), Verdict::Allowed { .. }));
     // beyond it, either way
-    clock.step_wall(chrono::Duration::hours(2));
+    clock.step_wall(Span::from_hours(2));
     clock.pass(HOUR);
     let Verdict::Skipped { drift, .. } = guard.check() else { panic!("a forward step is refused") };
-    assert_eq!(drift, chrono::Duration::hours(2));
+    assert_eq!(drift, Span::from_hours(2));
     let back = ManualClock::new(t0());
     let guard = PruneGuard::with_hold(back.clone(), HOUR, HOUR * 24);
     guard.check();
-    back.step_wall(chrono::Duration::hours(-3));
+    back.step_wall(Span::from_hours(-3));
     back.pass(HOUR);
     let Verdict::Skipped { drift, .. } = guard.check() else { panic!("a backward step is refused too") };
-    assert_eq!(drift, chrono::Duration::hours(-3));
+    assert_eq!(drift, Span::from_hours(-3));
 }
 
 #[tokio::test]
@@ -111,8 +111,8 @@ async fn a_clock_that_jumps_forward_deletes_nothing_until_it_is_back_or_the_hold
     let mut s = SqliteSink::new(db.clone());
     s.set_retention(vec![rule("t", 1)]);
     s.set_prune_control(ctl);
-    let day = chrono::Duration::days(1);
-    let hours = chrono::Duration::hours;
+    let day = days(1);
+    let hours = Span::from_hours;
     // five days old (really old) and ten hours old (really young)
     s.write("w", &[entry(1, "t", "old", day * 5), entry(2, "t", "young", hours(10))]).await.unwrap();
 
@@ -133,7 +133,7 @@ async fn a_clock_that_jumps_forward_deletes_nothing_until_it_is_back_or_the_hold
     assert_eq!((stats.passes(), stats.skipped()), (1, 1));
     let status = stats.to_json();
     assert_eq!(status["holding"], true);
-    assert_eq!(status["last_skip"]["drift_s"], (day * 2).num_seconds() as f64);
+    assert_eq!(status["last_skip"]["drift_s"], (day * 2).as_secs() as f64);
     assert_eq!(status["step_limit_s"], 3600);
 
     // the step stays: the next hour is refused too, because it is compared with the last good pass, not the last look
@@ -172,19 +172,19 @@ async fn a_backward_step_and_a_step_inside_the_limit() {
     let mut s = SqliteSink::new(db.clone());
     s.set_retention(vec![rule("t", 1)]);
     s.set_prune_control(ctl);
-    s.write("w", &[entry(1, "t", "old", chrono::Duration::days(5))]).await.unwrap();
+    s.write("w", &[entry(1, "t", "old", days(5))]).await.unwrap();
     s.idle().await.unwrap();
     assert!(tags(&db, "t").is_empty());
     // NTP corrects the clock by 20 minutes: inside the limit
-    s.write("w", &[entry(2, "t", "old2", chrono::Duration::days(5))]).await.unwrap();
-    clock.step_wall(chrono::Duration::minutes(-20));
+    s.write("w", &[entry(2, "t", "old2", days(5))]).await.unwrap();
+    clock.step_wall(Span::from_mins(-20));
     clock.pass(HOUR);
     s.idle().await.unwrap();
     assert!(tags(&db, "t").is_empty());
     assert_eq!((stats.passes(), stats.skipped()), (2, 0));
     // the clock goes back by 5 hours: refused (a later step forward again must not look like a jump either)
-    s.write("w", &[entry(3, "t", "old3", chrono::Duration::days(5))]).await.unwrap();
-    clock.step_wall(chrono::Duration::hours(-5));
+    s.write("w", &[entry(3, "t", "old3", days(5))]).await.unwrap();
+    clock.step_wall(Span::from_hours(-5));
     clock.pass(HOUR);
     s.idle().await.unwrap();
     assert_eq!(tags(&db, "t"), ["old3"]);
@@ -303,14 +303,14 @@ async fn csv_never_deletes_the_file_being_written_and_follows_the_guard() {
     let dir = d.0.join("logs");
     let clock = ManualClock::new(t0());
     let (ctl, stats) = control(&clock);
-    fn written_at() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 3, 10, 30, 0).unwrap()
+    fn written_at() -> Timestamp {
+        Timestamp::utc(2026, 12, 3, 10, 30, 0).unwrap()
     }
     // a file with one row is full: every entry is a file of its own
     let mut s = CsvSink::with_clock(dir.clone(), Rotation { max_bytes: 40, max_age_s: 0, keep_files: 0 }, written_at);
     s.set_retention(vec![rule("t", 7)]);
     s.set_prune_control(ctl);
-    let ago = chrono::Duration::hours(2);
+    let ago = Span::from_hours(2);
     for i in 1..=4 {
         s.write("w", &[entry(i, "t", &format!("n{i}"), ago)]).await.unwrap();
     }
@@ -323,14 +323,14 @@ async fn csv_never_deletes_the_file_being_written_and_follows_the_guard() {
     assert_eq!(names(&dir), before);
 
     // the clock jumps a month ahead: every row would be old, but a stepped clock deletes nothing
-    clock.step_wall(chrono::Duration::days(30));
+    clock.step_wall(days(30));
     clock.pass(HOUR);
     s.idle().await.unwrap();
     assert_eq!(names(&dir), before, "the guard refused the pass");
     assert_eq!(stats.skipped(), 1);
 
     // the clock is right again and a week and a half have passed: the finished files go, the current one stays
-    clock.step_wall(chrono::Duration::days(-30));
+    clock.step_wall(days(-30));
     clock.pass(HOUR * 24 * 10);
     s.idle().await.unwrap();
     let after = names(&dir);
@@ -362,7 +362,7 @@ async fn the_running_logger_prunes_and_shows_a_refused_pass_in_its_status() {
     let db = d.0.join("out/log.sqlite");
     let c = rusqlite::Connection::open(&db).unwrap();
     c.execute_batch("CREATE TABLE n (time TEXT, tag TEXT, value REAL, text TEXT, quality TEXT)").unwrap();
-    for (time, tag) in [(t0() - chrono::Duration::days(5), "old"), (t0() - chrono::Duration::hours(10), "young")] {
+    for (time, tag) in [(t0() - days(5), "old"), (t0() - Span::from_hours(10), "young")] {
         c.execute("INSERT INTO n (time, tag) VALUES (?, ?)", [time_cell(time), tag.into()]).unwrap();
     }
     drop(c);
@@ -386,7 +386,7 @@ async fn the_running_logger_prunes_and_shows_a_refused_pass_in_its_status() {
     assert_eq!(retention()["skipped"], 0);
 
     // a month ahead in a moment: refused, shown, and the young row stays
-    clock.step_wall(chrono::Duration::days(30));
+    clock.step_wall(days(30));
     clock.pass(HOUR);
     eventually("the refused pass", 20, || retention()["skipped"] == 1).await;
     assert_eq!(tags(&db, "n"), ["young"]);

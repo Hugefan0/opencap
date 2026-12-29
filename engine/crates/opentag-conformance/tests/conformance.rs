@@ -4,7 +4,7 @@
 //! compares and reports every failing vector with its key and description. The other areas are read
 //! by the other test files here and by the tests of the crate they are about.
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value as Json};
 
 use opentag_conformance::{decode_value, encode_decoded, encode_value, run_area};
@@ -108,12 +108,10 @@ fn quality(s: &str) -> Result<Quality, String> {
     })
 }
 
-fn ts(v: &Json) -> Result<Option<DateTime<Utc>>, String> {
+fn ts(v: &Json) -> Result<Option<Timestamp>, String> {
     match v.as_str() {
         None => Ok(None),
-        Some(s) => {
-            DateTime::parse_from_rfc3339(s).map(|d| Some(d.with_timezone(&Utc))).map_err(|e| format!("{s}: {e}"))
-        }
+        Some(s) => Timestamp::parse(s).map(Some).map_err(|e| format!("{s}: {e}")),
     }
 }
 
@@ -492,12 +490,11 @@ mod s7 {
 /// DEV-13 (#112): device local time -> UTC around DST changes (`tests/conformance/timezones/device_time/`).
 #[test]
 fn device_time_vectors() {
-    use chrono::NaiveDateTime;
     use opentag_core::device_time::DeviceZone;
     let n = run_area("timezones/device_time", |input| {
         let zone = input["zone"].as_str().ok_or("zone")?;
-        let local: NaiveDateTime =
-            input["local"].as_str().ok_or("local")?.parse().map_err(|e| format!("local: {e}"))?;
+        let local = format!("{}Z", input["local"].as_str().ok_or("local")?);
+        let local = Timestamp::parse(&local).map_err(|e| format!("local: {e}"))?.civil();
         Ok(match DeviceZone::parse(zone) {
             Err(_) => json!({"ok": false}),
             Ok(z) => {

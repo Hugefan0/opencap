@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::grants::{Confirm, DeviceWrites, TagWrite, WriteLimits, WritesCfg};
 use opentag_core::config::{station_of, DType, Device, Permission, Permissions, Role, Scale, Stations, Tag};
+use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
 use opentag_core::writes::service::{
     BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
@@ -35,7 +35,7 @@ struct Fake {
     device: Mutex<Device>,
     /// tag -> (value, quality, age in ms)
     values: Mutex<HashMap<String, Stored>>,
-    clock: Arc<Mutex<DateTime<Utc>>>,
+    clock: Arc<Mutex<Timestamp>>,
     sends: AtomicUsize,
     frames: Mutex<Vec<(String, Value)>>,
     outcome: Mutex<WriteOutcome>,
@@ -64,12 +64,12 @@ struct Fake {
 }
 
 impl Fake {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.clock.lock().unwrap()
     }
     fn tv(&self, name: &str) -> Option<TagValue> {
         let (v, q, age) = self.values.lock().unwrap().get(name).cloned()?;
-        Some(TagValue::new(v, q, Some(self.now() - Duration::milliseconds(age))))
+        Some(TagValue::new(v, q, Some(self.now() - Span::from_millis(age))))
     }
     fn set(&self, name: &str, v: Value) {
         self.values.lock().unwrap().insert(name.into(), (Some(v), Quality::Good, 0));
@@ -96,7 +96,7 @@ impl Fake {
 impl WriteHost for Fake {
     fn running(&self, id: &str) -> (String, Option<Device>) {
         let held = std::mem::take(&mut *self.held_by_a_reload.lock().unwrap());
-        *self.clock.lock().unwrap() += Duration::milliseconds(held);
+        *self.clock.lock().unwrap() += Span::from_millis(held);
         self.values.lock().unwrap().values_mut().for_each(|(_, _, age)| *age += held);
         let device = (id == DEV).then(|| self.device.lock().unwrap().clone());
         let answer = (self.revision.lock().unwrap().clone(), device);
@@ -254,7 +254,7 @@ struct Rig {
     host: Arc<Fake>,
     dir: PathBuf,
     audit: Arc<AuditLog>,
-    clock: Arc<Mutex<DateTime<Utc>>>,
+    clock: Arc<Mutex<Timestamp>>,
     n: AtomicUsize,
 }
 
@@ -277,7 +277,7 @@ fn dir(name: &str) -> PathBuf {
 
 fn rig_with(name: &str, confirm: Confirm, node: WritesCfg, with_audit: bool) -> Rig {
     let dir = dir(name);
-    let clock = Arc::new(Mutex::new(Utc::now()));
+    let clock = Arc::new(Mutex::new(Timestamp::now()));
     let host = Arc::new(Fake {
         device: Mutex::new(device(confirm)),
         values: Mutex::new(HashMap::new()),
@@ -355,7 +355,7 @@ impl Rig {
     }
     fn advance(&self, secs: i64) {
         let mut c = self.clock.lock().unwrap();
-        *c += Duration::seconds(secs);
+        *c += Span::from_secs(secs);
     }
     fn actions(&self) -> Vec<String> {
         let mut v: Vec<String> = self
@@ -774,10 +774,10 @@ async fn replays_are_refused_and_survive_a_restart() {
     assert_eq!(r.sends(), 1);
     // a stale or future request time
     let mut old = r.req("SETPOINT", json!(71));
-    old.client_time -= Duration::seconds(61);
+    old.client_time -= Span::from_secs(61);
     assert_eq!(code(r.svc.request(&op, old).await), Code::Replay);
     let mut future = r.req("SETPOINT", json!(71));
-    future.client_time += Duration::seconds(61);
+    future.client_time += Span::from_secs(61);
     assert_eq!(code(r.svc.request(&op, future).await), Code::Replay);
     let mut blank = r.req("SETPOINT", json!(71));
     blank.idempotency_key = " ".into();

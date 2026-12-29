@@ -113,8 +113,9 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use opentag_core::time::Timestamp;
 
-    const CLI: By<'static> = By::CommandLine { user: "root", now: chrono::DateTime::UNIX_EPOCH };
+    const CLI: By<'static> = By::CommandLine { user: "root", now: Timestamp::UNIX_EPOCH };
 
     /// The accounts of ada (admin), olga and omar (operators), in a folder of the test's own.
     struct Node {

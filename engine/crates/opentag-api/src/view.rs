@@ -17,6 +17,7 @@ use opentag_core::config::connection_edit::Trial;
 use opentag_core::discover::{Found, Range};
 use opentag_core::driver::{BrowseRequest, BrowseResult};
 use opentag_core::eventlog::EventQuery;
+use opentag_core::time::Timestamp;
 
 #[derive(Debug)]
 pub enum ReadOnceError {
@@ -35,8 +36,8 @@ pub struct HistoryRequest {
     pub columns: [String; 5],
     pub tag: String,
     /// `from <= time < to`.
-    pub from: chrono::DateTime<chrono::Utc>,
-    pub to: chrono::DateTime<chrono::Utc>,
+    pub from: Timestamp,
+    pub to: Timestamp,
     /// Some: buckets of this many whole seconds.
     pub interval_s: Option<i64>,
     /// `min`, `max`, `avg`, `first`, `last`, `count`, `end`, `quality`.
@@ -124,7 +125,7 @@ pub struct DiscoveryRequest {
 pub struct DiscoveryRun {
     pub request: DiscoveryRequest,
     pub state: DiscoveryState,
-    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: Timestamp,
     /// From the start until now, or until the end of a search that has ended.
     pub elapsed: Duration,
     /// How many addresses were asked, each counted once.

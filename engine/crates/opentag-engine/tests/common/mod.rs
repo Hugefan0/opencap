@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use opentag_core::accounts::{Accounts, By, Cost, NewAccount, Place, USERS_FILE};
 use opentag_core::config::{ManageUsers, Role};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 
 pub use opentag_testkit::wait::until;
@@ -416,7 +417,7 @@ impl Node {
 
     /// A write request with a fresh Idempotency-Key and the current Date.
     pub fn request(&self, who: &str, key: &str, device: &str, tag: &str, value: Value) -> (u16, Value) {
-        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let date = Timestamp::now().strftime("%a, %d %b %Y %H:%M:%S GMT").unwrap();
         self.try_http(
             "POST",
             "/api/v1/writes/request",

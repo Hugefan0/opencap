@@ -19,7 +19,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::{json, Value as Json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,8 +34,8 @@ use opentag_testkit::wait::eventually;
 
 const T0: i64 = 1_767_323_045_678;
 
-fn t(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms).unwrap()
+fn t(ms: i64) -> Timestamp {
+    Timestamp::from_unix_millis(ms).unwrap()
 }
 
 fn free_port() -> u16 {
@@ -443,7 +443,7 @@ async fn opendnp3_events_times_and_confirms() {
     assert_eq!(ts("BI:3"), t(t1 + 1), "g2v3 against the common time of occurrence");
     assert_eq!((v["DBI:3"].value.clone(), ts("DBI:3")), (Some(Value::Int(1)), t(t1 + 2)), "g4v3");
     assert_eq!(ts("BO:0"), t(t1 + 3), "g11v2");
-    assert!(ts("AI:0") >= before - chrono::Duration::seconds(5), "g32v1 has no time: arrival");
+    assert!(ts("AI:0") >= before - Span::from_secs(5), "g32v1 has no time: arrival");
     assert_eq!((v["AI:1"].value.clone(), ts("AI:1")), (Some(Value::Float(6.5)), t(t1 + 5)), "g32v7");
     assert_eq!((v["AI:2"].value.clone(), ts("AI:2")), (Some(Value::Float(7.5)), t(t1 + 6)), "g32v8");
     assert_eq!((v["AI:3"].value.clone(), ts("AI:3")), (Some(Value::Int(8)), t(t1 + 7)), "g32v4");
@@ -582,7 +582,7 @@ async fn opendnp3_events_between_scans_are_delivered_in_order_with_their_times()
     }
     peer.apply(&format!("bi 0 0 1 {}", t1 + 10));
     let got = serve_until(&mut d, &queue, "four updates", |g| g.len() >= 4).await;
-    let of = |tag: &str| -> Vec<(Option<Value>, Option<DateTime<Utc>>)> {
+    let of = |tag: &str| -> Vec<(Option<Value>, Option<Timestamp>)> {
         got.iter().filter(|u| u.tag == tag).map(|u| (u.value.value.clone(), u.value.source_ts)).collect()
     };
     assert_eq!(

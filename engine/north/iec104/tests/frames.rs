@@ -8,6 +8,7 @@ mod rig;
 
 use std::time::Duration;
 
+use opentag_core::time::Span;
 use opentag_core::value::{Quality, Value};
 use opentag_north::server::ServerReport;
 use rig::*;
@@ -287,7 +288,7 @@ async fn spontaneous_changes_carry_quality_and_cp56_time_and_respect_the_deadban
     r.set_at("Level", Value::Float(13.0), t0());
     assert_eq!(to_hex(&c.asdus(1).await[0]), format!("24 01 03 00 01 00 E9 03 00 00 00 50 41 00 {T0_CP56}"));
     // inside the deadband of 0.5 since the value sent: nothing
-    let t1 = t0() + chrono::Duration::seconds(60);
+    let t1 = t0() + Span::from_secs(60);
     r.set_at("Level", Value::Float(13.3), t1);
     c.silence(Duration::from_millis(200)).await;
     // beyond it: the new value with its own source time (12:31:01.500)
@@ -295,7 +296,7 @@ async fn spontaneous_changes_carry_quality_and_cp56_time_and_respect_the_deadban
     let a = c.asdus(1).await.remove(0);
     assert_eq!(to_hex(&a), format!("24 01 03 00 01 00 E9 03 00 {} 00 DC 05 1F 0C 2F 06 1A", f32_hex(13.6)));
     // a value that is the same again, with a newer time: no message
-    r.set_at("Level", Value::Float(13.6), t1 + chrono::Duration::seconds(5));
+    r.set_at("Level", Value::Float(13.6), t1 + Span::from_secs(5));
     c.silence(Duration::from_millis(200)).await;
     // a single point changes: M_SP_TB_1 with its time
     r.set_at("Run", Value::Bool(false), t0());

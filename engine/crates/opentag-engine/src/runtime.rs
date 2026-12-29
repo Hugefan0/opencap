@@ -38,7 +38,7 @@ use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 use tokio::task::{spawn_blocking, JoinHandle};
 use tracing::{error, info, warn};
@@ -64,7 +64,7 @@ pub struct Poller {
     /// The channels the process was limited to (`--site`).
     only: Option<HashSet<String>>,
     factory: DriverFactory,
-    started_utc: DateTime<Utc>,
+    started_utc: Timestamp,
 
     /// The project and the node settings that run.
     loaded: RwLock<LoadedConfig>,
@@ -126,7 +126,7 @@ impl Poller {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             only: only.map(|names| names.into_iter().collect()),
-            started_utc: Utc::now(),
+            started_utc: Timestamp::now(),
             loaded: RwLock::new(loaded),
             revision: Mutex::new(revision),
             config_dir,

@@ -9,6 +9,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use opentag_core::time::Timestamp;
+
 use serde_json::{json, Value};
 
 mod common;
@@ -168,7 +170,7 @@ fn a_master_interrogates_gets_changes_and_a_command_is_refused() {
             // the time tag is a valid CP56Time2a in the same year as this machine's clock
             let year = a[18] & 0x7F;
             assert_eq!(a[14] & 0x80, 0, "IV clear");
-            assert_eq!(i32::from(year), chrono::Datelike::year(&chrono::Utc::now()) - 2000, "{a:02X?}");
+            assert_eq!(i32::from(year), Timestamp::now().civil().year - 2000, "{a:02X?}");
             seen.push(i16::from_le_bytes([a[9], a[10]]));
         }
     }

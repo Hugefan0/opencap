@@ -33,7 +33,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value as Json};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -234,7 +234,7 @@ impl CovPush {
     }
 
     /// Hand the tag values of `results` to the engine.
-    fn deliver(&self, read: &ObjectRead, results: &Results, at: DateTime<Utc>) {
+    fn deliver(&self, read: &ObjectRead, results: &Results, at: Timestamp) {
         let mut out = HashMap::new();
         values_of_object(read, results, at, &self.device, &mut out);
         self.sink.push_all(out.into_iter().map(|(tag, value)| PushUpdate { tag, value }));
@@ -313,7 +313,7 @@ fn reliability_of(results: &Results, object: ObjectId) -> Option<u32> {
 fn values_of_object(
     object: &ObjectRead,
     results: &Results,
-    at: DateTime<Utc>,
+    at: Timestamp,
     device: &str,
     out: &mut HashMap<String, TagValue>,
 ) {
@@ -622,7 +622,7 @@ impl BacnetDriver {
     }
 
     /// A `COV` object: what its last notification said, or a read when there is none or it is too long ago.
-    async fn read_subscribed(&mut self, object: &ObjectRead) -> Result<(Results, DateTime<Utc>), TxError> {
+    async fn read_subscribed(&mut self, object: &ObjectRead) -> Result<(Results, Timestamp), TxError> {
         let id = object.object;
         if !self.cov_subscribe(id, true).await? {
             return Ok((self.poll(std::slice::from_ref(object)).await?, now_utc()));

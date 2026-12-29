@@ -22,6 +22,7 @@ use super::paths::HostPort;
 use super::roles::Role;
 use super::serialization::SerializationMode;
 use crate::pyfmt::{py_repr_list, py_repr_str};
+use crate::time::Zone;
 use crate::value::Value;
 
 /// Each device's diagnostics live under `<channel>.<device>._System` (OPC UA server, D-046), so
@@ -139,7 +140,7 @@ pub fn name_rule_problems(channels: &[Channel]) -> Vec<String> {
 
 /// An IANA zone name the payload can use (`tests/conformance/timezones/zones.json` pins which).
 pub fn is_known_zone(name: &str) -> bool {
-    name.parse::<chrono_tz::Tz>().is_ok()
+    name.parse::<Zone>().is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

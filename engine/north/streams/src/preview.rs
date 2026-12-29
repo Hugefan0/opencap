@@ -7,10 +7,10 @@
 //! gives the database: each parameter of the statement, taken from the message by the code the sender uses). A failing
 //! stage stops the ones after it that need its result; the earlier ones are still reported.
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::streams::{
     ContentType, QualityFilter, ShapeSpec, SinkSpec, StreamSpec, TriggerSpec, STREAM_EVENTS,
 };
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value as Json};
 
 use crate::catalog::{Catalog, CatalogTag, Selector};
@@ -35,7 +35,7 @@ pub struct PreviewInput<'a> {
     /// A frame the editor supplies (a captured one, or hand-made): used as it is.
     pub supplied_frame: Option<Json>,
     pub live: &'a dyn Fn(&CatalogTag) -> Option<LiveValue>,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     /// The node's `streams.script` limits.
     pub limits: ShapeLimits,
     /// The project directory, where a script `file` is read from (`None`: such a shape cannot be previewed).
@@ -348,7 +348,6 @@ pub fn preview(inp: &PreviewInput) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn catalog() -> Catalog {
         let mut c = Catalog::new();
@@ -392,7 +391,7 @@ mod tests {
             ("ms", "sqlserver"),
         ]
         .map(|(n, k)| (n.to_string(), k.to_string()));
-        let now = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
+        let now = Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap();
         let lv = |t: &CatalogTag| {
             live.then(|| LiveValue {
                 value: if t.dtype == "bool" { json!(true) } else { json!(12.34 + t.tag.len() as f64) },
@@ -545,7 +544,7 @@ mod tests {
             project_dir: None,
             supplied_frame: None,
             live: &live,
-            now: Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap(),
+            now: Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap(),
             limits: ShapeLimits::default(),
         });
         assert_eq!(out["messages"][0]["payload"], "{\"v\":7}", "{}", out["errors"]);

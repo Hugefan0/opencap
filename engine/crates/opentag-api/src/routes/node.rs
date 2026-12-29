@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Digits, Timestamp};
 use serde_json::{json, Value};
 
 use opentag_core::config::{Permission, Role, Stations};
@@ -169,10 +169,10 @@ async fn events(State(app): State<App>, caller: Caller, params: Params) -> Answe
     if severity.is_some_and(|name| rank(name).is_none()) {
         return Err(bad("severity"));
     }
-    let since = params.get("since").map(DateTime::parse_from_rfc3339).transpose().map_err(|_| bad("since"))?;
+    let since = params.get("since").map(Timestamp::parse).transpose().map_err(|_| bad("since"))?;
     answer::json(app.view.events(&EventQuery {
         // the log compares texts, so the time is written as the log writes it
-        since: since.map(|t| t.with_timezone(&Utc).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+        since: since.map(|t| t.rfc3339(Digits::Micros)),
         severity: severity.map(str::to_string),
         source: params.text("source").map(str::to_string),
         only: caller.sees_only(),

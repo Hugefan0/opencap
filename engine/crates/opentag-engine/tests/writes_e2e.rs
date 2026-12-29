@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Span, Timestamp};
 use opentag_testkit::wait::until;
 use serde_json::{json, Value};
 
@@ -275,9 +275,7 @@ fn writes_are_off_by_default_even_with_grants_in_the_project() {
 fn the_request_time_may_come_in_x_request_date() {
     let n = node("xdate", true, true);
     let body = json!({"device": TANK, "tag": "Setpoint_pct", "value": 60});
-    let fmt = |secs: i64| {
-        (chrono::Utc::now() + chrono::Duration::seconds(secs)).format("%a, %d %b %Y %H:%M:%S GMT").to_string()
-    };
+    let fmt = |secs: i64| (Timestamp::now() + Span::from_secs(secs)).strftime("%a, %d %b %Y %H:%M:%S GMT").unwrap();
     let ask = |key: &str, headers: Vec<(&str, String)>| {
         let mut h = vec![("Idempotency-Key", key.to_string())];
         h.extend(headers);
@@ -322,7 +320,7 @@ fn several_values_are_written_with_one_confirmation() {
     }
     let n = Node::with_project("batch", project, true);
     let ask = |who: &str, key: &str, items: Value| {
-        let date = Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let date = Timestamp::now().strftime("%a, %d %b %Y %H:%M:%S GMT").unwrap();
         let headers = [("Idempotency-Key", key.to_string()), ("Date", date)];
         n.try_http("POST", "/api/v1/writes/batch", Some(who), &headers, Some(&json!({"items": items}))).expect("http")
     };
@@ -484,10 +482,10 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
 
     // the node still runs on the grants: reload, then a write goes through, on a value that was read after the reload
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
-    let reloaded = Utc::now();
+    let reloaded = Timestamp::now();
     until("the tank is read again", 30, || {
         let read = n.http("GET", &format!("{dev_path}/values"), "vera", None).1["Setpoint_pct"]["source_ts"].clone();
-        read.as_str().is_some_and(|ts| ts.parse::<DateTime<Utc>>().unwrap() > reloaded)
+        read.as_str().is_some_and(|ts| Timestamp::parse(ts).unwrap() > reloaded)
     });
     let (code, p) = n.request("olga", "e1", TANK, "Setpoint_pct", json!(75));
     assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");

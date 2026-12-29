@@ -21,10 +21,10 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use opentag_core::config::streams::ContentType;
 use opentag_core::pyfmt::py_truthy;
 use opentag_core::text::csv_field;
+use opentag_core::time::{Digits, Timestamp, Zone};
 use serde_json::{json, Map, Value as Json};
 
 use crate::units;
@@ -83,7 +83,7 @@ enum Filter {
     Json,
     Iso,
     EpochMs,
-    Local(chrono_tz::Tz),
+    Local(Zone),
     Date(String),
     Slug,
     Upper,
@@ -387,14 +387,13 @@ fn parse_filters(lx: &Lexer, toks: &[(Tok, usize)], mut i: usize) -> Result<(Vec
             "local" => {
                 want(1)?;
                 let z = s_arg(0)?;
-                Filter::Local(z.parse::<chrono_tz::Tz>().map_err(|_| lx.err(*nat, format!("unknown time zone {z:?}")))?)
+                Filter::Local(z.parse::<Zone>().map_err(|_| lx.err(*nat, format!("unknown time zone {z:?}")))?)
             }
             "date" => {
                 want(1)?;
                 let f = s_arg(0)?;
-                // a format chrono cannot use is found now, not at the first frame
-                let mut probe = String::new();
-                if std::fmt::write(&mut probe, format_args!("{}", Utc::now().format(&f))).is_err() {
+                // a format that cannot be used is found now, not at the first frame
+                if Timestamp::UNIX_EPOCH.strftime(&f).is_none() {
                     return Err(lx.err(*nat, format!("{f:?} is not a date format (strftime)")));
                 }
                 Filter::Date(f)
@@ -659,10 +658,10 @@ fn display(v: &Json) -> Option<String> {
     })
 }
 
-fn to_time(v: &Json) -> Option<DateTime<Utc>> {
+fn to_time(v: &Json) -> Option<Timestamp> {
     match v {
-        Json::String(s) => DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc)),
-        Json::Number(n) => DateTime::from_timestamp_millis(n.as_i64()?),
+        Json::String(s) => Timestamp::parse(s).ok(),
+        Json::Number(n) => Timestamp::from_unix_millis(n.as_i64()?),
         _ => None,
     }
 }
@@ -808,10 +807,10 @@ impl Renderer {
                 let t = to_time(&v)
                     .ok_or_else(|| self.err(at, format!("a time filter needs a timestamp, got {}", kind(&v))))?;
                 match f {
-                    Filter::Iso => val(json!(t.to_rfc3339_opts(SecondsFormat::Millis, true))),
-                    Filter::EpochMs => val(json!(t.timestamp_millis())),
-                    Filter::Local(tz) => val(json!(t.with_timezone(tz).to_rfc3339_opts(SecondsFormat::Millis, false))),
-                    Filter::Date(fmt) => val(json!(t.format(fmt).to_string())),
+                    Filter::Iso => val(json!(t.rfc3339(Digits::Millis))),
+                    Filter::EpochMs => val(json!(t.unix_millis())),
+                    Filter::Local(tz) => val(json!(tz.at(t).rfc3339(Digits::Millis))),
+                    Filter::Date(fmt) => val(json!(t.strftime(fmt))),
                     _ => unreachable!(),
                 }
             }

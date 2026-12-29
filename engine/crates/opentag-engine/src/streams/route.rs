@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
 use opentag_core::config::streams::{DeliverySpec, DropPolicy, ShapeSpec, SinkSpec, StreamSpec};
 use opentag_core::sync::lock;
+use opentag_core::time::{Digits, Timestamp};
 use opentag_north::mqtt::MqttLink;
 use opentag_streams::engine::MessageSink;
 use opentag_streams::shape::Message;
@@ -153,7 +153,7 @@ impl RoutingSink {
             Via::Out { out, content_type } => {
                 let env = Envelope {
                     stream: stream.into(),
-                    at: rfc3339(Utc::now()),
+                    at: rfc3339(Timestamp::now()),
                     record_key: key.map(str::to_string),
                     content_type: content_type.map(str::to_string),
                     dead_max: r.delivery.dead_max,
@@ -173,12 +173,12 @@ fn content_type(shape: &ShapeSpec) -> Option<&'static str> {
     }
 }
 
-fn rfc3339(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+fn rfc3339(at: Timestamp) -> String {
+    at.rfc3339(Digits::Millis)
 }
 
 impl MessageSink for RoutingSink {
-    fn deliver(&self, stream: &str, at: DateTime<Utc>, message: Message) {
+    fn deliver(&self, stream: &str, at: Timestamp, message: Message) {
         let Some(route) = self.routes.get(stream) else { return };
         if !route.lets_through() {
             return;
@@ -208,7 +208,7 @@ impl Route {
         within
     }
 
-    fn to_outbox(&self, out: &StreamOut, stream: &str, at: DateTime<Utc>, target: &str, message: &Message) {
+    fn to_outbox(&self, out: &StreamOut, stream: &str, at: Timestamp, target: &str, message: &Message) {
         if self.turned_away(|| out.full()) {
             return;
         }
@@ -229,7 +229,7 @@ impl Route {
         link: &MqttLink,
         (qos, retain): (i64, bool),
         stream: &str,
-        at: DateTime<Utc>,
+        at: Timestamp,
         topic: &str,
         payload: &[u8],
     ) {
@@ -320,9 +320,9 @@ mod tests {
         let (sink, stats) = RoutingSink::new(&[spec(json!({"dead_max": 2}))], &links, &HashMap::new(), &dead);
         let st = &stats["s"];
         for i in 0..4 {
-            sink.deliver("s", Utc::now(), msg("plant/big", 2000 + i));
+            sink.deliver("s", Timestamp::now(), msg("plant/big", 2000 + i));
         }
-        sink.deliver("s", Utc::now(), msg("plant/ok", 10));
+        sink.deliver("s", Timestamp::now(), msg("plant/ok", 10));
         assert_eq!((st.rejected.load(Ordering::Relaxed), st.queued.load(Ordering::Relaxed)), (4, 1));
         assert_eq!(dead.count("s"), 2, "only dead_max are kept");
         let rows = dead.list("s", 10);
@@ -341,7 +341,7 @@ mod tests {
         let (mut sink, stats) = RoutingSink::new(&[spec(json!({"durable": false}))], &links, &HashMap::new(), &dead);
         sink.routes.get_mut("s").unwrap().delivery.max_bytes = 3 * (9 + 100);
         for _ in 0..5 {
-            sink.deliver("s", Utc::now(), msg("plant/ram", 100));
+            sink.deliver("s", Timestamp::now(), msg("plant/ram", 100));
         }
         let st = &stats["s"];
         assert_eq!((st.queued.load(Ordering::Relaxed), st.ring_dropped.load(Ordering::Relaxed)), (5, 2));

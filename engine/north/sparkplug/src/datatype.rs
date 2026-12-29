@@ -107,7 +107,7 @@ pub fn encode(dt: DataType, v: &Value) -> Result<MValue, CodecError> {
             Value::Str(s) => {
                 let t = opentag_core::dtypes::parse_date(s)
                     .ok_or_else(|| CodecError::new(format!("DateTime needs an ISO 8601 date and time, got {s:?}")))?;
-                let ms = u64::try_from(t.timestamp_millis())
+                let ms = u64::try_from(t.unix_millis())
                     .map_err(|_| CodecError::new(format!("{s} is before 1970 and has no Sparkplug DateTime")))?;
                 MValue::LongValue(ms)
             }

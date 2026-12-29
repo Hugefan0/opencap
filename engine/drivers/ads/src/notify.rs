@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 
 use opentag_core::device_time::DeviceZone;
 use opentag_core::push::{PushSink, PushUpdate};
@@ -118,7 +118,7 @@ pub struct Listener {
     unreported: AtomicU64,
 }
 
-fn value_of(zone: &DeviceZone, slice: &Slice, bytes: &[u8], base: Option<u32>, ts: DateTime<Utc>) -> TagValue {
+fn value_of(zone: &DeviceZone, slice: &Slice, bytes: &[u8], base: Option<u32>, ts: Timestamp) -> TagValue {
     match crate::slice_value(zone, slice, bytes, base) {
         Ok(v) => TagValue::good(v, ts),
         Err(e) => TagValue::bad(e.quality, Some(ts)),
@@ -390,7 +390,7 @@ mod tests {
         l.notification(4, frame(7, FT_2026 + 20_000, &[4, 0]));
         let got = q.take();
         assert_eq!(ints(&got), [("A".to_string(), 4)]);
-        assert_eq!(got[0].value.source_ts.unwrap().timestamp_millis(), 1_767_225_600_002);
+        assert_eq!(got[0].value.source_ts.unwrap().unix_millis(), 1_767_225_600_002);
     }
 
     #[test]
@@ -418,7 +418,7 @@ mod tests {
         let got = q.take();
         let tags: Vec<&str> = got.iter().map(|u| u.tag.as_str()).collect();
         assert_eq!(tags, ["A", "B", "B2", "A", "A"]);
-        assert_eq!(got[3].value.source_ts.unwrap().timestamp_millis(), 1_767_225_600_500);
+        assert_eq!(got[3].value.source_ts.unwrap().unix_millis(), 1_767_225_600_500);
         assert_eq!(got[4].value.quality, Quality::BadDecode, "a short sample is a decode failure, as for a read");
         assert_eq!(l.counts().unknown, 1);
         assert_eq!(l.counts().samples, 4);

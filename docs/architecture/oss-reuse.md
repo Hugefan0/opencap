@@ -51,7 +51,8 @@ policy-level summary, reconciled with it after #64.
 | Metrics | prometheus (rust-prometheus) 0.14 | Apache-2.0 | no | Adopt (#64; exposition identical to Python's, RFC 0001 §10 Q2) |
 | Config YAML | serde_yaml_ng | MIT | no | Adopt (#64; YAML 1.2, see D-032) |
 | TLS | rustls + ring | Apache-2.0 / ISC-style | no | Adopt (#64; allowed by `engine/deny.toml`) |
-| CLI, time zones | clap; chrono-tz | MIT or Apache-2.0 | no | Adopt (#64) |
+| CLI | clap | MIT or Apache-2.0 | no | Adopt (#64) |
+| Calendar and time zones | jiff 1.1 (with the IANA database compiled in) | Unlicense OR MIT | yes (`cargo deny`) | Adopt (#80, D-785): used only by `opentag_core::time`. chrono and chrono-tz, which it replaces, are unmaintained (RUSTSEC-2026-0543, -0555); chrono is still in the lock file below async-opcua and rskafka |
 | JavaScript engine for derived tags and stream scripts | rquickjs 0.15 (QuickJS through C FFI; 12 crates) | MIT (QuickJS: MIT) | no | Adopt (D-210 spike, D-262): Boa has no wall-time interrupt and no memory cap. Used only by `opentag-streams` (`derived::js`), on a dedicated thread, with limits and a hardened global object; the workspace keeps `unsafe_code = "forbid"` because the unsafe lives in the crate, not in ours |
 | SQLite outbox | rusqlite (bundled SQLite) | MIT (SQLite: public domain) | no | Adopt |
 | gRPC plugin protocol | tonic 0.14.5 (pinned: later 0.14 releases need Rust 1.88), prost 0.14, tonic-prost; protox 0.10 to compile the `.proto` at build time (no `protoc`) | MIT; Apache-2.0; MIT; MIT or Apache-2.0 | yes (cargo-deny) | Adopt (#49) |

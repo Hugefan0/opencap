@@ -1,7 +1,6 @@
 //! What may be changed about the accounts, and by whom (RFC 0005 sections 1 and 6). Nothing here reads or writes a file: these are
 //! the rules, applied to what the file holds.
 
-use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value as Json};
 
 use super::file::{Account, Done, OwnRole, Users};
@@ -10,6 +9,7 @@ use super::password::Hash;
 use super::refused::Refused;
 use crate::config::audit::{Actor, Change};
 use crate::config::{ManageUsers, Permission, Permissions, Role};
+use crate::time::{Digits, Timestamp};
 
 /// The action of [`Users::rename_station`] in the audit log.
 pub const STATION_RENAME: &str = "station.rename";
@@ -31,7 +31,7 @@ pub enum By<'a> {
     /// The web UI on the computer of the engine, while there is no account.
     FirstLogin { via: &'a str },
     /// `opentag-engine user`, run by this user of the operating system.
-    CommandLine { user: &'a str, now: DateTime<Utc> },
+    CommandLine { user: &'a str, now: Timestamp },
     /// Whoever gives a channel another name ([`Users::rename_station`]). They manage no accounts by it.
     Project { actor: &'a Actor },
 }
@@ -88,8 +88,8 @@ fn entry(action: &str, account: &str, detail: Map<String, Json>) -> Change {
 }
 
 impl Done {
-    pub fn new(deed: Deed, user: &str, now: DateTime<Utc>) -> Self {
-        let time = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    pub fn new(deed: Deed, user: &str, now: Timestamp) -> Self {
+        let time = now.rfc3339(Digits::Secs);
         Self { time, user: user.into(), action: deed.action.into(), account: deed.account, detail: deed.detail }
     }
 
@@ -382,7 +382,7 @@ mod tests {
     use super::super::password::Cost;
     use super::*;
 
-    const CLI: By<'static> = By::CommandLine { user: "root", now: DateTime::<Utc>::MIN_UTC };
+    const CLI: By<'static> = By::CommandLine { user: "root", now: Timestamp::MIN };
     const DESKTOP: By<'static> = By::Desktop { via: "ui" };
 
     fn hash(password: &str) -> Hash {
@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(who(DESKTOP), ["desktop", "admin", "ui"]);
         assert_eq!(who(By::FirstLogin { via: "ui" }), ["setup", "admin", "ui"]);
         let deed = Deed::new("user.delete", "ben", json!({"role": "viewer"}));
-        let (actor, change) = Done::new(deed, "root", DateTime::UNIX_EPOCH).entry();
+        let (actor, change) = Done::new(deed, "root", Timestamp::UNIX_EPOCH).entry();
         assert_eq!([actor.who, actor.role, actor.via], ["root", "admin", "cli"]);
         assert_eq!((change.action.as_str(), change.target.as_str()), ("user.delete", "ben"));
         assert_eq!(change.detail, Some(json!({"role": "viewer", "time": "1970-01-01T00:00:00Z"})));

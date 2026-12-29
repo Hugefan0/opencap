@@ -15,6 +15,7 @@ use opentag_core::driver::{
 use opentag_core::health::State;
 use opentag_core::registry::{plan_device, DevicePlan};
 use opentag_core::store::{Change, TagStore};
+use opentag_core::time::Span;
 use opentag_core::value::{mono, now_utc, Quality, TagValue, Value};
 use opentag_core::worker::{ChannelWorker, WorkerOptions};
 #[cfg(feature = "writes")]
@@ -268,7 +269,7 @@ impl Driver for FakeDriver {
             *c
         };
         let age = if s.old_device_time { 3600 } else { 0 };
-        let ts = now_utc() - chrono::Duration::seconds(age);
+        let ts = now_utc() - Span::from_secs(age);
         Ok(b.tags
             .iter()
             .map(|t| (t.clone(), TagValue::good(s.constant.get(t).cloned().unwrap_or(Value::Int(n)), ts)))
@@ -689,7 +690,7 @@ async fn a_device_time_does_not_make_a_value_that_is_still_read_stale() {
             assert!(batch.changes.iter().all(|c| c.1.quality != Quality::Stale), "{:?}", batch.changes);
         }
     }
-    assert!(now_utc() - s.store.get("S/D", "X").unwrap().source_ts.unwrap() > chrono::Duration::minutes(59));
+    assert!(now_utc() - s.store.get("S/D", "X").unwrap().source_ts.unwrap() > Span::from_mins(59));
     s.rig.script("S/D").hang = true;
     eventually("stale", 3.0, || s.store.get("S/D", "X").unwrap().quality == Quality::Stale).await;
     w.stop().await;

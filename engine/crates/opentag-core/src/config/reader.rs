@@ -19,6 +19,7 @@ use super::writes::WriteFailure;
 use super::{config_revision, groups, store, with_scripts, KNOWN_DRIVERS, V2_FILES};
 use super::{Channel, DType, Device, ProjectV2};
 use crate::pyfmt::py_repr_str as r;
+use crate::time::{Digits, Zone};
 
 /// A failed read: the HTTP status, a message, and for a 422 one `{loc, msg, type}` per fault.
 #[derive(Debug, Clone, PartialEq)]
@@ -360,9 +361,7 @@ impl ConfigReader {
         for name in names {
             let entry = match std::fs::metadata(self.dir.join(name)) {
                 Ok(m) => {
-                    let modified = m.modified().ok().map(|t| {
-                        chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
-                    });
+                    let modified = m.modified().ok().map(|t| Zone::UTC.at(t.into()).rfc3339(Digits::Secs));
                     json!({"exists": true, "bytes": m.len(), "modified": modified})
                 }
                 Err(_) => json!({"exists": false}),

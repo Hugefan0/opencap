@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 
 use opentag_core::config::logger::{OdbcDialect, OdbcTextEncoding, STATE_TABLE};
+use opentag_core::time::Timestamp;
 
 use crate::record::{ColType, Record};
 
@@ -289,7 +290,7 @@ pub fn prune_sql(d: OdbcDialect, table: &str, time_column: &str, chunk: i64) -> 
 }
 
 /// The text the cutoff is sent as: a time in the form the column takes (see [`value`]).
-pub fn cutoff(d: OdbcDialect, at: chrono::DateTime<chrono::Utc>) -> String {
+pub fn cutoff(d: OdbcDialect, at: Timestamp) -> String {
     value(d, ColType::Time, &crate::group::time_cell(at)).into_owned()
 }
 
@@ -431,7 +432,7 @@ mod tests {
 
     #[test]
     fn old_rows_are_deleted_in_chunks_where_the_dialect_can_say_so() {
-        let at = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 9, 4, 10, 0, 0).unwrap();
+        let at = Timestamp::utc(2026, 9, 4, 10, 0, 0).unwrap();
         for (d, want, bounded) in [
             (
                 D::Postgres,

@@ -21,11 +21,7 @@ use opentag_core::worker::{ChannelWorker, PushStatus, WorkerOptions};
 use opentag_driver_opcua_client::{EnvFn, OpcUaClientDriver};
 
 pub fn scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "opentag-uatest-{tag}-{}-{}",
-        std::process::id(),
-        now_utc().timestamp_nanos_opt().unwrap_or(0)
-    ));
+    let d = std::env::temp_dir().join(format!("opentag-uatest-{tag}-{}-{}", std::process::id(), now_utc().filetime()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

@@ -29,6 +29,7 @@ pub mod secrets;
 pub mod store;
 pub mod system_tags;
 pub mod text;
+pub mod time;
 pub mod turn;
 pub mod value;
 mod wire;

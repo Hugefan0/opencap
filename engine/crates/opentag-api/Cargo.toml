@@ -24,7 +24,6 @@ indexmap.workspace = true
 ring = { version = "0.17", default-features = false }   # Apache-2.0 AND ISC: SHA-256 of sessions and of names with passwords; already in the tree via rustls
 serde_json.workspace = true
 socket2.workspace = true
-chrono.workspace = true
 flate2.workspace = true
 tokio.workspace = true
 tower.workspace = true

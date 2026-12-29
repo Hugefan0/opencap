@@ -16,7 +16,7 @@ fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "opentag-sec-{tag}-{}-{}",
         std::process::id(),
-        opentag_core::value::now_utc().timestamp_nanos_opt().unwrap_or(0)
+        opentag_core::value::now_utc().filetime()
     ));
     std::fs::create_dir_all(&d).unwrap();
     d

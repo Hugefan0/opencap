@@ -612,7 +612,8 @@ validators, not the schema, can reject it) so the Rust engine can load them with
   FC04. `tests/modbus_read_only.rs` scans the driver sources for write APIs and checks planned FCs.
 - **Advisories:** `cargo deny check advisories` runs in CI. Vulnerabilities fail; yanked releases warn; "unmaintained"
   notices do not fail (`unmaintained = "none"`). First CI run showed why: `chrono` and `chrono-tz`, both direct dependencies,
-  are flagged unmaintained (RUSTSEC-2026-0543/0555, no fix). Follow-up: evaluate `jiff` or `time` for time zones.
+  are flagged unmaintained (RUSTSEC-2026-0543/0555, no fix). Follow-up: evaluate `jiff` or `time` for time zones. **Done with D-785:** jiff, and
+  an unmaintained direct dependency now fails.
 - **rusqlite 0.37 -> 0.41** (libsqlite3-sys 0.35 -> 0.39.1, bundled SQLite 3.54): the new advisories check flagged the
   bundled SQLite of 0.35 (CVE-2026-119375, fixed in libsqlite3-sys 0.39). No code changes were needed. It adds two
   wasm-only crates (`rsqlite-vfs`, `sqlite-wasm-rs`) to the lock file; the licence gate covers them in CI.
@@ -8427,6 +8428,36 @@ An admin records for a few minutes what OPC UA clients ask and what they get (`/
 - **A job is asked for with `Prefer: respond-async`** (RFC 7240), so that the browse answers as before without it. The permission is the action's, at the station of the
   device (D-764), looked at again at each read; 404 for everybody else. A job changes no configuration today; one that does goes through the writer, which audits it.
 - **The search for devices keeps its own start and `GET`** (D-755): one for the whole engine, with progress and a way to end it.
+
+### D-785 Time: jiff instead of chrono and chrono-tz (#80)
+`chrono` and `chrono-tz` are unmaintained (RUSTSEC-2026-0543 and -0555, no fix) and were direct dependencies of 22 crates. This is the follow-up of D-061.
+
+- **Decision.** One module, `opentag_core::time`, has the engine's timestamp, the texts it is read from and written as, and the zones. Behind it is `jiff` 1.1 (Unlicense
+  OR MIT) with the IANA database compiled in. No other crate names jiff, and a test holds both (`opentag-core/tests/time_library.rs`).
+- **Why jiff and not `time`.** Both are maintained, and the advisory names both. `time` 0.3 has no time zones except the offset of the computer; they come from a second crate, `time-tz`, and
+  would again be a separate thing to watch. jiff has the zones, the gap and the overlap of the clock and the database in one crate, and with
+  `default-features = false` and `tzdb-bundle-always` it never looks at the computer: a zone that is valid on one node is valid on all, Windows included.
+- **Why a timestamp of our own around it.** `jiff::Timestamp` ends at 9999-12-30T22:00:00Z and has no leap second. OPC UA says "no end" with 9999-12-31T23:59:59Z, a DNP3 time reaches the year
+  10889, an S7 `DTL` the year 65535, and `:60` in a text is written as `:60` today. The type has the range of the old one (the years -262143 to 262142). Reading and
+  writing are ours too, because jiff reads more than the engine accepted (`CET` as UTC, a time without colons) and its `strftime` differs in several signs. The formats of the
+  `date` filter are part of a node's configuration and stay as they were.
+- **How "no change" was shown.** The texts of every helper were pinned with chrono in place and did not change (`time_pins` in ten crates). Outside the
+  repository the module was compared with chrono 0.4.45: 6 million damaged or odd texts (same answer, same error), 3 million times in every format and with sums, and all 597 zones.
+- **What does change: the zone data are newer.** chrono-tz had the IANA release 2025b, jiff has 2026f. The clocks differ from now on in
+  `America/Vancouver`, `America/Edmonton` and `America/Winnipeg` with their other names (no more change to winter time from 2026-11-01), in `Africa/Casablanca` and `Africa/El_Aaiun` (from
+  2026-09-20), and in `America/Havana` (winter 2026/27). In `Europe/Chisinau` one hour at each change differs, and some zones differ in the past (Tehran 1979, Bogota 1992, Tijuana 1953 to 1975, Brazil
+  1965, Dublin 1925, `EST5EDT` and its like before 1967). The old data are wrong there, so this is taken as a correction. New data now come with an update of `jiff-tzdb`.
+- **The summer-time bit of IEC 104** (SU) was the wrong way round in `Europe/Dublin`, `Africa/Casablanca` and `Africa/El_Aaiun`: the database describes their winter as a negative summer time. Now
+  it is set in summer. Hours and minutes were right.
+- **Kept on purpose:** from 2100 on a zone keeps the offset of the end of 2099, as chrono-tz did.
+- **Small print.** A sum that would leave the calendar stops at its end; it was a panic. The length of time between two moments counts a leap second linearly (up to one second of
+  difference, and only for a time written as `:60`). The name of a finished CSV file of the data logger is read only with digits; blanks inside the stamp passed before, and the engine never wrote them.
+- **chrono is still in `Cargo.lock`,** below `async-opcua` 0.19 and `rskafka` 0.6, whose public types use it. It cannot go before they do. At these edges the engine converts by ticks of 100 ns,
+  by seconds or by `SystemTime` and does not name chrono.
+- **`unmaintained = "workspace"`** in `engine/deny.toml`: an unmaintained crate that one of ours names fails the build. `transitive` and `all` cannot pass today because of chrono,
+  `rustls-pemfile`, `atomic-polyfill` and `unsafe-libyaml`, which other libraries bring.
+- **Cost,** release build, best of 25 rounds on a shared machine, before → after: `now_utc` 62 → 27 ns, `iso_utc` 44 → 24 ns, `py_isoformat` 248 → 36 ns, `DateTime` of the payload 250 → 73 to 96 ns,
+  reading an RFC 3339 time 20 to 34 → 38 ns. The release binary is 91.3 MB, it was 92.8 MB.
 
 ### D-786 Desktop: Tauri 2.13.1, Rust 1.92, and no advisory is ignored
 

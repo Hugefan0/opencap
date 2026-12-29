@@ -17,6 +17,7 @@ use opentag_testkit::{CountingProxy, ModbusSlave};
 
 use super::tests::Rig;
 use super::*;
+use opentag_core::time::Span;
 
 const DEV: &str = "Plant/PLC1";
 const OTHER: &str = "Other/PLC3";
@@ -177,7 +178,7 @@ impl Plant {
         let ahead = Arc::new(AtomicI64::new(0));
         let clock: Clock = Arc::new({
             let ahead = ahead.clone();
-            move || now_utc() + chrono::Duration::seconds(ahead.load(SeqCst))
+            move || now_utc() + Span::from_secs(ahead.load(SeqCst))
         });
         let node = poller.writes_cfg();
         let writes = WriteService::new(poller.clone(), people, audit.clone(), node, kill_file, Some(clock));

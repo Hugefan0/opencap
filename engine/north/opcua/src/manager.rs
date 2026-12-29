@@ -26,6 +26,7 @@ use crate::lost::Subscriptions;
 use crate::status::OpcUaStatus;
 use crate::translate::IndexedTagsBuilder;
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 
 /// Puts `values` in the address space and tells the monitored items. The stack's own `set_values` samples a value for
 /// each item with the item's IndexRange, and the item then applies the range again, so a slice of an array was sliced
@@ -71,7 +72,10 @@ fn whole_value(space: &AddressSpace, id: &NodeId, encoding: &DataEncoding) -> Op
 
 /// How far the value's source timestamp is ahead of this machine's clock.
 fn lead(value: &DataValue) -> Duration {
-    value.source_timestamp.and_then(|t| (t.as_chrono() - chrono::Utc::now()).to_std().ok()).unwrap_or(Duration::ZERO)
+    value
+        .source_timestamp
+        .and_then(|t| Duration::try_from(Timestamp::from_filetime(t.ticks()) - Timestamp::now()).ok())
+        .unwrap_or(Duration::ZERO)
 }
 
 /// Gives every item whose interval has run out since it was last given a value a second look: the node's current

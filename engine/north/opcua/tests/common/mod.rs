@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{TimeZone, Utc};
 use opcua::client::{ClientBuilder, IdentityToken, Session};
 use opcua::types::{AttributeId, DataValue, MessageSecurityMode, NodeId, ReadValueId, StatusCode, TimestampsToReturn};
+use opentag_core::time::Timestamp;
 use tokio_util::sync::CancellationToken;
 
 use opentag_alarms::{Now, Record, Service};
@@ -260,7 +260,7 @@ pub fn definitions(n_tags: usize) -> Vec<AlarmSpec> {
 }
 
 pub fn at(s: u32) -> Now {
-    Now { ms: i64::from(s) * 1000, utc: Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, s % 60).unwrap() }
+    Now { ms: i64::from(s) * 1000, utc: Timestamp::utc(2026, 12, 3, 10, 0, (s % 60) as u8).unwrap() }
 }
 
 pub fn open_alarms(dir: &Dir, n_tags: usize) -> Arc<Service> {

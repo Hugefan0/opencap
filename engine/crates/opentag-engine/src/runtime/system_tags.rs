@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use chrono::Utc;
+use opentag_core::time::{Span, Timestamp};
 
 use opentag_core::config::config_revision;
 use opentag_core::metrics::device_counts;
@@ -34,7 +34,7 @@ impl Source for Poller {
             ..Default::default()
         };
         State {
-            now: iso_utc(Utc::now()),
+            now: iso_utc(Timestamp::now()),
             node,
             north: self.agents().iter().flat_map(|agent| agent.folders(cfg)).collect(),
             streams: Vec::new(),
@@ -102,7 +102,7 @@ fn status_state(s: DeviceStatus) -> DeviceStatusState {
 }
 
 fn outbox_state(s: &SafStatus) -> Outbox {
-    let oldest = |age_s: f64| iso_utc(Utc::now() - chrono::Duration::milliseconds((age_s * 1000.0) as i64));
+    let oldest = |age_s: f64| iso_utc(Timestamp::now() - Span::from_millis((age_s * 1000.0) as i64));
     Outbox {
         messages: s.messages,
         bytes: s.bytes,

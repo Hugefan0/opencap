@@ -56,6 +56,9 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
 - **Redundant pair:** a node that was frozen while it waited for the witness no longer takes a lease that has run out for a new one, which could let both nodes poll
   for a moment. A standby keeps the epoch it has seen over a restart.
+- **Time zones are up to date** (IANA 2026f; until now 2025b). Local times change in western and central Canada, which no longer goes to winter time (`America/Vancouver`, `America/Edmonton`,
+  `America/Winnipeg`), in Morocco (`Africa/Casablanca`), and in `America/Havana` for this winter. If a node there writes local time, look at what reads it. In the IEC 104 server the summer-time bit for `Europe/Dublin` and
+  `Africa/Casablanca` is now set in summer; it was set in winter.
 - **Desktop app:** built with Tauri 2.13. To build it yourself you need Rust 1.92 or newer.
 
 ## 3.0.0

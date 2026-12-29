@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{days, Digits, Timestamp};
 
 use opentag_datalogger::sink::csv::{CsvSink, Rotation};
 use opentag_datalogger::sink::sqlite::SqliteSink;
@@ -54,8 +54,8 @@ fn entry(id: i64, table: &str, name: &str, value: &str) -> Entry {
     }
 }
 
-fn clock() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 3, 10, 30, 0).unwrap()
+fn clock() -> Timestamp {
+    Timestamp::utc(2026, 12, 3, 10, 30, 0).unwrap()
 }
 
 fn csv(dir: &Path, max_bytes: u64, keep_files: usize) -> CsvSink {
@@ -209,8 +209,8 @@ async fn sqlite_writes_typed_rows_once_and_tells_refused_rows_apart() {
 /// A one-row entry stamped `days_ago` days before now.
 fn aged(id: i64, table: &str, name: &str, days_ago: i64) -> Entry {
     let mut e = entry(id, table, name, "1");
-    let t = Utc::now() - chrono::Duration::days(days_ago);
-    e.record.rows[0][0] = Some(t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    let t = Timestamp::now() - days(days_ago);
+    e.record.rows[0][0] = Some(t.rfc3339(Digits::Micros));
     e
 }
 

@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::Value as Json;
 use tracing::{debug, error, info, warn};
 
@@ -135,8 +135,8 @@ impl ScriptShaper {
     pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
         let now_ms = frame["at"]
             .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .map_or_else(|| Utc::now().timestamp_millis(), |t| t.with_timezone(&Utc).timestamp_millis());
+            .and_then(|t| Timestamp::parse(t).ok())
+            .map_or_else(|| Timestamp::now().unix_millis(), |t| t.unix_millis());
         let out = self.host.shape_blocking(self.id, now_ms, frame.to_string()).map_err(|e| match e {
             JsError::Failed(m) => ShapeError::Render(format!("script: {m}")),
             JsError::Limit(m) => ShapeError::Render(format!("script limit: {m}")),

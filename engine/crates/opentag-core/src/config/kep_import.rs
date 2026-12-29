@@ -54,6 +54,7 @@ use super::timing::DEVICE_RANGES;
 use crate::files::replace;
 use crate::pyfmt::{py_repr_json, py_repr_str, py_str, py_truthy};
 use crate::text::csv_field;
+use crate::time::{Digits, Timestamp, Zone};
 
 type Obj = Map<String, Json>;
 
@@ -2238,7 +2239,7 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
     let devices_file = DevicesFile {
         version: 1,
         generated_from: Some(file_name.clone()),
-        generated_at: Some(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S+00:00").to_string()),
+        generated_at: Some(Zone::UTC.at(Timestamp::now()).rfc3339(Digits::Secs)),
         channels,
         excluded,
     };
@@ -2491,7 +2492,7 @@ pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_di
     outputs.insert("project_json".into(), json!("written"));
     // the base of the next import into this project (three-way merge, D-412): the import as it was written
     let base = config_dir.join(super::import_project::BASE_FILE);
-    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let at = Timestamp::now().rfc3339(Digits::Secs);
     super::import_project::write_base(
         config_dir,
         &super::import_project::base_text(

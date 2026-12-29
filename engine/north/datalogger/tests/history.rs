@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Digits, Span, Timestamp};
 use serde_json::{json, Value};
 
 use opentag_datalogger::history::{self, Agg, Error, Query};
@@ -31,16 +31,16 @@ impl Drop for Dir {
     }
 }
 
-fn at(h: u32, m: u32, s: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 3, 1, h, m, s).unwrap()
+fn at(h: u8, m: u8, s: u8) -> Timestamp {
+    Timestamp::utc(2026, 3, 1, h, m, s).unwrap()
 }
 
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+fn stamp(t: Timestamp) -> String {
+    t.rfc3339(Digits::Micros)
 }
 
 /// One narrow row: (time, tag, value, text, quality).
-type Row = (DateTime<Utc>, &'static str, Option<f64>, Option<&'static str>, &'static str);
+type Row = (Timestamp, &'static str, Option<f64>, Option<&'static str>, &'static str);
 
 fn entry(id: i64, rows: &[Row]) -> Entry {
     let cell = |s: Option<String>| -> Cell { s };
@@ -80,7 +80,7 @@ async fn fill(db: &Path, rows: &[Row]) {
     s.write("w", &entries).await.unwrap();
 }
 
-fn query(db: &Path, from: DateTime<Utc>, to: DateTime<Utc>) -> Query {
+fn query(db: &Path, from: Timestamp, to: Timestamp) -> Query {
     Query {
         path: db.to_path_buf(),
         table: "plant".into(),
@@ -102,19 +102,13 @@ fn data() -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for i in 0..12u32 {
         rows.push((
-            at(10, 0, 0) + chrono::Duration::seconds(i64::from(i) * 10),
+            at(10, 0, 0) + Span::from_secs(i64::from(i) * 10),
             "P/D/LEVEL",
             Some(f64::from(i + 1)),
             None,
             "good",
         ));
-        rows.push((
-            at(10, 0, 0) + chrono::Duration::seconds(i64::from(i) * 10),
-            "P/D/OTHER",
-            Some(1000.0),
-            None,
-            "good",
-        ));
+        rows.push((at(10, 0, 0) + Span::from_secs(i64::from(i) * 10), "P/D/OTHER", Some(1000.0), None, "good"));
     }
     rows
 }
@@ -238,9 +232,9 @@ async fn buckets_are_computed_in_sql_and_the_numbers_are_exact() {
     let out = history::read(&q).unwrap();
     let b = out["buckets"].as_array().unwrap();
     // buckets are aligned to the Unix epoch, so the first one starts at or before `from`
-    let epoch = at(10, 0, 30).timestamp();
+    let epoch = at(10, 0, 30).unix_secs();
     let first = epoch - epoch % 45;
-    assert_eq!(b[0]["start"], stamp(Utc.timestamp_opt(first, 0).unwrap()));
+    assert_eq!(b[0]["start"], stamp(Timestamp::from_unix(first, 0).unwrap()));
     assert!(b[0].get("min").is_none() && b[0].get("avg").is_none());
     let counted: i64 = b.iter().map(|x| x["count"].as_i64().unwrap()).sum();
     // LEVEL rows at 10:00:30 .. 10:01:50 : 9 of them
@@ -361,9 +355,8 @@ async fn logging_continues_while_history_is_read() {
     let d = Dir::new("concurrent");
     let db = d.0.join("h.sqlite");
     // a table with some history already, so the first reads have something to scan
-    let base: Vec<Row> = (0..2000)
-        .map(|i| (at(0, 0, 0) + chrono::Duration::seconds(i), "P/D/LEVEL", Some(i as f64), None, "good"))
-        .collect();
+    let base: Vec<Row> =
+        (0..2000).map(|i| (at(0, 0, 0) + Span::from_secs(i), "P/D/LEVEL", Some(i as f64), None, "good")).collect();
     fill(&db, &base).await;
 
     // a reader that does not come to its end: whoever waited for readers would never get to write
@@ -406,7 +399,7 @@ async fn logging_continues_while_history_is_read() {
     while started.elapsed() < Duration::from_secs(2) || written < 20 || reads.load(Ordering::Relaxed) < 3 {
         assert!(started.elapsed() < Duration::from_secs(120), "{written} rows, {reads:?} reads");
         let id = 10_000 + written;
-        let t = at(12, 0, 0) + chrono::Duration::milliseconds(id);
+        let t = at(12, 0, 0) + Span::from_millis(id);
         let e = entry(id, &[(t, "P/D/LEVEL", Some(1.0), None, "good")]);
         sink.write("w2", &[e]).await.expect("a write is never refused because of a reader");
         written += 1;
@@ -435,7 +428,7 @@ async fn a_stretch_is_silent_when_no_tag_of_the_table_has_a_row() {
     fill(&db, &rows).await;
     let mut q = query(&db, at(10, 0, 30), at(10, 20, 0));
     q.silent_s = Some(40);
-    let stretch = |from: DateTime<Utc>, to: Option<DateTime<Utc>>| json!({"from": stamp(from), "to": to.map(stamp)});
+    let stretch = |from: Timestamp, to: Option<Timestamp>| json!({"from": stamp(from), "to": to.map(stamp)});
     let (stop, end) = (stretch(at(10, 1, 50), Some(at(10, 10, 0))), stretch(at(10, 10, 30), None));
     let out = history::read(&q).unwrap();
     assert_eq!((&out["rows"], &out["silent"]), (&json!([]), &json!([stop, end])));

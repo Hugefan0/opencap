@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::streams::{QualityFilter, ShapeSpec, StreamSpec, TriggerSpec, STREAM_EVENTS};
 use opentag_core::store::{Change, ChangeBatch, DeviceId, TagLayout, TagStoreReader};
 use opentag_core::sync::lock;
+use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{Quality, TagValue};
 use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
 use serde_json::{Map, Value as Json};
@@ -34,22 +34,22 @@ use crate::trigger::{EventObs, Fired, Trigger};
 /// The `kind` of the north plugin (agent name `streams`).
 pub const KIND: &str = "streams";
 
-pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// Where a stream's messages go.
 pub trait MessageSink: Send + Sync + 'static {
     /// One message of `stream`, produced at `at`. Must not block: the stream task waits for it (an outbox only appends).
-    fn deliver(&self, stream: &str, at: DateTime<Utc>, message: Message);
+    fn deliver(&self, stream: &str, at: Timestamp, message: Message);
 }
 
 /// Keeps every message, for tests and tools.
 #[derive(Default)]
 pub struct CollectingSink {
-    pub messages: Mutex<Vec<(String, DateTime<Utc>, Message)>>,
+    pub messages: Mutex<Vec<(String, Timestamp, Message)>>,
 }
 
 impl MessageSink for CollectingSink {
-    fn deliver(&self, stream: &str, at: DateTime<Utc>, message: Message) {
+    fn deliver(&self, stream: &str, at: Timestamp, message: Message) {
         lock(&self.messages).push((stream.to_string(), at, message));
     }
 }
@@ -72,7 +72,7 @@ pub struct StreamStats {
     pub state_saves: AtomicU64,
     /// Times it could not be written (too large, disk error); `state_problem` says why.
     pub state_errors: AtomicU64,
-    last_error: Mutex<Option<(DateTime<Utc>, String)>>,
+    last_error: Mutex<Option<(Timestamp, String)>>,
     state_problem: Mutex<Option<String>>,
 }
 
@@ -81,7 +81,7 @@ impl StreamStats {
         c.load(Ordering::Relaxed)
     }
 
-    pub fn last_error(&self) -> Option<(DateTime<Utc>, String)> {
+    pub fn last_error(&self) -> Option<(Timestamp, String)> {
         lock(&self.last_error).clone()
     }
 
@@ -95,10 +95,10 @@ impl StreamStats {
     }
 
     /// Record an error; true when it should be logged (the first, then at most once a minute).
-    fn fail(&self, at: DateTime<Utc>, message: String) -> bool {
+    fn fail(&self, at: Timestamp, message: String) -> bool {
         self.errors.fetch_add(1, Ordering::Relaxed);
         let mut g = lock(&self.last_error);
-        let log = g.as_ref().is_none_or(|(t, _)| at - *t >= Duration::seconds(60));
+        let log = g.as_ref().is_none_or(|(t, _)| at - *t >= Span::from_secs(60));
         *g = Some((at, message));
         log
     }
@@ -256,7 +256,7 @@ fn never_read() -> TagValue {
 }
 
 impl Loop<'_> {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         (self.plugin.clock)()
     }
 
@@ -270,7 +270,7 @@ impl Loop<'_> {
             .collect()
     }
 
-    fn emit(plugin: &StreamsPlugin, i: usize, now: DateTime<Utc>, fired: Vec<Fired>) {
+    fn emit(plugin: &StreamsPlugin, i: usize, now: Timestamp, fired: Vec<Fired>) {
         let r = &plugin.streams[i];
         for f in fired {
             let Some(fr) = frame::build(&r.id, now, &f, &plugin.catalog, r.filter) else {
@@ -371,7 +371,7 @@ impl Loop<'_> {
         }
     }
 
-    fn next_wakeup(&self) -> Option<DateTime<Utc>> {
+    fn next_wakeup(&self) -> Option<Timestamp> {
         self.plugin.streams.iter().filter_map(|r| r.trigger.next_wakeup()).min()
     }
 }
@@ -452,7 +452,7 @@ impl NorthPlugin for StreamsPlugin {
         loop {
             let sleep = lp
                 .next_wakeup()
-                .map(|t| (t - lp.now()).to_std().unwrap_or_default())
+                .map(|t| std::time::Duration::try_from(t - lp.now()).unwrap_or_default())
                 .unwrap_or(std::time::Duration::from_secs(3600))
                 .min(std::time::Duration::from_secs(3600));
             let ev = async {
@@ -485,17 +485,13 @@ impl NorthPlugin for StreamsPlugin {
 
 /// An engine log line (the JSON object the log formatter writes) as an event a stream can trigger on:
 /// `event` names it, the other fields (minus `timestamp`, `level`, `event`) are its fields. `None` for any other line.
-pub fn parse_event_line(line: &str, now: DateTime<Utc>) -> Option<EventObs> {
+pub fn parse_event_line(line: &str, now: Timestamp) -> Option<EventObs> {
     let Json::Object(m) = serde_json::from_str::<Json>(line).ok()? else { return None };
     let name = m.get("event")?.as_str()?;
     if !STREAM_EVENTS.contains(&name) {
         return None;
     }
-    let ts = m
-        .get("timestamp")
-        .and_then(Json::as_str)
-        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-        .map_or(now, |t| t.with_timezone(&Utc));
+    let ts = m.get("timestamp").and_then(Json::as_str).and_then(|t| Timestamp::parse(t).ok()).unwrap_or(now);
     let fields: Map<String, Json> = m
         .iter()
         .filter(|(k, _)| !matches!(k.as_str(), "timestamp" | "level" | "event"))

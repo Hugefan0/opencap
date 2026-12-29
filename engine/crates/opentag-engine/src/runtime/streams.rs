@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{SecondsFormat, Utc};
+use opentag_core::time::{Digits, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -166,7 +166,7 @@ impl Stream {
             out["filtered"] = json!(st.get(&st.filtered));
             out["errors"] = json!(st.get(&st.errors));
             if let Some((at, why)) = st.last_error() {
-                out["last_error"] = json!({"at": at.to_rfc3339_opts(SecondsFormat::Secs, true), "message": why});
+                out["last_error"] = json!({"at": at.rfc3339(Digits::Secs), "message": why});
             }
         }
         if let Some(n) = self.selected {
@@ -291,7 +291,7 @@ impl NorthAgent for StreamsAgent {
             &specs,
             Catalog::from_channels(&engine.channels_and_derived()),
             sink.clone(),
-            Arc::new(Utc::now),
+            Arc::new(Timestamp::now),
             Some(events),
             ShapeLimits::from_node(&node.streams.script),
             env,
@@ -343,7 +343,7 @@ fn engine_events() -> broadcast::Receiver<EventObs> {
         loop {
             match lines.recv().await {
                 Ok(line) => {
-                    if let Some(event) = parse_event_line(&line, Utc::now()) {
+                    if let Some(event) = parse_event_line(&line, Timestamp::now()) {
                         if tx.send(event).is_err() {
                             break; // the streams are gone (a reload built new ones)
                         }

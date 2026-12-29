@@ -10,6 +10,7 @@ use opentag_core::config::{Channel, DType, Device, Tag};
 use opentag_core::driver::{Driver, DriverFactory};
 use opentag_core::registry::plan_device;
 use opentag_core::store::TagStore;
+use opentag_core::time::Timestamp;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_core::worker::{ChannelWorker, WorkerOptions};
 use opentag_driver_bacnet_ip::BacnetDriver;
@@ -118,7 +119,7 @@ async fn a_change_is_in_the_store_long_before_the_next_scan() {
     assert!(took < Duration::from_millis(500), "took {took:?}");
     let v = rig.get("t");
     let arrived = v.source_ts.expect("the arrival time");
-    assert!((chrono::Utc::now() - arrived).num_milliseconds().abs() < 2000);
+    assert!((Timestamp::now() - arrived).as_millis().abs() < 2000);
     // several changes in a row each arrive, in order, the store ends at the newest
     for n in 0..5u8 {
         rig.sim.present_value(ai(1), BacValue::Real(30.0 + f32::from(n)));

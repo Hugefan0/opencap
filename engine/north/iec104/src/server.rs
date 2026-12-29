@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono_tz::Tz;
 use serde_json::{json, Value as Json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -27,6 +26,7 @@ use tracing::{debug, info, warn};
 use opentag_core::config::iec104_server::Iec104ServerCfg;
 use opentag_core::config::Device;
 use opentag_core::store::{Change, ChangeReceiver};
+use opentag_core::time::Zone;
 use opentag_core::value::now_utc;
 use opentag_iec104::asdu::{cot, parse_header, Element};
 use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
@@ -124,7 +124,7 @@ impl Server for Iec104North {
 
     fn new(cfg: Iec104ServerCfg, devices: &[Device]) -> Result<Self, String> {
         cfg.validate()?;
-        let zone: Tz =
+        let zone: Zone =
             cfg.time_zone.parse().map_err(|_| format!("iec104_server: bad time_zone {:?}", cfg.time_zone))?;
         let (points, missing) = Points::build(&cfg.map, cfg.common_address as u16, devices);
         let status = Self::off(&cfg);

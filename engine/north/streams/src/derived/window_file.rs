@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Map, Value as Json};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -156,22 +156,22 @@ fn held_of(e: &Json, saved: Times) -> Option<Held> {
 // ------------------------------------------------------------------------------------------------- reading
 
 /// Read the windows of `specs` from `path` into `state`. A missing file is a first start, and nothing here stops the engine.
-pub fn load_into(path: &Path, specs: &[DerivedSpec], state: &DerivedState, now: DateTime<Utc>) -> Loaded {
+pub fn load_into(path: &Path, specs: &[DerivedSpec], state: &DerivedState, now: Timestamp) -> Loaded {
     let raw = match std::fs::read(path) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded { restored: 0, problem: None },
         Err(e) => return unusable(path, format!("the file {} cannot be read: {e}", path.display())),
     };
     let saved = state_file::parse(&raw, FORMAT).and_then(|doc| {
-        let at = doc.get("saved_at").and_then(Json::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+        let at = doc.get("saved_at").and_then(Json::as_str).and_then(|t| Timestamp::parse(t).ok());
         let windows = doc.get("windows").and_then(Json::as_object).cloned();
-        Ok((at.ok_or("no time it was saved at")?.timestamp_millis(), windows.ok_or("no windows object")?))
+        Ok((at.ok_or("no time it was saved at")?.unix_millis(), windows.ok_or("no windows object")?))
     });
     let (saved_at, windows) = match saved {
         Ok(s) => s,
         Err(why) => return unusable(path, state_file::set_aside(path, &why, "the windows start empty").1),
     };
-    let off = now.timestamp_millis() - saved_at;
+    let off = now.unix_millis() - saved_at;
     if off < -CLOCK_SLACK_MS {
         return unusable(
             path,
@@ -239,7 +239,7 @@ impl WindowFile {
     }
 
     /// Write the file if a window changed since the last time. The bytes written, 0 when nothing was.
-    pub fn save(&self, now: DateTime<Utc>) -> std::io::Result<u64> {
+    pub fn save(&self, now: Timestamp) -> std::io::Result<u64> {
         // the windows are copied under the lock and turned into text without it: the tags go on
         let (kept, mono) = {
             let g = lock(&self.state.windows);
@@ -256,7 +256,7 @@ impl WindowFile {
         let windows: Map<String, Json> = kept
             .iter()
             .map(|(id, (fp, on_the_clock, held))| {
-                let times = Times { mono, wall: now.timestamp_millis(), on_the_clock: *on_the_clock };
+                let times = Times { mono, wall: now.unix_millis(), on_the_clock: *on_the_clock };
                 let mut e = held_json(held, times);
                 e["fp"] = json!(fp);
                 (id.clone(), e)
@@ -293,7 +293,7 @@ impl WindowFile {
             };
             let me = self.clone();
             // an fsync does not belong on an executor thread
-            let written = tokio::task::spawn_blocking(move || me.save(Utc::now())).await;
+            let written = tokio::task::spawn_blocking(move || me.save(Timestamp::now())).await;
             if last {
                 return;
             }

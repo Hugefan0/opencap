@@ -28,6 +28,7 @@ use opentag_core::driver::{BrowseKind, BrowseRequest, DriverFactory};
 use opentag_core::registry::{plan_device, DevicePlan};
 use opentag_core::secrets;
 use opentag_core::store::TagStore;
+use opentag_core::time::{Digits, Timestamp};
 use opentag_core::value::Quality;
 use opentag_core::worker::{safety_timeout_s, BrowseError, ChannelWorker, WorkerOptions};
 
@@ -320,7 +321,7 @@ pub async fn run(
     if let Ok(abs) = std::fs::canonicalize(&opts.config_dir) {
         r.add_config_dir(&abs.display().to_string());
     }
-    let generated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let generated_at = Timestamp::now().rfc3339(Digits::Secs);
     let options =
         json!({"cycles": opts.cycles, "interval_ms": opts.interval_ms, "expected_values": expectations.len()});
     let mut steps = Steps { say, done: Vec::new() };

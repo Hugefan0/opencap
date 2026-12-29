@@ -205,7 +205,7 @@ struct Shared {
 }
 
 fn now_ms() -> u64 {
-    u64::try_from(now_utc().timestamp_millis()).unwrap_or(0)
+    u64::try_from(now_utc().unix_millis()).unwrap_or(0)
 }
 
 #[async_trait]

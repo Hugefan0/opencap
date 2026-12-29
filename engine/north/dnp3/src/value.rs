@@ -45,7 +45,7 @@ pub fn report(point: &Point, tv: Option<&TagValue>, now_ms: u64) -> Reported {
                 }
                 Quality::BadDecode => 0,
             };
-            let time = tv.source_ts.map_or(now_ms, |t| u64::try_from(t.timestamp_millis()).unwrap_or(0));
+            let time = tv.source_ts.map_or(now_ms, |t| u64::try_from(t.unix_millis()).unwrap_or(0));
             // a point that was never configured properly has no value to show
             let value = if tv.quality == Quality::BadConfig { None } else { tv.value.as_ref() };
             (octet, value, time)

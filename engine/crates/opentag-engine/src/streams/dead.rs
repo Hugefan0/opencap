@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::{Digits, Timestamp};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
@@ -18,7 +18,7 @@ const PREVIEW_BYTES: usize = 200;
 /// One message the sink could never send.
 pub struct Letter<'a> {
     pub stream: &'a str,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub topic: &'a str,
     pub payload: &'a [u8],
     pub qos: i64,
@@ -74,7 +74,7 @@ impl DeadLetters {
     pub fn add(&self, letter: &Letter<'_>, keep: i64) {
         let c = self.conn();
         if keep > 0 {
-            let at = letter.at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let at = letter.at.rfc3339(Digits::Millis);
             if let Err(e) = c.execute(
                 "INSERT INTO dead(stream, at, topic, qos, retain, reason, bytes, payload) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn keeps_the_newest_rows_per_stream_and_clears_one_stream() {
         let d = DeadLetters::in_memory();
-        let now = Utc::now();
+        let now = Timestamp::now();
         for i in 0..5 {
             d.add(
                 &Letter {
@@ -170,7 +170,15 @@ mod tests {
     fn a_keep_of_zero_counts_nothing_and_keeps_nothing() {
         let d = DeadLetters::in_memory();
         d.add(
-            &Letter { stream: "a", at: Utc::now(), topic: "t", payload: b"x", qos: 1, retain: false, reason: "r" },
+            &Letter {
+                stream: "a",
+                at: Timestamp::now(),
+                topic: "t",
+                payload: b"x",
+                qos: 1,
+                retain: false,
+                reason: "r",
+            },
             0,
         );
         assert_eq!(d.count("a"), 0);
@@ -182,7 +190,7 @@ mod tests {
         d.add(
             &Letter {
                 stream: "a",
-                at: Utc::now(),
+                at: Timestamp::now(),
                 topic: "t",
                 payload: &[b'x'; 1000],
                 qos: 1,

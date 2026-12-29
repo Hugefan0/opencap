@@ -16,6 +16,7 @@ use super::trigger::TriggerSpec;
 use crate::config::alarms::split_tag_path;
 use crate::config::logger::is_ident;
 use crate::config::references::entry_selects;
+use crate::time::Timestamp;
 
 /// Fields of one shape. A preview shows at most as many samples, so every tag of a snapshot is in it.
 pub const MAX_FIELDS: usize = 200;
@@ -160,7 +161,7 @@ fn fixed_fits(text: &str, kind: FieldType) -> bool {
         FieldType::Number => text.trim().parse::<f64>().is_ok_and(f64::is_finite),
         FieldType::Integer => text.trim().parse::<i64>().is_ok() || text.trim().parse::<u64>().is_ok(),
         FieldType::Boolean => matches!(text.trim(), "true" | "false" | "1" | "0"),
-        FieldType::Time => chrono::DateTime::parse_from_rfc3339(text.trim()).is_ok(),
+        FieldType::Time => Timestamp::parse(text.trim()).is_ok(),
     }
 }
 

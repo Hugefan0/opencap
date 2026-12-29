@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use chrono::Utc;
+use opentag_core::time::{Digits, Timestamp};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
@@ -235,7 +235,7 @@ pub fn render(
         fields.insert("reason".into(), code.into());
     }
     let mut out = Map::new();
-    out.insert("timestamp".into(), Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string().into());
+    out.insert("timestamp".into(), Timestamp::now().rfc3339(Digits::Micros).into());
     out.insert("level".into(), level_name(level).into());
     out.insert("event".into(), event.into());
     if let Some(i) = instance {

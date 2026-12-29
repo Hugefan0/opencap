@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
+use opentag_core::time::{Digits, Span, Timestamp};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde_json::{json, Value};
@@ -75,8 +75,8 @@ pub struct Query {
     pub columns: [String; 5],
     pub tag: String,
     /// The range `from <= time < to`, both as the logger writes times (UTC, microseconds, `Z`).
-    pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>,
+    pub from: Timestamp,
+    pub to: Timestamp,
     /// Some: downsample into buckets of this many whole seconds, aligned to the Unix epoch.
     pub interval_s: Option<i64>,
     pub aggs: Vec<Agg>,
@@ -98,8 +98,8 @@ pub enum Error {
     Timeout,
 }
 
-fn text(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+fn text(t: Timestamp) -> String {
+    t.rfc3339(Digits::Micros)
 }
 
 fn failed(e: rusqlite::Error) -> Error {
@@ -276,8 +276,8 @@ fn silent(db: &Connection, q: &Query, longest_s: i64) -> Result<Value, Error> {
     }
     let mut out = Vec::new();
     while let Some(row) = at.take() {
-        let Ok(began) = DateTime::parse_from_rfc3339(&row) else { break };
-        let reach = text(began.with_timezone(&Utc) + chrono::Duration::seconds(longest_s));
+        let Ok(began) = Timestamp::parse(&row) else { break };
+        let reach = text(began + Span::from_secs(longest_s));
         if reach >= to {
             break;
         }
@@ -297,7 +297,7 @@ fn encode_row_cursor(time: &str, id: i64) -> String {
 fn decode_row_cursor(c: &str) -> Option<(String, i64)> {
     let rest = c.strip_prefix("r1~")?;
     let (time, id) = rest.rsplit_once('~')?;
-    DateTime::parse_from_rfc3339(time).ok()?;
+    Timestamp::parse(time).ok()?;
     Some((time.to_string(), id.parse().ok()?))
 }
 
@@ -308,13 +308,13 @@ fn buckets(db: &Connection, q: &Query, interval_s: i64) -> Result<Value, Error> 
     let mut from = q.from;
     if let Some(c) = &q.cursor {
         let epoch: i64 = c.strip_prefix("b1~").and_then(|s| s.parse().ok()).ok_or(Error::BadCursor)?;
-        let at = Utc.timestamp_opt(epoch, 0).single().ok_or(Error::BadCursor)?;
+        let at = Timestamp::from_unix(epoch, 0).ok_or(Error::BadCursor)?;
         from = from.max(at);
     }
-    let first = from.timestamp().div_euclid(interval_s) * interval_s;
+    let first = from.unix_secs().div_euclid(interval_s) * interval_s;
     let end = first.saturating_add(interval_s.saturating_mul(q.limit as i64));
-    let more = end < q.to.timestamp() || (end == q.to.timestamp() && q.to.timestamp_subsec_micros() > 0);
-    let to = if more { Utc.timestamp_opt(end, 0).single().unwrap_or(q.to) } else { q.to };
+    let more = end < q.to.unix_secs() || (end == q.to.unix_secs() && q.to.nanos() >= 1000);
+    let to = if more { Timestamp::from_unix(end, 0).unwrap_or(q.to) } else { q.to };
     // the times are all of one length, so the last row is the greatest text that begins with its time; after the time 1 when it
     // has no number, and its quality
     let ended = if q.aggs.contains(&Agg::Quality) || q.aggs.contains(&Agg::End) {
@@ -338,7 +338,7 @@ fn buckets(db: &Connection, q: &Query, interval_s: i64) -> Result<Value, Error> 
         let start: i64 = r.get(0).map_err(failed)?;
         let ended = if ended.is_empty() { None } else { txt(r.get_ref(8).map_err(failed)?) };
         let mut b = serde_json::Map::new();
-        b.insert("start".into(), json!(text(Utc.timestamp_opt(start, 0).single().unwrap_or_default())));
+        b.insert("start".into(), json!(text(Timestamp::from_unix(start, 0).unwrap_or_default())));
         for agg in &q.aggs {
             let v = match agg {
                 Agg::Min => num(r.get_ref(1).map_err(failed)?).map(Value::from),

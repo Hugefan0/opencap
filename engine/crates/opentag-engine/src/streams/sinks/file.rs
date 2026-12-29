@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, Timelike, Utc};
 use opentag_core::config::streams::{file_path_ok, FileConnection, FileRotate, FileSink, SinkSpec};
 use opentag_core::sync::lock;
+use opentag_core::time::Timestamp;
 
 use crate::streams::out::{Item, SendError, Sender};
 
@@ -29,7 +29,9 @@ impl FileSender {
         if let Some(folder) = live.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        if let Some(stamp) = std::fs::metadata(live).ok().and_then(|m| due(sink.rotate, &m, line.len(), Utc::now())) {
+        if let Some(stamp) =
+            std::fs::metadata(live).ok().and_then(|m| due(sink.rotate, &m, line.len(), Timestamp::now()))
+        {
             // the rename is atomic: a reader sees the whole old file or the new live one
             std::fs::rename(live, rotated_name(live, &stamp))?;
             prune(live, usize::try_from(sink.max_files).unwrap_or(0));
@@ -90,7 +92,7 @@ impl Sender for FileSender {
 }
 
 /// The stamp that the live file gets when a line of `more` bytes has to start a new one; `None` while it does not.
-fn due(rotate: FileRotate, live: &Metadata, more: usize, now: DateTime<Utc>) -> Option<String> {
+fn due(rotate: FileRotate, live: &Metadata, more: usize, now: Timestamp) -> Option<String> {
     if live.len() == 0 {
         return None;
     }
@@ -98,7 +100,7 @@ fn due(rotate: FileRotate, live: &Metadata, more: usize, now: DateTime<Utc>) -> 
         FileRotate::None => None,
         FileRotate::Size { max_bytes } => {
             let over = live.len() + more as u64 > u64::try_from(max_bytes).unwrap_or(u64::MAX);
-            over.then(|| now.format("%Y%m%dT%H%M%S%3f").to_string())
+            over.then(|| format!("{}{:03}", now.compact(), now.nanos() / 1_000_000))
         }
         // the file belongs to the hour or the day it was last written in
         FileRotate::Hourly | FileRotate::Daily => {
@@ -109,11 +111,12 @@ fn due(rotate: FileRotate, live: &Metadata, more: usize, now: DateTime<Utc>) -> 
 }
 
 /// The hour or the day of `t`.
-fn period(rotate: FileRotate, t: DateTime<Utc>) -> String {
-    let day = t.format("%Y%m%d");
+fn period(rotate: FileRotate, t: Timestamp) -> String {
+    let at = t.civil();
+    let day = at.compact_date();
     match rotate {
-        FileRotate::Hourly => format!("{day}{:02}", t.hour()),
-        _ => day.to_string(),
+        FileRotate::Hourly => format!("{day}{:02}", at.hour),
+        _ => day,
     }
 }
 

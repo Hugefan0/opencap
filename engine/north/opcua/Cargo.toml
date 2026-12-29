@@ -15,7 +15,6 @@ opcua = { package = "async-opcua", version = "0.19", default-features = false, f
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-chrono.workspace = true
 async-trait.workspace = true
 opentag-north.workspace = true
 opentag-alarms.workspace = true

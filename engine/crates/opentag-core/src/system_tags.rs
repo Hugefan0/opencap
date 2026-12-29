@@ -12,14 +12,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
 use crate::config::{Channel, Device, HostPort, ScanMode};
 use crate::store::{DeviceWriter, TagLayout, TagStore};
+use crate::time::{Digits, Timestamp, Zone};
 use crate::value::{iso_utc, Quality, TagValue, Value};
 
 const U32: u64 = 1 << 32;
@@ -426,41 +425,40 @@ fn d_demote_for() -> i64 {
 
 pub type Tags = BTreeMap<String, SysValue>;
 
-pub fn parse_ts(text: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(text)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| format!("bad timestamp {text:?}: {e}"))
+pub fn parse_ts(text: &str) -> Result<Timestamp, String> {
+    Timestamp::parse(text).map_err(|e| format!("bad timestamp {text:?}: {e}"))
 }
 
-fn zone(name: &str) -> Result<Tz, String> {
-    name.parse::<Tz>().map_err(|_| format!("unknown time zone {name:?}"))
+fn zone(name: &str) -> Result<Zone, String> {
+    name.parse::<Zone>().map_err(|_| format!("unknown time zone {name:?}"))
 }
 
 /// Whole seconds from `from` to `to`, floored (negative differences are the caller's to clamp).
-fn floor_secs(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
-    (to - from).num_milliseconds().div_euclid(1000)
+fn floor_secs(from: Timestamp, to: Timestamp) -> i64 {
+    (to - from).as_millis().div_euclid(1000) as i64
 }
 
 // --- node ----------------------------------------------------------------------------------
 
 /// The clock tags of section 5.2, in `tz`.
-pub fn clock_tags(now: DateTime<Utc>, tz: Tz) -> Vec<(&'static str, SysValue)> {
-    let local = tz.from_utc_datetime(&now.naive_utc());
-    let hour = local.hour();
+pub fn clock_tags(now: Timestamp, tz: Zone) -> Vec<(&'static str, SysValue)> {
+    let shown = tz.at(now);
+    let local = shown.civil;
+    let hour = u32::from(local.hour);
     vec![
         ("_DateTime", s(iso_utc(now))),
-        ("_DateTimeLocal", s(local.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string())),
-        ("_Date", s(local.format("%Y-%m-%d").to_string())),
-        ("_Time", s(local.format("%H:%M:%S").to_string())),
-        ("_Date_Day", SysValue::U32(local.day())),
-        ("_Date_DayOfWeek", SysValue::U32(local.weekday().num_days_from_sunday())),
-        ("_Date_Month", SysValue::U32(local.month())),
-        ("_Date_Year2", SysValue::U32(local.year().rem_euclid(100) as u32)),
-        ("_Date_Year4", SysValue::U32(local.year().max(0) as u32)),
+        ("_DateTimeLocal", s(shown.rfc3339(Digits::Millis))),
+        ("_Date", s(local.date_text())),
+        ("_Time", s(local.time_text())),
+        ("_Date_Day", SysValue::U32(local.day.into())),
+        ("_Date_DayOfWeek", SysValue::U32(u32::from(local.weekday() % 7))),
+        ("_Date_Month", SysValue::U32(local.month.into())),
+        ("_Date_Year2", SysValue::U32(local.year.rem_euclid(100) as u32)),
+        ("_Date_Year4", SysValue::U32(local.year.max(0) as u32)),
         ("_Time_Hour", SysValue::U32(if hour % 12 == 0 { 12 } else { hour % 12 })),
         ("_Time_Hour24", SysValue::U32(hour)),
-        ("_Time_Minute", SysValue::U32(local.minute())),
-        ("_Time_Second", SysValue::U32(local.second().min(59))),
+        ("_Time_Minute", SysValue::U32(local.minute.into())),
+        ("_Time_Second", SysValue::U32(local.second.into())),
         ("_Time_PM", SysValue::Bool(hour >= 12)),
     ]
 }
@@ -470,13 +468,13 @@ fn is_active(ch: &ChannelState, dev: &DeviceState) -> bool {
 }
 
 /// Largest age of the oldest queued message, in seconds rounded to 3 decimals.
-fn outbox_age(now: DateTime<Utc>, ob: &Outbox) -> Result<f64, String> {
+fn outbox_age(now: Timestamp, ob: &Outbox) -> Result<f64, String> {
     let Some(oldest) = ob.oldest.as_deref() else { return Ok(0.0) };
     if ob.messages == 0 {
         return Ok(0.0);
     }
     let oldest = parse_ts(oldest)?;
-    let micros = (now - oldest).num_microseconds().unwrap_or(i64::MAX).max(0);
+    let micros = i64::try_from((now - oldest).as_micros()).unwrap_or(i64::MAX).max(0);
     Ok(((micros + 500) / 1000) as f64 / 1000.0)
 }
 
@@ -485,7 +483,7 @@ fn put(out: &mut Tags, path: &str, name: &str, v: SysValue) {
 }
 
 /// Node tags (`_System.*`) and the redundancy folder.
-pub fn node_tags(state: &State, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn node_tags(state: &State, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let node = &state.node;
     let p = "_System.";
     let start = parse_ts(&node.start_time)?;
@@ -555,7 +553,7 @@ pub fn node_tags(state: &State, now: DateTime<Utc>, out: &mut Tags) -> Result<()
 }
 
 /// One folder per north agent or server (section 6).
-pub fn north_tags(agent: &NorthState, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn north_tags(agent: &NorthState, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let p = format!("_System._North.{}.", agent.name);
     let kind = agent.kind.as_str();
     put(out, &p, "_Kind", s(kind));
@@ -746,7 +744,7 @@ fn serialization_tags(ch: &ChannelState, group: &str, out: &mut Tags) {
 pub fn device_status_tags(
     counters: &Counters,
     status: Option<&DeviceStatusState>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     disabled: bool,
 ) -> Result<Vec<(&'static str, SysValue)>, String> {
     let overruns = SysValue::U64(counters.overruns);
@@ -789,7 +787,7 @@ pub fn device_status_tags(
 }
 
 /// A device's `_System.*` and `_Statistics.*` tags (sections 8.1 to 8.3).
-pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: DateTime<Utc>, out: &mut Tags) -> Result<(), String> {
+pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: Timestamp, out: &mut Tags) -> Result<(), String> {
     let base = format!("{}.{}.", ch.name, dev.name);
     let p = format!("{base}_System.");
     for (name, v) in device_status_tags(&dev.counters, dev.status.as_ref(), now, !is_active(ch, dev))? {
@@ -968,7 +966,7 @@ impl SystemTagWriter {
     /// Write `tags`, which must hold every tag of each folder they touch (the level functions
     /// above produce whole folders). A folder whose tag set changed (a reload) is registered
     /// again. Returns how many tags changed.
-    pub fn apply(&mut self, tags: &Tags, now: DateTime<Utc>) -> usize {
+    pub fn apply(&mut self, tags: &Tags, now: Timestamp) -> usize {
         let mut by_folder: BTreeMap<&str, Vec<(&str, &SysValue)>> = BTreeMap::new();
         for (path, v) in tags {
             let folder = folder_of(path);
@@ -1148,6 +1146,7 @@ pub fn is_tick(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Span;
 
     #[test]
     fn the_scan_mode_tag_says_who_decides_when_to_read() {
@@ -1156,7 +1155,7 @@ mod tests {
             let channel = serde_json::json!({"name": "C", "devices": [device]});
             let channel: ChannelState = serde_json::from_value(channel).unwrap();
             let mut tags = Tags::new();
-            device_tags(&channel, &channel.devices[0], Utc::now(), &mut tags).unwrap();
+            device_tags(&channel, &channel.devices[0], Timestamp::now(), &mut tags).unwrap();
             assert_eq!(tags["C.D._System._ScanMode"], SysValue::Str(says.into()));
         }
     }
@@ -1169,7 +1168,7 @@ mod tests {
         let state = ChannelState::of(&channel);
         let mut tags = Tags::new();
         channel_tags(&state, &mut tags);
-        device_tags(&state, &state.devices[0], Utc::now(), &mut tags).unwrap();
+        device_tags(&state, &state.devices[0], Timestamp::now(), &mut tags).unwrap();
         assert_eq!(tags["C._System._Description"], SysValue::Str("intake".into()));
         assert_eq!(tags["C.D._System._Description"], SysValue::Str("pump house".into()));
     }
@@ -1204,9 +1203,9 @@ mod tests {
         tags.insert("Plant A.PLC1._System._LastGood".into(), SysValue::DateTime(None));
         let t0 = parse_ts("2026-11-18T10:00:00.000Z").unwrap();
         assert_eq!(w.apply(&tags, t0), 2);
-        assert_eq!(w.apply(&tags, t0 + chrono::Duration::seconds(1)), 0, "unchanged values are not rewritten");
+        assert_eq!(w.apply(&tags, t0 + Span::from_secs(1)), 0, "unchanged values are not rewritten");
         tags.insert("Plant A.PLC1._System._Error".into(), SysValue::Bool(true));
-        let t1 = t0 + chrono::Duration::seconds(2);
+        let t1 = t0 + Span::from_secs(2);
         assert_eq!(w.apply(&tags, t1), 1);
         let e = store.get("Plant A.PLC1._System", "_Error").unwrap();
         assert_eq!((e.value, e.quality, e.source_ts), (Some(Value::Bool(true)), Quality::Good, Some(t1)));

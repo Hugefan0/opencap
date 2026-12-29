@@ -5,10 +5,8 @@
 //! The scan sees the latest report of an object, so changes between two reads are coalesced: this driver does not use
 //! the push path of the driver contract (`Driver::subscribe`, D-460).
 
+use opentag_core::time::{Civil, Meaning, Span, Timestamp, Zone};
 use std::collections::{BTreeMap, BTreeSet};
-
-use chrono::{DateTime, Duration, NaiveDate, Utc};
-use chrono_tz::Tz;
 
 use opentag_core::config::DType;
 use opentag_core::decode::{float, instant, integer, whole};
@@ -36,10 +34,10 @@ pub struct Point {
     /// The quality octet as on the wire (the state bits of a point masked out).
     pub flags: u8,
     /// The time the value is stamped with: the station's time tag when it has a valid one and it is used, else arrival.
-    pub source_ts: DateTime<Utc>,
+    pub source_ts: Timestamp,
     /// The station's time tag, whatever the settings say.
-    pub device_time: Option<DateTime<Utc>>,
-    pub arrived: DateTime<Utc>,
+    pub device_time: Option<Timestamp>,
+    pub arrived: Timestamp,
     pub cause: u8,
     /// The last value was a counter that reported its own IV bit.
     pub counter_invalid: bool,
@@ -47,7 +45,7 @@ pub struct Point {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TimeSettings {
-    pub zone: Tz,
+    pub zone: Zone,
     pub use_device_time: bool,
 }
 
@@ -91,49 +89,41 @@ pub struct Station {
 }
 
 /// A CP56Time2a as UTC. `None` for a time with its IV bit or one that is no time in the zone.
-pub fn cp56_utc(t: &Cp56, zone: Tz) -> Option<DateTime<Utc>> {
-    use chrono::TimeZone;
+pub fn cp56_utc(t: &Cp56, zone: Zone) -> Option<Timestamp> {
     if t.invalid || !t.is_plausible() {
         return None;
     }
-    let naive = NaiveDate::from_ymd_opt(2000 + i32::from(t.year), u32::from(t.month), u32::from(t.day))?
-        .and_hms_milli_opt(
-            u32::from(t.hour),
-            u32::from(t.minute),
-            u32::from(t.millis / 1000),
-            u32::from(t.millis % 1000),
-        )?;
-    match zone.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(d) => Some(d.with_timezone(&Utc)),
+    let local = Civil::new(
+        (2000 + i32::from(t.year), t.month, t.day),
+        (t.hour, t.minute, (t.millis / 1000) as u8),
+        u32::from(t.millis % 1000) * 1_000_000,
+    )?;
+    match zone.when(local) {
+        Meaning::One(at) => Some(at),
         // the hour that occurs twice: SU says whether it is the summer (earlier) one
-        chrono::LocalResult::Ambiguous(first, second) => {
-            Some(if t.summer { first } else { second }.with_timezone(&Utc))
-        }
-        chrono::LocalResult::None => None,
+        Meaning::Two(first, second) => Some(if t.summer { first } else { second }),
+        Meaning::Never => None,
     }
 }
 
 /// A CP24Time2a carries only the minute and the millisecond: the hour is the one that puts the time within half an
 /// hour of `now`.
-pub fn cp24_utc(t: &Cp24, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
-    use chrono::{TimeZone, Timelike};
+pub fn cp24_utc(t: &Cp24, now: Timestamp, zone: Zone) -> Option<Timestamp> {
     if t.invalid || t.minute >= 60 || t.millis >= 60_000 {
         return None;
     }
-    let local = now.with_timezone(&zone);
-    let naive = local.date_naive().and_hms_milli_opt(
-        local.hour(),
-        u32::from(t.minute),
-        u32::from(t.millis / 1000),
-        u32::from(t.millis % 1000),
-    )?;
-    let mut at = match zone.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(d) => d.with_timezone(&Utc),
-        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
-        chrono::LocalResult::None => return None,
+    let local = Civil {
+        minute: t.minute,
+        second: (t.millis / 1000) as u8,
+        nanos: u32::from(t.millis % 1000) * 1_000_000,
+        ..zone.at(now).civil
     };
-    let hour = Duration::hours(1);
-    let half = Duration::minutes(30);
+    let mut at = match zone.when(local) {
+        Meaning::One(at) | Meaning::Two(at, _) => at,
+        Meaning::Never => return None,
+    };
+    let hour = Span::from_hours(1);
+    let half = Span::from_mins(30);
     while at > now + half {
         at -= hour;
     }
@@ -143,7 +133,7 @@ pub fn cp24_utc(t: &Cp24, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>>
     Some(at)
 }
 
-fn utc_of(time: &Option<Time>, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
+fn utc_of(time: &Option<Time>, now: Timestamp, zone: Zone) -> Option<Timestamp> {
     match time.as_ref()? {
         Time::Cp56(t) => cp56_utc(t, zone),
         Time::Cp24(t) => cp24_utc(t, now, zone),
@@ -214,7 +204,7 @@ impl Station {
     }
 
     /// Take in one ASDU that arrived at `now`.
-    pub fn apply(&mut self, asdu: &Asdu, now: DateTime<Utc>, time: TimeSettings) -> Vec<Notice> {
+    pub fn apply(&mut self, asdu: &Asdu, now: Timestamp, time: TimeSettings) -> Vec<Notice> {
         self.counters.asdus += 1;
         let h = &asdu.header;
         match &asdu.body {
@@ -355,7 +345,10 @@ pub fn convert(value: PointValue, dtype: DType) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+
+    fn berlin() -> Zone {
+        "Europe/Berlin".parse().unwrap()
+    }
 
     #[test]
     fn eight_bit_integers_fit_or_are_no_value() {
@@ -375,14 +368,14 @@ mod tests {
     fn cp56_in_utc_and_in_a_zone() {
         let t = cp56(15, 6, 26, 12, 30, 1500, false, false);
         assert_eq!(
-            cp56_utc(&t, Tz::UTC),
-            Some(Utc.with_ymd_and_hms(2026, 6, 15, 12, 30, 1).unwrap() + Duration::milliseconds(500))
+            cp56_utc(&t, Zone::UTC),
+            Some(Timestamp::utc(2026, 6, 15, 12, 30, 1).unwrap() + Span::from_millis(500))
         );
         // Berlin is UTC+2 in June
-        assert_eq!(cp56_utc(&t, Tz::Europe__Berlin).unwrap().format("%H:%M").to_string(), "10:30");
-        assert_eq!(cp56_utc(&cp56(15, 6, 26, 12, 30, 0, false, true), Tz::UTC), None);
-        assert_eq!(cp56_utc(&cp56(31, 2, 26, 0, 0, 0, false, false), Tz::UTC), None);
-        assert_eq!(cp56_utc(&cp56(1, 1, 99, 0, 0, 0, false, false), Tz::UTC).unwrap().format("%Y").to_string(), "2099");
+        assert_eq!(cp56_utc(&t, berlin()).unwrap().civil().time_text(), "10:30:01");
+        assert_eq!(cp56_utc(&cp56(15, 6, 26, 12, 30, 0, false, true), Zone::UTC), None);
+        assert_eq!(cp56_utc(&cp56(31, 2, 26, 0, 0, 0, false, false), Zone::UTC), None);
+        assert_eq!(cp56_utc(&cp56(1, 1, 99, 0, 0, 0, false, false), Zone::UTC).unwrap().civil().year, 2099);
     }
 
     #[test]
@@ -390,25 +383,25 @@ mod tests {
         // 2026-10-25 02:30 happens twice in Berlin: 00:30 UTC (summer) and 01:30 UTC
         let summer = cp56(25, 10, 26, 2, 30, 0, true, false);
         let winter = cp56(25, 10, 26, 2, 30, 0, false, false);
-        assert_eq!(cp56_utc(&summer, Tz::Europe__Berlin).unwrap().format("%H:%M").to_string(), "00:30");
-        assert_eq!(cp56_utc(&winter, Tz::Europe__Berlin).unwrap().format("%H:%M").to_string(), "01:30");
+        assert_eq!(cp56_utc(&summer, berlin()).unwrap().civil().time_text(), "00:30:00");
+        assert_eq!(cp56_utc(&winter, berlin()).unwrap().civil().time_text(), "01:30:00");
         // 02:30 on the day clocks go forward does not exist
         let gap = cp56(29, 3, 26, 2, 30, 0, false, false);
-        assert_eq!(cp56_utc(&gap, Tz::Europe__Berlin), None);
+        assert_eq!(cp56_utc(&gap, berlin()), None);
     }
 
     #[test]
     fn cp24_takes_the_hour_nearest_now() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 2, 0).unwrap();
+        let now = Timestamp::utc(2026, 6, 15, 12, 2, 0).unwrap();
         // 59 minutes: an hour ago, not in 57 minutes
         let t = Cp24 { millis: 0, minute: 59, invalid: false };
-        assert_eq!(cp24_utc(&t, now, Tz::UTC), Some(Utc.with_ymd_and_hms(2026, 6, 15, 11, 59, 0).unwrap()));
+        assert_eq!(cp24_utc(&t, now, Zone::UTC), Some(Timestamp::utc(2026, 6, 15, 11, 59, 0).unwrap()));
         let t = Cp24 { millis: 500, minute: 3, invalid: false };
         assert_eq!(
-            cp24_utc(&t, now, Tz::UTC).unwrap(),
-            Utc.with_ymd_and_hms(2026, 6, 15, 12, 3, 0).unwrap() + Duration::milliseconds(500)
+            cp24_utc(&t, now, Zone::UTC).unwrap(),
+            Timestamp::utc(2026, 6, 15, 12, 3, 0).unwrap() + Span::from_millis(500)
         );
-        assert_eq!(cp24_utc(&Cp24 { millis: 0, minute: 3, invalid: true }, now, Tz::UTC), None);
+        assert_eq!(cp24_utc(&Cp24 { millis: 0, minute: 3, invalid: true }, now, Zone::UTC), None);
     }
 
     #[test]
@@ -419,9 +412,9 @@ mod tests {
             value: PointValue::Float(1.0),
             quality: asdu::Quality::default(),
             flags: 0,
-            source_ts: Utc::now(),
+            source_ts: Timestamp::now(),
             device_time: None,
-            arrived: Utc::now(),
+            arrived: Timestamp::now(),
             cause: 3,
             counter_invalid: false,
         };

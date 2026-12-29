@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -21,8 +21,8 @@ use opentag_north::server::Server;
 use opentag_north_iec104::{Iec104North, Iec104Status};
 
 /// The source time of the first values: 2026-06-15 12:30:01.500 UTC, a Monday.
-pub fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 6, 15, 12, 30, 1).unwrap() + chrono::Duration::milliseconds(500)
+pub fn t0() -> Timestamp {
+    Timestamp::utc(2026, 6, 15, 12, 30, 1).unwrap() + Span::from_millis(500)
 }
 
 /// The CP56Time2a of [`t0`] in UTC: 1500 ms, minute 30, hour 12, day 15 and weekday 1 (Monday), June, 2026.
@@ -47,7 +47,7 @@ impl Rig {
         self.set_at(tag, v, t0());
     }
 
-    pub fn set_at(&self, tag: &str, v: Value, at: DateTime<Utc>) {
+    pub fn set_at(&self, tag: &str, v: Value, at: Timestamp) {
         let tv = TagValue::new(Some(v), Quality::Good, Some(at));
         assert!(self.writer.update([(tag, &tv)]));
     }

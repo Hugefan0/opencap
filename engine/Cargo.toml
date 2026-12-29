@@ -58,14 +58,13 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "pass
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-chrono-tz = "0.10"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }   # MIT, and the two below (MIT OR Apache-2.0): the API's accept loop (D-728); axum brings all three
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }   # Unlicense OR MIT: the calendar and the IANA zones, compiled in (D-785); used only by opentag-core (`time`)
 prometheus = { version = "0.14", default-features = false }
 odbc-api = { version = "30", default-features = false, features = ["odbc_version_3_80"] }   # data logger ODBC destination (feature `odbc`); links libodbc
 rand = "0.9"

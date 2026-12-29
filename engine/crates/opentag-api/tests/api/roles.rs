@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use opentag_core::accounts::{By, NewAccount, OwnRole};
 use opentag_core::config::{Permission, Permissions, Role};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 
 use crate::client::{accounts_in, auth_in, detail, password, people_in, Api, Dir, ADMIN, OPERATOR, VIEWER};
@@ -19,7 +20,7 @@ fn project() -> Value {
 /// Somebody with a role that the command line made: whatever it may do.
 pub fn add(d: &Dir, name: &str, may: Permissions) {
     let accounts = accounts_in(d);
-    let by = By::CommandLine { user: "root", now: chrono::Utc::now() };
+    let by = By::CommandLine { user: "root", now: Timestamp::now() };
     let role = Role::new(name, may).unwrap();
     accounts.create_role(&by, &OwnRole { role, description: String::new() }, &|_, _| Ok(())).unwrap();
     let new = NewAccount { name: name.into(), role, password: password(name), change_password: Some(false) };

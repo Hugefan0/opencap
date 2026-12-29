@@ -12,6 +12,7 @@
 //! `OPENTAG_REQUIRE_IEC104_PEER` is set: `.github/workflows/iec104-peer.yml` builds the peer and sets both, so a
 //! missing peer fails there instead of skipping.
 
+use opentag_core::time::{Digits, Timestamp};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -171,16 +172,13 @@ async fn values_qualities_and_times_come_from_a_foreign_station() {
     assert_eq!(v["nt_bit"].value, Some(Value::Bool(true)));
     // CP56Time2a, as lib60870 encoded 2026-06-15 12:30:01.500 UTC
     assert_eq!(float(&v["f56"]), 3.25);
-    assert_eq!(v["f56"].source_ts.unwrap().to_rfc3339(), "2026-06-15T12:30:01.500+00:00");
+    assert_eq!(v["f56"].source_ts.unwrap().rfc3339(Digits::Millis), "2026-06-15T12:30:01.500Z");
     assert_eq!(v["f56_time"].value, Some(Value::Str("2026-06-15T12:30:01.500Z".into())));
     // CP24Time2a: minute 30, 1.500 s, in the hour nearest now
     assert_eq!(float(&v["f24"]), 4.5);
     let t = v["f24"].source_ts.unwrap();
-    assert_eq!(
-        (t - chrono::DurationRound::duration_trunc(t, chrono::Duration::hours(1)).unwrap()).num_milliseconds(),
-        30 * 60_000 + 1500
-    );
-    assert!((chrono::Utc::now() - t).num_minutes().abs() <= 31);
+    assert_eq!(t.unix_millis().rem_euclid(3_600_000), 30 * 60_000 + 1500);
+    assert!((Timestamp::now() - t).as_mins().abs() <= 31);
 
     assert_eq!(v["dp"].value, Some(Value::Bool(true)));
     assert_eq!(v["st"].value, Some(Value::Int(-5)));

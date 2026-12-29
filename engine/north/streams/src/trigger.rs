@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Duration, Utc};
 use opentag_core::config::streams::{Align, Deadband, Flush, Per, QualityTo, TriggerSpec, MIN_TRIGGER_MS};
+use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{TagValue, Value};
 use serde_json::Value as Json;
 
@@ -29,7 +29,7 @@ pub struct EventObs {
     pub name: String,
     /// The log line's fields.
     pub fields: Json,
-    pub ts: DateTime<Utc>,
+    pub ts: Timestamp,
 }
 
 /// What a trigger produced: the input of [`crate::frame::build`].
@@ -52,8 +52,8 @@ fn snapshot(cur: Current) -> Vec<Obs> {
     cur().into_iter().map(|(tag, cur)| Obs { tag, cur, prev: None }).collect()
 }
 
-fn floor() -> Duration {
-    Duration::milliseconds(MIN_TRIGGER_MS)
+fn floor() -> Span {
+    Span::from_millis(MIN_TRIGGER_MS)
 }
 
 fn same(a: &Option<Value>, b: &Option<Value>) -> bool {
@@ -96,7 +96,7 @@ fn changed(base: &TagValue, new: &TagValue, deadband: Option<Deadband>) -> bool 
 #[derive(Debug, Default)]
 struct Pending {
     held: BTreeMap<usize, Obs>,
-    last_fire: Option<DateTime<Utc>>,
+    last_fire: Option<Timestamp>,
 }
 
 impl Pending {
@@ -109,16 +109,16 @@ impl Pending {
         }
     }
 
-    fn due(&self) -> Option<DateTime<Utc>> {
+    fn due(&self) -> Option<Timestamp> {
         if self.held.is_empty() {
             None
         } else {
-            Some(self.last_fire.map(|t| t + floor()).unwrap_or(DateTime::<Utc>::MIN_UTC))
+            Some(self.last_fire.map(|t| t + floor()).unwrap_or(Timestamp::MIN))
         }
     }
 
     /// The held changes when the floor allows a frame now.
-    fn take(&mut self, now: DateTime<Utc>) -> Option<Vec<Obs>> {
+    fn take(&mut self, now: Timestamp) -> Option<Vec<Obs>> {
         if self.held.is_empty() || self.due().is_some_and(|d| now < d) {
             return None;
         }
@@ -131,14 +131,14 @@ impl Pending {
 struct OnChange {
     deadband: Option<Deadband>,
     per: Per,
-    heartbeat: Option<Duration>,
-    heartbeat_due: Option<DateTime<Utc>>,
+    heartbeat: Option<Span>,
+    heartbeat_due: Option<Timestamp>,
     delivered: HashMap<usize, TagValue>,
     pending: Pending,
 }
 
 impl OnChange {
-    fn frames(&mut self, now: DateTime<Utc>, obs: Vec<Obs>) -> Vec<Fired> {
+    fn frames(&mut self, now: Timestamp, obs: Vec<Obs>) -> Vec<Fired> {
         for o in &obs {
             self.delivered.insert(o.tag, o.cur.clone());
         }
@@ -150,7 +150,7 @@ impl OnChange {
         }
     }
 
-    fn flush(&mut self, now: DateTime<Utc>) -> Vec<Fired> {
+    fn flush(&mut self, now: Timestamp) -> Vec<Fired> {
         match self.pending.take(now) {
             Some(obs) => self.frames(now, obs),
             None => vec![],
@@ -160,21 +160,21 @@ impl OnChange {
 
 #[derive(Debug)]
 struct Interval {
-    every: Duration,
+    every: Span,
     align: Align,
-    offset: Duration,
-    next: DateTime<Utc>,
+    offset: Span,
+    next: Timestamp,
 }
 
 impl Interval {
     /// The first firing time strictly after `now`.
-    fn after(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+    fn after(&self, now: Timestamp) -> Timestamp {
         match self.align {
             Align::None => now + self.every,
             Align::WallClock => {
-                let (every, off) = (self.every.num_milliseconds(), self.offset.num_milliseconds());
-                let k = (now.timestamp_millis() - off).div_euclid(every) + 1;
-                DateTime::from_timestamp_millis(k * every + off).unwrap_or(now + self.every)
+                let (every, off) = (self.every.as_millis() as i64, self.offset.as_millis() as i64);
+                let k = (now.unix_millis() - off).div_euclid(every) + 1;
+                Timestamp::from_unix_millis(k * every + off).unwrap_or(now + self.every)
             }
         }
     }
@@ -195,13 +195,13 @@ struct EventTrig {
 
 #[derive(Debug)]
 struct Batch {
-    window: Option<Duration>,
+    window: Option<Span>,
     max: Option<usize>,
     flush: Flush,
     buf: Vec<Obs>,
     last: HashMap<usize, TagValue>,
     /// When the open window ends (`None`: no window is open).
-    ends: Option<DateTime<Utc>>,
+    ends: Option<Timestamp>,
 }
 
 #[derive(Debug)]
@@ -222,8 +222,8 @@ pub struct Trigger {
 
 impl Trigger {
     /// Start a trigger at `now`. The spec must have passed `config::streams` validation.
-    pub fn new(spec: &TriggerSpec, now: DateTime<Utc>) -> Trigger {
-        let ms = Duration::milliseconds;
+    pub fn new(spec: &TriggerSpec, now: Timestamp) -> Trigger {
+        let ms = Span::from_millis;
         let inner = match spec {
             TriggerSpec::OnChange { deadband, per, heartbeat_ms } => {
                 let heartbeat = heartbeat_ms.map(ms);
@@ -268,7 +268,7 @@ impl Trigger {
     }
 
     /// Value changes of selected tags (as they come from one write of a device, in order).
-    pub fn changes(&mut self, now: DateTime<Utc>, changes: &[(usize, TagValue)]) -> Vec<Fired> {
+    pub fn changes(&mut self, now: Timestamp, changes: &[(usize, TagValue)]) -> Vec<Fired> {
         match &mut self.inner {
             Inner::OnChange(t) => {
                 for (tag, tv) in changes {
@@ -346,7 +346,7 @@ impl Trigger {
     }
 
     /// Time has passed: due intervals, heartbeats, held changes, batch windows.
-    pub fn tick(&mut self, now: DateTime<Utc>, cur: Current) -> Vec<Fired> {
+    pub fn tick(&mut self, now: Timestamp, cur: Current) -> Vec<Fired> {
         match &mut self.inner {
             Inner::OnChange(t) => {
                 let mut out = t.flush(now);
@@ -411,7 +411,7 @@ impl Trigger {
 
     /// The change bus lagged: changes were lost. Rebuild from the snapshot: `on_change` and `batch` give one frame
     /// with every selected tag marked `resync`; `quality_change` takes the snapshot as its new baseline.
-    pub fn resync(&mut self, now: DateTime<Utc>, cur: Current) -> Vec<Fired> {
+    pub fn resync(&mut self, now: Timestamp, cur: Current) -> Vec<Fired> {
         match &mut self.inner {
             Inner::OnChange(t) => {
                 t.pending = Pending { held: BTreeMap::new(), last_fire: Some(now) };
@@ -437,7 +437,7 @@ impl Trigger {
     }
 
     /// The next time `tick` has something to do (the engine sleeps until then); `None` while idle.
-    pub fn next_wakeup(&self) -> Option<DateTime<Utc>> {
+    pub fn next_wakeup(&self) -> Option<Timestamp> {
         match &self.inner {
             Inner::OnChange(t) => [t.pending.due(), t.heartbeat_due].into_iter().flatten().min(),
             Inner::Interval(t) => Some(t.next),
@@ -456,15 +456,14 @@ fn batch_frame(samples: Vec<Obs>, resync: bool) -> Fired {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use opentag_core::value::Quality as Q;
     use serde_json::json;
 
-    fn t0() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()
+    fn t0() -> Timestamp {
+        Timestamp::utc(2026, 12, 1, 10, 0, 0).unwrap()
     }
-    fn at(ms: i64) -> DateTime<Utc> {
-        t0() + Duration::milliseconds(ms)
+    fn at(ms: i64) -> Timestamp {
+        t0() + Span::from_millis(ms)
     }
     fn f(v: f64) -> TagValue {
         TagValue::new(Some(Value::Float(v)), Q::Good, Some(t0()))

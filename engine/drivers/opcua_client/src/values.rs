@@ -6,6 +6,7 @@
 //! the same whichever way it arrived.
 
 use opcua::types::{DataValue, StatusCode, Variant};
+use opentag_core::time::Timestamp;
 
 use opentag_core::config::arrays::{dims_text, element_count};
 use opentag_core::config::DType;
@@ -130,12 +131,17 @@ pub fn decode_array(dtype: DType, dims: &[u32], v: &Variant) -> Result<Value, St
     Ok(shape(flat, dims))
 }
 
+/// `ticks` is exact for every time the 64 bits of OPC UA can hold.
+fn utc_of(t: opcua::types::DateTime) -> Timestamp {
+    Timestamp::from_filetime(t.ticks())
+}
+
 /// A Variant as the tag's dtype. `Err` is the decode failure (bad_decode).
 pub fn decode_value(dtype: DType, v: &Variant) -> Result<Value, String> {
     if dtype == DType::Date {
         // a DateTime, or a string that is one (ISO 8601); a number is not a date
         return match v {
-            Variant::DateTime(t) => Ok(date_value(t.as_chrono())),
+            Variant::DateTime(t) => Ok(date_value(utc_of(**t))),
             Variant::String(s) => s
                 .value()
                 .as_deref()
@@ -197,7 +203,7 @@ fn variant_name(v: &Variant) -> &'static str {
 /// One node's DataValue as a tag's store entry: what a Read returned, or what a monitored item was notified of.
 pub fn data_value_to_tag(dv: &DataValue, reading: &Reading) -> TagValue {
     let status = dv.status.unwrap_or(StatusCode::Good);
-    let ts = dv.source_timestamp.or(dv.server_timestamp).map(|t| t.as_chrono());
+    let ts = dv.source_timestamp.or(dv.server_timestamp).map(utc_of);
     let quality = status_quality(status);
     if quality != Quality::Good {
         return TagValue::bad(quality, ts);
@@ -228,13 +234,13 @@ mod tests {
 
     #[test]
     fn the_dtypes_of_d470() {
-        use chrono::TimeZone;
+        use opentag_core::time::Timestamp;
         assert_eq!(decode_value(DType::Int8, &Variant::from(-128i8)), Ok(Value::Int(-128)));
         assert_eq!(decode_value(DType::Uint8, &Variant::from(255u8)), Ok(Value::Int(255)));
         assert_eq!(decode_value(DType::Int8, &Variant::from(200u8)), Err("200 does not fit int8".into()));
         assert_eq!(decode_value(DType::Uint8, &Variant::from(256i32)), Err("256 does not fit uint8".into()));
-        let t = chrono::Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
-        let ua = opcua::types::DateTime::from(t);
+        let t = Timestamp::utc(2026, 11, 16, 10, 15, 0).unwrap();
+        let ua = opcua::types::DateTime::from(t.filetime());
         assert_eq!(decode_value(DType::Date, &Variant::from(ua)), Ok(Value::Str("2026-11-16T10:15:00.000Z".into())));
         assert_eq!(
             decode_value(DType::Date, &Variant::from("2026-11-16T11:15:00+01:00")),
@@ -304,12 +310,14 @@ mod tests {
         let wrong = data_value_to_tag(&dv, &Reading { dtype: DType::Int16, dims: Some(vec![4]) });
         assert_eq!((wrong.quality, wrong.value), (Quality::BadDecode, None));
         // an array of dates
-        use chrono::TimeZone;
-        let t = chrono::Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let t = Timestamp::utc(2026, 11, 16, 10, 15, 0).unwrap();
         let stamps = Variant::from(
             Array::new(
                 VariantScalarTypeId::DateTime,
-                vec![Variant::from(opcua::types::DateTime::from(t)), Variant::from(opcua::types::DateTime::from(t))],
+                vec![
+                    Variant::from(opcua::types::DateTime::from(t.filetime())),
+                    Variant::from(opcua::types::DateTime::from(t.filetime())),
+                ],
             )
             .unwrap(),
         );

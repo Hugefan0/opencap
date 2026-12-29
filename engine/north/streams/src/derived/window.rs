@@ -253,7 +253,7 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
+    use opentag_core::time::Timestamp;
 
     use super::*;
 
@@ -404,7 +404,7 @@ mod tests {
     // ---- windows on the clock
 
     fn at(s: &str) -> i64 {
-        DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+        Timestamp::parse(s).unwrap().unix_millis()
     }
 
     /// Hours of a zone, and a push that gives only the time on the wall: the monotonic clock runs beside it.

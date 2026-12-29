@@ -13,6 +13,7 @@ use opentag_core::config::{DType, Device, Tag};
 use opentag_core::driver::{BlockRef, BrowseRequest, Driver};
 use opentag_core::health::{HealthStatus, State};
 use opentag_core::store::{DeviceWriter, TagStore};
+use opentag_core::time::Span;
 use opentag_core::value::{now_utc, Quality, TagValue, Value};
 use opentag_driver_dnp3::DnpDriver;
 use opentag_north::plugin::{DeviceStatusReader, NorthContext, NorthPlugin};
@@ -178,10 +179,7 @@ async fn changes_reach_the_master_as_events_with_the_time_of_the_value() {
     assert_eq!(v["count"].value, Some(Value::Int(4_000_000_001)));
     for name in ["run", "level", "temp", "count"] {
         let t = v[name].source_ts.unwrap();
-        assert!(
-            t >= before - chrono::Duration::milliseconds(5) && t <= now_utc(),
-            "{name}: the time of the event: {t}"
-        );
+        assert!(t >= before - Span::from_millis(5) && t <= now_utc(), "{name}: the time of the event: {t:?}");
     }
     // the master confirmed: nothing is offered twice (the counters of the outstation say how many requests were READs)
     let again = read(&mut d, &block).await;

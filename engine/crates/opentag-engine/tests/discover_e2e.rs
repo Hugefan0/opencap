@@ -2,6 +2,7 @@
 //! the person sees, what the audit log and the log of the engine say, and, seen from the devices, what was sent and that nothing is
 //! sent any more after the end.
 
+use opentag_core::time::Span;
 use opentag_testkit::{EnipOptions, EnipSim, UdpBehaviour};
 use serde_json::{json, Value};
 
@@ -43,7 +44,7 @@ fn recorded(node: &Node) -> Vec<Value> {
 mod range {
     use std::net::Ipv4Addr;
 
-    use chrono::{DateTime, Utc};
+    use opentag_core::time::Timestamp;
 
     use super::*;
 
@@ -120,9 +121,9 @@ mod range {
         let of_it = ["who", "action", "target", "detail"].map(|key| entry[key].clone());
         let detail = json!({"driver": "ab_logix", "range": range, "addresses": 6, "timeout_ms": 500});
         assert_eq!(of_it, [json!("ada"), json!("discovery.start"), json!("Line 1"), detail]);
-        let written: DateTime<Utc> = entry["ts"].as_str().unwrap().parse().unwrap();
-        let asked = Utc::now() - plc.datagrams()[0].at.elapsed();
-        assert!(written < asked, "written {written}, asked {asked}");
+        let written: Timestamp = Timestamp::parse(entry["ts"].as_str().unwrap()).unwrap();
+        let asked = Timestamp::now() - Span::try_from(plc.datagrams()[0].at.elapsed()).unwrap();
+        assert!(written < asked, "written {written:?}, asked {asked:?}");
         assert!(node.audit_verify());
 
         let started = logged(&node, "discovery.started", ["level", "who", "channel", "driver", "range", "addresses"]);
@@ -207,10 +208,10 @@ mod range {
         let cancelled = logged(&node, "discovery.cancelled", ["channel", "by"]);
         assert_eq!(cancelled, [[json!("Line 1"), json!("engine_stopping")]]);
         assert_eq!(node.logged("discovery.cancelled")[0]["asked"], json!(questions(&line)));
-        let at = |event| node.logged(event)[0]["timestamp"].as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+        let at = |event| Timestamp::parse(node.logged(event)[0]["timestamp"].as_str().unwrap()).unwrap();
         let (stopping, ended, stopped) = (at("poller_stopping"), at("discovery.cancelled"), at("poller_stopped"));
         assert!(stopping <= ended && ended <= stopped);
-        assert!((stopped - stopping).num_milliseconds() > 4000, "the request has held up the stop");
+        assert!((stopped - stopping).as_millis() > 4000, "the request has held up the stop");
     }
 }
 

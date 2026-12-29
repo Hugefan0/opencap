@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 
 use opentag_core::config::settings_edit::Rights;
@@ -173,12 +173,12 @@ async fn confirm_batch(
 
 /// The time the client made the request at: `Date`, or `X-Request-Date` from a browser, which does not let a page set
 /// `Date`. With both, they must agree.
-fn client_time(headers: &HeaderMap) -> Result<DateTime<Utc>, Refusal> {
+fn client_time(headers: &HeaderMap) -> Result<Timestamp, Refusal> {
     let bad = |text: String| Refusal::new(Code::BadRequest, text);
     let time = |name: &str| {
         let text = headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|text| !text.is_empty());
-        let time = text.map(DateTime::parse_from_rfc2822).transpose();
-        time.map(|time| time.map(|time| time.with_timezone(&Utc))).map_err(|_| {
+        let time = text.map(Timestamp::parse_header).transpose();
+        time.map_err(|_| {
             bad(format!("the {name} header is not an RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`"))
         })
     };
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn the_request_time_comes_from_date_or_x_request_date() {
         let at = "Tue, 01 Dec 2026 10:00:00 GMT";
-        let want = DateTime::parse_from_rfc2822(at).unwrap().with_timezone(&Utc);
+        let want = Timestamp::parse_header(at).unwrap();
         assert_eq!(client_time(&headers(&[("date", at)])).unwrap(), want);
         assert_eq!(client_time(&headers(&[("x-request-date", at)])).unwrap(), want, "a browser cannot set Date");
         assert_eq!(client_time(&headers(&[("date", at), ("x-request-date", at)])).unwrap(), want);
@@ -295,6 +295,55 @@ mod tests {
             let refused = client_time(&headers(none)).unwrap_err();
             assert_eq!(refused.code, Code::BadRequest);
             assert!(refused.message.contains("X-Request-Date"), "{}", refused.message);
+        }
+    }
+
+    /// Pinned while the engine still used chrono (D-785).
+    #[test]
+    fn a_request_date_is_read_or_refused_as_before() {
+        for (text, want) in [
+            ("Tue, 01 Dec 2026 10:00:00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("tue, 1 dec 2026 10:00:00 gmt", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue,1 Dec 2026 10:00:00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("1 Dec 2026 10:00:00 +0000", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10 : 00 : 00 GMT", None),
+            ("Tue,  01  Dec  2026  10:00:00  GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10 : 00 :00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 26 10:00:00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 126 10:00:00 GMT", Some("2026-12-01T10:00:00.000Z")),
+            ("01 Dec 70 10:00:00 GMT", Some("1970-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 UT", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 Z", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 A", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 EST", Some("2026-12-01T15:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 PDT", Some("2026-12-01T17:00:00.000Z")),
+            ("Tue, 01 Dec 2026 15:30:00 +0530", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 -0000", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 GMT (a (nested) comment)", Some("2026-12-01T10:00:00.000Z")),
+            ("Tue, 01 Dec 2026 10:00:00 GMT (one) (two)", Some("2026-12-01T10:00:00.000Z")),
+            ("Sat, 31 Dec 2016 23:59:60 GMT", Some("2016-12-31T23:59:60.000Z")),
+            ("Wed, 01 Dec 2026 10:00:00 GMT", None),
+            ("Tue, 01 Dec 2026 10:00:00", None),
+            ("Tue, 01 Dec 2026 10:00:00 CET", None),
+            ("Tue, 01 Dec 2026 10:00:00 J", None),
+            ("Tue, 01 Dec 2026 10:00:00 +05:30", None),
+            ("Tue, 01 Dec 2026 10:00:00 +2400", None),
+            ("Tue, 01 Dec 2026 10:00:00 +0060", None),
+            ("Tue, 01 Dec 2026 10:00:00.5 GMT", None),
+            ("Tue, 01 Dec 2026 10:00:61 GMT", None),
+            ("Tue, 01 Dec 2026 24:00:00 GMT", None),
+            ("Tue, 01 Dec 2026 1:00:00 GMT", None),
+            ("Tue, 001 Dec 2026 10:00:00 GMT", None),
+            ("Tue, 31 Nov 2026 10:00:00 GMT", None),
+            ("Tue, 01 Dec 2026 10:00:00 GMT and more", None),
+            ("Tuesday, 01 Dec 2026 10:00:00 GMT", None),
+            ("Tuesday, 01-Dec-26 10:00:00 GMT", None),
+            ("Tue Dec  1 10:00:00 2026", None),
+            ("2026-12-01T10:00:00Z", None),
+        ] {
+            let got = client_time(&headers(&[("date", text)]));
+            assert_eq!(got.ok().map(opentag_core::value::iso_utc).as_deref(), want, "{text}");
         }
     }
 }

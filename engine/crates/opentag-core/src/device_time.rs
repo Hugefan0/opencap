@@ -14,10 +14,8 @@
 //!
 //! The vectors are `tests/conformance/timezones/device_time/`.
 
-use chrono::{DateTime, FixedOffset, LocalResult, NaiveDateTime, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
-
 use crate::pyfmt::py_repr_str;
+use crate::time::{days, Civil, Meaning, Span, Timestamp, Zone};
 
 const MAX_OFFSET_S: i32 = 14 * 3600;
 
@@ -45,12 +43,13 @@ impl Fold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceZone {
     Utc,
-    Fixed(FixedOffset),
-    Named(Tz),
+    /// Seconds ahead of UTC.
+    Fixed(i32),
+    Named(Zone),
 }
 
 /// `+05:30`, `-0800`, `+02`: a sign, hours, optional minutes (with or without a colon).
-fn parse_offset(text: &str) -> Option<FixedOffset> {
+fn parse_offset(text: &str) -> Option<i32> {
     let (sign, rest) = match text.as_bytes().first()? {
         b'+' => (1, &text[1..]),
         b'-' => (-1, &text[1..]),
@@ -67,7 +66,7 @@ fn parse_offset(text: &str) -> Option<FixedOffset> {
     if minutes > 59 || seconds > MAX_OFFSET_S {
         return None;
     }
-    FixedOffset::east_opt(sign * seconds)
+    Some(sign * seconds)
 }
 
 impl DeviceZone {
@@ -76,9 +75,9 @@ impl DeviceZone {
         if let Some(off) = parse_offset(text) {
             return Ok(DeviceZone::Fixed(off));
         }
-        match text.parse::<Tz>() {
-            Ok(Tz::UTC) => Ok(DeviceZone::Utc),
-            Ok(tz) => Ok(DeviceZone::Named(tz)),
+        match text.parse::<Zone>() {
+            Ok(zone) if zone == Zone::UTC => Ok(DeviceZone::Utc),
+            Ok(zone) => Ok(DeviceZone::Named(zone)),
             Err(_) => Err(format!(
                 "{} is not an IANA time zone name or a fixed offset (+HH:MM, -HH:MM, up to 14:00)",
                 py_repr_str(text)
@@ -87,24 +86,23 @@ impl DeviceZone {
     }
 
     /// The device's local time as the UTC instant, and what DST did to it.
-    pub fn local_to_utc(&self, local: NaiveDateTime) -> (DateTime<Utc>, Fold) {
+    pub fn local_to_utc(&self, local: Civil) -> (Timestamp, Fold) {
+        let shown = local.as_utc();
+        let behind = |offset: i32| shown - Span::from_secs(offset.into());
         match self {
-            DeviceZone::Utc => (local.and_utc(), Fold::None),
-            DeviceZone::Fixed(off) => {
-                (off.from_local_datetime(&local).single().expect("a fixed offset is unambiguous").to_utc(), Fold::None)
-            }
-            DeviceZone::Named(tz) => match tz.from_local_datetime(&local) {
-                LocalResult::Single(t) => (t.to_utc(), Fold::None),
-                LocalResult::Ambiguous(first, _) => (first.to_utc(), Fold::Ambiguous),
-                LocalResult::None => {
+            DeviceZone::Utc => (shown, Fold::None),
+            DeviceZone::Fixed(offset) => (behind(*offset), Fold::None),
+            DeviceZone::Named(zone) => match zone.when(local) {
+                Meaning::One(t) => (t, Fold::None),
+                Meaning::Two(first, _) => (first, Fold::Ambiguous),
+                Meaning::Never => {
                     // read it with the offset in force a day earlier, which is the one before the jump
-                    let before = *tz
-                        .from_local_datetime(&(local - chrono::Duration::days(1)))
-                        .earliest()
-                        .expect("a day earlier exists")
-                        .offset();
-                    let off = before.fix();
-                    (off.from_local_datetime(&local).single().expect("fixed").to_utc(), Fold::Gap)
+                    let day_before = match zone.when((shown - days(1)).civil()) {
+                        Meaning::One(t) | Meaning::Two(t, _) => t,
+                        // no zone jumps on two days that follow each other
+                        Meaning::Never => shown - days(1),
+                    };
+                    (behind(zone.offset(day_before)), Fold::Gap)
                 }
             },
         }
@@ -131,7 +129,7 @@ mod tests {
     fn offsets_parse_strictly() {
         for (text, secs) in [("+05:30", 19_800), ("-0800", -28_800), ("+02", 7_200), ("+14:00", 50_400), ("-00:00", 0)]
         {
-            assert_eq!(parse_offset(text).map(|o| o.local_minus_utc()), Some(secs), "{text}");
+            assert_eq!(parse_offset(text), Some(secs), "{text}");
         }
         for text in ["", "+", "05:30", "+5", "+15:00", "+05:60", "+0530:", "+05:3", "UTC+5", "+05 30", "+٠٥"] {
             assert!(parse_offset(text).is_none(), "{text:?}");

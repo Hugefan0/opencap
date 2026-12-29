@@ -27,6 +27,7 @@ use tracing::{debug, warn};
 use opentag_core::config::{Device, Tag};
 use opentag_core::decode::tag_values;
 use opentag_core::driver::{Block, Driver, DriverError, Plan, ReadResult};
+use opentag_core::time::Timestamp;
 use opentag_core::value::now_utc;
 use opentag_driver_ab_pccc::status::{is_config_status, pccc_status_text};
 use opentag_driver_ab_pccc::{decode_block, plan_pccc, PcccBlock, PcccParams};
@@ -88,7 +89,7 @@ impl AbDf1Driver {
         cmd: u8,
         function: Vec<u8>,
         what: &str,
-    ) -> Result<(Df1Message, chrono::DateTime<chrono::Utc>), DriverError> {
+    ) -> Result<(Df1Message, Timestamp), DriverError> {
         let where_ = self.where_();
         let (timeout, p) = (self.timeout(), self.params.clone());
         let ack = Duration::from_millis(p.effective_ack_timeout_ms(self.device.timeout_ms).max(1) as u64);

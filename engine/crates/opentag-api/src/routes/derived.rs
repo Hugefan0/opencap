@@ -23,6 +23,7 @@ use crate::view::DerivedFailure;
 use crate::work::off_runtime;
 
 use super::lists;
+use opentag_core::time::Timestamp;
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
@@ -111,7 +112,7 @@ async fn preview(State(app): State<App>, JsonBody(body): JsonBody) -> Answer {
         readings.push((path.clone(), value.map_or_else(Reading::never, Reading::from_json)));
     }
     let dtype_of = |path: &str| dtype_of(&app, path);
-    let (compiled, result) = evaluate(&spec, &readings, &dtype_of, chrono::Utc::now()).await;
+    let (compiled, result) = evaluate(&spec, &readings, &dtype_of, Timestamp::now()).await;
     let reading_of = |path: &str| readings.iter().find(|(p, _)| p == path).map(|(_, reading)| reading.to_json());
     let inputs: Vec<Value> = spec
         .inputs

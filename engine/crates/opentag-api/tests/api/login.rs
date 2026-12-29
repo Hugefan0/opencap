@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use opentag_core::accounts::{By, Patch};
 use opentag_core::config::Role;
+use opentag_core::time::Timestamp;
 use serde_json::{json, Value};
 
 use crate::client::{
@@ -135,7 +136,7 @@ async fn what_an_account_is_let_in_with_ends_when_it_is_changed() {
                 (Value::Null, false) => drop(a.delete("/api/v1/users/WALL").by(ADMIN).await.expect(200)),
                 (change, false) => drop(a.patch("/api/v1/users/WALL").by(ADMIN).json(change.clone()).await.expect(200)),
                 (change, true) => {
-                    let by = By::CommandLine { user: "root", now: chrono::Utc::now() };
+                    let by = By::CommandLine { user: "root", now: Timestamp::now() };
                     let other = accounts_in(&d);
                     let patch = Patch {
                         role: change["role"].as_str().map(|_| Role::Operator),
@@ -176,7 +177,7 @@ async fn a_session_ends_also_when_its_account_was_disabled_and_enabled_between_t
     let a = Api::with(Arc::new(Engine::default()), auth.clone(), &d);
     let of_the_viewer = session(&a, VIEWER, &password(VIEWER)).await;
     let other = session(&a, OPERATOR, &password(OPERATOR)).await;
-    let (by, shell) = (By::CommandLine { user: "root", now: chrono::Utc::now() }, accounts_in(&d));
+    let (by, shell) = (By::CommandLine { user: "root", now: Timestamp::now() }, accounts_in(&d));
     for enabled in [Some(false), Some(true)] {
         shell.change(&by, VIEWER, &Patch { enabled, ..Patch::default() }, &|_, _| Ok(())).unwrap();
     }

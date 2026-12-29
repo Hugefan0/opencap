@@ -69,7 +69,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
@@ -95,6 +94,7 @@ use crate::registry::DevicePlan;
 use crate::scheduler::{DeviceSchedule, START_JITTER};
 use crate::store::{DeviceWriter, Snapshot, TagIndex, TagLayout, TagStore};
 use crate::sync::lock;
+use crate::time::Timestamp;
 use crate::turn::{TurnGroups, TurnStatus};
 use crate::value::{mono, now_utc, Quality, TagValue, Value};
 use crate::wire::{OnWire, Wire};
@@ -317,7 +317,7 @@ impl Shared {
         }
     }
 
-    fn clock(&self) -> DateTime<Utc> {
+    fn clock(&self) -> Timestamp {
         self.opts.clock.as_ref().map(|c| c()).unwrap_or_else(now_utc)
     }
 
@@ -473,11 +473,11 @@ struct Registered {
     max_age: StdMutex<Vec<(TagIndex, f64)>>,
     /// When each tag (by index) was last read good, kept only for a driver whose `source_ts` is the device's own
     /// time ([`Driver::stale_by_read_time`]); empty otherwise.
-    read_at: StdMutex<Vec<Option<DateTime<Utc>>>>,
+    read_at: StdMutex<Vec<Option<Timestamp>>>,
 }
 
 impl Registered {
-    fn note_read(&self, values: &IndexMap<String, TagValue>, now: DateTime<Utc>) {
+    fn note_read(&self, values: &IndexMap<String, TagValue>, now: Timestamp) {
         let mut read_at = lock(&self.read_at);
         for (name, v) in values {
             let Some(i) = self.writer.index_of(name).map(|i| i as usize) else { continue };
@@ -491,7 +491,7 @@ impl Registered {
         }
     }
 
-    fn expire(&self, now: DateTime<Utc>) {
+    fn expire(&self, now: Timestamp) {
         let read_at = lock(&self.read_at);
         self.writer.expire_indexed(now, &lock(&self.max_age), (!read_at.is_empty()).then_some(read_at.as_slice()));
     }
@@ -823,7 +823,7 @@ impl Runner {
         }
         let reg = self.registered(w);
         let now = w.clock();
-        let mut fallback_ts: Option<DateTime<Utc>> = None;
+        let mut fallback_ts: Option<Timestamp> = None;
         let mut run: IndexMap<String, TagValue> = IndexMap::new();
         let (mut written, mut unknown) = (0u64, 0usize);
         let flush = |run: &mut IndexMap<String, TagValue>| {
@@ -1012,7 +1012,7 @@ impl Runner {
 
     /// A subscribed tag is as fresh as its subscription: while that shows signs of life, each tag it
     /// delivers counts as read now (ADR-0006's "no good read within 3 x rate", D-326 and D-460).
-    fn refresh_subscribed(&self, reg: &Registered, now: DateTime<Utc>) {
+    fn refresh_subscribed(&self, reg: &Registered, now: Timestamp) {
         let Some(push) = &self.push else { return };
         let live = lock(&push.live);
         let Some(live) = live.as_ref() else { return };
@@ -1306,7 +1306,7 @@ impl Runner {
         sink: Sink,
     ) -> IndexMap<String, TagValue> {
         let mut out = IndexMap::new();
-        let mut fallback_ts: Option<DateTime<Utc>> = None;
+        let mut fallback_ts: Option<Timestamp> = None;
         for name in block.tags() {
             out.insert(name.clone(), self.finish_to(w, name, result.get(name), &mut fallback_ts, sink));
         }
@@ -1316,13 +1316,7 @@ impl Runner {
     /// One value as a driver gave it -> the value the store takes, for a polled and a pushed value alike:
     /// a missing value or a good one without a value is `bad_decode`, a bad one keeps its quality, a good
     /// one is scaled and gets `source_ts` (the driver's, else the clock's, once per batch).
-    fn finish(
-        &self,
-        w: &Shared,
-        name: &str,
-        tv: Option<&TagValue>,
-        fallback_ts: &mut Option<DateTime<Utc>>,
-    ) -> TagValue {
+    fn finish(&self, w: &Shared, name: &str, tv: Option<&TagValue>, fallback_ts: &mut Option<Timestamp>) -> TagValue {
         self.finish_to(w, name, tv, fallback_ts, Sink::Device)
     }
 
@@ -1333,7 +1327,7 @@ impl Runner {
         w: &Shared,
         name: &str,
         tv: Option<&TagValue>,
-        fallback_ts: &mut Option<DateTime<Utc>>,
+        fallback_ts: &mut Option<Timestamp>,
         sink: Sink,
     ) -> TagValue {
         let Some(tv) = tv else { return TagValue::bad(Quality::BadDecode, None) };
@@ -1597,7 +1591,7 @@ impl Runner {
         let max_age =
             writer.layout().names().enumerate().map(|(i, _)| (i as TagIndex, STALE_FACTOR * rate_s)).collect();
         // when each tag was last read, by name, from the registration this one replaces
-        let carried: Vec<Option<DateTime<Utc>>> = match dynamic.registered() {
+        let carried: Vec<Option<Timestamp>> = match dynamic.registered() {
             Some(old) => {
                 let old_at = lock(&old.read_at);
                 writer

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use opentag_core::time::Timestamp;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
@@ -101,7 +101,7 @@ pub struct Peer {
 pub struct Notice {
     pub values: Vec<(PropertyRef, Vec<BacValue>)>,
     /// arrival time (ADR-0006: BACnet present values carry no time)
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub heard: Instant,
     /// counts the notices of this device: a newer one has a larger number
     pub number: u64,
@@ -381,7 +381,7 @@ impl Link {
         });
         lock(&hub.slots).push(Arc::downgrade(&slot));
         // not from 0 every time: a late reply of an earlier connection should not match
-        let invoke = (now_utc().timestamp_subsec_micros() % 251) as u8;
+        let invoke = (now_utc().nanos() / 1000 % 251) as u8;
         Ok(Link { hub, slot, heard, invoke, renewal: None })
     }
 

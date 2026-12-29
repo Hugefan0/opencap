@@ -37,6 +37,7 @@ use super::store;
 use super::writer::check_if_match;
 use super::writes::{ConfigWriter, WriteFailure};
 use crate::files;
+use crate::time::{Digits, Timestamp};
 
 pub const STAGING_DIR: &str = ".import-staging";
 pub const STAGED_FILE: &str = "staged.json";
@@ -201,11 +202,11 @@ pub fn devices_file_diff(old: &Json, new: &Json) -> Json {
 // ---------------------------------------------------------------------------------------------- the staging
 
 pub(super) fn now_s() -> i64 {
-    chrono::Utc::now().timestamp()
+    Timestamp::now().unix_secs()
 }
 
 pub(super) fn iso(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0).map_or_else(String::new, |d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    Timestamp::from_unix(ts, 0).map_or_else(String::new, |d| d.rfc3339(Digits::Secs))
 }
 
 fn is_id(s: &str) -> bool {

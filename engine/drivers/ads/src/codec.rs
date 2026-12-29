@@ -25,6 +25,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use opentag_core::time::Timestamp;
+
 /// The AMS/TCP header: two reserved bytes and the length of the AMS header and data.
 pub const TCP_HEADER: usize = 6;
 /// The AMS header.
@@ -399,10 +401,10 @@ pub struct Stamp {
 const FILETIME_UNIX_EPOCH_S: u64 = 11_644_473_600;
 
 /// A FILETIME as a UTC time; `None` for 0 and for a value that is not a time (before 1970 or past the year 9999).
-pub fn filetime_to_utc(filetime: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+pub fn filetime_to_utc(filetime: u64) -> Option<Timestamp> {
     let secs = (filetime / 10_000_000).checked_sub(FILETIME_UNIX_EPOCH_S).filter(|s| *s <= 253_402_300_799)?;
     let nanos = (filetime % 10_000_000) as u32 * 100;
-    chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, nanos)
+    Timestamp::from_unix(i64::try_from(secs).ok()?, nanos)
 }
 
 /// The stream of a DeviceNotification (command 8): length, number of stamps, then per stamp the FILETIME, the number of
@@ -662,7 +664,7 @@ mod tests {
     fn a_filetime_is_a_utc_time() {
         // 2026-01-01T00:00:00Z
         let t = filetime_to_utc((1_767_225_600 + 11_644_473_600) * 10_000_000 + 1_234_567).unwrap();
-        assert_eq!(t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true), "2026-01-01T00:00:00.123456700Z");
+        assert_eq!((t.unix_secs(), t.nanos()), (1_767_225_600, 123_456_700));
         assert_eq!(filetime_to_utc(0), None, "the PLC sent no time");
         assert_eq!(filetime_to_utc(10_000_000 * 11_644_473_599), None, "before 1970");
         assert_eq!(filetime_to_utc(u64::MAX), None, "past the year 9999");

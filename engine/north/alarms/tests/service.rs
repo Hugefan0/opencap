@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 
 use opentag_alarms::{AckError, AckFailure, ActiveQuery, AlarmState, Event, Filter, HistoryQuery, Now, Service, Sort};
 use opentag_core::config::alarms::{AlarmKind, AlarmSpec, AlarmsNodeCfg, ConditionKind, LimitSpec, Limits};
@@ -51,7 +51,7 @@ fn trip() -> AlarmSpec {
 }
 
 fn at(s: u32) -> Now {
-    Now { ms: i64::from(s) * 1000, utc: Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, s).unwrap() }
+    Now { ms: i64::from(s) * 1000, utc: Timestamp::utc(2026, 12, 3, 10, 0, 0).unwrap() + Span::from_secs(s.into()) }
 }
 
 fn open(dir: &Dir, defs: &[AlarmSpec]) -> std::sync::Arc<Service> {

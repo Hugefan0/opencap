@@ -14,7 +14,7 @@ use std::net::Ipv4Addr;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::SecondsFormat;
+use opentag_core::time::Digits;
 use serde_json::{json, Value};
 
 use opentag_core::config::driver_info;
@@ -185,7 +185,7 @@ fn shown(channel: &str, run: Option<&DiscoveryRun>, project: Project) -> Value {
     let devices: Vec<Value> = run.devices.iter().map(device).collect();
     let range = &run.request.range;
     json!({"channel": channel, "state": state, "driver": run.request.driver, "range": range.to_string(),
-           "started_at": run.started_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+           "started_at": run.started_at.rfc3339(Digits::Secs),
            "elapsed_ms": run.elapsed.as_millis() as u64, "addresses": range.addresses().len(), "asked": run.asked,
            "limit_reached": range.limit_reached(), "error": error, "devices": devices})
 }

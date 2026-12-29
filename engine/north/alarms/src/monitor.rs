@@ -256,15 +256,15 @@ fn state_raw(state: Option<&StateValue>, value: Option<&Value>) -> Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use opentag_core::config::alarms::{LimitSpec, Limits, OnBadQuality, RatePer};
+    use opentag_core::time::Timestamp;
 
     fn good(v: f64) -> TagValue {
-        TagValue::good(Value::Float(v), Utc::now())
+        TagValue::good(Value::Float(v), Timestamp::now())
     }
 
     fn bad() -> TagValue {
-        TagValue::bad(Quality::BadComm, Some(Utc::now()))
+        TagValue::bad(Quality::BadComm, Some(Timestamp::now()))
     }
 
     fn limit_spec() -> AlarmSpec {
@@ -319,7 +319,7 @@ mod tests {
         let never = TagValue::bad(Quality::Stale, None);
         assert_eq!(changes(m.observe(&never, 0)), []);
         assert_eq!(changes(m.observe(&bad(), 1)), [(ConditionKind::Bad, Event::Activated)]);
-        assert_eq!(changes(m.observe(&TagValue::bad(Quality::Stale, Some(Utc::now())), 2)), []);
+        assert_eq!(changes(m.observe(&TagValue::bad(Quality::Stale, Some(Timestamp::now())), 2)), []);
         assert_eq!(changes(m.observe(&good(50.0), 3)), [(ConditionKind::Bad, Event::Cleared)]);
     }
 
@@ -327,7 +327,7 @@ mod tests {
     fn digital_states() {
         let case = |state: Option<StateValue>, v: Value, want: Raw| {
             let spec = AlarmSpec { state: state.clone(), ..AlarmSpec::new("d", "P/D/T", AlarmKind::Digital) };
-            let got = raw(&spec, ConditionKind::State, &TagValue::good(v.clone(), Utc::now()), None);
+            let got = raw(&spec, ConditionKind::State, &TagValue::good(v.clone(), Timestamp::now()), None);
             assert_eq!(got, want, "{state:?} {v:?}");
         };
         case(None, Value::Bool(true), Raw::Set);

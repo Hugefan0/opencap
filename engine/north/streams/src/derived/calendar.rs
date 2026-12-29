@@ -11,8 +11,7 @@
 //!
 //! It reads no clock: the caller hands it the time.
 
-use chrono::{DateTime, LocalResult, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
+use opentag_core::time::{Meaning, Timestamp, Zone};
 
 const DAY_MS: i64 = 86_400_000;
 const WEEK_MS: i64 = 7 * DAY_MS;
@@ -21,13 +20,13 @@ const MONDAY_MS: i64 = 3 * DAY_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Calendar {
-    zone: Tz,
+    zone: Zone,
     span_ms: i64,
 }
 
 impl Calendar {
     /// `span_ms` divides a day, or is a week (`DerivedSpec::validate`).
-    pub fn new(zone: Tz, span_ms: i64) -> Calendar {
+    pub fn new(zone: Zone, span_ms: i64) -> Calendar {
         Calendar { zone, span_ms: span_ms.max(1) }
     }
 
@@ -36,25 +35,24 @@ impl Calendar {
         let local = self.local(at);
         let from = if self.span_ms == WEEK_MS { -MONDAY_MS } else { 0 };
         let begin = (local - from).div_euclid(self.span_ms) * self.span_ms + from;
-        let Some(named) = DateTime::<Utc>::from_timestamp_millis(begin) else { return at };
-        match self.zone.from_local_datetime(&named.naive_utc()) {
-            LocalResult::Single(t) => t.timestamp_millis(),
-            LocalResult::Ambiguous(first, second) => {
-                let (first, second) = (first.timestamp_millis(), second.timestamp_millis());
+        let Some(named) = Timestamp::from_unix_millis(begin) else { return at };
+        match self.zone.when(named.civil()) {
+            Meaning::One(t) => t.unix_millis(),
+            Meaning::Two(first, second) => {
+                let (first, second) = (first.unix_millis(), second.unix_millis());
                 if self.span_ms <= second - first && second <= at {
                     second
                 } else {
                     first
                 }
             }
-            LocalResult::None => self.reaches(begin),
+            Meaning::Never => self.reaches(begin),
         }
     }
 
     /// The local time at `at`, as if it were UTC.
     fn local(&self, at: i64) -> i64 {
-        let offset = DateTime::<Utc>::from_timestamp_millis(at)
-            .map_or(0, |t| self.zone.offset_from_utc_datetime(&t.naive_utc()).fix().local_minus_utc());
+        let offset = Timestamp::from_unix_millis(at).map_or(0, |t| self.zone.offset(t));
         at + i64::from(offset) * 1000
     }
 
@@ -76,12 +74,13 @@ impl Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opentag_core::time::Digits;
 
     const MIN: i64 = 60_000;
     const HOUR: i64 = 60 * MIN;
 
     fn at(s: &str) -> i64 {
-        DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+        Timestamp::parse(s).unwrap().unix_millis()
     }
 
     fn cal(zone: &str, span: i64) -> Calendar {
@@ -98,7 +97,10 @@ mod tests {
                 out.push(s);
             }
         }
-        let text = |ms: i64| c.zone.timestamp_millis_opt(ms).unwrap().format("%d %H:%M %z").to_string();
+        let text = |ms: i64| {
+            let local = c.zone.at(Timestamp::from_unix_millis(ms).unwrap()).rfc3339(Digits::Secs);
+            format!("{} {} {}", &local[8..10], &local[11..16], local[19..].replace(':', ""))
+        };
         out.into_iter().map(text).collect()
     }
 

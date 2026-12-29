@@ -20,11 +20,11 @@ struct Run {
 }
 
 fn at(s: &str) -> i64 {
-    DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+    Timestamp::parse(s).unwrap().unix_millis()
 }
 
-fn utc(ms: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(ms).unwrap()
+fn utc(ms: i64) -> Timestamp {
+    Timestamp::from_unix_millis(ms).unwrap()
 }
 
 fn spec(extra: Json) -> DerivedSpec {

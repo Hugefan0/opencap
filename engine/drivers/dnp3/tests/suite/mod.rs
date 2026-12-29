@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use opentag_core::time::{Span, Timestamp};
 use serde_json::{json, Value as Json};
 
 use opentag_core::config::{DType, Device, Tag};
@@ -18,8 +18,8 @@ use opentag_testkit::Dnp3Outstation;
 
 const T0_MS: u64 = 1_767_323_045_678; // 2026-01-02 03:04:05.678 UTC
 
-fn t(ms: u64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms as i64).unwrap()
+fn t(ms: u64) -> Timestamp {
+    Timestamp::from_unix_millis(ms as i64).unwrap()
 }
 
 /// An outstation without points.
@@ -158,7 +158,7 @@ pub async fn every_point_type_reads_with_its_flags_as_quality(over: Transport) {
     assert_eq!(value(&v, "ao"), good(Value::Float(42.0)));
     assert_eq!(value(&v, "missing"), (Quality::BadConfig, None), "never reported");
     // static data is stamped on arrival (ADR-0006)
-    assert!(v["bi"].source_ts.unwrap() >= before - chrono::Duration::seconds(5));
+    assert!(v["bi"].source_ts.unwrap() >= before - Span::from_secs(5));
     let seen = o.seen();
     assert_eq!(seen.reads, vec![vec![(60, 2), (60, 3), (60, 4), (60, 1)]], "the integrity poll: classes 1 2 3 then 0");
     assert_eq!(seen.forbidden, Vec::<u8>::new());
@@ -224,7 +224,7 @@ pub async fn relative_times_and_an_unsynchronised_clock(over: Transport) {
     let before = now_utc();
     o.change(Type::Binary, 0, 1.0, ONLINE, T0_MS + 100);
     let v = read(&mut d, &block).await;
-    assert!(v["bi"].source_ts.unwrap() >= before - chrono::Duration::seconds(5), "the arrival time");
+    assert!(v["bi"].source_ts.unwrap() >= before - Span::from_secs(5), "the arrival time");
     assert_eq!(v["t"].value, Some(Value::Int(T0_MS as i64 + 100)), "the reported time stays readable");
     assert_eq!(d.station().lock().unwrap().counters.device_time_rejected, 1);
 }

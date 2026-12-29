@@ -2,11 +2,10 @@
 //! default. The timers and windows have the standard names and values of IEC 60870-5-104 (k, w, t0 to t3).
 
 use opentag_core::net;
+use opentag_core::time::Zone;
 
-use std::str::FromStr;
 use std::time::Duration;
 
-use chrono_tz::Tz;
 use serde_json::Value as Json;
 
 use opentag_core::config::Device;
@@ -43,7 +42,7 @@ pub struct Iec104Params {
     /// An interrogation must be confirmed and terminated within this time.
     pub gi_timeout: Duration,
     /// The zone the station's CP24/CP56 times are in.
-    pub time_zone: Tz,
+    pub time_zone: Zone,
     /// Use the station's time tags as `source_ts` (false: the arrival time).
     pub use_device_time: bool,
     /// More ways to the same station, `(host, port)`: with the device's own address they are a redundancy group (D-772).
@@ -167,7 +166,7 @@ impl Iec104Params {
         }
         let time_zone = p.get("time_zone").map(|v| {
             v.as_str()
-                .and_then(|s| Tz::from_str(s).ok())
+                .and_then(|s| s.parse::<Zone>().ok())
                 .ok_or_else(|| p.bad("time_zone", "not an IANA zone name such as UTC or Europe/Berlin"))
         });
         Ok(Self {
@@ -183,7 +182,7 @@ impl Iec104Params {
             gi_interval_s: p.int("gi_interval_s", 0..=2_592_000)?.unwrap_or(3600),
             counter_interval_s: p.int("counter_interval_s", 0..=2_592_000)?.unwrap_or(0),
             gi_timeout: seconds(&p, "gi_timeout_s", 3600.0, 30.0)?,
-            time_zone: time_zone.transpose()?.unwrap_or(Tz::UTC),
+            time_zone: time_zone.transpose()?.unwrap_or(Zone::UTC),
             use_device_time: p.flag("use_device_time", true)?,
             standby_connections: standby_connections(&p, device)?,
             standby_retry: seconds(&p, "standby_retry_s", 3600.0, 10.0)?,
@@ -272,7 +271,7 @@ mod tests {
             json!({"time_zone": "Europe/Berlin", "common_addresses": [5, 2, 5], "t1_s": 0.5, "t2_s": 0.1}),
         ))
         .unwrap();
-        assert_eq!(p.time_zone, Tz::Europe__Berlin);
+        assert_eq!(p.time_zone, "Europe/Berlin".parse().unwrap());
         assert_eq!(p.common_addresses, [2, 5]);
         assert_eq!(p.t1, Duration::from_millis(500));
     }

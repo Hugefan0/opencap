@@ -25,6 +25,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use opentag_core::config::iec104_server::{Iec104RedundancyGroup, Iec104ServerTls};
+use opentag_core::time::Span;
 use opentag_core::value::{Quality, Value};
 use opentag_north::server::ServerReport;
 use opentag_testkit::pki::Authority;
@@ -183,7 +184,7 @@ async fn a_foreign_master_interrogates_reads_is_refused_when_it_commands_and_get
     assert_eq!(c.reads.load(Relaxed), 1);
 
     // spontaneous data while the master is connected: the new value with its source time, then quality changes
-    let t1 = t0() + chrono::Duration::minutes(5);
+    let t1 = t0() + Span::from_mins(5);
     r.set_at("Level", Value::Float(20.25), t1);
     let l = m.wait_for_line("OBJ ioa=1001 value=20.250", "").await;
     assert_eq!(l, format!("OBJ ioa=1001 value=20.250 q=0x00 time_ms={} time_iv=0 time_su=0", T0_MS + 300_000));
