@@ -566,7 +566,7 @@
         (w.roles || []).forEach(function (r) { if (!g.roles.some(function (x) { return x.name === r; })) g.roles.push({ name: r, hint: tr("writes.grant_role_gone"), on: true }); });
         // clients of the OPC UA server: when the node lets them write, or this tag already does
         var from = given ? w.interfaces || [] : ["rest"], ua = ((Alpine.store("app").writes || {}).interfaces || []).concat(from).indexOf("opcua_server") !== -1;
-        g.ways = !ua ? [] : [["rest", "writes.grant_way_rest"], ["opcua_server", "writes.grant_way_opcua"]].map(function (x) { return { name: x[0], label: tr(x[1]), on: from.indexOf(x[0]) !== -1 }; });
+        g.ways = !ua ? [] : [["rest", tr("writes.grant_way_rest")], ["opcua_server", tr("writes.grant_way_opcua")]].map(function (x) { return { name: x[0], label: x[1], on: from.indexOf(x[0]) !== -1 }; });
         g.confirm = w.confirm || "single";
         g.only = !!(w.allowed && w.allowed.length);
         g.rows = t.dtype === "bool" ? [true, false].map(function (b) { return { value: String(b), label: label(b) }; })
