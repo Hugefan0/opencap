@@ -14,7 +14,7 @@ device and instance names are slugged: lowercase, and anything outside `[a-z0-9.
 becomes `_` (`Plant A` → `plant_a`).
 
 ```json
-{"SubDeviceId": "PLANT_A_PLC1", "FirmVersion": "opentag-3.1.0", "Env": "prod",
+{"SubDeviceId": "PLANT_A_PLC1", "FirmVersion": "opentag-3.2.0", "Env": "prod",
  "isSecure": true, "DataValid": false,
  "Data": {"FLOW_1": 12.5, "PUMP_1_RUN": true},
  "DateTime": "2026-11-16 15:45:01", "BadTags": ["LEVEL_1"]}

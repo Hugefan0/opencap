@@ -2384,7 +2384,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentag-desktop"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "opentag-desktop-core",
  "serde",
@@ -2395,7 +2395,7 @@ dependencies = [
 
 [[package]]
 name = "opentag-desktop-core"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "dirs",
  "keyring",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "opentag-shared"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "fs4",
  "getrandom 0.3.4",

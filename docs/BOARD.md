@@ -2,7 +2,7 @@
 
 Status, assignments and priorities for OpenTag. This file and issue #1 carry the same text.
 
-**Last updated:** 2026-12-29, read from `main` after PR #468 and from the branch for 3.2.0. 3.1.0 is merged and waits for its tag. Released: `v3.0.0` (2026-12-28).
+**Last updated:** 2026-12-29, read from `main` after PR #469. 3.1.0 was tagged but not published (its release run stopped at a download that was away); 3.2.0 takes its place and waits for its tag. Released: `v3.0.0` (2026-12-28).
 The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last section, "What is left", is the work list.
 
 ## Decisions in force
@@ -22,7 +22,7 @@ The item-by-item status is in [ROADMAP.md](../ROADMAP.md); its last section, "Wh
   scan modes on demand and by the client (D-769); a catalogue of the events, checked in CI (D-770); IEC 104 redundancy groups and TLS, DNP3 over serial and UDP (D-772, D-773); derived windows
   over a restart and on the clock (D-774); one tag picker (D-775); advice in `check` (D-776); more of the KEPServerEX import (D-777, D-779, D-780); descriptions (D-778); a local source address
   (D-781); CPUs and priority (D-782); a protocol trace of the OPC UA server (D-783); jobs for long actions (D-784).
-- **For 3.2.0, not released:** threads of its own for the polling and quick changes of large projects (D-789 to D-793); long lists in the web UI (D-795 to D-797); certificates for HTTP and NATS streams and for the
+- **New in 3.2.0:** threads of its own for the polling and quick changes of large projects (D-789 to D-793); long lists in the web UI (D-795 to D-797); certificates for HTTP and NATS streams and for the
   OPC UA client (D-800 to D-803); mutual TLS for the copy between redundant nodes (D-807 to D-811); the built-in MQTT output copied into a stream (D-812 to D-816).
 - **Packaging:** Linux archive, deb and rpm (amd64), Windows service and MSI, desktop apps (MSI, deb, AppImage), container image, docs site.
 

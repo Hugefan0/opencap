@@ -43,7 +43,7 @@ outage loses no data. It is a single program (`opentag-engine`) with a built-in 
 
 ## Status
 
-This is version 3.1.0, an early release. Test it on a bench before you rely on it. The
+This is version 3.2.0, an early release. Test it on a bench before you rely on it. The
 [release notes](releases.md) list what changed and what is known to be limited.
 
 OpenTag is open source under the Apache License 2.0:
