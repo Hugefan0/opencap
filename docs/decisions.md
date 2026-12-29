@@ -8496,3 +8496,17 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
+
+### D-796 System tags a page at a time
+`GET /api/v1/system/tags` was one answer with everything: 8.5 MB at 2,000 devices, for a page of the web UI that shows forty rows.
+
+- **`q`, `limit`, `offset` as on the other lists,** and `prefix` as before. With one of the first three (or `at`) the answer is a page of the list sorted by path and has `total`, `limit` and
+  `offset`. Without them it is what it was, byte for byte: scripts read it.
+- **`at=<path>` gives the page that has this tag.** A link to one tag could not be followed otherwise: only the engine knows how many come before it.
+- **Only the values of the page are read.** The paths are listed and sorted for each request (about 62,000 of them in that project), which costs less than writing out one value for each.
+- **Accounts with access by station stay refused** (D-764), pages and totals included: these tags are about the node, and a total would say how large it is.
+
+### D-797 The values of some tags of a device
+`GET /api/v1/devices/{id}/values?tag=A&tag=B` answers for these tags only. The project tree asks every two seconds for the values of the devices that are open; of a device with 20,000 tags that was
+2.2 MB each time, for the rows in view. The name of a tag can hold a comma, so the parameter is repeated and not a list in one. A name the device does not have is left out and is no error: a tag may go
+between two requests.

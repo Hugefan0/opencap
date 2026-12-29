@@ -339,6 +339,14 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_values(&self, _device_id: &str) -> Option<Value> {
         None
     }
+    /// Of [`Self::device_values`] those of `tags` (`?tag=`); a name the device does not have is left out.
+    fn device_values_of(&self, device_id: &str, tags: &[&str]) -> Option<Value> {
+        let mut values = self.device_values(device_id)?;
+        if let Value::Object(all) = &mut values {
+            all.retain(|name, _| tags.contains(&name.as_str()));
+        }
+        Some(values)
+    }
     /// The device's `_System.*` and `_Statistics.*` tags keyed by device-relative path
     /// (`values?include_system=true`, spec section 10). `None` = no system tags.
     fn device_system_values(&self, _device_id: &str) -> Option<Value> {
@@ -368,7 +376,16 @@ pub trait EngineView: Send + Sync + 'static {
     fn system_tags(&self, _prefix: &str) -> Value {
         json!({"items": [], "revision": ""})
     }
-    /// The system tags whose path begins with `prefix`: their paths and dtypes, for `GET /api/v1/browse`.
+    /// Of [`Self::system_tags`] those at `paths`, in this order: what a page of the list shows (D-796).
+    fn system_tags_at(&self, paths: &[String]) -> Value {
+        let mut answer = self.system_tags("");
+        let all = answer["items"].as_array().cloned().unwrap_or_default();
+        let at = |path: &String| all.iter().find(|item| item["path"] == path.as_str()).cloned();
+        answer["items"] = paths.iter().filter_map(at).collect();
+        answer
+    }
+    /// The system tags whose path begins with `prefix`: their paths and dtypes, for `GET /api/v1/browse` and the pages of
+    /// `GET /api/v1/system/tags`.
     fn system_tag_names(&self, _prefix: &str) -> Vec<(String, &'static str)> {
         Vec::new()
     }

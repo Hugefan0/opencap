@@ -26,10 +26,18 @@ pub(in crate::routes) fn values_of(app: &AppState, id: &str, with_system: bool) 
     Some(values)
 }
 
-/// `?include_system=`; each value has the `dtype` of its tag.
+/// `?include_system=&tag=`; each value has the `dtype` of its tag. `tag`, once for each: only these (D-797).
 pub(super) fn values(app: &AppState, id: &str, params: &Params) -> Answer {
     let with_system = params.flag("include_system");
-    let mut values = values_of(app, id, with_system).ok_or_else(|| not_polled(id))?;
+    let tags = params.all("tag");
+    let values = match (tags.is_empty(), with_system) {
+        (false, false) => app.view.device_values_of(id, &tags),
+        _ => values_of(app, id, with_system),
+    };
+    let mut values = values.ok_or_else(|| not_polled(id))?;
+    if let (Value::Object(all), true, false) = (&mut values, with_system, tags.is_empty()) {
+        all.retain(|name, _| tags.contains(&name.as_str()));
+    }
     if let (Value::Object(all), Some(dtypes)) = (&mut values, app.view.device_dtypes(id, with_system)) {
         for (name, value) in all.iter_mut() {
             if let (Value::Object(value), Some(dtype)) = (value, dtypes.get(name)) {
