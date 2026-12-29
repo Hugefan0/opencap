@@ -604,7 +604,7 @@
     else if (s.id.length > 40 || !STREAM_ID.test(s.id)) errs.id = tr("streams.bad_id");
     if (f.name.trim()) s.name = f.name.trim();
     s.select = { include: lines(f.include), exclude: lines(f.exclude), quality: f.quality, system: !!f.system };
-    if (!s.select.include.length && !f.system) errs["select.include"] = tr("streams.need_select");
+    if (!s.select.include.length) errs["select.include"] = tr("streams.need_select");
     var t;
     if (keep.trigger) t = keep.trigger;
     else if (f.tkind === "on_change") {

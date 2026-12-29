@@ -54,6 +54,8 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 - **Import of IEC 60870-5-104 from KEPServerEX:** k, w, the timers, the originator address and the interrogation periods come over, and the tag
   addresses become OpenTag's ([settings](driver_params.md), [addresses](drivers/iec104/index.md#importing-from-kepserverex)). Commands and set points are imported disabled.
 - **Refused SNMP notifications:** each reason has its line in the log once a minute. Until now one reason could hide the others.
+- **System tags in streams and log groups:** the switch *Include system tags* and patterns such as `Plant A/*/_System._Error` had no effect; now their values are sent and logged
+  ([how](configuration/streams.md#system-tags)). A stream or a log group that has the switch on already begins to send some thirty more tags per device after the update.
 - **Redundant pair:** a node that was frozen while it waited for the witness no longer takes a lease that has run out for a new one, which could let both nodes poll
   for a moment. A standby keeps the epoch it has seen over a restart.
 - **Time zones are up to date** (IANA 2026f; until now 2025b). Local times change in western and central Canada, which no longer goes to winter time (`America/Vancouver`, `America/Edmonton`,

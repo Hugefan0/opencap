@@ -8482,3 +8482,17 @@ Two faults of the pair, found when `r10` failed once with "an epoch went back fr
 - **A standby saves the epoch of the active node** as an active one does. After a restart it began at the last epoch in which it was active itself; in a pair without a witness
   it could then take an epoch that the other node has had, and a consumer that goes by the epoch (RFC 0003 §9) could not tell the two apart.
 - Both have a unit test that fails without the change. `r10` ran with seven seeds afterwards.
+
+### D-788 System tags in streams and log groups: known from the configuration, read from their own place
+`select.system` and patterns with a literal `_` (RFC 0006 §3) were accepted and selected nothing: the catalog the selectors go through held only the tags of the configuration, and the tag
+store keeps system tags in virtual devices with other names (`Plant A.PLC1._System`).
+
+- **A catalog entry can say where the store has it** (`CatalogTag::stored`). Values, change notices and the preview go by that place; patterns, frames and rows go by the path
+  `Plant A/PLC1/_System._Error`.
+- **The system tags of a device are worked out from its configuration,** by the function that also writes them, so there is no second list to keep. They are known before a device runs, and a reload
+  does not depend on the order in which the parts start. `_RxBytes` and `_TxBytes` are left out: whether a device counts bytes is known only at run time.
+- **Of the node, `_System/_North` and `_System/_Streams`** can be selected by streams, as RFC 0006 says. Log groups take system tags of devices only. Channel folders and the tags directly below
+  `_System` have no path of the form `Channel/Device/Tag` and stay out.
+- **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
+- **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
+- **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.

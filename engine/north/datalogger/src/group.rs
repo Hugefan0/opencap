@@ -8,6 +8,7 @@ use opentag_core::time::{Digits, Timestamp};
 use opentag_core::config::logger::{CmpOp, CondMode, CondTerm, CondValue, Condition, Layout, LogGroup, LogTrigger};
 use opentag_core::config::streams::QualityFilter;
 use opentag_core::config::{Channel, DType};
+use opentag_core::system_tags;
 use opentag_core::value::{Quality, TagValue, Value};
 use opentag_streams::catalog::{Catalog, Selector};
 
@@ -177,6 +178,28 @@ fn read_item(item: &Item, values: &impl Readings) -> Option<TagValue> {
     values.read(&item.device, &item.tag)
 }
 
+/// The tags the conditions of a group look at.
+fn condition_tags(spec: &LogGroup) -> Vec<&str> {
+    let trigger = match &spec.trigger {
+        LogTrigger::Condition { when, .. } => Some(when),
+        _ => None,
+    };
+    let run = spec.run.iter().flat_map(|run| [Some(&run.start), run.stop.as_ref()]);
+    let mut out = Vec::new();
+    for condition in std::iter::once(trigger).chain(run).flatten() {
+        match condition {
+            Condition::Term(t) => out.push(t.tag.as_str()),
+            Condition::And(a, b) | Condition::Or(a, b) => out.extend([a.tag.as_str(), b.tag.as_str()]),
+        }
+    }
+    out
+}
+
+/// Is `path` that of a system tag of the device `id`?
+fn names_system_tag(path: &str, id: &str) -> bool {
+    path.strip_prefix(id).and_then(|rest| rest.strip_prefix('/')).is_some_and(|tag| tag.starts_with('_'))
+}
+
 /// The wide column type of a tag: a scaled number is a float whatever it was on the wire. A `date` tag is a timestamp
 /// column (D-470); the 8-bit and BCD dtypes are integers.
 fn column_type(dtype: DType, scaled: bool) -> ColType {
@@ -268,7 +291,10 @@ fn wide_value(kind: ColType, v: &Value) -> Cell {
 impl Group {
     /// Resolve the group's tags in the running channels (derived tags' virtual channels included).
     pub fn new(spec: LogGroup, channels: &[Channel]) -> Result<Group, String> {
+        // path -> the device and the name in the tag store, and the column
         let mut types: HashMap<String, (String, String, ColType)> = HashMap::new();
+        let system = spec.select.wants_system();
+        let named = condition_tags(&spec);
         for ch in channels.iter().filter(|c| c.enabled) {
             for d in ch.devices.iter().filter(|d| d.enabled) {
                 for t in d.tags.iter().filter(|t| t.enabled) {
@@ -284,6 +310,13 @@ impl Group {
                         }
                     };
                     types.insert(format!("{}/{}", d.id, t.name), (d.id.clone(), t.name.clone(), column));
+                }
+                // most projects log none, and a device has some forty
+                if system || named.iter().any(|tag| names_system_tag(tag, &d.id)) {
+                    for t in system_tags::of_device(&ch.name, d) {
+                        let column = column_type(t.dtype, false);
+                        types.entry(format!("{}/{}", d.id, t.name)).or_insert((t.slot, t.slot_tag, column));
+                    }
                 }
             }
         }
@@ -312,7 +345,10 @@ impl Group {
                 })
                 .collect(),
             Layout::Narrow => {
-                let catalog = Catalog::from_channels(channels);
+                let mut catalog = Catalog::from_channels(channels);
+                if system {
+                    catalog = catalog.with_system_tags(channels);
+                }
                 selector.resolve(&catalog).into_iter().filter_map(|i| item(&catalog.get(i)?.path)).collect()
             }
         };
@@ -716,6 +752,45 @@ mod tests {
     }
 
     const T: &str = "2026-12-03T10:00:00.000000Z";
+
+    /// `select.system`, a pattern or a condition that names a system tag: it is read where the tag store has it.
+    #[test]
+    fn system_tags_are_logged_and_looked_at() {
+        let slots = |g: &Group| -> Vec<(String, String, String)> {
+            g.items().iter().map(|i| (i.path.clone(), i.device.clone(), i.tag.clone())).collect()
+        };
+        let error = ("P/D/_System._Error".to_string(), "P.D._System".to_string(), "_Error".to_string());
+        let of = |select: serde_json::Value| Group::new(spec(json!({"select": select})), &channels()).unwrap();
+
+        let with = slots(&of(json!({"include": ["P/D/LEVEL"], "system": true})));
+        assert_eq!(with[0].0, "P/D/LEVEL");
+        assert!(with.contains(&error) && with.iter().any(|i| i.0 == "P/D/_Statistics._RequestsOk"), "{with:?}");
+        assert_eq!(slots(&of(json!({"include": ["P/D/LEVEL"]}))).len(), 1);
+        assert_eq!(slots(&of(json!({"include": ["P/*/_System._Error"]}))), [error.clone()]);
+        let less = of(json!({"include": ["P/D/LEVEL"], "exclude": ["**/_Statistics.*"], "system": true}));
+        assert!(less.items().iter().all(|i| !i.path.contains("_Statistics")));
+
+        let wide = Group::new(
+            spec(json!({"layout": "wide", "select": {"include": ["P/D/_System._LastGood", "P/D/_System._Error"]}})),
+            &channels(),
+        )
+        .unwrap();
+        let columns: Vec<_> = wide.items().iter().map(|i| (i.column, i.device.as_str())).collect();
+        assert_eq!(columns, [(ColType::Time, "P.D._System"), (ColType::Bool, "P.D._System")]);
+
+        let when = json!({"tag": "P/D/_System._Error", "op": "==", "value": true});
+        let mut g = Group::new(spec(json!({"trigger": {"kind": "condition", "when": when}})), &channels()).unwrap();
+        assert!(g.watched_devices().contains(&"P.D._System"));
+        let failing = std::cell::Cell::new(false);
+        let read = |device: &str, tag: &str| {
+            let system = (device, tag) == ("P.D._System", "_Error");
+            Some(TagValue::good(if system { Value::Bool(failing.get()) } else { Value::Int(1) }, at()))
+        };
+        g.start(&read, 0);
+        assert!(g.changed("P.D._System", &read, 10, at()).is_none());
+        failing.set(true);
+        assert!(g.changed("P.D._System", &read, 20, at()).is_some(), "the device began to fail");
+    }
 
     #[test]
     fn narrow_rows_of_an_interval_group() {

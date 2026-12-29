@@ -265,7 +265,10 @@ impl Loop<'_> {
         ids.iter()
             .filter_map(|id| {
                 let t = catalog.get(*id)?;
-                Some((*id, store.get(&t.device_id, &t.tag).unwrap_or_else(never_read)))
+                Some((*id, {
+                    let (device, tag) = t.slot();
+                    store.get(device, tag).unwrap_or_else(never_read)
+                }))
             })
             .collect()
     }
@@ -310,7 +313,7 @@ impl Loop<'_> {
             e => {
                 let catalog = &self.plugin.catalog;
                 let ids: Vec<Option<usize>> =
-                    b.layout.names().map(|n| catalog.find(&format!("{}/{}", b.layout.device(), n))).collect();
+                    b.layout.names().map(|n| catalog.find_stored(b.layout.device(), n)).collect();
                 match e {
                     std::collections::hash_map::Entry::Occupied(mut o) => {
                         o.insert((b.layout.clone(), ids));

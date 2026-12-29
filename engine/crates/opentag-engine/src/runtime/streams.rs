@@ -289,7 +289,7 @@ impl NorthAgent for StreamsAgent {
         };
         let plugin = StreamsPlugin::build_in(
             &specs,
-            Catalog::from_channels(&engine.channels_and_derived()),
+            catalog(engine, &specs, &node),
             sink.clone(),
             Arc::new(Timestamp::now),
             Some(events),
@@ -333,6 +333,17 @@ impl NorthAgent for StreamsAgent {
         };
         self.links.connected().into_iter().map(folder).collect()
     }
+}
+
+/// The tags the streams can select. The connections of the streams have to be open: each has a folder of its own.
+fn catalog(engine: &Poller, specs: &[StreamSpec], node: &PollerConfig) -> Catalog {
+    let channels = engine.channels_and_derived();
+    let catalog = Catalog::from_channels(&channels);
+    if !specs.iter().any(|s| s.enabled && s.select.wants_system()) {
+        return catalog;
+    }
+    let tags = engine.node_folder_tags(node, specs);
+    catalog.with_system_tags(&channels).with_node_tags(tags.iter().map(|(path, value)| (path.as_str(), value.dtype())))
 }
 
 /// The events of the engine a stream can be triggered by, read from the lines of the event log.

@@ -13,7 +13,7 @@ that asks for what this build cannot do is listed with its reason and the others
 
 ## How a stream works
 
-1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for system tags.
+1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for the [system tags](#system-tags) of the selected devices.
 2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms.
 3. **Shape**: a list of fields, a template, a jq program or a script writes the message (and the sink's target, a topic, path or file name, is a template of its own). A message the shape cannot render is dropped and counted as a shape error.
 4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client, the file writer, the database client, the Kafka producer or the NATS publisher. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP, file, Kafka and NATS always; NATS drops the repeats the server can see) or at most once (MQTT QoS 0). A message leaves the outbox only after the broker or the service has **acknowledged** it.
@@ -80,6 +80,27 @@ For a CSV file instead of a database, choose *File* as the sink and `CSV` as the
 
 A stream names a **connection**, never a host: a project that is copied or imported cannot make the node send data to an address of its
 own choosing. The kinds are MQTT, HTTP, PostgreSQL, MySQL, SQL Server, Kafka, NATS and file.
+
+### System tags
+
+`select.system: true` (in the web UI *Include the system tags of these devices*) adds the `_System` and `_Statistics` tags of every device that has a
+selected tag: some thirty per device, such as its state and its error counts. They are known by the path `Channel/Device/_System._State`. A pattern
+that writes the `_` selects single ones, without the switch:
+
+| Pattern | Selects |
+|---|---|
+| `Plant A/PLC1/_System._Error` | whether this device is in error |
+| `Plant A/*/_System.*` | the `_System` tags of every device of the channel |
+| `_System/_North/mqtt.*` | the state of a north agent; `_System/_North/**` is all of them |
+| `_System/_Streams/to-erp.*` | the numbers of the stream `to-erp` |
+
+- A pattern without the `_`, such as `Plant A/**`, never selects a system tag. What `exclude` names stays out, also with the switch.
+- The statistics change with every poll. With the trigger *A value changes* they make a message each time: put `**/_Statistics.*` under `exclude`, or name the tags
+  you need.
+- The switch adds nothing by itself: a stream needs at least one tag pattern.
+- The tags of a whole channel (`Plant A._System.*`) and those directly below `_System` cannot be selected, nor can a device of derived tags have any.
+  They are in the API, OPC UA and the web UI ([system tags](../system-tags.md)).
+- `_RxBytes` and `_TxBytes` cannot be selected either: which devices count bytes is known only once they run.
 
 ### Connections in the web UI
 
@@ -493,8 +514,8 @@ leading `$` or `/`, or an empty level.
 | The dry run behind the editor | `POST /api/v1/streams/_preview` (admin): send a draft stream (and optionally a frame) and get the selected tags, the frame, the messages it would send (for a database the statement and the `row` of parameters of each message) and the errors by stage, with line and column. Nothing is stored or sent. |
 | Create, replace, change, delete | `POST /api/v1/streams`, `PUT`, `PATCH` (a JSON merge patch), `DELETE /api/v1/streams/{id}`: admin, `If-Match`, audited as `stream.create`, `stream.update`, `stream.delete`; each shows as a pending reload |
 
-The numbers are also **system tags** (`_System._Streams.<id>.*`, see [system tags](../system-tags.md); other streams can select
-them) and **Prometheus** series (`stream_*{stream="..."}`, see the [API reference](../api/index.md)). A stream's `state` is
+The numbers are also **system tags** (`_System._Streams.<id>.*`, see [system tags](../system-tags.md); other streams can [select
+them](#system-tags)) and **Prometheus** series (`stream_*{stream="..."}`, see the [API reference](../api/index.md)). A stream's `state` is
 `ok`, `connecting` (its broker is not reachable), `backlog` (messages wait in the outbox), `paused`, `faulted` (it could not be
 built), `idle` (streams are off, none is enabled, or the node is the [standby of a pair](redundancy.md)) or `disabled`.
 

@@ -204,6 +204,7 @@ mod tests {
             dtype: "float32".into(),
             unit: Some("m3/h".into()),
             system: false,
+            stored: None,
         });
         c
     }

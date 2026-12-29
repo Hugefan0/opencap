@@ -363,6 +363,7 @@ mod tests {
                 dtype: dtype.into(),
                 unit: unit.map(String::from),
                 system: false,
+                stored: None,
             });
         }
         c
@@ -528,6 +529,7 @@ mod tests {
                 dtype: "int32".into(),
                 unit: None,
                 system: false,
+                stored: None,
             });
         }
         let last = format!("C/D/T{}", MAX_SAMPLES + 49);

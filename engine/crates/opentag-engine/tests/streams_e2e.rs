@@ -496,6 +496,95 @@ fn http_and_file_streams_deliver_through_their_connections() {
     assert_eq!(ob["kind"], json!("streams"), "{ob}");
 }
 
+/// `select.system` and patterns that name system tags (D-788): streams, the preview and a log group get their values, on an
+/// interval and as they change.
+#[test]
+fn system_tags_reach_streams_the_preview_and_log_groups() {
+    let mut p = project();
+    let jq = |id: &str, select: Value, trigger: Value| {
+        json!({"id": id, "select": select, "trigger": trigger,
+               "shape": {"kind": "jq", "program": "{seen: [.samples[] | {key: (.channel + \"/\" + .device + \"/\" + .tag), value: [.value, .quality]}] | from_entries}"},
+               "sink": {"type": "file", "connection": "exports", "path": format!("{id}.jsonl")}})
+    };
+    let every = json!({"kind": "interval", "every_ms": 200});
+    let node_tags = json!({"include": ["_System/_Streams/device._*", "_System/_North/streams-exports.*"]});
+    let device = jq(
+        "device",
+        json!({"include": ["Plant/**"], "exclude": ["**/_System._LastGood"], "system": true}),
+        every.clone(),
+    );
+    p["streams"] = json!([
+        device,
+        jq("changes", json!({"include": ["Plant/*/_Statistics._RequestsOk"]}), json!({"kind": "on_change"})),
+        jq("node", node_tags, every.clone()),
+        jq("plain", json!({"include": ["Plant/**"]}), every),
+    ]);
+    p["log_groups"] = json!([
+        {"id": "log", "select": {"include": ["Plant/Pump1/Level"], "system": true}, "destination": "files", "table": "log",
+         "trigger": {"kind": "interval", "every_ms": 250}}]);
+    let mut n = Node::prepare("streams-system", p, false);
+    let (exports, files) = (n.dir.join("exports"), n.dir.join("csv"));
+    n.add_yaml(&format!(
+        "connections:\n  exports: {{type: file, directory: '{}'}}\nlogger:\n  destinations:\n    files: {{type: csv, directory: '{}'}}\n",
+        exports.display(),
+        files.display()
+    ));
+    n.start();
+
+    // the values of the tags `stream` sent last; a line that is being written is left for the next look
+    let last = |stream: &str| -> Value {
+        let text = std::fs::read_to_string(exports.join(format!("{stream}.jsonl"))).unwrap_or_default();
+        let whole = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).next_back();
+        whole.map_or(Value::Null, |v| v["seen"].clone())
+    };
+    let good = |v: Value| json!([v, "good"]);
+    until("the state of the device", 30, || last("device")["Plant/Pump1/_System._State"] == good(json!("ok")));
+    let seen = last("device");
+    assert_eq!(seen["Plant/Pump1/_System._Error"], good(json!(false)), "{seen}");
+    assert_eq!(seen["Plant/Pump1/_System._Driver"], good(json!("simulator")), "{seen}");
+    assert!(seen["Plant/Pump1/Level"][0].is_number() && seen.get("Plant/Pump1/_System._LastGood").is_none(), "{seen}");
+    let all_read = seen.as_object().unwrap().values().all(|v| v[1] == "good");
+    assert!(all_read, "every tag that is listed is in the store: {seen}");
+
+    let requests = || last("changes")["Plant/Pump1/_Statistics._RequestsOk"][0].as_u64();
+    until("a count that changes", 30, || requests().is_some());
+    let first = requests();
+    until("its next value", 30, || requests() > first);
+
+    until("the numbers of a stream", 30, || {
+        last("node")["_System/_Streams/device._Published"][0].as_u64().is_some_and(|n| n > 0)
+    });
+    let seen = last("node");
+    assert_eq!(seen["_System/_North/streams-exports._OutboxAvailable"], good(json!(true)), "{seen}");
+    assert_eq!(last("plain").as_object().unwrap().keys().collect::<Vec<_>>(), ["Plant/Pump1/Level"]);
+
+    // the dry run finds the same tags, with the values of now
+    let body = json!({"stream": device});
+    let (code, out) = n.http("POST", "/api/v1/streams/_preview", "ada", Some(&body));
+    assert_eq!((code, &out["ok"], &out["frame_source"]), (200, &json!(true), &json!("live")), "{out}");
+    let sent: Value = serde_json::from_str(out["messages"][0]["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(sent["seen"]["Plant/Pump1/_System._State"], good(json!("ok")), "{out}");
+    let listed = stream(&status(&n, "vera"), "device")["selected_tags"].clone();
+    assert_eq!(out["select"]["matched"], listed, "{out}");
+
+    let logged = || -> String {
+        let mut text = String::new();
+        let mut folders = vec![files.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => folders.push(path),
+                    path => text += &std::fs::read_to_string(path).unwrap_or_default(),
+                }
+            }
+        }
+        text
+    };
+    until("the rows of the log group", 30, || {
+        logged().lines().any(|l| l.contains("Plant/Pump1/_System._State") && l.contains(",ok,"))
+    });
+}
+
 // ------------------------------------------------------------------------- script state and script files (D-700..)
 
 /// A connection comes in over the API with its secret, and a new secret counts from the next reload: the engine is not

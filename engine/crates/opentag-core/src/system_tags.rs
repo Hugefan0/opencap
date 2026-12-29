@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use crate::config::drivers::{driver_info, Link};
-use crate::config::{Channel, Device, HostPort, ScanMode};
+use crate::config::{Channel, DType, Device, HostPort, ScanMode};
 use crate::store::{DeviceWriter, TagLayout, TagStore};
 use crate::time::{Digits, Timestamp, Zone};
 use crate::value::{iso_utc, Quality, TagValue, Value};
@@ -196,7 +196,7 @@ impl NorthState {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Outbox {
     #[serde(default)]
     pub messages: u64,
@@ -841,6 +841,55 @@ pub fn device_tags(ch: &ChannelState, dev: &DeviceState, now: Timestamp, out: &m
     put(out, &sp, "_BadConfig", SysValue::U64(c.bad_config));
     put(out, &sp, "_OtherErrors", SysValue::U64(c.error));
     Ok(())
+}
+
+/// A system tag that can be picked by its path, as the tags of the project are: where the tag store has it, and its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Device-relative, `_System._Error`; below `_System/_North` and `_System/_Streams` `mqtt._Connected`.
+    pub name: String,
+    /// The virtual device in the tag store, `Plant A.PLC1._System`.
+    pub slot: String,
+    /// The name of the tag in `slot`.
+    pub slot_tag: String,
+    pub dtype: DType,
+}
+
+impl Listed {
+    /// `path` is the path of a system tag (`Plant A.PLC1._System._Error`), of which `skip` bytes are not part of the name.
+    fn new(path: &str, skip: usize, dtype: &str) -> Self {
+        let slot = folder_of(path);
+        let dtype = match dtype {
+            "datetime" => DType::Date,
+            // a list is read as text
+            other => DType::parse(other).unwrap_or(DType::String),
+        };
+        Listed { name: path[skip..].into(), slot: slot.into(), slot_tag: path[slot.len() + 1..].into(), dtype }
+    }
+}
+
+/// The system tags of a device of the project. Which there are follows from the configuration, so they are known before the
+/// device runs. A device of derived tags has none.
+pub fn of_device(channel: &str, device: &Device) -> Vec<Listed> {
+    if device.driver == crate::config::derived::DRIVER {
+        return Vec::new();
+    }
+    let state = ChannelState::of(&Channel::new(channel, Vec::new()));
+    let mut tags = Tags::new();
+    // it fails only for a bad time in a status, and there is no status
+    let made = device_tags(&state, &DeviceState::of(device), Timestamp::UNIX_EPOCH, &mut tags);
+    debug_assert!(made.is_ok(), "{made:?}");
+    let skip = channel.len() + device.name.len() + 2;
+    tags.iter().map(|(path, value)| Listed::new(path, skip, value.dtype())).collect()
+}
+
+/// The folders of the node whose tags can be picked by path (`_System/_North/mqtt._Connected`).
+pub const NODE_FOLDERS: [&str; 2] = ["_North", "_Streams"];
+
+/// The tag of `folder` (one of [`NODE_FOLDERS`]) that has the path `_System.<folder>.<name>`; `None` for another path.
+pub fn of_node(folder: &str, path: &str, dtype: &str) -> Option<Listed> {
+    let name = path.strip_prefix("_System.")?.strip_prefix(folder)?.strip_prefix('.')?;
+    Some(Listed::new(path, path.len() - name.len(), dtype))
 }
 
 /// Every system tag of a snapshot: `{path: value}`.

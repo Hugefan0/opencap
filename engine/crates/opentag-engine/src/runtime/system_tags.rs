@@ -4,11 +4,13 @@ use std::collections::HashMap;
 
 use opentag_core::time::{Span, Timestamp};
 
-use opentag_core::config::config_revision;
+use opentag_core::config::streams::StreamSpec;
+use opentag_core::config::{config_revision, PollerConfig};
 use opentag_core::metrics::device_counts;
 use opentag_core::sync::rlock;
 use opentag_core::system_tags::{
-    ChannelState, DeviceState, DeviceStatusState, NodeState, NorthState, Outbox, State, StreamState, TurnState,
+    north_tags, stream_tags, ChannelState, DeviceState, DeviceStatusState, NodeState, NorthState, Outbox, State,
+    StreamState, Tags, TurnState,
 };
 use opentag_core::value::iso_utc;
 use opentag_core::worker::DeviceStatus;
@@ -83,6 +85,37 @@ impl Source for Poller {
             let outbox = status.map(|(_, status)| outbox_state(status)).or_else(|| folder.outbox.take());
             *folder = NorthState { outbox, ..live };
         }
+    }
+}
+
+impl Poller {
+    /// The tags of the north agents and of the streams, for their names and types: what they say now is not complete, since
+    /// the agents may still be starting.
+    pub(super) fn node_folder_tags(&self, cfg: &PollerConfig, streams: &[StreamSpec]) -> Tags {
+        let mut north: Vec<NorthState> = self.agents().iter().flat_map(|agent| agent.folders(cfg)).collect();
+        for (_, status) in self.outbox_statuses() {
+            if let Some(agent) = north.iter_mut().find(|agent| agent.name == status.agent) {
+                agent.outbox = Some(outbox_state(&status));
+            }
+        }
+        let now = Timestamp::now();
+        let mut tags = Tags::new();
+        for mut agent in north {
+            // Sparkplug opens its outbox when it starts, which is after the streams
+            if agent.kind == "sparkplug" && agent.outbox.is_none() {
+                agent.outbox = Some(Outbox::default());
+            }
+            if let Err(why) = north_tags(&agent, now, &mut tags) {
+                tracing::warn!(error = %why, part = "north", "system_tags_failed");
+            }
+        }
+        for stream in streams {
+            let state = StreamState { id: stream.id.clone(), ..Default::default() };
+            if let Err(why) = stream_tags(&state, &mut tags) {
+                tracing::warn!(error = %why, part = "streams", "system_tags_failed");
+            }
+        }
+        tags
     }
 }
 

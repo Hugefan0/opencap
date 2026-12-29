@@ -54,6 +54,11 @@ impl SelectSpec {
         Ok(())
     }
 
+    /// Can a system tag be among the tags? Only with the flag or a pattern that writes the `_` of its name.
+    pub fn wants_system(&self) -> bool {
+        self.system || self.include.iter().any(|p| p.split(['/', ':']).any(|level| level.starts_with('_')))
+    }
+
     /// Is the tag with the path `Channel/Device/Tag` taken? For many tags ask a [`Selection`].
     pub fn takes(&self, path: &str) -> bool {
         split_tag(path).is_some_and(|(device, tag)| Selection::new(self).in_device(device).takes(tag))
