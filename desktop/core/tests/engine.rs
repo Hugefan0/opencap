@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use common::{app_in, fake_engine, until, Run};
+use common::{app_in, fake_engine, port_to_keep, until, Run};
 use opentag_desktop_core::check::{Checker, Entry, Health};
 use opentag_desktop_core::engine::Phase;
 use opentag_desktop_core::{Action, BUNDLED};
@@ -213,8 +213,13 @@ fn whoami(address: &str, session: Option<&str>) -> (u16, String) {
 #[test]
 fn the_engine_proper_runs_answers_and_stops() {
     let Some(program) = the_engine_proper() else { return };
-    let run = Run::new(Some(program.clone()));
+    // the port is only the app's to keep while no other program takes it, so not one that the system may give away
+    let (dir, port) = (tempfile::tempdir().unwrap(), port_to_keep());
+    fs::create_dir_all(dir.path().join("config")).unwrap();
+    fs::write(dir.path().join("config/settings.json"), json!({"engine_port": port}).to_string()).unwrap();
+    let run = Run { app: app_in(dir.path(), Some(program.clone())), dir };
     let page = run.app.open(BUNDLED).unwrap();
+    assert_eq!(page.origin, format!("http://127.0.0.1:{port}"));
     assert_eq!(whoami(&page.origin, page.session.as_deref()), (200, "desktop".into()));
     assert_eq!(whoami(&page.origin, None).0, 401, "other people on this computer read nothing");
     // it stays signed in when the engine is stopped and started again
@@ -281,9 +286,7 @@ fn the_engine_proper_goes_on_with_the_files_of_release_1_0_1() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    // below the numbers that a system chooses for other sockets by itself
-    let is_free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
-    let port = (20_000 + std::process::id() as u16 % 900..21_000).find(is_free).unwrap();
+    let port = port_to_keep();
     let node = NODE_OF_1_0_1.replace("{port}", &port.to_string());
     let project = "{\"version\": 2, \"revision\": 1, \"channels\": []}\n";
     write("data/engine/config/node.yaml", &node);
@@ -349,7 +352,7 @@ fn the_engine_proper_is_signed_in_to_again_after_it_was_restarted() {
     let Some(program) = the_engine_proper() else { return };
     let elsewhere = Elsewhere::new(program);
     elsewhere.run(&["user", "add", "anna", "--role", "admin", "--password-stdin"], "a good password");
-    let (engine, port, news) = elsewhere.start(0);
+    let (engine, port, news) = elsewhere.start(port_to_keep());
     let run = Run::new(None);
     let address = format!("http://127.0.0.1:{port}");
     let id = run.save("Plant A", &address, "Anna", "a good password");
