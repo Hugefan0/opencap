@@ -8496,3 +8496,41 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **The switch follows the selected devices.** Alone it selects nothing, so the form of the web UI asks for a pattern; it used to accept a stream that could never send.
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
+
+### D-800 HTTP and NATS connections: a private authority, a client certificate, and files that are only named
+
+**Decision.** An `http` connection with `https://` and a `nats` connection with TLS take `ca_file`, `trust_server_certificate`, `certificate` and `private_key`.
+
+- **A private authority replaces the system's,** it is not added to them: as for PostgreSQL, SQL Server, MySQL (D-602) and Kafka. Whoever names an authority of the plant does
+  not want one of the hundred public ones to be able to answer in the place of the ERP. Both together are possible: both go into the file.
+- **`certificate` and `private_key`** have the names that IEC 104 (D-772) and the OPC UA client use. One without the other is refused at load, and so are all four settings without
+  encryption (`http://`, `nats://` without `tls`), `ca_file` together with `trust_server_certificate` too.
+- **The files are read when a connection is made,** and again after a request that failed. An HTTP client keeps what it has read as long as it works, because reading and
+  checking per message would cost more than the message. A missing file, one that is no certificate, a key of another certificate: no connection, the message waits, and the
+  error has the path and never what is in the file. A key with a passphrase is refused; the setting would need a second secret for each connection, and nobody has asked for it.
+- **Two libraries, one reader.** `opentag-tls` reads and checks the files for both. `ureq` takes the key only as PEM, so it gets it written as PEM in memory. `async-nats`
+  says in its errors what it could not parse, so it never sees a file that was not read before. With a finished TLS configuration it reads the system's authorities as well and
+  stops when one of them is damaged; a connection that has only a `ca_file`, as every one before this version, therefore gives it the path as before.
+- **nginx says 400** when the client certificate is missing or has run out, and 400 rejects a message for good. The two pages of nginx are recognised and the message waits. Otherwise a
+  certificate that runs out on a Sunday turns the data of the plant into dead letters. The same status from any other server still counts as the message's fault.
+- **What an admin of the API gains.** They can name a key or a credentials file by its path and so have the engine prove who it is, to a server of their choice. They cannot read it. D-746
+  refuses the names of variables because their value would be sent; of these files nothing secret is sent. What remains: a server of their own can pass the number that a NATS server
+  wants signed on to the real one and use the session (TLS client certificates do not allow that). To name a file only in `node.yaml` would close this and would take the setting
+  out of the web UI; the devices of IEC 104 and OPC UA name their keys over the API too. On Windows a path of another computer is refused as for `ca_file` (D-746).
+- **A changed certificate of its own does not ask for the password again,** because it changes neither where the password goes nor who can read it; `ca_file` and
+  `trust_server_certificate` do.
+- **Not done.** Revocation lists; a passphrase; client certificates for the databases, Kafka and MQTT.
+
+### D-801 NATS: credentials files and NKeys, always over TLS
+
+**Decision.** `auth: creds_file` with the path of a `.creds` file, and `auth: nkey_env` with the variable of an NKey seed (in a body of the API `nkey`, kept like a password).
+
+- **The feature `nkeys` of `async-nats`** does the signing. It adds seven crates to the lock file (`nkeys`, `signatory`, `ed25519`, `ed25519-dalek`, `curve25519-dalek` and its macro, `fiat-crypto`), all
+  with licences that `deny.toml` allows. `ring`, which is there already, can sign as well, but the client refuses a signature without this feature.
+- **A `.creds` file is named and not typed in,** unlike the seed of an NKey: it is what `nsc` writes, has several lines, and is renewed by putting another one in its place. It is read whenever a
+  connection is made.
+- **TLS is needed for these two as well,** although the server gets no secret: without it somebody on the way can take over the session after the login, and the JWT names the
+  account and its rights.
+- **One login for a connection.** A field that the chosen `auth` does not use is refused, so nobody believes that two are checked.
+- **Tested** against `nats-server` 2.15.4 in operator mode (operator, account and user JWTs made by the test), with a user of another account, a seed that does not belong to the JWT, an
+  NKey that the server does not know, and a text that is no seed. None of them, the JWT neither, is in the log or in an answer.

@@ -110,7 +110,8 @@ now, with its last error. An admin makes, changes, tries and deletes them there;
 ![The connections of a node](../assets/guide/36-connections.png)
 
 - The form asks for the kind first and then only for what that kind needs. **More settings** has the rest, such as the file of your own
-  certificate authority and the time to wait for an answer.
+  certificate authority, the certificate this node shows to a web service or a NATS server that asks for one, and the time to wait for an
+  answer. Certificates, keys and credentials files are files on the computer of the node: the form takes their path, not the file.
 - **Test connection** tries what is in the form, saved or not, and says what happened and how long it took. No data is sent.
 - A password or token that is set is never shown. Leave the field empty to keep it. After a change of the address, or with less protection
   than before, it has to be typed again, so that it goes only where it was meant to.
@@ -132,6 +133,8 @@ connections:
   reports:   {type: postgres, host: 192.0.2.20, database: plant, user_env: PG_USER, password_env: PG_PASSWORD}
   events:    {type: kafka, brokers: ["192.0.2.40:9093", "192.0.2.41:9093"], tls: true, ca_file: /etc/opentag/kafka-ca.pem, sasl: scram_sha_256, user_env: KAFKA_USER, password_env: KAFKA_PASSWORD}
   bus:       {type: nats, servers: ["tls://192.0.2.50:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
+  mes:       {type: http, base_url: "https://mes.example/in", ca_file: /etc/opentag/plant-ca.pem, certificate: /etc/opentag/line.pem, private_key: /etc/opentag/line.key}
+  site-bus:  {type: nats, servers: ["tls://nats.example:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: creds_file, creds_file: /etc/opentag/line.creds}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -145,6 +148,8 @@ environment variables. A connection made in the web UI needs no variable and no 
 - A stream id is a slug (`[a-z0-9-]`, up to 40); ids starting with `_` are reserved for the built-in presets.
 - No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password. `GET /api/v1/connections` lists the names, types and addresses of the connections and which streams use each.
 - The link of a connection belongs to somebody else's broker: it publishes no `online`/`offline` status and leaves no will on the node's status topic.
+- **Certificates** are named, never copied: `node.yaml`, the project, the exports and the answers of the API have the path of a file and never what is in
+  it. The rules are in [Certificates of a connection](#certificates-of-a-connection).
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
 
 ### Connections over the API
@@ -154,7 +159,7 @@ The node writes them into the block `connections` of its own settings; every oth
 block are lost: the answer says so (`comments_lost`), and the version before, on the page **History**, still has them. Each node of a redundant pair has its own
 connections, so change them on both. A change counts from the next reload.
 
-- **Secrets go in and never come out.** A body has `user`, `password` or `token` as they are. The node keeps them in `opentag.ui.env`
+- **Secrets go in and never come out.** A body has `user`, `password`, `token` or `nkey` as they are. The node keeps them in `opentag.ui.env`
   (mode 0600) under `OPENTAG_CONN_<NAME>_<FIELD>`, for example `OPENTAG_CONN_ERP_TOKEN`, and `node.yaml` gets that name. A new secret gets a
   new name (`OPENTAG_CONN_ERP_TOKEN_2`), so that a reload at the wrong moment cannot send it to the old server. An answer says only
   whether a secret is set and who keeps it: `ui`, or `environment` when a variable of the engine's own environment has it. A field that is
@@ -169,8 +174,10 @@ connections, so change them on both. A change counts from the next reload.
 - **Files.** A file connection made here writes only to the folders of `streams.file_dirs` or below them (default `data/exports`, relative to the
   working directory). `..` and symbolic links are followed before that is decided, and a folder that does not answer within 2 seconds, such as
   a share whose server is away, is refused. A connection that came in on the command line may write anywhere, and stays as it is while its
-  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file` too, is taken only where `node.yaml` names
-  that computer already.
+  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file`, `certificate`, `private_key` and `creds_file`
+  too, is taken only where `node.yaml` names that computer already.
+- **An admin of the API can use a key or a credentials file of the computer, and cannot read it.** They name it by its path, and the engine proves
+  with it who it is to the server that they name. Keep files that the engine has no use for out of reach of the account it runs under.
 - **Delete** is refused while a stream, also a disabled one, uses the connection.
 - **Try it** (`POST /api/v1/connections/_test`): settings that need not be saved, with the secrets of the saved connection when the body names one and leaves
   them out. The answer is `ok`, a text and the time it took, after 5 seconds at most; two can run at once. Nothing is sent or stored:
@@ -189,10 +196,10 @@ connections, so change them on both. A change counts from the next reload.
 | `sink.type` | Fields of the stream | Connection (`node.yaml`) | What the sink does |
 |---|---|---|---|
 | `mqtt` | `topic` (template), `qos` 0-2, `retain` | `host`, `port`, `tls`, `username`, `password_env`, `client_id` | publishes through the connection's MQTT 3.1.1 link |
-| `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
+| `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), with `https://` `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file (a CSV of the `fields` shape writes its field names when `header` is not set; `"header": ""` writes none) |
 | `kafka` | `topic` (template), `key` (template, optional) | `brokers` (`host` or `host:port`), `tls`, `ca_file`, `sasl` `none`, `plain`, `scram_sha_256` or `scram_sha_512` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 10 000) | produces one record per message with `acks=all`, to the partition of the key's hash (see below) |
-| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
+| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `auth` `none`, `token_env` (`token_env`), `user_env` (`user_env`, `password_env`), `creds_file` (`creds_file`) or `nkey_env` (`nkey_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
 | `sql` | `table` and `key_column` (with a `fields` shape: OpenTag writes the INSERT), or `statement` (one SQL statement) and `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `mysql` and `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
@@ -200,8 +207,28 @@ message stays at the head of its connection's outbox and is tried again with the
 token or a busy service costs time, not data (the RFC rejects `401` and `403` for good; this build does not, so a rotated
 token does not turn the backlog into dead letters). Any other `4xx` and a redirect (never followed: it would leave the
 one host the stream may reach) **reject** the message for good: it becomes a dead letter and the stream goes on. The
-token or password is read when the connection is opened and never written to a log or an answer. HTTPS uses the bundled web PKI roots
-(a private CA is not supported yet); the `Authorization` header and `Idempotency-Key` cannot be set in `headers`.
+token or password is read when the connection is opened and never written to a log or an answer. HTTPS verifies the server; which certificates count, and
+how the node shows one of its own, is in [Certificates of a connection](#certificates-of-a-connection). The `Authorization` header and `Idempotency-Key` cannot be
+set in `headers`. nginx answers a client whose certificate is missing or has run out with `400`, the status of a bad message: OpenTag knows its page and lets
+the message **wait**. Another web server that does so with a page of its own makes dead letters of the messages, so renew a client certificate in time.
+
+#### Certificates of a connection
+
+An `http` connection with an `https://` address and a `nats` connection with TLS have the same four settings; `ca_file` and `trust_server_certificate` mean what
+they mean for a database.
+
+| Setting | What it does |
+|---|---|
+| `ca_file` | The authorities that may have signed the server's certificate: a PEM file, possibly with several, or one DER certificate. **Only** those count then: a private authority replaces the system's, as for the databases and Kafka. Without it the operating system's trust store counts. To trust both, put both into the file. A server with a self-signed certificate can be given with that certificate itself. |
+| `trust_server_certificate` | `true` encrypts and verifies nothing: anybody could answer in the place of the server, and gets the login. For a test server, never for a plant. Not together with `ca_file`. |
+| `certificate`, `private_key` | What the node shows to a server that asks its clients for a certificate: a PEM file with the certificate and the ones between it and its authority, and the file of its key (PKCS #8, PKCS #1 or SEC 1, without a passphrase). Both or neither. |
+
+- The name or address in `base_url` or `servers` must be one that the server's certificate has.
+- Without encryption (`http://`, or `nats://` without `tls: true`) the load refuses these settings: they would look as if they protected something.
+- The files are read when a connection is made and again after a failure, so a renewed file needs no restart. A file that is missing or cannot be
+  used, a key that belongs to another certificate, a certificate that has run out or that nobody vouches for: **no connection**, the messages wait, and
+  the status of the connection and **Test connection** say why. An error names the file and never what is in it.
+- Let only the account of the engine read a key or a credentials file (`chmod 600`).
 
 **File.** `rotate` is `{"by": "none"}` (the default, one file), `{"by": "size", "max_bytes": 10485760}`, `{"by": "hourly"}`
 or `{"by": "daily"}`. A full file is renamed atomically to `<name>.<stamp>.<ext>` before the next line is written, and the
@@ -375,14 +402,25 @@ could not be told from one that was delivered.
 - **Order.** Each message is published and acknowledged before the next, so the stream stores them in the outbox's order.
 - **Waits:** a server that is away, a timeout, a refused login, a subject no stream stores, a full or failing stream, no acknowledgement in time.
   **Dead letters:** a message the server's `max_payload` or the stream's `max_msg_size` cannot take.
-- **Login.** `auth: token_env` (the token) or `auth: user_env` (a user and a password), from environment variables read when the connection is opened. The server
-  gets them as they are, so the load refuses them without TLS (`tls: true`, or `tls://` addresses). TLS verifies the server against `ca_file` or the
-  system's authorities. NKeys, credentials files and client certificates are not supported yet.
+- **Login.** One of these, and the load refuses every one of them without TLS (`tls: true`, or `tls://` addresses only):
+
+    | `auth` | What the connection names |
+    |---|---|
+    | `token_env` | the variable with the token |
+    | `user_env` | the variables with a user (`user_env`) and a password (`password_env`) |
+    | `creds_file` | the credentials file of a user (`.creds`, from `nsc generate creds` or the account server), read whenever a connection is made |
+    | `nkey_env` | the variable with the seed of the user's NKey (`SU...`); the server has the public key (`U...`) |
+
+    With `creds_file` and `nkey_env` the server never gets the seed: the engine signs a number that the server chose. A server that maps client certificates to users
+    (`verify_and_map`) needs `certificate` and `private_key` and `auth: none`.
+- **TLS.** See [Certificates of a connection](#certificates-of-a-connection). They count for every server of a cluster, those too that the client only learns of
+  from the first one.
 - **Durability.** The acknowledgement says the stream has written the message, not that the server's disk has it: JetStream syncs its files every two
   minutes by default (`sync_interval`). Set `sync_interval: always` on the server, and replicate the stream, when a power cut must not lose
   acknowledged messages.
 - Tested against `nats-server` 2.15.4 with JetStream with the server killed and restarted, the engine killed, a subject without a stream, a message
-  the stream refuses, TLS with an authority of the test's own and a token (right and wrong). With a request and its acknowledgement per message it
+  the stream refuses, TLS with an authority of the test's own and a token (right and wrong), a server that wants a client certificate, a credentials file
+  (operator mode) and an NKey, each right and wrong. With a request and its acknowledgement per message it
   kept up with 500 messages a second and, offered 3000, stored about 900 a second while the outbox grew and then drained, with nothing lost, repeated
   or out of order (a development machine, a debug build, the server on the same four cores).
 
@@ -540,10 +578,11 @@ read-only **Built in** table.
 
 ## Limits of this release
 
+- Certificates: a key with a passphrase is not supported for a stream's connection, and no revocation list is read. MQTT and Kafka connections and those of a database cannot show a client certificate.
 - Shapes: fields, templates, jq and JavaScript (see the limits above). Fields: no reading of a tag in another tag's row, no arithmetic beyond units and rounding (a derived tag, jq or JavaScript does it).
 - A named table is only added to: no table is created, no row is updated (write the statement yourself for an upsert), and the preview does not ask the database whether the table is there.
-- Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only, no NKeys, credentials files or client certificates. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
-- HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
+- Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
+- HTTP: no `batch_max` (one request per message), `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
 - The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).
 
