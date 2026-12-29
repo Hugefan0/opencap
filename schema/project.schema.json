@@ -2439,7 +2439,8 @@
               "default": "tag",
               "enum": [
                 "tag",
-                "stream"
+                "stream",
+                "device"
               ],
               "type": "string"
             }
@@ -2472,6 +2473,14 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            },
+            "per": {
+              "default": "stream",
+              "enum": [
+                "stream",
+                "device"
+              ],
+              "type": "string"
             }
           },
           "required": [

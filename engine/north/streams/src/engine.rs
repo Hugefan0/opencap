@@ -111,13 +111,15 @@ pub struct BuildProblem {
     pub message: String,
 }
 
+/// A stream, or one device of a stream whose trigger frames each device by itself (`per: device`): those share the
+/// id, the shaper (a script has one `ctx.state` for the stream) and the counters.
 struct Running {
     id: String,
     spec: TriggerSpec,
     trigger: Trigger,
     ids: Vec<usize>,
     filter: QualityFilter,
-    shaper: Shaper,
+    shaper: Arc<Shaper>,
     stats: Arc<StreamStats>,
 }
 
@@ -192,7 +194,6 @@ impl StreamsPlugin {
                 }
             };
             let ids = selector.resolve(&catalog);
-            index.add(&s.id, &ids);
             let stats = Arc::new(StreamStats::default());
             // the rest of the row is still worth writing: the stream runs, and says what will be empty
             for tag in unknown_field_tags(&s.shape, &ids, &catalog) {
@@ -203,15 +204,19 @@ impl StreamsPlugin {
             if let Some(p) = shaper.state_problem() {
                 stats.set_state_problem(Some(p.to_string()));
             }
-            streams.push(Running {
-                id: s.id.clone(),
-                spec: s.trigger.clone(),
-                trigger: Trigger::new(&s.trigger, now),
-                ids,
-                filter: selector.quality(),
-                shaper,
-                stats,
-            });
+            let shaper = Arc::new(shaper);
+            for ids in frame_groups(&s.trigger, ids, &catalog) {
+                index.add(&s.id, &triggering(&s.trigger, &ids, &catalog));
+                streams.push(Running {
+                    id: s.id.clone(),
+                    spec: s.trigger.clone(),
+                    trigger: Trigger::new(&s.trigger, now),
+                    ids,
+                    filter: selector.quality(),
+                    shaper: shaper.clone(),
+                    stats: stats.clone(),
+                });
+            }
         }
         StreamsPlugin { catalog: Arc::new(catalog), streams, index, sink, clock, events, problems, problem_stats, env }
     }
@@ -222,13 +227,49 @@ impl StreamsPlugin {
 
     /// The counters of every stream, including those that could not be built (their `last_error` says why).
     pub fn stats(&self) -> Vec<(String, Arc<StreamStats>)> {
-        self.streams.iter().map(|r| (r.id.clone(), r.stats.clone())).chain(self.problem_stats.iter().cloned()).collect()
+        let running = self.by_stream().map(|of| (of[0].id.clone(), of[0].stats.clone()));
+        running.chain(self.problem_stats.iter().cloned()).collect()
     }
 
     /// The number of tags each running stream selected.
     pub fn selected(&self) -> Vec<(String, usize)> {
-        self.streams.iter().map(|r| (r.id.clone(), r.ids.len())).collect()
+        self.by_stream().map(|of| (of[0].id.clone(), of.iter().map(|r| r.ids.len()).sum())).collect()
     }
+
+    /// What runs, stream by stream: the devices of one are next to each other.
+    fn by_stream(&self) -> impl Iterator<Item = &[Running]> {
+        self.streams.chunk_by(|a, b| a.id == b.id)
+    }
+}
+
+/// The tags of a stream as its trigger wants them: all together, or those of each device (in the order of the catalog).
+/// A stream that selects nothing still runs, with an empty selection.
+fn frame_groups(trigger: &TriggerSpec, ids: Vec<usize>, catalog: &Catalog) -> Vec<Vec<usize>> {
+    if !trigger.per_device() || ids.is_empty() {
+        return vec![ids];
+    }
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for id in ids {
+        let Some(tag) = catalog.get(id) else { continue };
+        let i = *at.entry(&tag.device_id).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[i].push(id);
+    }
+    groups
+}
+
+/// The tags whose changes the trigger hears of: all of them, but for a frame per device not its system tags. Those change
+/// all the time (its counters with every request), and are in the frame because it is about the device. A selection of
+/// only system tags means them.
+fn triggering(trigger: &TriggerSpec, ids: &[usize], catalog: &Catalog) -> Vec<usize> {
+    let own: Vec<usize> = ids.iter().copied().filter(|id| catalog.get(*id).is_some_and(|t| !t.system)).collect();
+    if !trigger.per_device() || own.is_empty() {
+        return ids.to_vec();
+    }
+    own
 }
 
 /// The tags the fields of a snapshot name that the stream does not have (a tag that was removed by hand, a wrong name).
@@ -333,7 +374,10 @@ impl Loop<'_> {
         for (pos, changes) in per {
             // the index was filled in the order the streams were built: its position is the stream's
             let i = pos;
-            let fired = self.plugin.streams[i].trigger.changes(now, &changes);
+            let (store, plugin) = (self.store, &mut *self.plugin);
+            let Running { trigger, ids, .. } = &mut plugin.streams[i];
+            let catalog = &plugin.catalog;
+            let fired = trigger.changes(now, &changes, &|| Self::current(store, catalog, ids));
             Self::emit(self.plugin, i, now, fired);
         }
     }
@@ -386,7 +430,7 @@ impl StreamsPlugin {
     async fn flush_state(&self, blocking: bool) {
         let at = opentag_core::value::iso_utc((self.clock)());
         let mut jobs = Vec::new();
-        for r in &self.streams {
+        for r in self.by_stream().map(|of| &of[0]) {
             let Some(path) = r.shaper.state_file() else { continue };
             if let Some(state) = r.shaper.take_dirty_state() {
                 jobs.push((r.id.clone(), path.to_path_buf(), state));

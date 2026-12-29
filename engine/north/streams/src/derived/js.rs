@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use opentag_core::config::streams::ScriptLimits;
 use opentag_core::sync::lock;
+use opentag_core::time::{Digits, Timestamp, Zone};
 use rquickjs::{Context, Function, Runtime};
 use tokio::sync::oneshot;
 
@@ -534,7 +535,7 @@ const LOCKDOWN: &str = r#"
 fn lockdown() -> String {
     let mut keep: Vec<String> = ALLOWED_GLOBALS.iter().map(|s| format!("{s:?}")).collect();
     keep.extend(
-        ["globalThis", "__derive", "__run", "__run_shape", "__units_convert", "__ctx", "__setNow"]
+        ["globalThis", "__derive", "__run", "__run_shape", "__units_convert", "__time_local", "__ctx", "__setNow"]
             .map(|s| format!("{s:?}")),
     );
     LOCKDOWN.replace("%KEEP%", &format!("[{}]", keep.join(",")))
@@ -697,6 +698,7 @@ const SHAPE_PRELUDE: &str = r#"
       state,
       log: Object.freeze({ debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") }),
       units: Object.freeze({ convert: (v, a, b) => g.__units_convert(Number(v), String(a), String(b)) }),
+      time: Object.freeze({ local: (t, zone) => g.__time_local(t instanceof Date ? t.toISOString() : String(t), String(zone)) }),
       text: Object.freeze({ utf8Encode, utf8Decode, hex, base64, fromBase64 }),
       emit: (m) => { emitted.push(m); },
     });
@@ -733,6 +735,13 @@ const SHAPE_PRELUDE: &str = r#"
 })(globalThis);
 "#;
 
+/// `ctx.time.local`: an ISO 8601 time as the wall clock of a time zone writes it, the text of the template filter `local`.
+fn local_time(at: &str, zone: &str) -> Result<String, String> {
+    let t = Timestamp::parse(at).map_err(|_| format!("time.local: {at:?} is not an ISO 8601 time"))?;
+    let zone: Zone = zone.parse().map_err(|_| format!("time.local: unknown time zone {zone:?}"))?;
+    Ok(zone.at(t).rfc3339(Digits::Millis))
+}
+
 impl Live {
     fn build(spec: &ScriptSpec, limits: &JsLimits) -> Result<Live, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
@@ -757,6 +766,11 @@ impl Live {
             })
             .map_err(|e| e.to_string())?;
             c.globals().set("__units_convert", units).map_err(|e| e.to_string())?;
+            let local = Function::new(c.clone(), |cx: rquickjs::Ctx<'_>, at: String, zone: String| {
+                local_time(&at, &zone).map_err(|m| rquickjs::Exception::throw_message(&cx, &m))
+            })
+            .map_err(|e| e.to_string())?;
+            c.globals().set("__time_local", local).map_err(|e| e.to_string())?;
             c.eval::<(), _>(prelude(spec.seed)).map_err(|e| format!("script prelude: {}", describe(&c, e, 0)))?;
             c.eval::<(), _>(SHAPE_PRELUDE).map_err(|e| format!("script prelude: {}", describe(&c, e, 0)))?;
             if let (Source::Shape(_), Some(p)) = (&spec.source, &spec.persist) {
@@ -1070,7 +1084,16 @@ mod tests {
         let JsVal::Str(names) = run(&h, id, vec![]).unwrap().value else { panic!("a string") };
         let have: Vec<&str> = names.split(',').collect();
         let mut allowed: Vec<&str> = ALLOWED_GLOBALS.to_vec();
-        allowed.extend(["globalThis", "__derive", "__run", "__run_shape", "__units_convert", "__ctx", "__setNow"]);
+        allowed.extend([
+            "globalThis",
+            "__derive",
+            "__run",
+            "__run_shape",
+            "__units_convert",
+            "__time_local",
+            "__ctx",
+            "__setNow",
+        ]);
         let extra: Vec<&&str> = have.iter().filter(|n| !allowed.contains(n)).collect();
         assert!(extra.is_empty(), "globals outside the allow-list: {extra:?}");
         for banned in [
