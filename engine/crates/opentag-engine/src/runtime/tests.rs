@@ -735,7 +735,10 @@ async fn a_device_with_two_addresses_goes_on_over_the_second() {
     assert_eq!(shown("path_switches"), json!(1));
     let line = crate::logging::tests::lines(&log).into_iter().find(|l| l["event"] == "device.path_switched").unwrap();
     assert_eq!((line["from"].clone(), line["to"].clone()), (json!(from), json!(to)), "{line}");
-    assert!(line["error"].as_str().unwrap().contains("connect failed") && line["reason"] == "refused", "{line}");
+    // Windows asks a closed port again for longer than the 300 ms the device has, so there the time runs out first
+    let reason = line["reason"].as_str().unwrap();
+    assert!(reason == "refused" || cfg!(windows) && reason == "timeout", "{line}");
+    assert!(line["error"].as_str().unwrap().contains("connect failed"), "{line}");
     let metrics = opentag_core::metrics::render();
     assert!(metrics.contains("device_path_switches_total{device=\"Two/PLC1\"} 1"), "{metrics}");
     poller.stop().await;
