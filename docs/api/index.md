@@ -61,7 +61,8 @@ Device ids contain `/` and spaces: `curl -u anna 'http://127.0.0.1:8080/devices/
 | `mqtt_inflight` | gauge | `agent`: MQTT messages sent and not yet acknowledged, the drain's window (at most [`mqtt.max_inflight`](../northbound/index.md#how-fast-it-drains)); `mqtt` for the node's link, `streams-<connection>` for a stream's MQTT connection |
 | `mqtt_ack_seconds` | histogram | `agent`: seconds from sending an MQTT message to the broker's acknowledgement (the round trip, plus any wait for the broker) |
 | `mqtt_resent_total` | counter | `agent`: outbox rows that were in flight when an MQTT session ended; the next session sends them again, so the broker can get at most that many a second time |
-| `engine_worker_threads` | gauge | threads of the engine's runtime ([the setting](../deployment.md#threads)) |
+| `engine_worker_threads` | gauge | threads that poll the devices ([the setting](../deployment.md#threads)) |
+| `engine_runtime_threads` | gauge | `runtime` = `polls`, `engine`, `api`: threads of each [group](../deployment.md#threads) |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
 | `stream_count` | gauge | `stream`, `counter` = `frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`, `refused`, `paused_dropped`: what an [output stream](../configuration/streams.md) did since the last reload |

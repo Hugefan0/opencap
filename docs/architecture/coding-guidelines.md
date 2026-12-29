@@ -136,8 +136,12 @@ around the C library libplctag are the exceptions: the binding, `crates/opentag-
 
 ## 4. Async, threads and time
 
-- **The async threads belong to the polls.** Everything shares them: a handler that computes for a second is a poll that comes a
-  second late. Reading files, SQL, hashing, walking every tag of a project go to `spawn_blocking`; in the API that is
+- **There are three async runtimes** (D-789): `polls` for the channel workers and their drivers, `api` for connections, reads and live
+  feeds, `engine` for everything else and for the requests that change something. A task, a timer and a socket stay on the runtime
+  they were made on: work for another one is spawned on its `Handle`. The threads of `api` have a lower priority (D-790), so take no
+  lock there for longer than a few lines, and start nothing there that the engine needs.
+- **Do not hold up an async thread.** A task that computes for a second is an MQTT message or a poll that comes a second late.
+  Reading files, SQL, hashing, walking every tag of a project go to `spawn_blocking`; in the API that is
   `work::off_runtime` (computes much; limited to half the cores) and `work::blocking` (waits for a disk or a lock). The few rows an
   agent puts into its own outbox or takes out of it are the exception. Async code reads the whole configuration with
   `config::read_config`; code that is on a blocking thread already, with `load_config` (D-656, D-728).
