@@ -116,11 +116,13 @@ async function main() {
         await page.check(f("system"));
         await page.fill(f("topic"), "plant/s1/data");
         await page.fill(f("env"), "test");
+        check(await page.isChecked(f("enabled")), "a device publishes its data unless it is switched off");
+        await page.uncheck(f("enabled"));
         await shot(page, "publish-saved");
         await save();
         await waitFor(async () => onDisk()[0].publish.mode === "on_change", "mode in project.json", 15000);
         await closed();
-        const want = { sub_device_id: "S_S1", mode: "on_change", interval_ms: 5000, heartbeat_ms: 60000, deadband: 0.5, format: "iotgw_json", include_system_tags: true, topic: "plant/s1/data", env: "test" };
+        const want = { sub_device_id: "S_S1", mode: "on_change", interval_ms: 5000, heartbeat_ms: 60000, deadband: 0.5, format: "iotgw_json", include_system_tags: true, topic: "plant/s1/data", env: "test", enabled: false };
         const saved = onDisk()[0].publish;
         check(Object.keys(want).every((k) => saved[k] === want[k]), "project.json holds the publishing settings: " + JSON.stringify(saved));
         const live = (await api("GET", "/api/v1/devices/Sim%2FS1")).device.publish;
@@ -136,6 +138,7 @@ async function main() {
         check((await page.inputValue(f("mode"))) === "on_change", "after a reload the mode is on change");
         check((await page.inputValue(f("interval"))) === "5000" && (await page.inputValue(f("heartbeat"))) === "60000" && (await page.inputValue(f("deadband"))) === "0.5", "with the saved numbers");
         check((await page.inputValue(f("format"))) === "iotgw_json" && (await page.locator(f("system")).isChecked()), "the format and the system tags");
+        check(!(await page.isChecked(f("enabled"))), "and that its data is not published");
       } else {
         // the first pass left the device back in interval mode; show the on-change fields too (nothing is saved)
         await page.selectOption(f("mode"), "on_change");

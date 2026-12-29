@@ -129,7 +129,7 @@ macro_rules! gz {
 
 /// Our scripts that the page asks for only when somebody uses them: they are no part of opening the web UI.
 #[cfg(test)]
-const LATER: [&str; 5] = ["check.js", "line.js", "move.js", "picker.js", "trace.js"];
+const LATER: [&str; 7] = ["check.js", "line.js", "move.js", "picker.js", "streamcopy.js", "trace.js", "users.js"];
 
 static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
     vec![
@@ -164,6 +164,7 @@ static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
         // the field check dialog of a device (the first-contact check of `field-check`, read only), a mixin of the project tree page
         file!("fieldcheck.js", "text/javascript; charset=utf-8"),
         file!("move.js", "text/javascript; charset=utf-8"),
+        file!("streamcopy.js", "text/javascript; charset=utf-8"),
         file!("timing.js", "text/javascript; charset=utf-8"),
         // the Channel properties dialog (D-766); loaded when it is first opened, as trace.js
         file!("line.js", "text/javascript; charset=utf-8"),
