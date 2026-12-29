@@ -163,6 +163,7 @@ static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
         file!("browse.js", "text/javascript; charset=utf-8"),
         // the field check dialog of a device (the first-contact check of `field-check`, read only), a mixin of the project tree page
         file!("fieldcheck.js", "text/javascript; charset=utf-8"),
+        file!("longlist.js", "text/javascript; charset=utf-8"),
         file!("move.js", "text/javascript; charset=utf-8"),
         file!("timing.js", "text/javascript; charset=utf-8"),
         // the Channel properties dialog (D-766); loaded when it is first opened, as trace.js

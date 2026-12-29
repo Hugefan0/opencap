@@ -268,6 +268,7 @@ main:has(> .ws) { max-width: none; padding: 0; }
 .ws-status .conn.ok { color: var(--ok); } .ws-status .conn.bad { color: var(--bad); } .ws-status .conn.wait { color: var(--warn); }
 table.grid { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 table.grid th { position: sticky; top: 0; z-index: 1; background: var(--bg); text-align: left; font-weight: 600; padding: 3px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); white-space: nowrap; }
+table.grid tbody tr { scroll-margin-top: 26px; }      /* the heading row covers the top */
 table.grid td { padding: 2px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.grid tbody tr:hover { background: var(--code-bg); }
@@ -452,8 +453,8 @@ pre.diff { border-radius: 0; }
 .dash-grid { table-layout: fixed; }
 .dash-grid th:nth-child(1) { width: 34%; } .dash-grid th:nth-child(2) { width: 14%; } .dash-grid th:nth-child(3) { width: 12%; }
 .dash-grid td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dash-grid tbody.site tr.group td { background: var(--bg); border-top: 1px solid var(--line-strong); padding: 3px 8px; }
-.dash-grid tbody.site tr:not(.group) td:first-child { padding-left: 22px; }
+.dash-grid tr.group td { background: var(--bg); border-top: 1px solid var(--line-strong); padding: 3px 8px; }
+.dash-grid tr:not(.group) td:first-child { padding-left: 22px; }
 
 /* Quick Client, project tree page and friends: flat panes */
 .quick-tree, .tree-pane { border-radius: 0; background: var(--panel); }
@@ -855,3 +856,7 @@ table.cn-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width
 .tc-nodes { overflow-wrap: anywhere; }
 #tc-rows tr.tc-bad td { color: var(--bad); }
 #tc-rows tr.tc-at td { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* what stands in for the rows of a long list that are not drawn (longlist.js) */
+.long-gap { visibility: hidden; }
+@media (max-width: 640px) { table.responsive tr.long-gap { border: 0; margin: 0; padding: 0; } }

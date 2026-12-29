@@ -1047,6 +1047,16 @@
     Alpine.data("writeDialogs", function () { return Object.assign({}, helpers, mixin("writeDialogs", { loadWritesInfo: loadWritesInfo, newKey: newKey, shellFlash: shellFlash })); });
 
     // ------------------------------------------------------------ dashboard
+    // the rows of a page that lists the devices below their channels: `{key, ch, n}` for a channel, `{key, ch, d, name}` for a device of it
+    function channelsAndDevices(channels, keep) {
+      var out = [];
+      (channels || []).forEach(function (ch) {
+        var devices = keep ? ch.devices.filter(keep) : ch.devices;
+        if (devices.length || !keep) out.push({ key: "ch:" + ch.name, ch: ch, n: devices.length });
+        devices.forEach(function (d) { out.push({ key: d.id, ch: ch, d: d, name: d.id.indexOf(ch.name + "/") === 0 ? d.id.slice(ch.name.length + 1) : d.id }); });
+      });
+      return out;
+    }
     Alpine.data("dashboardView", function () {
       return Object.assign({}, helpers, {
         data: null, q: "", error: "",
@@ -1068,19 +1078,13 @@
         mqttClass: function () { return "value " + (this.health().mqtt_connected ? "ok" : "bad"); },
         outboxClass: function () { return "value" + (this.health().saf_queue > 100 ? " warn" : ""); },
         stateCount: function (s) { var d = this.health().devices || {}; return d[s] || 0; },
-        sites: function () {
+        rows: function () {
           var q = this.q.trim().toLowerCase();
-          var out = [];
-          ((this.data && this.data.channels) || []).forEach(function (ch) {
-            var devices = ch.devices.filter(function (d) {
-              return !q || (d.id + " " + d.driver + " " + (d.state || "offline")).toLowerCase().indexOf(q) !== -1;
-            });
-            if (devices.length) out.push({ name: ch.name, tags: ch.tags, devices: devices });
+          return channelsAndDevices(this.data && this.data.channels, function (d) {
+            return !q || (d.id + " " + d.driver + " " + (d.state || "offline")).toLowerCase().indexOf(q) !== -1;
           });
-          return out;
         },
         noChannels: function () { return !!this.data && !(this.data.channels || []).length; },
-        deviceName: function (d, ch) { return d.id.indexOf(ch.name + "/") === 0 ? d.id.slice(ch.name.length + 1) : d.id; },
         errorsText: function (d) { return d.errors === null || d.errors === undefined ? "—" : String(d.errors); },
       });
     });
@@ -1157,7 +1161,6 @@
     });
 
     // ------------------------------------------------------------ Quick Client (live values)
-    var QUICK_ROWS = 1000;          // rows rendered at once; the filter narrows the rest
     Alpine.data("quickView", function () {
       // the socket and the row index live outside Alpine's reactive state (a proxied WebSocket breaks)
       var sock = null, index = {}, retry = null, failures = 0, everOpen = false, closing = false, stopPoll = null, onSignedIn = null;
@@ -1203,14 +1206,9 @@
           } });
         },
         tree: function () {
-          var q = this.q.trim().toLowerCase(), out = [];
-          this.channels.forEach(function (ch) {
-            var devices = ch.devices.filter(function (d) { return !q || d.id.toLowerCase().indexOf(q) !== -1; });
-            if (devices.length) out.push({ name: ch.name, devices: devices });
-          });
-          return out;
+          var q = this.q.trim().toLowerCase();
+          return channelsAndDevices(this.channels, function (d) { return !q || d.id.toLowerCase().indexOf(q) !== -1; });
         },
-        deviceName: function (d, ch) { return d.id.indexOf(ch.name + "/") === 0 ? d.id.slice(ch.name.length + 1) : d.id; },
         stateDot: function (s) { return "dot state-" + (s || "offline"); },
         select: function () {
           var r = Alpine.store("app").route;
@@ -1334,14 +1332,8 @@
         },
         // --- table
         shown: function () {
-          var q = this.tq.trim().toLowerCase();
-          var list = q ? this.rows.filter(function (r) { return r.tag.toLowerCase().indexOf(q) !== -1 || (r.address || "").toLowerCase().indexOf(q) !== -1; }) : this.rows;
-          return list.length > QUICK_ROWS ? list.slice(0, QUICK_ROWS) : list;
-        },
-        shownNote: function () {
-          var q = this.tq.trim().toLowerCase(), n = this.rows.length;
-          if (q) n = this.rows.filter(function (r) { return r.tag.toLowerCase().indexOf(q) !== -1 || (r.address || "").toLowerCase().indexOf(q) !== -1; }).length;
-          return n > QUICK_ROWS ? tr("quick.shown_note", { shown: QUICK_ROWS, n: n }) : "";
+          var q = this.tq.trim().toLowerCase(), rows = Alpine.raw(this.rows), config = this.config;
+          return q ? rows.filter(function (r) { return r.tag.toLowerCase().indexOf(q) !== -1 || ((config[r.tag] || {}).address || "").toLowerCase().indexOf(q) !== -1; }) : rows;
         },
         countsText: function () {
           var counts = {}, parts = [];
@@ -1409,15 +1401,21 @@
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     // a device that is read on demand and was not asked yet, or answered: that is no fault, so not "offline"
     function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.errors && !d.last_error ? "demand" : d.state; }
-    var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
-    var TREE_DEVICE_ROWS = 300;        // device rows drawn per channel (the selected one always); the filter narrows the rest (D-660)
+    var VALUES_WHOLE = 500;            // a device with more tags is asked for the values of the rows in view only (D-797)
+    var SYS_PAGE = 200;                // system tags asked for at once (D-796)
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
+    function treeRow(key, kind, depth, label, extra) {
+      return Object.assign({ key: key, kind: kind, depth: depth, cls: "tree-row d" + depth, label: label, expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: depth + 1 }, extra);
+    }
     Alpine.data("treeView", function () {
       var cfgInflight = {};                                            // device configs being fetched
+      var inView = { tree: {}, pane: {}, sys: {} };                    // what the lists draw: tags by device; pages of system tags by list
+      var asked = {}, soon = {};                                       // the tags of a large device that were asked for; what is to be loaded in a moment
+      var namesOf = new WeakMap(), markSet = new WeakMap();
       var chMemo = { data: null, devs: null, chs: null, value: [] };   // channelList() is called a lot per render
       return Object.assign({}, helpers, {
-        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, cfgKnown: false, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
+        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, cfgKnown: false, sys: {}, sysN: {}, sysAt: {}, sysTag: undefined, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
         events: [], eventsState: "loading", evMin: "info", evTab: "events", traceReady: false, hint: "",
@@ -1460,6 +1458,7 @@
           this.endDrag();
           this.drvDestroy();
           this.closeDiscover();
+          Object.keys(soon).forEach(function (k) { clearTimeout(soon[k]); });
           if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
@@ -1484,6 +1483,7 @@
           if (s.kind === "tag") this.groupKeys(s.id, s.tag).forEach(function (k) { o[k] = true; });
           if (s.kind === "sys" || s.kind === "systag") o.sys = true;
           this.opened = o;
+          if (s.kind === "systag") { this.sysTag = undefined; this.sysFind(this.q); this.sysFind(this.paneFilter); this.loadSystem(); }
           if (s.id && (s.kind === "device" || s.kind === "tag")) this.loadDevice(s.id);
           this.loadDiagnostics();
         },
@@ -1508,13 +1508,74 @@
             }
           }).catch(function (e) { self.error = e.message; });
         },
+        // The system tags of a project can be many, so only the pages in view are asked for (D-796). A list of them is known by its filter:
+        // `sysN` says how many it has, `sys` has its pages, `sysAt` the place of the tag that the address names.
         loadSystem: function () {
-          var self = this;
+          var self = this, path = this.sel.path;
           if (isLimited()) return Promise.resolve();
-          return call("GET", "/api/v1/system/tags").then(function (r) {
-            self.sys = (r.items || []).slice().sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
-            self.sysLoaded = true;
-          }).catch(function () { self.sys = []; self.sysLoaded = false; });
+          Object.keys(inView.sys).forEach(function (which) { var v = inView.sys[which]; v.pages.forEach(function (p) { self.sysAsk(v.q, p); }); });
+          if (this.sel.kind === "systag") call("GET", "/api/v1/system/tags?limit=1&prefix=" + enc(path)).then(function (r) {
+            if (self.sel.path === path) self.sysTag = r.items[0] && r.items[0].path === path ? r.items[0] : null;
+          }).catch(function () { /* keep */ });
+          return this.sysAsk("", 0);
+        },
+        sysAsk: function (q, page, at) {
+          var self = this, key = q + "\n" + (at || page);
+          if (cfgInflight[key]) return cfgInflight[key];
+          cfgInflight[key] = call("GET", "/api/v1/system/tags?limit=" + SYS_PAGE + "&offset=" + page * SYS_PAGE + "&q=" + enc(q) + (at ? "&at=" + enc(at) : "")).then(function (r) {
+            var used = Object.keys(inView.sys).map(function (w) { return inView.sys[w].q; }), pages = {}, all = {};
+            if (self.sysN[q] === r.total) Object.assign(pages, self.sys[q]);                  // of a list that got longer every place is another one
+            else { var n = Object.assign({}, self.sysN); n[q] = r.total; self.sysN = n; }
+            pages[r.offset / SYS_PAGE] = r.items;
+            Object.keys(self.sys).forEach(function (k) { if (!k || used.indexOf(k) !== -1) all[k] = self.sys[k]; });
+            all[q] = pages;
+            self.sys = all;
+            return r;
+          }).catch(function () { /* an engine that does not have them, or no answer: the next round asks again */ })
+            .then(function (r) { delete cfgInflight[key]; return r; });
+          return cfgInflight[key];
+        },
+        sysFind: function (q) {
+          var self = this, path = this.sel.path;
+          q = this.sysFilter(q);
+          if (!isLimited()) this.sysAsk(q, 0, path).then(function (r) {
+            var i = r ? r.items.findIndex(function (t) { return t.path === path; }) : -1, at = Object.assign({}, self.sysAt);
+            if (self.sel.path !== path) return;
+            at[q] = i < 0 ? "" : "sys:" + (r.offset + i);
+            self.sysAt = at;
+          });
+        },
+        sysFilter: function (q) { return q.trim().toLowerCase().slice(0, 200); },
+        // an entry for each system tag that the filter lets through: its place is all that is known of most
+        sysItems: function (which, q) {
+          q = this.sysFilter(q);
+          var n = this.sysN[q], out = [];
+          if (n === undefined && !isLimited()) { inView.sys[which] = { q: q, pages: [0] }; this.later("sys"); }
+          for (var i = 0; i < n; i += 1) out.push({ key: "sys:" + i, level: 2, i: i });
+          return out;
+        },
+        // the tags at these entries, null for one that is still to come
+        sysPart: function (which, q, part) {
+          var pages, want = {};
+          q = this.sysFilter(q);
+          pages = this.sys[q] || {};
+          var out = part.map(function (e) { var p = Math.floor(e.i / SYS_PAGE); want[p] = true; return (pages[p] && pages[p][e.i % SYS_PAGE]) || null; });
+          want = Object.keys(want).map(Number);
+          inView.sys[which] = { q: q, pages: want };
+          if (want.some(function (p) { return !pages[p]; })) this.later("sys");
+          return out;
+        },
+        // What came into view is asked for when the list has stood still for a moment. `what` is "sys", or a device.
+        later: function (what) {
+          var self = this;
+          clearTimeout(soon[what]);
+          soon[what] = setTimeout(function () {
+            if (what !== "sys") { self.loadDevice(what); return; }
+            Object.keys(inView.sys).forEach(function (which) {
+              var v = inView.sys[which];
+              v.pages.forEach(function (p) { if (!self.sys[v.q] || !self.sys[v.q][p]) self.sysAsk(v.q, p); });
+            });
+          }, 100);
         },
         loadConfig: function () {
           var self = this, asked = changes;
@@ -1570,11 +1631,37 @@
             if (asked !== changes) self.loadDeviceConfig(id);
           });
         },
+        // the tags of a device that a list draws, and the selected one
+        tagsInView: function (id) {
+          var names = {};
+          (inView.tree[id] || []).concat(inView.pane[id] || [], this.sel.kind === "tag" && this.sel.id === id ? [this.sel.tag] : []).forEach(function (n) { names[n] = true; });
+          return names;
+        },
+        // the values of a device: all of them, or of a large one those in view
+        valuesOf: function (id, tags) {
+          var url = "/api/v1/devices/" + encId(id) + "/values", names, asks = [];
+          delete asked[id];
+          if (tags <= VALUES_WHOLE || this.cfg[id] === false) return call("GET", url);
+          names = asked[id] = this.tagsInView(id);
+          Object.keys(names).forEach(function (n) {
+            var last = asks.length - 1, one = "tag=" + enc(n);
+            if (last < 0 || asks[last].length + one.length > 4000) asks.push(one); else asks[last] += "&" + one;
+          });
+          return Promise.all(asks.map(function (q) { return call("GET", url + "?" + q); })).then(function (r) { return Object.assign.apply(null, [{}].concat(r)); });
+        },
+        // the value of a tag that a list is about to draw
+        valueInView: function (which, id, name) {
+          var e = this.devs[id];
+          (inView[which][id] = inView[which][id] || []).push(name);
+          if (asked[id] && !asked[id][name]) this.later(id);
+          return (e && e.values && e.values[name]) || null;
+        },
         loadDevice: function (id) {
-          var self = this, base = "/api/v1/devices/" + encId(id);
+          var self = this, status = call("GET", "/api/v1/devices/" + encId(id) + "/status"), known = this.cfgDevices[id];
           this.loadDeviceConfig(id);
-          return Promise.all([call("GET", base + "/status"), call("GET", base + "/values")]).then(function (r) {
-            var values = r[1], names = Object.keys(values).sort();
+          var values = known ? this.valuesOf(id, known.tags) : status.then(function (d) { return self.valuesOf(id, d.tags); });
+          return Promise.all([status, values]).then(function (r) {
+            var values = r[1], names = asked[id] ? [] : Object.keys(values).sort();      // some of them are no list of its tags
             var m = Object.assign({}, self.devs);
             m[id] = { detail: r[0], names: names, values: values, error: "", loaded: true };
             self.devs = m;
@@ -1587,11 +1674,9 @@
         refreshDevices: function () {
           var self = this, ids = [];
           if (this.sel.id && (this.sel.kind === "device" || this.sel.kind === "tag")) ids.push(this.sel.id);
-          Object.keys(this.opened).forEach(function (k) {
-            if (self.opened[k] && k.indexOf("dev:") === 0 && ids.indexOf(k.slice(4)) === -1) ids.push(k.slice(4));
-          });
+          Object.keys(inView.tree).forEach(function (id) { if (ids.indexOf(id) === -1) ids.push(id); });
           ids.slice(0, TREE_REFRESH_DEVICES).forEach(function (id) { self.loadDevice(id); });
-          if (this.sel.kind === "sys" || this.sel.kind === "systag" || this.opened.sys) this.loadSystem();
+          if (this.sel.kind === "sys" || this.sel.kind === "systag" || this.opened.sys || this.q.trim()) this.loadSystem();
           this.loadDiagnostics();
         },
         // ---- diagnostics: the statistics and health system tags of the selected node (DIAG-10), read from
@@ -1739,8 +1824,13 @@
         // the tags of a device as the tree lists them: the configured ones (in file order) when the engine
         // serves its configuration, otherwise the ones it reports values for
         tagList: function (id) {
-          var c = this.cfg[id], e = this.devs[id];
-          if (c && c.tags) return c.tags.map(function (t) { return t.name; });
+          var c = this.cfg[id], e;
+          if (c && c.tags) {
+            var tags = Alpine.raw(c.tags), names = namesOf.get(tags);
+            if (!names) { names = tags.map(function (t) { return t.name; }); namesOf.set(tags, names); }
+            return names;
+          }
+          e = this.devs[id];
           return e && e.names ? e.names : [];
         },
         tagConf: function (id, name) { var m = this.cfgTags[id]; return (m && m[name]) || null; },
@@ -1755,27 +1845,24 @@
         toggleRow: function (r) { if (r.expandable) this.toggle(r.key); },
         matches: function (text) { var q = this.q.trim().toLowerCase(); return !q || String(text).toLowerCase().indexOf(q) !== -1; },
         tagHref: function (id, tag) { return "#/tree/tag/" + encId(id) + "/" + tag.split("/").map(encodeURIComponent).join("/"); },
-        rows: function () {
-          var self = this, out = [], searching = !!this.q.trim();
-          var s = this.sel;
-          function row(key, kind, depth, label, extra) {
-            var r = { key: key, kind: kind, depth: depth, cls: "tree-row d" + depth, label: label, expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: depth + 1 };
-            return Object.assign(r, extra || {});
-          }
+        // The rows of the tree, each as little as it takes to know which there are: `make` gives the whole row when it is drawn (D-795).
+        treeItems: function () {
+          var self = this, out = [], searching = !!this.q.trim(), open = searching || this.isOpen("root");
+          function item(key, depth, make) { out.push({ key: key, level: depth + 1, make: make }); }
           // tag rows of one device: grouped by the dotted names, flat while a filter is on
-          function tagRows(id, names, entry, depth) {
-            var shown = 0;
+          function tagRows(id, names, depth) {
             function tagRow(name, label, d) {
-              var v = (entry && entry.values && entry.values[name]) || {}, c = self.tagConf(id, name);
-              out.push(row("tag:" + id + "/" + name, "tag", d, label, { quality: v.quality || "", hint: v.quality === undefined ? "" : self.fmt(v.value),
-                href: self.tagHref(id, name), dim: !!(c && c.enabled === false) || !!self.groupEff(id, name, false).off, selected: s.kind === "tag" && s.id === id && s.tag === name }));
-              shown += 1;
+              item("tag:" + id + "/" + name, d, function () {
+                var v = self.valueInView("tree", id, name) || {}, c = self.tagConf(id, name), s = self.sel;
+                return treeRow("tag:" + id + "/" + name, "tag", d, label, { quality: v.quality || "", hint: v.quality === undefined ? "" : self.fmt(v.value),
+                  href: self.tagHref(id, name), dim: !!(c && c.enabled === false) || !!self.groupEff(id, name, false).off, selected: s.kind === "tag" && s.id === id && s.tag === name });
+              });
             }
             // group objects of the device (TAG-15): a group shows without a tag below it, and carries its description
             var objects = (self.cfg[id] && self.cfg[id].groups) || [];
             if (searching || (!objects.length && !names.some(function (n) { return n.indexOf(".") !== -1; }))) {
-              names.slice(0, TREE_TAG_ROWS).forEach(function (n) { tagRow(n, n, depth); });
-              return names.length;
+              names.forEach(function (n) { tagRow(n, n, depth); });
+              return;
             }
             var root = { groups: [], idx: {}, tags: [] };
             function groupNode(node, name) {
@@ -1799,73 +1886,81 @@
             });
             (function emit(node, d, prefix) {
               node.groups.forEach(function (g) {
-                if (shown >= TREE_TAG_ROWS) return;
                 var key = "grp:" + id + "/" + prefix + g.name + ".", open = self.isOpen(key);
-                var ge = self.groupEff(id, prefix + g.name, true), own = self.groupObj(id, prefix + g.name);
-                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count), dev: id, group: prefix + g.name,
-                  title: g.desc + (ge.off ? (g.desc ? " — " : "") + tr("grp.off_title", { group: ge.off }) : ""), dim: !!ge.off,
-                  off: ge.off ? (ge.off === prefix + g.name ? tr("grp.off_badge") : tr("grp.off_by", { group: ge.off })) : "",
-                  rate: own && own.scan_ms ? self.ms(own.scan_ms) : "" }));
+                item(key, d, function () {
+                  var ge = self.groupEff(id, prefix + g.name, true), own = self.groupObj(id, prefix + g.name);
+                  return treeRow(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count), dev: id, group: prefix + g.name,
+                    title: g.desc + (ge.off ? (g.desc ? " — " : "") + tr("grp.off_title", { group: ge.off }) : ""), dim: !!ge.off,
+                    off: ge.off ? (ge.off === prefix + g.name ? tr("grp.off_badge") : tr("grp.off_by", { group: ge.off })) : "",
+                    rate: own && own.scan_ms ? self.ms(own.scan_ms) : "" });
+                });
                 if (open) emit(g, d + 1, prefix + g.name + ".");
               });
-              node.tags.forEach(function (t) { if (shown < TREE_TAG_ROWS) tagRow(t.name, t.label, d); });
+              node.tags.forEach(function (t) { tagRow(t.name, t.label, d); });
             })(root, depth, "");
-            return names.length;
           }
-          var rootOpen = searching || this.isOpen("root");
-          out.push(row("root", "root", 0, tr("ws.connectivity"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
-          if (!rootOpen) { this.extraRows(out, row, searching); return this.finishRows(out); }
+          item("root", 0, function () { return treeRow("root", "root", 0, tr("ws.connectivity"), { expandable: true, open: open, href: "#/tree", selected: self.sel.kind === "root" }); });
+          if (!open) { this.extraRows(out, treeRow, searching); return out; }
           this.channelList().forEach(function (ch) {
             var devs = [], chHit = self.matches(ch.name);
             ch.devices.forEach(function (d) {
-              var name = self.deviceName(d, ch.name), entry = self.devs[d.id], tags = [];
-              var devHit = chHit || self.matches(name);
-              self.tagList(d.id).forEach(function (t) { if (!searching || devHit || self.matches(t)) tags.push(t); });
-              if (!searching || devHit || tags.length) devs.push({ d: d, name: name, tags: tags, entry: entry, devHit: devHit });
+              var name = self.deviceName(d, ch.name), tags = self.tagList(d.id), devHit = chHit || self.matches(name);
+              if (searching && !devHit) tags = tags.filter(function (t) { return self.matches(t); });
+              if (!searching || devHit || tags.length) devs.push({ d: d, name: name, tags: tags });
             });
             if (searching && !chHit && !devs.length) return;
             var cKey = "ch:" + ch.name, cOpen = searching || self.isOpen(cKey);
-            out.push(row(cKey, "channel", 1, ch.name, { expandable: true, open: cOpen, href: "#/tree/ch/" + encId(ch.name), hint: String(ch.devices.length),
-                                                        dim: !!(self.cfgChannels[ch.name] && self.cfgChannels[ch.name].enabled === false),
-                                                        selected: s.kind === "channel" && s.id === ch.name }));
+            item(cKey, 1, function () {
+              return treeRow(cKey, "channel", 1, ch.name, { expandable: true, open: cOpen, href: "#/tree/ch/" + encId(ch.name), hint: String(ch.devices.length),
+                                                            dim: !!(self.cfgChannels[ch.name] && self.cfgChannels[ch.name].enabled === false),
+                                                            selected: self.sel.kind === "channel" && self.sel.id === ch.name });
+            });
             if (!cOpen) return;
-            // a channel of thousands of devices draws the first TREE_DEVICE_ROWS, the selected and the opened ones (D-660)
-            var hidden = 0;
-            devs = devs.filter(function (e, i) {
-              var keep = i < TREE_DEVICE_ROWS || self.isOpen("dev:" + e.d.id) || ((s.kind === "device" || s.kind === "tag") && s.id === e.d.id);
-              if (!keep) hidden += 1;
-              return keep;
-            });
             devs.forEach(function (e) {
-              var dKey = "dev:" + e.d.id, dOpen = (searching && e.tags.length > 0) || self.isOpen(dKey), n = self.tagCount(e.d.id);
-              out.push(row(dKey, "device", 2, e.name, { expandable: true, open: dOpen, state: e.d.state || "offline", href: "#/tree/dev/" + encId(e.d.id),
-                                                        hint: n === null ? "" : String(n), dim: e.d.state === "disabled",
-                                                        selected: s.kind === "device" && s.id === e.d.id }));
-              if (!dOpen) return;
-              if (e.entry && e.entry.error && !self.cfgDevices[e.d.id]) out.push(row(dKey + "!err", "note", 3, e.entry.error, {}));
-              var total = tagRows(e.d.id, e.tags, e.entry, 3);
-              if (total > TREE_TAG_ROWS) out.push(row(dKey + "!more", "note", 3, tr("tree.more", { n: total - TREE_TAG_ROWS }), {}));
-            });
-            if (hidden) out.push(row(cKey + "!more", "note", 2, tr("tree.more_devices", { n: hidden }), {}));
-          });
-          if (this.sysLoaded) {
-            var sysHits = this.sys.filter(function (t) { return !searching || self.matches(t.path); });
-            if (!searching || sysHits.length) {
-              var sOpen = searching || this.isOpen("sys");
-              out.push(row("sys", "sys", 0, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(this.sys.length), selected: s.kind === "sys" }));
-              if (sOpen) sysHits.forEach(function (t) {
-                out.push(row("systag:" + t.path, "systag", 1, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
-                                                                                                   href: "#/tree/sys/" + encId(t.path), selected: s.kind === "systag" && s.path === t.path }));
+              var id = e.d.id, dKey = "dev:" + id, dOpen = (searching && e.tags.length > 0) || self.isOpen(dKey);
+              item(dKey, 2, function () {
+                var n = self.tagCount(id);
+                if (dOpen && !inView.tree[id]) { inView.tree[id] = []; if (!self.devs[id]) self.later(id); }
+                return treeRow(dKey, "device", 2, e.name, { expandable: true, open: dOpen, state: e.d.state || "offline", href: "#/tree/dev/" + encId(id),
+                                                            hint: n === null ? "" : String(n), dim: e.d.state === "disabled",
+                                                            selected: self.sel.kind === "device" && self.sel.id === id });
               });
-            }
+              if (!dOpen) return;
+              if (!self.cfgDevices[id] && self.devs[id] && self.devs[id].error) out.push(treeRow(dKey + "!err", "note", 3, self.devs[id].error, {}));
+              tagRows(id, e.tags, 3);
+            });
+          });
+          var sOpen = searching || this.isOpen("sys"), sys = sOpen ? this.sysItems("tree", this.q) : [];
+          if (this.sysN[""] !== undefined && (!searching || sys.length)) {
+            item("sys", 0, function () { return treeRow("sys", "sys", 0, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(self.sysN[""]), selected: self.sel.kind === "sys" }); });
+            out = out.concat(sys);
           }
-          this.extraRows(out, row, searching);
-          return this.finishRows(out.filter(function (r) { return !isNodePage(r.href); }));
+          this.extraRows(out, treeRow, searching);
+          if (out.length === 1 && this.data && !this.channelList().length) out.push(treeRow("empty", "note", 1, tr("tree.empty"), {}));
+          return isLimited() ? out.filter(function (r) { return !isNodePage(r.href); }) : out;
+        },
+        treeRows: function (part) {
+          var self = this, sys = part.filter(function (e) { return e.i !== undefined; }), k = 0;
+          inView.tree = {};
+          if (sys.length) sys = this.sysPart("tree", this.q, sys);
+          else if (this.sysN[this.sysFilter(this.q)] !== undefined) delete inView.sys.tree;
+          return part.map(function (e) {
+            if (e.i === undefined) return e.make ? e.make() : e;
+            var t = sys[k];
+            k += 1;
+            return Object.assign(t ? treeRow("systag:" + t.path, "systag", 1, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
+              href: "#/tree/sys/" + encId(t.path), selected: self.sel.kind === "systag" && self.sel.path === t.path }) : treeRow(e.key, "note", 1, "…", {}), { at: e.key });
+          });
+        },
+        // the row of what is selected
+        treeAt: function () {
+          var s = this.sel;
+          return s.kind === "channel" ? "ch:" + s.id : s.kind === "device" ? "dev:" + s.id : s.kind === "tag" ? "tag:" + s.id + "/" + s.tag : s.kind === "systag" ? this.sysAt[this.sysFilter(this.q)] : "";
         },
         // Aliases, Advanced Tags and the Event Log close the tree (KEPServerEX-style project layout)
         extraRows: function (out, row, searching) {
           var s = this.sel;
-          if (searching) return;
+          if (searching) return;      // they name nothing that is searched for
           out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
           this.drvTreeRows(out, row, searching);
           out.push(row("alarms", "alarms", 0, tr("alarms.nav"), { href: "#/alarms" }));
@@ -1874,10 +1969,6 @@
           out.push(row("opcua", "opcua", 0, tr("opcua.nav"), { href: "#/opcua" }));
           out.push(row("north", "north", 0, tr("north.nav"), { href: "#/north" }));
           out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
-        },
-        finishRows: function (out) {
-          if (out.length === 1 && !this.channelList().length && this.data) out.push({ key: "empty", kind: "note", depth: 1, cls: "tree-row d1", label: tr("tree.empty"), expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: 2 });
-          return out;
         },
         rowClass: function (r) { return (r.selected ? r.cls + " selected" : r.cls) + (r.dim ? " dim" : ""); },
         isGroup: function (r) { return r.kind === "group"; },
@@ -1888,21 +1979,15 @@
         showQuality: function (r) { return r.kind === "tag" || r.kind === "systag" || r.kind === "derivedtag"; },
         toggleLabel: function (r) { return tr(r.open ? "tree.collapse" : "tree.expand", { name: r.label }); },
         onKey: function (e) {
-          var li = e.target && e.target.closest ? e.target.closest("li") : null;
+          var li = e.target.closest("li");
           if (!li) return;
-          var key = li.getAttribute("data-key"), list = document.getElementById("tree-list");
-          var links = Array.prototype.slice.call(list.querySelectorAll("li .tree-link"));
-          var cur = links.indexOf(li.querySelector(".tree-link")), next = -1;
-          var r = this.rows().filter(function (x) { return x.key === key; })[0];
-          if (e.key === "ArrowDown") next = cur + 1;
-          else if (e.key === "ArrowUp") next = cur - 1;
-          else if (e.key === "Home") next = 0;
-          else if (e.key === "End") next = links.length - 1;
-          else if (e.key === "ArrowRight" && r && r.expandable && !r.open) { this.toggle(key); e.preventDefault(); return; }
-          else if (e.key === "ArrowLeft" && r && r.expandable && r.open) { this.toggle(key); e.preventDefault(); return; }
+          var list = li.parentNode.longList, open = li.getAttribute("aria-expanded"), down = e.key === "ArrowDown" || e.key === "Home";
+          if (down || e.key === "ArrowUp" || e.key === "End") {
+            var to = e.key === "Home" ? 0 : e.key === "End" ? list.count() - 1 : list.at(li) + (down ? 1 : -1);
+            list.go(to, true, down ? 1 : -1);
+          } else if ((e.key === "ArrowRight" && open === "false") || (e.key === "ArrowLeft" && open === "true")) this.toggle(li.getAttribute("data-key"));
           else return;
           e.preventDefault();
-          if (next >= 0 && next < links.length) links[next].focus();
         },
 
         // ---- the Configuration window: menus, context menu, splitters, event log, status bar
@@ -2954,10 +3039,10 @@
           else if (kind === "reload") { var sh = Alpine.$data(document.body); if (sh && sh.reload) sh.reload(); }
         },
         setAll: function (open) {
-          var o = {}, self = this;
+          var o = {};
           if (open) {
             o.root = true; o.sys = true;
-            this.channelList().forEach(function (c) { o["ch:" + c.name] = true; c.devices.forEach(function (d) { o["dev:" + d.id] = true; self.loadDevice(d.id); }); });
+            this.channelList().forEach(function (c) { o["ch:" + c.name] = true; c.devices.forEach(function (d) { o["dev:" + d.id] = true; }); });
           } else { o.root = true; }
           this.opened = o;
         },
@@ -3117,10 +3202,13 @@
         },
         isPane: function (name) { return this.paneKind() === name; },
         // a hidden table builds no rows (D-660): with 2,000 devices the hidden ones were most of the page's work
-        channelRows: function () {
-          if (!this.isPane("channels")) return [];
-          var self = this, f = this.paneFilter.trim().toLowerCase();
-          return this.channelList().filter(function (c) { return !f || c.name.toLowerCase().indexOf(f) !== -1; }).map(function (c) {
+        channelItems: function () {
+          var f = this.paneFilter.trim().toLowerCase();
+          return this.isPane("channels") ? this.channelList().filter(function (c) { return !f || c.name.toLowerCase().indexOf(f) !== -1; }) : [];
+        },
+        channelRows: function (part) {
+          var self = this;
+          return part.map(function (c) {
             var drivers = {}, n = 0, bad = 0;
             c.devices.forEach(function (d) { drivers[d.driver] = true; n += (self.cfgDevices[d.id] ? self.cfgDevices[d.id].tags : 0); if (d.state && d.state !== "ok" && d.state !== "disabled" && d.state !== "not_polled") bad += 1; });
             var cc = self.cfgChannels[c.name];
@@ -3128,29 +3216,34 @@
                      enabled: cc ? self.yesNo(cc.enabled) : "—", description: (cc && cc.description) || "", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
           });
         },
-        deviceRows: function () {
-          if (!this.isPane("devices")) return [];
-          var self = this, f = this.paneFilter.trim().toLowerCase();
-          return this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }).map(function (d) {
+        deviceItems: function () {
+          var f = this.paneFilter.trim().toLowerCase();
+          return this.isPane("devices") ? this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }) : [];
+        },
+        deviceRows: function (part) {
+          var self = this;
+          return part.map(function (d) {
             var cd = self.cfgDevices[d.id] || {};
             return { name: self.deviceLabel(d), href: self.devTreeHref(d), driver: d.driver || cd.driver || "—", host: cd.host || "—", scan: cd.scan_ms ? self.ms(cd.scan_ms) : "—",
                      tags: cd.tags === undefined ? "—" : cd.tags, description: cd.description || "", state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
           });
         },
-        sysRows: function () {
-          if (!this.isPane("sys")) return [];
-          var f = this.paneFilter.trim().toLowerCase(), self = this;
-          return this.sys.filter(function (t) { return !f || t.path.toLowerCase().indexOf(f) !== -1; }).slice(0, TREE_TAG_ROWS).map(function (t) {
-            return { path: t.path, href: "#/tree/sys/" + encId(t.path), dtype: t.dtype || "", value: self.fmt(t.value), quality: t.quality || "", selected: self.sel.kind === "systag" && self.sel.path === t.path };
+        sysPane: function () { if (this.isPane("sys")) return this.sysItems("pane", this.paneFilter); delete inView.sys.pane; return []; },
+        sysRows: function (part) {
+          var self = this;
+          return !part.length ? [] : this.sysPart("pane", this.paneFilter, part).map(function (t, k) {
+            if (!t) return { key: part[k].key, path: "…", href: "", dtype: "", value: "", quality: "none", selected: false };
+            return { key: part[k].key, path: t.path, href: "#/tree/sys/" + encId(t.path), dtype: t.dtype || "", value: self.fmt(t.value), quality: t.quality || "", selected: self.sel.kind === "systag" && self.sel.path === t.path };
           });
         },
+        sysPaneAt: function () { return this.sel.kind === "systag" ? this.sysAt[this.sysFilter(this.paneFilter)] : ""; },
         paneTitle: function () { return this.title(); },
         paneCount: function () {
           var k = this.paneKind();
-          if (k === "channels") return this.channelRows().length;
-          if (k === "devices") return this.deviceRows().length;
-          if (k === "tags") return this.tagTable().length;
-          if (k === "sys") return this.sysRows().length;
+          if (k === "channels") return this.channelItems().length;
+          if (k === "devices") return this.deviceItems().length;
+          if (k === "tags") return this.tagNames().length;
+          if (k === "sys") return this.sysPane().length;
           if (k === "events") return this.shownEvents().length;
           return 0;
         },
@@ -3159,14 +3252,14 @@
           var k = this.paneKind();
           if (k === "aliases") return tr("ws.aliases_empty");
           if (k === "advanced") return this.drvEmptyText();
-          if (k === "channels" && !this.channelRows().length && this.data) return this.paneFilter.trim() ? tr("ws.no_match") : tr("tree.empty");
-          if (k === "devices" && this.data && !this.deviceRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_devices");
-          if (k === "tags" && this.data && !this.tagTable().length) {
+          if (k === "channels" && !this.channelItems().length && this.data) return this.paneFilter.trim() ? tr("ws.no_match") : tr("tree.empty");
+          if (k === "devices" && this.data && !this.deviceItems().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_devices");
+          if (k === "tags" && this.data && !this.tagNames().length) {
             var e = this.devs[this.sel.id];
             if (this.paneFilter.trim()) return tr("ws.no_match");
-            if (e && e.loaded && !this.tagList(this.sel.id).length && !e.error) return tr("ws.no_tags");
+            if (e && e.loaded && this.cfg[this.sel.id] !== undefined && !this.tagList(this.sel.id).length && !e.error) return tr("ws.no_tags");
           }
-          if (k === "sys" && this.sysLoaded && !this.sysRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_system");
+          if (k === "sys" && this.sysN[this.sysFilter(this.paneFilter)] === 0) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_system");
           return "";
         },
         rowPick: function (hrefTo) { if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo; },
@@ -3174,25 +3267,25 @@
         onRowKey: function (ev, hrefTo) {
           if (ev.key === "Enter") { ev.preventDefault(); this.rowOpen(hrefTo); }
           else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-            var tr_ = ev.target.closest("tr"), n = ev.key === "ArrowDown" ? tr_.nextElementSibling : tr_.previousElementSibling;
-            if (n && n.tagName === "TR" && n.hasAttribute("tabindex")) { ev.preventDefault(); n.focus(); }
+            var row = ev.target.closest("tr"), list = row.parentNode.longList, step = ev.key === "ArrowDown" ? 1 : -1;
+            ev.preventDefault();
+            list.go(list.at(row) + step, true, step);
           }
         },
         tagKey: function (ev, t) {
           if ((ev.ctrlKey || ev.metaKey) && (ev.key === "a" || ev.key === "A")) {
             ev.preventDefault();
-            this.marks = this.tagTable().map(function (r) { return r.name; }); this.marksDev = this.sel.id;
+            this.marks = this.tagNames().slice(); this.marksDev = this.sel.id;
             return;
           }
           if (ev.shiftKey && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
-            var rows = this.tagTable().map(function (r) { return r.name; }), j = rows.indexOf(t.name) + (ev.key === "ArrowDown" ? 1 : -1);
+            var rows = this.tagNames(), j = rows.indexOf(t.name) + (ev.key === "ArrowDown" ? 1 : -1);
             ev.preventDefault();
             if (j < 0 || j >= rows.length) return;
             if (!this.anchor) this.anchor = t.name;
             var a = rows.indexOf(this.anchor);
             this.marks = rows.slice(Math.min(a, j), Math.max(a, j) + 1); this.marksDev = this.sel.id;
-            var row = ev.target.closest("tr"), next = ev.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
-            if (next && next.hasAttribute("tabindex")) next.focus();
+            ev.target.closest("tbody").longList.go(j, true);
             return;
           }
           this.onRowKey(ev, t.href);
@@ -3204,7 +3297,11 @@
         // Esc lets go. Delete, Enable and Disable then act on all of them, and so does an edit of a data type or scan rate.
         marked: function () { return this.marksDev === this.sel.id ? this.marks : []; },
         markedCount: function () { return this.marked().length; },
-        isMarked: function (n) { return this.marked().indexOf(n) !== -1; },
+        isMarked: function (n) {
+          var all = Alpine.raw(this.marked());
+          if (!markSet.has(all)) markSet.set(all, new Set(all));
+          return markSet.get(all).has(n);
+        },
         selectedTagNames: function () { var m = this.marked(); return m.length ? m.slice() : (this.sel.kind === "tag" ? [this.sel.tag] : []); },
         tagPick: function (t, ev) {
           var id = this.sel.id, cur;
@@ -3217,7 +3314,7 @@
             return;
           }
           if (ev && ev.shiftKey) {
-            var rows = this.tagTable().map(function (r) { return r.name; });
+            var rows = this.tagNames();
             var to = rows.indexOf(t.name), from = rows.indexOf(this.anchor || (this.sel.kind === "tag" ? this.sel.tag : t.name));
             if (from < 0) from = to;
             this.marks = rows.slice(Math.min(from, to), Math.max(from, to) + 1); this.marksDev = id;
@@ -3395,9 +3492,9 @@
               }
             }
           } else if (s.kind === "sys") {
-            add(tr("common.tags"), this.sys.length);
+            add(tr("common.tags"), this.sysN[""]);
           } else if (s.kind === "systag") {
-            var t = this.sys.filter(function (x) { return x.path === s.path; })[0];
+            var t = this.sysTag;
             if (t) { add(tr("tree.path"), t.path); add(tr("tree.dtype"), t.dtype); add(tr("common.value"), this.fmt(t.value)); add(tr("common.quality"), t.quality, "q-" + t.quality); add(tr("common.source_time"), t.source_ts); }
           }
           return rows;
@@ -3418,7 +3515,7 @@
             if (this.cfgTags[s.id] && this.cfgTags[s.id][s.tag]) return false;
             return !!e && e.loaded && !e.values[s.tag] && !e.error && this.cfg[s.id] !== undefined;
           }
-          if (s.kind === "systag") return this.sysLoaded && !this.sys.some(function (x) { return x.path === s.path; });
+          if (s.kind === "systag") return this.sysTag === null;
           return false;
         },
         hasDevice: function () { return this.sel.kind === "device" || this.sel.kind === "tag"; },
@@ -3429,27 +3526,25 @@
           if (s.kind !== "device" || !e || !e.error || !this.cfgDevices[s.id]) return "";
           return this.cfgDevices[s.id].enabled === false ? tr("tree.disabled_note") : tr("tree.not_polled_note");
         },
-        showTable: function () { return (this.sel.kind === "device" || this.sel.kind === "tag") && this.tagTable().length > 0; },
         tableMeta: function () { return !!this.cfg[this.sel.id]; },
         // the tag table of the selected device: the configuration joined with the live values
-        tagTable: function () {
-          var s = this.sel;
+        tagNames: function () {
+          var s = this.sel, f = this.paneFilter.trim().toLowerCase(), names;
           if (s.kind !== "device" && s.kind !== "tag") return [];
-          var self = this, id = s.id, e = this.devs[id], names = this.tagList(id).slice(0, TREE_TAG_ROWS);
-          var cd = this.cfgDevices[id], f = this.paneFilter.trim().toLowerCase();
-          if (f) names = names.filter(function (n) { return n.toLowerCase().indexOf(f) !== -1; });
-          return names.map(function (n) {
-            var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
+          names = this.tagList(s.id);
+          return f ? names.filter(function (n) { return n.toLowerCase().indexOf(f) !== -1; }) : names;
+        },
+        tagRows: function (part) {
+          var self = this, s = this.sel, id = s.id;
+          inView.pane = {};
+          return part.map(function (n) {
+            var c = self.tagConf(id, n) || {}, v = self.valueInView("pane", id, n);
             var rate = self.tagRate(id, n, c), scan = rate.ms || null, off = self.groupEff(id, n, false).off;
             return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: (c.dtype || "") + arraySuffix(c.array), on: c.enabled !== false && !off,
                      scan: scan ? self.ms(scan) : "—", scanSrc: self.rateSource(rate), scanFrom: rate.src === "group" ? tr("grp.src_group_short", { group: rate.group }) : "", scaling: c.scale ? self.scaleSummary(c.scale) : "—", description: c.description || "",
                      value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false || !!off,
                      selected: self.markedCount() ? self.isMarked(n) : (s.kind === "tag" && s.tag === n), icon: "ico-q ico-q-" + (v ? v.quality : "none") };
           });
-        },
-        tableNote: function () {
-          var n = this.sel.kind === "device" || this.sel.kind === "tag" ? this.tagList(this.sel.id).length : 0;
-          return n > TREE_TAG_ROWS ? tr("tree.more", { n: n - TREE_TAG_ROWS }) : "";
         },
         showEdit: function () { return this.hasDevice() && this.canEdit(); },
         deviceError: function () {
@@ -4219,6 +4314,7 @@
           call("GET", "/api/v1/project/validate" + (this.site.trim() ? "?site=" + enc(this.site.trim()) : "")).then(function (r) { self.report = r; })
             .catch(function (e) { self.error = e.message; });
         },
+        rows: function () { return channelsAndDevices(this.report && this.report.channels); },
         ok: function () { return !!this.report && this.report.error === undefined; },
         failed: function () { return !!this.report && this.report.error !== undefined; },
         totals: function () { return (this.report && this.report.totals) || {}; },
