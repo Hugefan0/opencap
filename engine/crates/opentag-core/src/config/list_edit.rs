@@ -145,6 +145,18 @@ impl ConfigWriter {
         body: &Json,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
+        self.create_item_and::<T>(audit, actor, body, if_match, Ok)
+    }
+
+    /// The same for an entry that needs a change of the node's settings: `also` puts it into what is saved.
+    pub(super) fn create_item_and<T: ListItem>(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        body: &Json,
+        if_match: Option<&str>,
+        also: impl Fn(Applied) -> Result<Applied, WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
         let new = parse::<T>(body, None)?;
         self.change_list::<T>(audit, actor, "create", new.id(), if_match, |list| {
             let id = new.id();
@@ -154,7 +166,7 @@ impl ConfigWriter {
             }
             let new = to_json(&new)?;
             list.push(new.clone());
-            Ok(Applied::added(new))
+            also(Applied::added(new))
         })
     }
 

@@ -36,6 +36,7 @@ mod refusals;
 mod roles;
 mod setup;
 mod stations;
+mod stream_copy;
 mod streams;
 mod tag_groups;
 mod tags;

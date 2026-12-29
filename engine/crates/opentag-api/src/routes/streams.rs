@@ -19,7 +19,7 @@ use opentag_streams::preview::{preview as dry_run, LiveValue, PreviewInput};
 use opentag_streams::shape::ShapeLimits;
 
 use crate::answer::{self, Answer, Problem};
-use crate::extract::{not_recorded, Act, JsonBody};
+use crate::extract::{not_recorded, Act, Caller, Edit, JsonBody};
 use crate::params::Params;
 use crate::state::App;
 use crate::view::{StreamFailure, StreamOp};
@@ -28,9 +28,11 @@ use crate::work::{blocking, off_runtime};
 use super::lists;
 use opentag_core::time::Timestamp;
 
+mod copy;
+
 pub(crate) fn routes() -> Router<App> {
     Router::new()
-        .route("/api/v1/streams", get(lists::all::<StreamSpec>).post(lists::create::<StreamSpec>))
+        .route("/api/v1/streams", get(lists::all::<StreamSpec>).post(create))
         .route(
             "/api/v1/streams/{id}",
             get(lists::one::<StreamSpec>)
@@ -38,6 +40,7 @@ pub(crate) fn routes() -> Router<App> {
                 .patch(lists::change::<StreamSpec>)
                 .delete(lists::remove::<StreamSpec>),
         )
+        .route("/api/v1/streams/_copy", get(copy::plan))
         .route("/api/v1/streams/_preview", post(preview))
         .route("/api/v1/streams/_status", get(status))
         .route("/api/v1/streams/{id}/metrics", get(metrics))
@@ -46,6 +49,14 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/v1/streams/{id}/pause", post(pause))
         .route("/api/v1/streams/{id}/resume", post(resume))
         .route("/api/v1/streams/{id}/test-publish", post(test_publish))
+}
+
+/// Add a stream: the one in the body, or a copy of a built-in output when the body has `copy_of`.
+async fn create(caller: Caller, State(app): State<App>, edit: Edit, JsonBody(body): JsonBody) -> Answer {
+    if body.get("copy_of").is_some() {
+        return copy::create(caller, app, edit, body).await;
+    }
+    lists::create::<StreamSpec>(edit, JsonBody(body)).await
 }
 
 // -------------------------------------------------------------------------------------------------- the dry run
