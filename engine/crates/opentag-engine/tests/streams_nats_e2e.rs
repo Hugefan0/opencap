@@ -5,6 +5,7 @@
 //! - A subject no JetStream stream stores gets no answer: the messages wait (they are not dead letters) and are delivered, in
 //!   order, when the stream is made.
 //! - TLS with a certificate authority of the test's own, and a token from an environment variable; a wrong token waits.
+//! - A client certificate, a credentials file (operator mode, with JWTs made here) and an NKey, each right and wrong.
 //!
 //! The server comes from `nats-server` on `PATH`, `OPENTAG_TEST_NATS_SERVER`, or `OPENTAG_TEST_NATS_URL` with `_STOP` and
 //! `_START` (CI: a docker container). Without one the tests skip, saying so (`common/brokers.rs`).
@@ -14,7 +15,11 @@
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream::{self, stream};
-use serde_json::json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use nkeys::KeyPair;
+use opentag_testkit::pki::{Authority, Signed};
+use serde_json::{json, Value};
 
 mod common;
 use common::brokers::{rt, runs, Nats};
@@ -294,6 +299,199 @@ fn the_test_message_of_the_api_goes_through_the_streams_own_connection_and_subje
     assert_eq!(payload["from"], "to-nats", "{payload}");
     // the audit log has who sent it
     assert!(node.audit_lines().iter().any(|l| l.to_string().contains("test_publish")), "audited");
+}
+
+/// A connection to `port` over TLS, with `more` settings, as a line of `node.yaml`.
+fn secure(port: u16, ca_file: &str, more: Value) -> String {
+    let mut c = json!({"type": "nats", "servers": [format!("tls://127.0.0.1:{port}")], "ca_file": ca_file,
+                       "timeout_ms": 3000});
+    c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    c.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+    c.to_string()
+}
+
+fn node_with(name: &str, connections: &[(&str, String)]) -> Node {
+    let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "secure-nats", "channels": []}), false);
+    let lines: String = connections.iter().map(|(name, c)| format!("  {name}: {c}\n")).collect();
+    node.add_yaml(&format!("connections:\n{lines}"));
+    node
+}
+
+fn tls_server(name: &str, own: &Signed, more: &[&str]) -> Option<Nats> {
+    let tls = ["--tls", "--tlscert", &own.certificate, "--tlskey", &own.private_key];
+    Nats::find_with(name, &[&tls[..], more].concat())
+}
+
+#[test]
+fn a_server_that_wants_a_certificate_and_every_way_in_which_the_two_do_not_know_each_other() {
+    let (ca, other) = (Authority::new(), Authority::new());
+    let wants_one = ["--tlsverify", "--tlscacert", &ca.ca_file];
+    let Some(nats) = tls_server("mtls", &ca.sign("server"), &wants_one) else { return };
+    let elsewhere = tls_server("elsewhere", &ca.sign_for("elsewhere", &["nats.example"]), &[]).unwrap();
+    let old = tls_server("old", &ca.sign_expired("old-server"), &[]).unwrap();
+    let own = |signed: Signed| json!({"certificate": signed.certificate, "private_key": signed.private_key});
+    let trusting = json!({"ca_file": null, "trust_server_certificate": true});
+    let mut node = node_with(
+        "nats-mtls",
+        &[
+            ("right", secure(nats.port, &ca.ca_file, own(ca.sign("line")))),
+            ("wrong-ca", secure(nats.port, &other.ca_file, own(ca.sign("line-2")))),
+            ("no-certificate", secure(nats.port, &ca.ca_file, json!({}))),
+            ("stranger", secure(nats.port, &ca.ca_file, own(other.sign("stranger")))),
+            ("expired", secure(nats.port, &ca.ca_file, own(ca.sign_expired("expired")))),
+            ("wrong-host", secure(elsewhere.port, &ca.ca_file, json!({}))),
+            ("old-server", secure(old.port, &ca.ca_file, json!({}))),
+            ("trusting", secure(old.port, "", trusting)),
+        ],
+    );
+    node.start();
+    for name in ["right", "trusting"] {
+        let (works, why) = node.try_connection(name);
+        assert!(works, "{name}: {why}");
+    }
+    for (name, says) in [
+        ("wrong-ca", "UnknownIssuer"),
+        ("no-certificate", "set certificate and private_key"),
+        ("stranger", "does not accept the certificate"),
+        ("expired", "does not accept the certificate"),
+        ("wrong-host", "not valid for name"),
+        ("old-server", "certificate expired"),
+    ] {
+        let (works, why) = node.try_connection(name);
+        assert!(!works && why.contains(says), "{name}: {why}");
+    }
+}
+
+/// A JWT of the NATS account system: `of` is who it is about, `signer` who vouches for it.
+fn nats_jwt(kind: &str, of: &KeyPair, signer: &KeyPair, mut claims: Value) -> String {
+    claims["type"] = kind.into();
+    claims["version"] = 2.into();
+    let body = json!({"jti": format!("{kind}-{}", of.public_key()), "iat": 1_760_000_000, "iss": signer.public_key(),
+                      "name": kind, "sub": of.public_key(), "nats": claims});
+    let part = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
+    let signed = format!("{}.{}", part(json!({"typ": "JWT", "alg": "ed25519-nkey"})), part(body));
+    let signature = URL_SAFE_NO_PAD.encode(signer.sign(signed.as_bytes()).unwrap());
+    format!("{signed}.{signature}")
+}
+
+fn creds(jwt: &str, user: &KeyPair) -> String {
+    format!(
+        "-----BEGIN NATS USER JWT-----\n{jwt}\n------END NATS USER JWT------\n\n\
+         -----BEGIN USER NKEY SEED-----\n{}\n------END USER NKEY SEED------\n",
+        user.seed().unwrap()
+    )
+}
+
+#[test]
+fn a_stream_logs_in_with_a_credentials_file_and_a_user_of_another_account_waits() {
+    let ca = Authority::new();
+    let dir = std::env::temp_dir().join(format!("opentag-nats-creds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: String| {
+        let path = dir.join(name).display().to_string();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let (operator, system, account, user) =
+        (KeyPair::new_operator(), KeyPair::new_account(), KeyPair::new_account(), KeyPair::new_user());
+    let unlimited = json!({"limits": {"subs": -1, "data": -1, "payload": -1, "imports": -1, "exports": -1,
+        "wildcards": true, "conn": -1, "leaf": -1, "mem_storage": -1, "disk_storage": -1, "streams": -1, "consumer": -1}});
+    let of_account = |a: &KeyPair, claims: Value| nats_jwt("account", a, &operator, claims);
+    let plain = json!({"limits": {"subs": -1, "data": -1, "payload": -1, "imports": -1, "exports": -1,
+        "wildcards": true, "conn": -1, "leaf": -1}});
+    let conf = write(
+        "server.conf",
+        format!(
+            "operator: \"{}\"\nsystem_account: {}\nresolver: MEMORY\nresolver_preload: {{\n  {}: \"{}\"\n  {}: \"{}\"\n}}\n",
+            nats_jwt("operator", &operator, &operator, json!({})),
+            system.public_key(),
+            system.public_key(),
+            of_account(&system, plain),
+            account.public_key(),
+            of_account(&account, unlimited),
+        ),
+    );
+    let of_user = |signer: &KeyPair| {
+        nats_jwt("user", &user, signer, json!({"pub": {}, "sub": {}, "subs": -1, "data": -1, "payload": -1}))
+    };
+    let right = write("right.creds", creds(&of_user(&account), &user));
+    let stranger = write("stranger.creds", creds(&of_user(&KeyPair::new_account()), &user));
+    let stolen = write("stolen.creds", creds(&of_user(&account), &KeyPair::new_user()));
+    let Some(nats) = tls_server("creds", &ca.sign("server"), &["-c", &conf]) else { return };
+
+    let rt = rt();
+    let client = || async {
+        let options = async_nats::ConnectOptions::with_credentials_file(&right).await.unwrap();
+        let options = options.require_tls(true).add_root_certificates(ca.ca_file.clone().into());
+        jetstream::new(options.connect(format!("tls://127.0.0.1:{}", nats.port)).await.expect("connect"))
+    };
+    rt.block_on(async {
+        let config = stream::Config {
+            name: "OPENTAG_CREDS".into(),
+            subjects: vec!["opentag.creds.>".into()],
+            ..Default::default()
+        };
+        client().await.create_stream(config).await.expect("create the stream");
+    });
+    let with = |file: &str| secure(nats.port, &ca.ca_file, json!({"auth": "creds_file", "creds_file": file}));
+    let mut node = Node::prepare("streams-nats-creds", project("opentag.creds.counter"), false);
+    node.add_yaml(&format!(
+        "connections:\n  bus: {}\n  stranger: {}\n  stolen: {}\n",
+        with(&right),
+        with(&stranger),
+        with(&stolen)
+    ));
+    node.start();
+    let (works, why) = node.try_connection("bus");
+    assert!(works, "{why}");
+    until("messages in the JetStream stream", 30, || {
+        rt.block_on(async {
+            let mut s = client().await.get_stream("OPENTAG_CREDS").await.expect("stream");
+            s.info().await.expect("info").state.messages >= 3
+        })
+    });
+    let seed = user.seed().unwrap();
+    for name in ["stranger", "stolen"] {
+        let (works, why) = node.try_connection(name);
+        assert!(!works && why.to_lowercase().contains("authorization") && !why.contains(&seed), "{name}: {why}");
+    }
+    // the file is read and named, and what is in it is nowhere
+    let shown = node.http("GET", "/api/v1/connections/bus", "ada", None).1.to_string();
+    assert!(shown.contains("right.creds") && !shown.contains(&seed) && !shown.contains("eyJ"), "{shown}");
+    let log = node.log();
+    assert!(!log.contains(&seed) && !log.contains(&of_user(&account)), "neither the seed nor the JWT is in the log");
+    node.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_nkey_signs_in_and_its_seed_is_shown_nowhere() {
+    let ca = Authority::new();
+    let (user, other) = (KeyPair::new_user(), KeyPair::new_user());
+    let conf = std::env::temp_dir().join(format!("opentag-nats-nkey-{}.conf", std::process::id()));
+    std::fs::write(&conf, format!("authorization {{ users = [ {{ nkey: {} }} ] }}\n", user.public_key())).unwrap();
+    let conf_file = conf.display().to_string();
+    let Some(nats) = tls_server("nkey", &ca.sign("server"), &["-c", &conf_file]) else { return };
+    let with = |variable: &str| secure(nats.port, &ca.ca_file, json!({"auth": "nkey_env", "nkey_env": variable}));
+    let names = ["E2E_NKEY", "E2E_OTHER_NKEY", "E2E_NO_NKEY"];
+    let mut node =
+        node_with("nats-nkey", &[("right", with(names[0])), ("other", with(names[1])), ("nonsense", with(names[2]))]);
+    node.set_env(names[0], &user.seed().unwrap());
+    node.set_env(names[1], &other.seed().unwrap());
+    node.set_env(names[2], "SUNOTASEEDATALL");
+    node.start();
+    let (works, why) = node.try_connection("right");
+    assert!(works, "{why}");
+    let (works, why) = node.try_connection("other");
+    assert!(!works && why.to_lowercase().contains("authorization"), "{why}");
+    let (works, why) = node.try_connection("nonsense");
+    assert!(!works && why.contains("the value of E2E_NO_NKEY is not the seed of an NKey"), "{why}");
+    let log = node.log();
+    for seed in [user.seed().unwrap(), other.seed().unwrap(), "SUNOTASEEDATALL".into()] {
+        assert!(!log.contains(&seed) && !why.contains(&seed), "a seed is shown");
+    }
+    node.stop();
+    let _ = std::fs::remove_file(conf);
 }
 
 /// A short soak and a rate, for the numbers in the decision log (D-564): fifty counters change every 100 ms (about 500 messages a

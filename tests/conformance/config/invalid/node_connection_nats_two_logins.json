@@ -1,0 +1,18 @@
+{
+  "document": "node",
+  "expected_error": "one login",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "bus": {
+        "type": "nats",
+        "servers": [
+          "tls://nats.example"
+        ],
+        "auth": "creds_file",
+        "creds_file": "/etc/opentag/line.creds",
+        "nkey_env": "NATS_NKEY"
+      }
+    }
+  }
+}

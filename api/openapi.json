@@ -6303,7 +6303,7 @@
       "ConnectionBody": {
         "title": "ConnectionBody",
         "type": "object",
-        "description": "The settings of one kind of connection as `node.yaml` has them (`schema/node.schema.json`), with the secrets in plain text in place of the names of variables. A `user_env`, `password_env` or `token_env` is refused. A secret that is left out is kept only while the address and the protection of the connection stay what they are; else it has to be typed in again (422).",
+        "description": "The settings of one kind of connection as `node.yaml` has them (`schema/node.schema.json`), with the secrets in plain text in place of the names of variables. A `user_env`, `password_env`, `token_env` or `nkey_env` is refused. Certificates, keys and credentials files are named by their path on the node; what is in them is in no answer. A secret that is left out is kept only while the address and the protection of the connection stay what they are; else it has to be typed in again (422).",
         "required": [
           "type"
         ],
@@ -6366,7 +6366,7 @@
           },
           "auth": {
             "type": "string",
-            "description": "http: `none`, `bearer_env` (a token), `basic_env` (`username` and a password); nats: `none`, `token_env`, `user_env` (a user name and a password)"
+            "description": "http: `none`, `bearer_env` (a token), `basic_env` (`username` and a password); nats: `none`, `token_env`, `user_env` (a user name and a password), and since 3.2.0 `creds_file` and `nkey_env` (the seed of an NKey)"
           },
           "sasl": {
             "type": "string",
@@ -6392,11 +6392,23 @@
           },
           "ca_file": {
             "type": "string",
-            "description": "postgres, mysql, sqlserver, kafka, nats: a file on the node with the authorities to verify the server with"
+            "description": "postgres, mysql, sqlserver, kafka, nats, http (since 3.2.0): a file on the node with the authorities to verify the server with, in the place of those the system trusts"
           },
           "trust_server_certificate": {
             "type": "boolean",
-            "description": "mysql, sqlserver"
+            "description": "mysql, sqlserver, http and nats (since 3.2.0): encrypted, but the server is not verified; not together with `ca_file`"
+          },
+          "certificate": {
+            "type": "string",
+            "description": "http, nats: a PEM file on the node with the certificate the engine shows to the server; together with `private_key` (since 3.2.0)"
+          },
+          "private_key": {
+            "type": "string",
+            "description": "http, nats: the file on the node with the key of `certificate`, without a passphrase (since 3.2.0)"
+          },
+          "creds_file": {
+            "type": "string",
+            "description": "nats, `auth: creds_file`: the credentials file of a NATS user on the node (since 3.2.0)"
           },
           "timeout_ms": {
             "type": "integer",
@@ -6429,6 +6441,14 @@
             ],
             "writeOnly": true,
             "description": "the token itself (http, nats). It is stored apart from the settings and never answered. Left out or empty: the one there is stays; null: it is taken away"
+          },
+          "nkey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true,
+            "description": "the seed of an NKey itself (nats; since 3.2.0). It is stored apart from the settings and never answered. Left out or empty: the one there is stays; null: it is taken away"
           }
         }
       },
@@ -6499,7 +6519,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ConnectionSecret"
             },
-            "description": "for each secret the connection can have (`user`, `password`, `token`)"
+            "description": "for each secret the connection can have (`user`, `password`, `token`, `nkey`)"
           },
           "used_by": {
             "type": "array",
