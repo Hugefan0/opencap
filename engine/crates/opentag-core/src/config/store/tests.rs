@@ -272,8 +272,8 @@ fn a_part_has_the_tags_that_something_names_and_no_others() {
     let tags = |i: usize| part.doc["channels"][0]["devices"][i]["tags"].as_array().unwrap().len();
     assert_eq!(
         [tags(0), tags(1), tags(2), tags(3)],
-        [2, 2, 0, 1],
-        "changed, named by an alarm, neither, can be written"
+        [2, 1, 0, 1],
+        "changed, one is named by an alarm, neither, can be written"
     );
     let back = part.whole_again(part.doc.clone()).unwrap();
     assert!(back["channels"][0]["devices"][2].is_string());
