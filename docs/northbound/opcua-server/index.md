@@ -11,8 +11,8 @@
 ![Trusted clients](../../assets/features/opcua-trusted.png)
 
 
-OpenTag can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders; a [group object](../../configuration/index.md#tag-groups) gives its folder a Description and makes a group with no tags a folder too), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
-client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
+OpenTag can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only unless you [let clients write](#writes), with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders; a [group object](../../configuration/index.md#tag-groups) gives its folder a Description and makes a group with no tags a folder too), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
+client changes only its endpoint URL. A write is answered `BadNotWritable` unless the tag is granted to OPC UA clients; method calls
 and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag
 description is the node's `Description`. An array tag is an array variable (`ValueRank`, `ArrayDimensions`; one element or a slice with `IndexRange`, D-471); structures are not served (the tag types have none); what is and is not
 done is in [gaps.md](gaps.md). Secure by default:
@@ -80,9 +80,10 @@ user (acknowledge on the alarm page or the API; D-582). What is not built (condi
 
 ## Writes
 
-Every variable is `AccessLevel = CurrentRead` for every user and every write is answered `BadNotWritable` (ADR-0008). A tag
-becomes writable through the write path of RFC 0002 (a tag's `write` grant), not through a switch on this server, and that path
-does not serve OPC UA yet; until it does, no setting can make a tag writable from an OPC UA client (D-401). A refused login
+By default every variable is `AccessLevel = CurrentRead` for every user and every write is answered `BadNotWritable` (ADR-0008). A client can
+write a tag when the node, the device and the tag's `write` grant all say so for `opcua_server`, and the user has a `write_role`, signs in over a
+`SignAndEncrypt` connection and has a trusted certificate. **[Writing over OPC UA](../../configuration/writes.md#7-writing-over-opc-ua)** has the settings and what each answer means.
+Dynamic tags, system tags, derived tags and alarms are never writable. A refused login
 is counted and logged as `opcua_server.login_refused` with the user name's source, never a password.
 
 ## Sampling and the scan of the device

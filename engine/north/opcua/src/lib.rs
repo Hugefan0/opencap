@@ -12,9 +12,9 @@
 //! Values are copied from the tag store when the change bus reports them; the SourceTimestamp is the
 //! store's `source_ts`; the StatusCode follows ADR-0006 ([`values::status_code`]).
 //!
-//! Read-only (ADR-0008): every variable has `AccessLevel = CurrentRead`, the node manager offers no
-//! write callback, and the server's own services refuse writes, method calls, history updates and
-//! node management for every session (tests in `tests/`).
+//! Read-only (ADR-0008) unless the engine gives it a way to write ([`OpcUaNorth::with_writer`], RFC 0002 phase 2, [`clientwrite`]): then
+//! the tags with a grant for this server are `CurrentWrite` too, for the users whose role the grant names. Every other variable is
+//! `CurrentRead`, and the server refuses method calls, history updates and node management for every session (tests in `tests/`).
 //!
 //! The alarms of the node are served as OPC UA Alarms and Conditions events, with `ConditionRefresh`, when the plugin is
 //! given the alarm service ([`OpcUaNorth::with_alarms`], [`conditions`]); acknowledging stays on the alarm page and API.
@@ -22,6 +22,7 @@
 pub mod address;
 pub mod auth;
 pub mod client_rates;
+pub mod clientwrite;
 pub mod conditions;
 pub mod config;
 pub mod dynamic;

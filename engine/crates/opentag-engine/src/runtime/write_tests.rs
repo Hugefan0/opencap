@@ -10,7 +10,7 @@ use std::time::Instant;
 use opentag_core::config::audit::{AuditFilter, AuditLog};
 use opentag_core::config::Role;
 use opentag_core::value::{now_utc, Clock, Quality};
-use opentag_core::writes::service::{NewRequest, People, Principal, WriteService};
+use opentag_core::writes::service::{NewRequest, People, Principal, Via, WriteService};
 use opentag_core::writes::{Refusal, WriteHost};
 use opentag_testkit::wait::{eventually, until};
 use opentag_testkit::{CountingProxy, ModbusSlave};
@@ -116,7 +116,7 @@ struct Plant {
 type Answer = Result<Value, Refusal>;
 
 fn person(name: &str) -> Principal {
-    Principal { name: name.into(), person: 1, role: Role::Operator, client: "192.0.2.50".into() }
+    Principal { name: name.into(), person: 1, role: Role::Operator, client: "192.0.2.50".into(), via: Via::Rest }
 }
 
 /// Runs a write, and says when it has to wait for something, once `from` is set.
@@ -182,7 +182,7 @@ impl Plant {
         });
         let node = poller.writes_cfg();
         let writes = WriteService::new(poller.clone(), people, audit.clone(), node, kill_file, Some(clock));
-        poller.set_write_service(writes.clone());
+        poller.set_write_service(writes.clone(), Arc::new(Role::built_in));
         eventually("the devices are polled", 30, || {
             let good = |tag: &str| poller.store.get(DEV, tag).is_some_and(|v| v.quality == Quality::Good);
             good("SP") && good("REMOTE") && !neighbour.requests().is_empty()
@@ -342,7 +342,8 @@ async fn a_write_that_waited_for_the_wire_goes_out_once_when_nothing_changed() {
 async fn a_write_is_not_sent_when_the_kill_switch_is_thrown_while_it_waits() {
     for busy in [Busy::Neighbour, Busy::Line] {
         let w = Waiting::start("look-kill", busy).await;
-        let who = Principal { name: "ada".into(), person: 2, role: Role::Admin, client: "192.0.2.51".into() };
+        let who =
+            Principal { name: "ada".into(), person: 2, role: Role::Admin, client: "192.0.2.51".into(), via: Via::Rest };
         assert_eq!(w.writes.kill(&who, "test").unwrap()["kill_switch"], true);
         refused(w.go().await, "write.killswitch", "the kill switch is on");
     }

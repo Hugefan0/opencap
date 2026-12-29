@@ -2867,7 +2867,7 @@
           if (!d.writes || !d.writes.enabled) return tr("writes.device_off");
           var g = t.write;
           if (!g) return tr("writes.no_grant");
-          if (!(g.interfaces || []).some(function (i) { return (w.interfaces || []).indexOf(i) !== -1; })) return tr("writes.no_interface");
+          if ((g.interfaces || []).indexOf("rest") === -1 || (w.interfaces || []).indexOf("rest") === -1) return tr("writes.no_interface");
           if ((g.roles || []).indexOf(role) === -1) return tr("writes.role_not_in_grant", { role: role });
           return "";
         },

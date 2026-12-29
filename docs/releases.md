@@ -5,13 +5,6 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
-## Unreleased
-
-- **Less memory on large projects:** in our load test with 200,000 tags the engine takes 1.5 GB at most, where 3.2.0 took 4.6 to 5.0 GB, and it gives memory back after the load
-  ([numbers](stress-test.md)). A small project takes about as much as before. The engine now has its own memory allocator, so `MALLOC_ARENA_MAX` and the other settings of glibc's allocator hardly change anything any more.
-- **The page of a device with many tags** reads only the values in view, no longer all of them every 2 seconds. The status of a device (`GET /api/v1/devices/{id}/status`) has the
-  number of its tags by quality (`qualities`).
-
 ## 3.2.0
 
 3.1.0 was tagged but not published, so this release brings what is under [3.1.0](#310) as well. The configuration files, the MQTT payload and the API stay compatible.
@@ -24,14 +17,22 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
   the first two, each, and the API has half of it.
 - **On a computer that is too small** the web UI gets slower and MQTT messages wait in the outbox, while the polling goes on. An outbox at its size limit drops the oldest messages. Watch
   `north_backlog_messages` as well as `poll_overrun_total` ([how](deployment.md#priority-and-cpu-pinning)).
-- **Memory:** under the heaviest load of our test (200,000 tags, 64 API clients, 100 live feeds, four browsers) the engine took 4.3 to 4.7 GB at most, and 3.1.0 took 3.3 to 3.8 GB; without clients it is about 0.1 GB more.
+- **`MALLOC_ARENA_MAX`** and the other settings of glibc's allocator hardly change anything any more, because the engine has its own memory allocator.
 
 **What is new**
 
+- **SCADA can write setpoints over OPC UA**, off by default. A tag is writable for OPC UA clients when the node (`writes.interfaces`), the device and the rules of the tag say so, and only for a user
+  with a `write_role`, over a signed and encrypted connection, with a trusted certificate. Range, largest step, interlocks, rate limits, the kill switch and the audit log hold as they do for the
+  API, but **nobody confirms**: the value goes to the PLC at once ([how, and what each answer means](configuration/writes.md#7-writing-over-opc-ua)). Tested with three client stacks against simulated PLCs, not yet
+  with a SCADA product or a real PLC. Nothing changes for a node that does not switch it on.
+- **Less memory on large projects:** in our load test with 200,000 tags the engine takes 1.5 GB at most, where 3.1.0 took 3.3 to 3.8 GB, and it gives memory back after the load
+  ([numbers](stress-test.md)). A small project takes about as much as before.
 - **Polling holds under load:** heavy use of the web UI or the API no longer takes threads from the polling of the devices. On Linux the threads of the API also have a lower priority.
   In our load test with 200,000 tags on four CPUs no scan was late any more, where 3.1.0 had about 60,000 late scans in a minute, and MQTT kept up ([numbers](stress-test.md)).
 - **The web UI stays fast on large projects:** every list goes to its end with thousands of devices or tags, and the system tags of a node with 2,000 devices open. The search of
   the browser (Ctrl+F) finds only the rows in view of a long list; the filter above the list finds all of them.
+- **The page of a device with many tags** reads only the values in view, no longer all of them every 2 seconds. The status of a device (`GET /api/v1/devices/{id}/status`) has the
+  number of its tags by quality (`qualities`).
 - **Changes in large projects:** adding or changing a tag reads one device and what names it, not the whole project, also when alarms, streams or log groups name many devices.
 - **Large answers in parts:** `/api/v1/project` and `/metrics` are sent as they are written. `GET /api/v1/system/tags` can be read a page at a time (`q`, `limit`,
   `offset`, `at`), and `GET /api/v1/devices/{id}/values` takes `tag` ([API](api/index.md)).

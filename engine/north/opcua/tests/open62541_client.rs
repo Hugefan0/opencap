@@ -15,10 +15,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde_json::Value as Json;
 
 use opentag_core::value::Value;
 
+use common::writer::{Plant, CLIENT_URI, WRITES};
 use common::*;
 
 fn binary() -> Option<PathBuf> {
@@ -39,10 +41,16 @@ fn binary() -> Option<PathBuf> {
 
 /// Runs one scenario against the server on `port` and returns its `result` object.
 async fn run(bin: PathBuf, port: u16, scenario: &str, extra: Vec<(String, String)>) -> Json {
+    let plain = [("policy".to_string(), "None".to_string()), ("mode".into(), "None".into())];
+    run_as(bin, port, scenario, plain.into_iter().chain(extra).collect()).await
+}
+
+/// As [`run`], over the connection that `extra` says.
+async fn run_as(bin: PathBuf, port: u16, scenario: &str, extra: Vec<(String, String)>) -> Json {
     let scenario = scenario.to_string();
     let out = tokio::task::spawn_blocking(move || {
         let mut cmd = Command::new(bin);
-        cmd.args(["--scenario", &scenario, "--endpoint", &url(port), "--policy", "None", "--mode", "None"]);
+        cmd.args(["--scenario", &scenario, "--endpoint", &url(port)]);
         for (k, v) in extra {
             cmd.arg(format!("--{k}")).arg(v);
         }
@@ -166,4 +174,38 @@ async fn open62541_reads_and_subscribes_to_a_dynamic_tag_and_is_refused_a_write(
     assert_eq!(r["status"], BAD_NOT_WRITABLE, "{r}");
     assert_ne!(r["after"].as_i64(), Some(7), "the write must not reach the value: {r}");
     c.stop().await;
+}
+
+/// A tag with a write grant (RFC 0002 phase 2) through open62541's client: the user with the role writes it over an encrypted
+/// connection. Without the role, without the encryption and on every other tag it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open62541_writes_a_granted_tag_and_is_refused_elsewhere() {
+    let Some(bin) = binary() else { return };
+    let plant = Plant::start("open62541", true).await;
+    // OpenSSL does not read a PEM file with the line ends of this one
+    let pem = std::fs::read_to_string(plant.keys.join("private/private.pem")).unwrap();
+    let body: String = pem.split(['\r', '\n']).filter(|line| !line.starts_with("-----")).collect();
+    let der = plant.keys.join("private.der");
+    std::fs::write(&der, base64::engine::general_purpose::STANDARD.decode(body).unwrap()).unwrap();
+    let [certificate, key] = [plant.keys.join("own/cert.der"), der].map(|path| path.to_string_lossy().into_owned());
+    for (mode, user, tag, status) in WRITES {
+        let node = ("node".to_string(), format!("ns=2;s=SITE.PLC.{tag}"));
+        let r = if mode == "None" {
+            run(bin.clone(), plant.rig.port, "write", vec![node]).await
+        } else {
+            let login = [
+                ("policy", "Basic256Sha256"),
+                ("mode", mode),
+                ("user", user),
+                ("password", "pw"),
+                ("cert", &certificate),
+                ("key", &key),
+                ("app-uri", CLIENT_URI),
+            ];
+            let extra = login.map(|(k, v)| (k.to_string(), v.to_string())).into_iter().chain([node]).collect();
+            run_as(bin.clone(), plant.rig.port, "write", extra).await
+        };
+        plant.judge(&r, (mode, user, tag, status));
+    }
+    plant.rig.stop().await;
 }

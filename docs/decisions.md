@@ -3718,7 +3718,7 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Tested.** Unit tests in `trust.rs` and the end-to-end cases in `tests/security.rs` (a trusted client connects, an untrusted one is refused and appears in `rejected/`, trusting it lets it in without a restart).
 
-## D-401: OPC UA server: writes stay refused
+## D-401: OPC UA server: writes stay refused (superseded by D-820 for tags that are granted to OPC UA clients)
 
 **Decision.** Every variable is `AccessLevel = CurrentRead` for every user and `Write` answers `BadNotWritable` (the address space refuses before any value is touched; our `write` maps the stack's `BadUserAccessDenied` to `BadNotWritable` because the node itself is not writable, Part 4 5.10.4). No setting makes a tag writable from OPC UA: ADR-0008 and RFC 0002 make a tag writable only through the write path (`Tag.write`, `rest` only today), and OPC UA is a later phase of it. `tests/props.rs` writes the value, a property and an attribute as every kind of user.
 
@@ -8763,3 +8763,36 @@ Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both
 
 - **Why:** the 62,000 entries of a node with 2,000 devices were all there as JSON values before the first byte was written, which takes many times the 8.5 MB of the text, and the writer of the system tags waited for all of it.
 - **Cost:** the values of the answer are not of one moment; those of one folder on one page are.
+
+### D-820 RFC 0002 phase 2 is approved: clients of the OPC UA server may write
+
+**Decision.** The owner approved phase 2 of RFC 0002 on 2026-12-29 in the chat ("do opc ua writes"), in answer to the request for this approval. It is off by default, and everything in section 14 of the RFC stays forbidden.
+
+- **Supersedes D-401** (the OPC UA server refuses every write) for tags that are granted to `opcua_server`. For every other tag, and for a node that does not list the interface, nothing changes.
+- **Evidence:** the clients of the L1 matrix, open62541 and Eclipse Milo, write a granted tag and are refused elsewhere, in CI. Each layer that is off alone leaves no frame on the wire of a simulated PLC.
+- **Not shown:** a SCADA product, a real PLC.
+
+### D-821 How a write of an OPC UA client gets to the pipeline
+
+**Decision.** The OPC UA crate has a trait (`TagWriter`) which the engine implements with its write service. The crate decides who the client is, over which connection, and whether the value is one of the variable. All else is decided by the pipeline that the API has, in one step instead of preview and confirmation.
+
+- **Why a trait:** no crate in `north/` can name a driver, the pipeline or the feature `writes` (ADR-0008, `no_write_path.rs`), and that stays so.
+- **The role of a user** is `write_role` in the file of the node (`x509_write_roles` for certificates). The API cannot set it, like everything else about who signs in there (D-399). Accounts of the web UI are not used: a SCADA system is no person, and its password is in its own configuration.
+- **`confirm: single` is one step** here, as section 7 of the RFC says, and `two_person` is refused when the project loads.
+- **The security of the session** goes into its token when it is activated: the token of a user who may write is another one over `SignAndEncrypt`. The stack compares tokens, so a session cannot be taken to a connection with less and keep the right.
+- **Refusals** are recorded also when the server makes them before the pipeline. Of a suspended client only the 1st, 10th, 100th … refusal is, because a script goes on whatever the answer is.
+- **Known gap:** a client can renew its own secure channel with less security than it began with, and the stack neither refuses that nor says so. Only the client itself can do it, with the secrets of its session.
+- **The address of the client is not recorded:** async-opcua 0.19 does not give it to the node manager.
+
+### D-822 A write that is late is not sent
+
+**Decision.** Directly before the frame the server asks whether the client still waits, whether its session is open, whether its certificate is still trusted, and whether it asked less than 10 seconds ago. If not, nothing is sent.
+
+- **Why:** a write waits for its turn on the channel, which can take the timeout of a PLC that does not answer. A setpoint that arrives after the operator has given up, and perhaps done something else, is dangerous.
+- **`max_timeout_ms` of the stack is 0** now: with 5 minutes there, the default, it takes the longer one of the two and never the time of the client. Only where clients may write; a server that is only read keeps its 5 minutes.
+- **10 seconds** for a client that says no time, or whose connection ends while its session stays: the stack tells nobody, and forgets the time that the client gave.
+- **Late is no offence:** it does not count for the suspension. A recipe of 30 values for a slow serial PLC would otherwise lock its user out.
+- **During a reload** nothing is sent as soon as the settings of the server are others than those it was started with. It is started again only after the channels, and a user who has lost their role would
+  still have it until then.
+- **The end of the node** waits up to 5 seconds for the outcome of what was sent, so that it is in the audit log.
+- **Once the frame is out** the work goes on without the client, and the audit log has the outcome.

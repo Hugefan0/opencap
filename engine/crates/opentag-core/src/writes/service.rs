@@ -52,13 +52,73 @@ pub const BATCH_STOPPED: &str = "an earlier value of the batch was not written";
 const KEEP_FINISHED: usize = 500;
 
 /// Who asks: the name of the account as it is stored, which of those who had that name one after the other
-/// ([`Account::person`](crate::accounts::Account::person)), its role and where from.
+/// ([`Account::person`](crate::accounts::Account::person)), its role and where from. A user of the OPC UA server has no account:
+/// the name is the one of the server's own list, and `person` is 0.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Principal {
     pub name: String,
     pub person: u64,
     pub role: Role,
     pub client: String,
+    pub via: Via,
+}
+
+impl Principal {
+    /// For the limits: an account and a user of the OPC UA server that share a name are two.
+    fn key(&self) -> String {
+        match self.via {
+            Via::Rest => self.name.clone(),
+            Via::OpcUa(_) => format!("{}:{}", self.via.interface(), self.name),
+        }
+    }
+}
+
+const OPCUA_SERVER: &str = "opcua_server";
+
+/// The interface that a request came in by (RFC 0002 section 9).
+#[derive(Debug, Clone)]
+pub enum Via {
+    Rest,
+    /// A Write of a client of the OPC UA server.
+    OpcUa(Arc<dyn Caller>),
+}
+
+/// The client of an interface that has no accounts.
+pub trait Caller: std::fmt::Debug + Send + Sync {
+    /// It still waits for the answer and may still do what it asked for. It is asked right before the write is sent, with the wire of
+    /// the channel in hand, so the answer has to be there at once.
+    fn stands(&self) -> Result<(), Refusal>;
+    /// Who it is, for the audit log: its session, its certificate, its application.
+    fn identity(&self) -> Map<String, Json>;
+}
+
+impl Via {
+    /// Its name in `writes.interfaces`, in a grant and in the audit log.
+    pub fn interface(&self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::OpcUa(_) => OPCUA_SERVER,
+        }
+    }
+}
+
+impl PartialEq for Via {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rest, Self::Rest) => true,
+            (Self::OpcUa(a), Self::OpcUa(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// What the request has to wait for before it is written. SCADA cannot be asked anything back, so what it sends is written at once: the
+/// confirmation is the one of its own operator (RFC 0002 section 7). A tag that takes two people is refused before ([`granted`]).
+fn confirmation(who: &Principal, grant: &TagWrite) -> Confirm {
+    match who.via {
+        Via::Rest => grant.confirm,
+        Via::OpcUa(_) => Confirm::None,
+    }
 }
 
 /// Is there an account of this name that is still the same person, is enabled, has this role and does not have to choose its password
@@ -210,6 +270,8 @@ struct Inner {
     windows: HashMap<String, Window>,
     idem: HashMap<String, Timestamp>,
     counters: Counters,
+    /// How often somebody who is suspended came back since, by their key.
+    turned_away: HashMap<String, u64>,
 }
 
 impl Inner {
@@ -236,7 +298,16 @@ struct Ahead {
 
 /// What everybody gets who is refused by a check that says nothing about the value.
 fn is_of_the_node(code: Code) -> bool {
-    matches!(code, Code::Suspended | Code::NodeDisabled | Code::Killswitch | Code::Account | Code::NoWriter)
+    matches!(
+        code,
+        Code::Suspended
+            | Code::NodeDisabled
+            | Code::Killswitch
+            | Code::Account
+            | Code::NoWriter
+            // a slow device, or a client that did not wait for one: nothing that somebody tries
+            | Code::Cancelled
+    )
 }
 
 /// What the checks found, for the preview, the audit line and the frame.
@@ -261,6 +332,8 @@ pub struct WriteService {
     clock: Clock,
     inner: Mutex<Inner>,
     device_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held for reading by each write from its last checks to the line with its outcome.
+    under_way: tokio::sync::RwLock<()>,
     /// An outcome line that could not be written, carried into the next line (`unlogged_outcome`).
     unlogged: Mutex<Vec<String>>,
     /// The kill switch was thrown and its file could not be created: writes stay off until this process restarts.
@@ -304,13 +377,9 @@ fn may_at(who: &Principal, permission: Permission, device: &str, what: &str) -> 
     )
 }
 
-/// The tag and its grant, when the device and the grant let all of `people` write it: the first one asks for the write, the others
-/// approve it.
-fn granted(people: &[&Principal], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
-    let id = &device.id;
-    let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
-        return refuse(Code::UnknownTag, format!("{id} has no enabled tag {tag_name:?}"));
-    };
+/// The grant of `tag`, when it and the device take writes that come in by `interface`.
+fn grant_over<'a>(interface: &str, device: &Device, tag: &'a Tag) -> Result<&'a TagWrite, Refusal> {
+    let (id, name) = (&device.id, &tag.name);
     // it is not polled, but somebody can read it once (`read-once`), and then its values are good and its connection is open
     if !device.enabled {
         return refuse(Code::DeviceDisabled, format!("device {id} is disabled in the project"));
@@ -318,16 +387,33 @@ fn granted(people: &[&Principal], device: &Device, tag_name: &str) -> Result<(Ta
     if !device.writes.as_ref().is_some_and(|w| w.enabled) {
         return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {id}"));
     }
-    let Some(grant) = tag.write.as_deref().cloned() else {
-        return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
+    let Some(grant) = tag.write.as_deref() else {
+        return refuse(Code::NoGrant, format!("{name} has no write grant"));
     };
-    if !grant.interfaces.iter().any(|i| i == "rest") {
-        return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
+    if !grant.interfaces.iter().any(|i| i == interface) {
+        return refuse(Code::Interface, format!("{name}'s grant does not list {interface}"));
     }
+    if grant.confirm == Confirm::TwoPerson && interface != Via::Rest.interface() {
+        return refuse(Code::Interface, format!("{name} takes a second person, whom {interface} cannot ask"));
+    }
+    Ok(grant)
+}
+
+fn role_is_in(grant: &TagWrite, role: &Role) -> bool {
+    grant.roles.iter().any(|r| r == role.in_grants())
+}
+
+/// The tag and its grant, when the device and the grant let all of `people` write it: the first one asks for the write, the others
+/// approve it, over the API whatever the write came in by.
+fn granted(people: &[&Principal], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
+    let id = &device.id;
+    let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled) else {
+        return refuse(Code::UnknownTag, format!("{id} has no enabled tag {tag_name:?}"));
+    };
+    let grant = grant_over(people.first().map_or("rest", |who| who.via.interface()), device, tag)?;
     for (n, who) in people.iter().enumerate() {
-        let role = who.role.in_grants();
-        if !grant.roles.iter().any(|r| r == role) {
-            return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
+        if !role_is_in(grant, &who.role) {
+            return refuse(Code::Role, format!("role {} may not write {tag_name}", who.role.in_grants()));
         }
         if n == 0 {
             may_at(who, Permission::WritePlc, id, "write")?;
@@ -335,7 +421,15 @@ fn granted(people: &[&Principal], device: &Device, tag_name: &str) -> Result<(Ta
             may_at(who, Permission::ApproveWrites, id, "approve writes")?;
         }
     }
-    Ok((tag, grant))
+    Ok((tag.clone(), grant.clone()))
+}
+
+/// The project lets clients of the OPC UA server write this tag, and `role` when one is asked about. What changes from one moment to
+/// the next (the switches, the value now, the interlocks) is for the write to find out.
+pub fn is_granted_over_opcua(role: Option<&Role>, device: &Device, tag: &Tag) -> bool {
+    grant_over(OPCUA_SERVER, device, tag).is_ok_and(|grant| {
+        role.is_none_or(|role| role_is_in(grant, role) && role.has_at(Permission::WritePlc, station_of(&device.id)))
+    })
 }
 
 impl WriteService {
@@ -364,8 +458,10 @@ impl WriteService {
                 windows: HashMap::new(),
                 idem: HashMap::new(),
                 counters: Counters::default(),
+                turned_away: HashMap::new(),
             }),
             device_locks: Mutex::new(HashMap::new()),
+            under_way: tokio::sync::RwLock::new(()),
             unlogged: Mutex::new(Vec::new()),
             killed: std::sync::atomic::AtomicBool::new(false),
         });
@@ -426,7 +522,7 @@ impl WriteService {
     // --- audit ------------------------------------------------------------------
 
     fn actor(p: &Principal) -> Actor {
-        Actor { who: p.name.clone(), role: p.role.as_str().into(), via: "rest".into() }
+        Actor { who: p.name.clone(), role: p.role.as_str().into(), via: p.via.interface().into() }
     }
 
     /// Write one audit line; `Err` when it cannot be written (the caller stops, fail closed).
@@ -439,6 +535,9 @@ impl WriteService {
         mut detail: Map<String, Json>,
     ) -> Result<(), String> {
         detail.insert("client".into(), json!(p.client));
+        if let Via::OpcUa(caller) = &p.via {
+            detail.insert("caller".into(), Json::Object(caller.identity()));
+        }
         detail.insert("active_node".into(), json!(self.host.is_active()));
         let pending: Vec<String> = std::mem::take(&mut *lock(&self.unlogged));
         if !pending.is_empty() {
@@ -471,7 +570,7 @@ impl WriteService {
 
     fn system_principal() -> Principal {
         let role = Role::new("system", Permissions::NONE).expect("a name for a role");
-        Principal { name: "system".into(), person: 0, role, client: "-".into() }
+        Principal { name: "system".into(), person: 0, role, client: "-".into(), via: Via::Rest }
     }
 
     // --- the checks -------------------------------------------------------------
@@ -504,20 +603,29 @@ impl WriteService {
         }
     }
 
-    /// Writes are on, and REST may ask for them.
-    fn rest_is_on(&self) -> Result<(), Refusal> {
+    /// Writes are on, and this interface may ask for them.
+    fn takes_from(&self, via: &Via) -> Result<(), Refusal> {
         self.switched_on()?;
-        if self.cfg().interfaces.iter().any(|i| i == "rest") {
+        let interface = via.interface();
+        if self.cfg().interfaces.iter().any(|i| i == interface) {
             return Ok(());
         }
-        refuse(Code::Interface, "REST is not in this node's writes.interfaces")
+        refuse(Code::Interface, format!("{interface} is not in this node's writes.interfaces"))
+    }
+
+    fn not_suspended(&self, who: &Principal, now: Timestamp) -> Result<(), Refusal> {
+        match lock(&self.inner).limiter.suspended(&who.key(), now) {
+            None => Ok(()),
+            Some(until) => refuse(
+                Code::Suspended,
+                format!("{} is suspended until {} after repeated refusals", who.name, iso(until)),
+            ),
+        }
     }
 
     /// The principal is not suspended, and the node can write and record it.
-    fn may_ask(&self, who: &str, now: Timestamp) -> Result<(), Refusal> {
-        if let Some(until) = lock(&self.inner).limiter.suspended(who, now) {
-            return refuse(Code::Suspended, format!("{who} is suspended until {} after repeated refusals", iso(until)));
-        }
+    fn may_ask(&self, who: &Principal, now: Timestamp) -> Result<(), Refusal> {
+        self.not_suspended(who, now)?;
         self.active()?;
         if self.audit.path().is_none() {
             return refuse(
@@ -575,7 +683,7 @@ impl WriteService {
         value: &Json,
         known: &[&Device],
     ) -> Result<Checked, Refusal> {
-        self.rest_is_on()?;
+        self.takes_from(&people[0].via)?;
         let (revision, device) = self.host.running(device_id);
         // a station that somebody has no access to is not there for them
         let is_seen = people.iter().all(|who| who.role.has_at(Permission::Read, station_of(device_id)));
@@ -585,7 +693,7 @@ impl WriteService {
         // a reload can have held that up, and the values have aged meanwhile
         let now = self.now();
         let (tag, grant) = granted(people, &device, tag_name)?;
-        self.may_ask(&people[0].name, now)?;
+        self.may_ask(people[0], now)?;
         let validated = validate(&tag, &grant, value)?;
         if let Some(r) = self.host.address_refusal(&device, &tag) {
             return Err(r);
@@ -622,7 +730,7 @@ impl WriteService {
         let checked = self.checks_now(people, device_id, tag_name, value, &[])?;
         let limited = lock(&self.inner).limiter.exceeded(
             self.now(),
-            &people[0].name,
+            &people[0].key(),
             device_id,
             &format!("{device_id}/{tag_name}"),
             checked.grant.max_per_minute,
@@ -673,10 +781,17 @@ impl WriteService {
         })
     }
 
-    fn detail_of(&self, c: &Checked, idem: &str, approver: Option<&str>, now: Timestamp) -> Map<String, Json> {
+    fn detail_of(
+        &self,
+        who: &Principal,
+        c: &Checked,
+        idem: &str,
+        approver: Option<&str>,
+        now: Timestamp,
+    ) -> Map<String, Json> {
         let age = c.current.source_ts.map(|t| (now - t).as_millis() as f64 / 1000.0);
         let mut m = Map::new();
-        m.insert("interface".into(), json!("rest"));
+        m.insert("interface".into(), json!(who.via.interface()));
         m.insert(
             "device".into(),
             json!({"id": c.device.id, "observed_identity": c.identity,
@@ -688,10 +803,13 @@ impl WriteService {
         m.insert("raw".into(), c.validated.raw.to_json());
         m.insert("previous".into(), json!({"value": value_json(&c.current.value), "age_s": age}));
         m.insert("interlocks".into(), json!(c.interlocks));
-        m.insert("idempotency_key".into(), json!(idem));
+        // OPC UA has none: its secure channel does not take a message twice (RFC 0002 section 9)
+        if !idem.is_empty() {
+            m.insert("idempotency_key".into(), json!(idem));
+        }
         m.insert(
             "confirm".into(),
-            json!(match c.grant.confirm {
+            json!(match confirmation(who, &c.grant) {
                 Confirm::None => "none",
                 Confirm::Single => "single",
                 Confirm::TwoPerson => "two_person",
@@ -705,6 +823,7 @@ impl WriteService {
 
     fn reply(rec: &Record, extra: Option<Json>) -> Json {
         let mut v = json!({"request_id": rec.id, "state": rec.state.as_str(), "requested_by": rec.principal.name,
+                           "interface": rec.principal.via.interface(),
                            "device": rec.device, "tag": rec.tag, "created": iso(rec.created),
                            "expires_at": rec.expires.map(iso), "approver": rec.approver, "preview": rec.preview});
         if let Some(batch) = &rec.batch {
@@ -747,19 +866,30 @@ impl WriteService {
         if r.recorded || matches!(r.code, Code::NotSent | Code::DeviceRejected | Code::UnknownOutcome) {
             return r;
         }
-        let now = self.now();
+        let (now, key) = (self.now(), p.key());
+        let mut d = Map::new();
         {
             let mut inner = lock(&self.inner);
             inner.counters.refused += 1;
             // what the client can do nothing about does not count against it
             if counts && !is_of_the_node(r.code) {
                 let limits = self.cfg().limits;
-                if let Some(until) = inner.limiter.refused(now, &p.name, &limits) {
-                    tracing::warn!(who = %p.name, until = %iso(until), "write.client_suspended");
+                if let Some(until) = inner.limiter.refused(now, &key, &limits) {
+                    inner.turned_away.remove(&key);
+                    tracing::warn!(who = %p.name, via = p.via.interface(), until = %iso(until), "write.client_suspended");
                 }
             }
+            // a script in a SCADA system goes on writing whatever the answer is, and must not fill the disk with its refusals: the
+            // lines of a suspension are the 1st, the 10th, the 100th ... and each says how many there were
+            if r.code == Code::Suspended && p.via != Via::Rest {
+                let times = inner.turned_away.entry(key).or_default();
+                *times += 1;
+                if 10u64.pow(times.ilog10()) != *times {
+                    return r;
+                }
+                d.insert("times".into(), json!(times));
+            }
         }
-        let mut d = Map::new();
         d.insert("reason".into(), json!(r.code.as_str()));
         d.insert("message".into(), json!(r.message));
         d.insert("tag".into(), json!(tag));
@@ -785,7 +915,7 @@ impl WriteService {
         let now = self.admit(who, &req.idempotency_key, req.client_time)?;
         let c = self.checks(&[who], &req.device, &req.tag, &req.value, Ahead::default()).await?;
         self.reserve(&req.idempotency_key, now)?;
-        let (confirm, cfg) = (c.grant.confirm, self.cfg());
+        let (confirm, cfg) = (confirmation(who, &c.grant), self.cfg());
         let (state, ttl_s) = match confirm {
             Confirm::Single => (State::Previewed, Some(cfg.confirm_ttl_s)),
             Confirm::TwoPerson => (State::Pending, Some(cfg.two_person_ttl_s)),
@@ -807,6 +937,48 @@ impl WriteService {
             return self.execute(&id, who, None).await;
         }
         Ok(answer)
+    }
+
+    /// A value that is written at once, for an interface that cannot be asked anything back: the same checks, limits and lines in the
+    /// audit log as [`request`](Self::request), and no preview, no token and no key. The state that it ended in is `Written`,
+    /// `ReadBackMismatch` or `Unknown`.
+    ///
+    /// A write that has begun has to end, so whoever may stop waiting for the answer runs this in a task of its own.
+    pub async fn write_at_once(
+        &self,
+        who: &Principal,
+        device: &str,
+        tag: &str,
+        value: &Json,
+    ) -> Result<State, Refusal> {
+        lock(&self.inner).counters.requests += 1;
+        self.at_once(who, device, tag, value).await.map_err(|r| self.refused_by(who, device, tag, r))
+    }
+
+    async fn at_once(&self, who: &Principal, device: &str, tag: &str, value: &Json) -> Result<State, Refusal> {
+        if who.via == Via::Rest {
+            return refuse(Code::BadRequest, "the API asks for a write with a key and a time");
+        }
+        // it may have waited behind others: what is late already asks the device nothing and leaves one line
+        self.have_accounts([who])?;
+        let stopped = lock(&self.inner).stopped;
+        let now = self.now();
+        let c = self.checks(&[who], device, tag, value, Ahead::default()).await?;
+        let asked = Asked { batch: None, key: "", token: None, state: State::Sending, now, expires: None };
+        let rec = self.record(who, c, value, &asked)?;
+        let id = rec.id.clone();
+        self.store(who, vec![rec], stopped)?;
+        self.execute(&id, who, None).await?;
+        Ok(self.with_record(&id, |r, _| r.state).unwrap_or(State::Unknown))
+    }
+
+    /// Record that an interface refused a write before it asked for it, because of who the client is or how it is connected, or because
+    /// what it sent is no value for the tag. It counts for the suspension of the client.
+    pub fn turn_away(&self, who: &Principal, device: &str, tag: &str, refusal: Refusal) -> Refusal {
+        lock(&self.inner).counters.requests += 1;
+        // whoever is suspended learns nothing more
+        let refusal = self.not_suspended(who, self.now()).err().unwrap_or(refusal);
+        self.refused_by(who, device, tag, refusal)
     }
 
     /// The checks of who asks and when, before those of a value. The time that they are made at.
@@ -848,10 +1020,10 @@ impl WriteService {
 
     /// The record of a value that has passed the checks, with its audit line written.
     fn record(&self, who: &Principal, c: Checked, value: &Json, asked: &Asked) -> Result<Record, Refusal> {
-        let confirm = c.grant.confirm;
+        let confirm = confirmation(who, &c.grant);
         let id = format!("w_{}", random_hex(8));
         let preview = self.preview(&id, &c, confirm, asked.expires, asked.now);
-        let mut detail = self.detail_of(&c, asked.key, None, asked.now);
+        let mut detail = self.detail_of(who, &c, asked.key, None, asked.now);
         let state = if asked.state == State::Sending { "executing" } else { asked.state.as_str() };
         detail.insert("state".into(), json!(state));
         detail.insert("request_id".into(), json!(id));
@@ -971,8 +1143,8 @@ impl WriteService {
             }
         }
         // every value would say the same
-        self.rest_is_on()?;
-        self.may_ask(&who.name, now)?;
+        self.takes_from(&who.via)?;
+        self.may_ask(who, now)?;
         Ok(now)
     }
 
@@ -1279,18 +1451,31 @@ impl WriteService {
     }
 
     /// Everybody a write needs still has the account they asked or approved with, and its role.
+    /// A client of an interface that has no accounts answers for itself.
     fn have_accounts<'a>(&self, people: impl IntoIterator<Item = &'a Principal>) -> Result<(), Refusal> {
-        match people.into_iter().find(|who| !(self.people)(who)) {
-            None => Ok(()),
-            Some(who) => refuse(
-                Code::Account,
-                format!(
-                    "{} has no enabled account with the role {} any more, or somebody else has changed it meanwhile",
-                    who.name,
-                    who.role.as_str()
-                ),
-            ),
+        for who in people {
+            match &who.via {
+                Via::OpcUa(caller) => caller.stands()?,
+                Via::Rest if (self.people)(who) => {}
+                Via::Rest => {
+                    return refuse(
+                        Code::Account,
+                        format!(
+                            "{} has no enabled account with the role {} any more, or somebody else has changed it meanwhile",
+                            who.name,
+                            who.role.as_str()
+                        ),
+                    )
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// The writes that have begun have their outcome in the audit log. For the end of the node, when nothing is sent any more: a write whose
+    /// client has gone is waited for by nobody else.
+    pub async fn settled(&self) {
+        drop(self.under_way.write().await);
     }
 
     fn device_lock(&self, device: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1307,6 +1492,7 @@ impl WriteService {
             let (value, revision, pin) = (r.value.clone(), r.revision.clone(), r.pin.clone());
             (r.device.clone(), r.tag.clone(), value, r.idem.clone(), r.confirm, revision, pin, r.batch.clone())
         };
+        let _under_way = self.under_way.read().await;
         let guard = self.device_lock(&device_id);
         let _held = guard.lock().await;
         let now = self.now();
@@ -1335,7 +1521,7 @@ impl WriteService {
         };
         // a request that nobody had to confirm is bound to that: a grant that wants a confirmation by now has none (D-754)
         let as_asked = |c: &Checked| {
-            if c.grant.confirm != confirm {
+            if confirmation(requester, &c.grant) != confirm {
                 return refuse(Code::State, "the configuration changed since the request");
             }
             Ok(())
@@ -1350,7 +1536,7 @@ impl WriteService {
                 return Err(r);
             }
         };
-        let mut detail = self.detail_of(&c, &idem, approver.map(|a| a.name.as_str()), now);
+        let mut detail = self.detail_of(requester, &c, &idem, approver.map(|a| a.name.as_str()), now);
         detail.insert("request_id".into(), json!(id));
         if let Some(batch) = &batch {
             detail.insert("batch_id".into(), json!(batch));
@@ -1361,7 +1547,7 @@ impl WriteService {
             self.set_state(id, State::Refused, Some(json!({"reason": r.code.as_str(), "message": r.message})));
             return Err(r);
         }
-        lock(&self.inner).limiter.count(now, &requester.name, &device_id, &format!("{device_id}/{tag_name}"));
+        lock(&self.inner).limiter.count(now, &requester.key(), &device_id, &format!("{device_id}/{tag_name}"));
         let frame = WriteFrame::new(&c.device, &c.tag, c.validated.raw.clone());
         let started = Instant::now();
         // everything that can have changed while the write waited for the disk and for the wire
@@ -1530,7 +1716,7 @@ impl WriteService {
     /// write at this moment, or the first reason why not. It asks no device and counts as no request. What depends on the value that
     /// is asked for (its range, the largest step), on the rate limits and on the identity of the device is found out by the request.
     pub fn writable_tags(&self, who: &Principal) -> Vec<Json> {
-        let node = self.rest_is_on().and_then(|()| self.may_ask(&who.name, self.now()));
+        let node = self.takes_from(&who.via).and_then(|()| self.may_ask(who, self.now()));
         let last: HashMap<(String, String), Json> = {
             let inner = lock(&self.inner);
             // the newest comes last and stays

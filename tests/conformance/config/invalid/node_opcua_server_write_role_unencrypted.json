@@ -1,0 +1,21 @@
+{
+  "document": "node",
+  "expected_error": "a write role needs a SignAndEncrypt policy",
+  "semantic": true,
+  "data": {
+    "opcua_server": {
+      "enabled": true,
+      "security_policies": [
+        "Basic256Sha256_Sign"
+      ],
+      "pki_dir": "pki",
+      "users": [
+        {
+          "username_env": "U",
+          "password_env": "P",
+          "write_role": "operator"
+        }
+      ]
+    }
+  }
+}

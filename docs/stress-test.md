@@ -176,9 +176,9 @@ against the version after it. Expected are 2,200 cycles/s and about 2,100 MQTT m
 3.1.0 is slower here than in the table above, which has one run of 2026-12-19; only runs of the same day are compared. When other programs took most of the CPU as well (compilers, during development), the polling
 held but MQTT fell behind and caught up afterwards: without enough CPU something has to wait (D-789).
 
-**With another memory allocator (D-817 to D-819, 2026-12-29).** The same run, 60 s, three times each and in turns: 3.2.0 against the version after it.
+**With another memory allocator (D-817 to D-819, 2026-12-29).** The same run, 60 s, three times each and in turns: the engine as it was the day before, with the allocator of glibc, against the one of 3.2.0.
 
-| Everything at once, 60 s, 200,000 tags | 3.2.0 | With D-817 to D-819 |
+| Everything at once, 60 s, 200,000 tags | Before D-817 to D-819 | 3.2.0 |
 |---|---|---|
 | Memory, most | 4.6 to 5.0 GB | **1.5 GB** |
 | Memory 15 s after the load | 3.1 to 3.5 GB | **1.0 to 1.1 GB** |

@@ -231,10 +231,7 @@ fn api_options(args: &Args, node: &PollerConfig, poller: &Arc<Poller>, accounts:
     let retention = audit_retention_days(node.writes.audit_retention_days);
     let audit_log = Arc::new(AuditLog::with_limits(audit_path.clone(), MAX_BYTES, retention));
     #[cfg(feature = "writes")]
-    let write_service = {
-        let people = accounts::people(accounts.clone(), args.child);
-        write_service(&args.config, poller, people, &audit_log, audit_path.is_some())
-    };
+    let write_service = write_service(&args.config, poller, accounts, args.child, &audit_log, audit_path.is_some());
     ApiOptions {
         config_dir: Some(args.config.clone()),
         #[cfg(feature = "writes")]
@@ -258,14 +255,17 @@ fn audit_retention_days(configured: i64) -> u64 {
 fn write_service(
     config: &Path,
     poller: &Arc<Poller>,
-    people: opentag_core::writes::service::People,
+    accounts: &Arc<Accounts>,
+    is_child: bool,
     audit_log: &Arc<AuditLog>,
     has_audit: bool,
 ) -> Arc<opentag_core::writes::service::WriteService> {
     use opentag_core::writes::service::WriteService;
     let kill_file = config.join("writes.disabled");
+    let people = accounts::people(accounts.clone(), is_child);
     let writes = WriteService::new(poller.clone(), people, audit_log.clone(), poller.writes_cfg(), kill_file, None);
-    poller.set_write_service(writes.clone());
+    let roles = accounts.clone();
+    poller.set_write_service(writes.clone(), Arc::new(move |name| roles.role(name)));
     let status = writes.status();
     if status["enabled"] != true {
         info!(detail = "this build has the write path and writes.enabled is false: nothing can write", "writes.built");

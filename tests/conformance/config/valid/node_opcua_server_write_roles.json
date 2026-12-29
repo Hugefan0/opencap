@@ -1,0 +1,35 @@
+{
+  "document": "node",
+  "data": {
+    "writes": {
+      "enabled": true,
+      "interfaces": [
+        "rest",
+        "opcua_server"
+      ]
+    },
+    "opcua_server": {
+      "enabled": true,
+      "endpoint": "opc.tcp://0.0.0.0:4840/opentag",
+      "security_policies": [
+        "Basic256Sha256_SignAndEncrypt"
+      ],
+      "pki_dir": "pki",
+      "users": [
+        {
+          "username_env": "OPENTAG_UA_USER_SCADA",
+          "password_env": "OPENTAG_UA_PASSWORD_SCADA",
+          "write_role": "operator"
+        },
+        {
+          "username_env": "OPENTAG_UA_USER_HISTORIAN",
+          "password_env": "OPENTAG_UA_PASSWORD_HISTORIAN"
+        }
+      ],
+      "x509_users": true,
+      "x509_write_roles": {
+        "hmi-2": "scada-write"
+      }
+    }
+  }
+}

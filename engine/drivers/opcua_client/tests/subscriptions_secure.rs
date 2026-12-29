@@ -151,7 +151,11 @@ async fn start_as(
         enabled: true,
         endpoint: format!("opc.tcp://127.0.0.1:{}/opentag", named_port.unwrap_or(port)),
         anonymous: false,
-        users: vec![OpcUaUserCfg { username_env: "UA_TEST_USER".into(), password_env: "UA_TEST_PASSWORD".into() }],
+        users: vec![OpcUaUserCfg {
+            username_env: "UA_TEST_USER".into(),
+            password_env: "UA_TEST_PASSWORD".into(),
+            write_role: None,
+        }],
         security_policies: policies.iter().map(|p| p.to_string()).collect(),
         pki_dir: Some(pki.to_string_lossy().to_string()),
         certificate: Some(own.cert.to_string_lossy().to_string()),

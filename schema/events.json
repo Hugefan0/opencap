@@ -1382,6 +1382,28 @@
       "fix": "Trust the clients that belong here on the page OPC UA Server. Find and stop the one that goes on trying."
     },
     {
+      "name": "opcua_server.write_abandoned",
+      "levels": ["warning"],
+      "source": "opcua_server",
+      "since": "3.2.0",
+      "required": {"user": "string", "begun": "integer", "asked": "integer"},
+      "optional": {},
+      "message": "The client of {user} did not wait for the answer to a write: of {asked} values {begun} were begun, and the rest was not sent.",
+      "cause": "The time that the client gives a request was over, or its connection broke, while a PLC took its time.",
+      "fix": "See the audit log for what became of each value that was begun. Give the client a longer request timeout, or let it write fewer values at once."
+    },
+    {
+      "name": "opcua_server.write_failed",
+      "levels": ["error"],
+      "source": "opcua_server",
+      "since": "3.2.0",
+      "required": {"error": "string"},
+      "optional": {},
+      "message": "A write of an OPC UA client ended with an error in opentag: {error}",
+      "cause": "A defect of opentag.",
+      "fix": "See the audit log for whether the value was sent, and report the event."
+    },
+    {
       "name": "opcua_server.x509_users",
       "levels": ["info"],
       "source": "opcua_server",
@@ -2728,7 +2750,7 @@
       "source": "write",
       "since": "1.0.0",
       "required": {"who": "string", "until": "string"},
-      "optional": {},
+      "optional": {"via": "string"},
       "message": "{who} may not write until {until}.",
       "cause": "Too many of its writes were refused in a row (`writes.limits.refusals_before_suspension`).",
       "fix": "See in the audit log what was refused and correct that program or person. The suspension ends by itself after `writes.limits.suspension_minutes`."

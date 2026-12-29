@@ -1,6 +1,6 @@
 [package]
 name = "opentag-north-opcua"
-description = "OPC UA server for the opentag tag store: the KEPServerEX-style read-only address space (#50), on async-opcua"
+description = "OPC UA server for the opentag tag store: the KEPServerEX-style address space (#50), read-only unless the engine lets clients write (RFC 0002), on async-opcua"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,7 @@ prometheus.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 opentag-testkit = { path = "../../crates/opentag-testkit" }
 opcua = { package = "async-opcua", version = "0.19", default-features = false, features = ["server", "client"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }

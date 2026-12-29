@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use opcua::server::address_space::{AccessLevel, VariableBuilder};
+use opcua::server::address_space::{AccessLevel, NodeType, VariableBuilder};
 use opcua::server::{diagnostics::NamespaceMetadata, ServerBuilder, ServerEndpoint, ServerUserToken};
 use opcua::types::{
     DataTypeId, EUInformation, ExtensionObject, LocalizedText, MessageSecurityMode, NodeId, ObjectId, QualifiedName,
@@ -23,8 +23,9 @@ use opentag_north::plugin::{NorthContext, NorthError, NorthPlugin};
 use crate::address::{plan_device, DevicePlan, VarPlan};
 use crate::auth::Authenticator;
 use crate::client_rates::ItemRates;
+use crate::clientwrite::{ClientWrites, TagWriter, User};
 use crate::conditions::{self, Conditions, Sources, WithConditionsBuilder};
-use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
+use crate::config::{policy_of, split_endpoint, users_of, write_roles_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
 use crate::translate::IndexedTags;
@@ -69,6 +70,8 @@ pub struct OpcUaNorth {
     dynamic_gate: Option<crate::dynamic::Gate>,
     /// The intervals the clients ask for, for the devices with `scan_mode: client` (#111). `None`: they are told to nobody.
     client_rates: Option<std::sync::Arc<ItemRates>>,
+    /// The way to the PLCs for what clients write (RFC 0002 phase 2). `None`: every variable is read-only.
+    writer: Option<std::sync::Arc<dyn TagWriter>>,
 }
 
 impl OpcUaNorth {
@@ -94,6 +97,7 @@ impl OpcUaNorth {
             dynamic: None,
             dynamic_gate: None,
             client_rates: None,
+            writer: None,
         })
     }
 
@@ -101,6 +105,12 @@ impl OpcUaNorth {
     /// server asked for is gone when it stops.
     pub fn with_client_rates(mut self, registry: &std::sync::Arc<opentag_core::client_rates::ClientRates>) -> Self {
         self.client_rates = self.devices.iter().any(|d| d.client_tags() > 0).then(|| ItemRates::new(registry));
+        self
+    }
+
+    /// Let clients write the tags that `writer` says can be written (RFC 0002 section 9).
+    pub fn with_writer(mut self, writer: std::sync::Arc<dyn TagWriter>) -> Self {
+        self.writer = Some(writer);
         self
     }
 
@@ -178,19 +188,44 @@ impl OpcUaNorth {
 
     /// The first user token ids offered on an endpoint; the X.509 users only on an endpoint that signs (their proof is a
     /// signature made with the user's key under the endpoint's security policy).
-    fn token_ids(&self, secure: bool) -> Vec<String> {
+    fn token_ids(&self, secure: bool, x509: &[std::path::PathBuf]) -> Vec<String> {
         let mut ids = Vec::new();
         if self.cfg.anonymous {
             ids.push(USER_ANONYMOUS.to_string());
         }
         ids.extend((0..self.users.len()).map(|i| format!("user{i}")));
         if secure {
-            ids.extend((0..self.x509_files().len()).map(|i| format!("x509_{i}")));
+            ids.extend((0..x509.len()).map(|i| format!("x509_{i}")));
         }
         ids
     }
 
-    fn build(&self, token: CancellationToken) -> Result<(opcua::server::Server, opcua::server::ServerHandle), String> {
+    /// What clients write, when they may.
+    fn client_writes(
+        &self,
+        stop: &CancellationToken,
+        x509: &[std::path::PathBuf],
+    ) -> Option<std::sync::Arc<ClientWrites>> {
+        let writer = self.writer.clone()?;
+        let names = self.users.iter().map(|(name, _)| name.clone());
+        let by_password = names.zip(write_roles_of(&self.cfg)).enumerate();
+        let mut users: std::collections::BTreeMap<String, User> =
+            by_password.map(|(i, (name, role))| (format!("user{i}"), User { name, role })).collect();
+        for (i, file) in x509.iter().enumerate() {
+            let name = x509_name(file).to_string();
+            let role = self.cfg.x509_write_roles.get(&name).cloned();
+            users.insert(format!("x509_{i}"), User { name, role });
+        }
+        let pki = crate::trust::pki_root(&self.cfg);
+        Some(std::sync::Arc::new(ClientWrites::new(writer, users, self.devices.clone(), &pki, stop.clone())))
+    }
+
+    fn build(
+        &self,
+        token: CancellationToken,
+        writes: Option<&std::sync::Arc<ClientWrites>>,
+        x509: &[std::path::PathBuf],
+    ) -> Result<(opcua::server::Server, opcua::server::ServerHandle), String> {
         let cfg = &self.cfg;
         let (host, port, path) = split_endpoint(&cfg.endpoint)?;
         // the core node manager is the one that answers the methods of the condition types (ConditionRefresh), and it
@@ -210,7 +245,6 @@ impl OpcUaNorth {
             .max_session_timeout_ms(u64::try_from(cfg.max_session_timeout_s).unwrap_or(60).saturating_mul(1000))
             .with_node_manager(tag_node_manager(
                 NamespaceMetadata { namespace_uri: cfg.namespace_uri.clone(), ..Default::default() },
-                "opentag",
                 self.status.clone(),
                 usize::try_from(cfg.max_monitored_items).unwrap_or(usize::MAX),
                 self.path_index,
@@ -224,8 +258,14 @@ impl OpcUaNorth {
                     }
                 }),
                 self.client_rates.clone(),
+                writes.cloned(),
             ))
             .token(token);
+        if writes.is_some() {
+            // The stack takes the longer one of its own limit (5 minutes) and the time that the client gives a request. With none of its
+            // own it is the client's: a write that nobody waits for any more must not go to a PLC (RFC 0002 section 10).
+            b = b.max_timeout_ms(0);
+        }
         {
             // every limit is the configured one: the stack's own defaults (20 sessions, 10 subscriptions) are
             // not what a SCADA site configured (D-395)
@@ -270,9 +310,8 @@ impl OpcUaNorth {
             tokens.insert(format!("user{i}"), t.clone());
             b = b.add_user_token(format!("user{i}"), t);
         }
-        let x509 = self.x509_files();
         for (i, file) in x509.iter().enumerate() {
-            let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or("x509");
+            let name = x509_name(file);
             let mut t = ServerUserToken::x509(name, file);
             t.read_thumbprint();
             if t.thumbprint.is_none() {
@@ -285,14 +324,19 @@ impl OpcUaNorth {
         if cfg.x509_users {
             info!(users = tokens.keys().filter(|k| k.starts_with("x509_")).count(), "opcua_server.x509_users");
         }
-        b = b.with_authenticator(std::sync::Arc::new(Authenticator::new(tokens, self.status.clone())));
+        b = b.with_authenticator(std::sync::Arc::new(Authenticator::new(tokens, self.status.clone(), writes.cloned())));
         for name in &cfg.security_policies {
             let (policy, mode) = policy_of(name).ok_or_else(|| format!("unknown security policy {name}"))?;
-            let ids = self.token_ids(mode != MessageSecurityMode::None);
+            let ids = self.token_ids(mode != MessageSecurityMode::None, x509);
             b = b.add_endpoint(name.clone(), ServerEndpoint::new(path.clone(), policy, mode, &ids));
         }
         b.build()
     }
+}
+
+/// The name of an X.509 user: the one of the file of their certificate.
+fn x509_name(file: &std::path::Path) -> &str {
+    file.file_stem().and_then(|n| n.to_str()).unwrap_or("x509")
 }
 
 /// The variables of the tags that are read as often as the clients ask (`scan_mode: client`).
@@ -323,6 +367,19 @@ fn add_device(
     events: bool,
 ) -> HashMap<String, Var> {
     add_device_nodes(&mut nm.address_space().write(), ns, plan, channel, dev, channels, events)
+}
+
+/// Gives the variables of the tags that clients can write `CurrentWrite`.
+fn let_write(nm: &TagNodeManager, dev: &Device, vars: &HashMap<String, Var>, writes: &ClientWrites) {
+    let mut space = nm.address_space().write();
+    // the user's own level is what `ClientWrites::level` leaves of it
+    let level = AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE;
+    for var in dev.tags.iter().filter(|tag| writes.is_writable(dev, tag)).filter_map(|tag| vars.get(&tag.name)) {
+        if let Some(NodeType::Variable(v)) = space.find_mut(&var.node) {
+            v.set_access_level(level);
+            v.set_user_access_level(level);
+        }
+    }
 }
 
 /// The nodes of one device in `sp`: its channel folder (once), the device folder, the tag group folders and a variable per
@@ -458,7 +515,10 @@ impl NorthPlugin for OpcUaNorth {
 impl OpcUaNorth {
     async fn serve(&self, ctx: &mut NorthContext, status: &OpcUaStatus) -> Result<(), NorthError> {
         let token = ctx.shutdown.child_token();
-        let (server, handle) = self.build(token.clone()).map_err(NorthError::Config)?;
+        // read once: the id of a user is their place in this list, and somebody can add a file at any moment
+        let x509 = self.x509_files();
+        let writes = self.client_writes(&token, &x509);
+        let (server, handle) = self.build(token.clone(), writes.as_ref(), &x509).map_err(NorthError::Config)?;
         let tags = handle
             .node_managers()
             .get_of_type::<IndexedTags>()
@@ -488,16 +548,25 @@ impl OpcUaNorth {
         let mut map: HashMap<String, HashMap<String, Var>> = HashMap::new();
         let mut channels = std::collections::HashSet::new();
         let mut sources = Sources::default();
+        let mut paths: Vec<String> = Vec::new();
         for dev in self.devices.iter() {
             let plan = plan_device(dev);
             for (tag, why) in &plan.skipped {
                 warn!(device = %dev.id, tag = %tag, error = %why, "opcua_server.tag_skipped");
             }
-            map.insert(
-                dev.id.clone(),
-                add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels, self.alarms.is_some()),
-            );
+            let vars = add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels, self.alarms.is_some());
+            if let Some(writes) = &writes {
+                let_write(&nm, dev, &vars, writes);
+            }
+            map.insert(dev.id.clone(), vars);
+            paths.push(plan.base.clone());
             sources.folders.insert(dev.id.clone(), plan.base.clone());
+        }
+        if let Some(writes) = &writes {
+            let node = |device: &str, tag: &str| {
+                map.get(device).and_then(|vars| vars.get(tag)).map(|var| (var.node.clone(), var.data_type))
+            };
+            writes.bind(node, paths.iter().enumerate().map(|(i, path)| (i, path.as_str())));
         }
         sources.namespace = ns;
         self.conditions.set_sources(sources);

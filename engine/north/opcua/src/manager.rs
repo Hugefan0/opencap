@@ -1,4 +1,4 @@
-//! The node manager of the tag address space: an in-memory address space whose variables are read-only,
+//! The node manager of the tag address space: an in-memory address space whose variables have the values of the tag store,
 //! with a server-wide cap on monitored items (`BadTooManyMonitoredItems` per item) and the counters the status
 //! page and `/metrics` show. The stack's own simple node manager has neither: its only cap is per subscription,
 //! and it keeps a sampler thread for read callbacks this server never registers (D-396).
@@ -22,6 +22,7 @@ use opcua::types::{
 };
 
 use crate::client_rates::ItemRates;
+use crate::clientwrite::{Asked, ClientWrites};
 use crate::lost::Subscriptions;
 use crate::status::OpcUaStatus;
 use crate::translate::IndexedTagsBuilder;
@@ -125,6 +126,8 @@ pub struct TagNodes {
     looks: Mutex<Looks>,
     /// Where the intervals of the items go when a device follows its clients (#111).
     rates: Option<Arc<ItemRates>>,
+    /// What clients write (`None`: nothing).
+    writes: Option<Arc<ClientWrites>>,
     /// The subscriptions of the items, to notice one that ended without a word.
     subs: Subscriptions,
 }
@@ -234,6 +237,7 @@ struct Builder {
     status: OpcUaStatus,
     max_items: usize,
     rates: Option<Arc<ItemRates>>,
+    writes: Option<Arc<ClientWrites>>,
 }
 
 impl opcua::server::node_manager::memory::InMemoryNodeManagerImplBuilder for Builder {
@@ -253,6 +257,7 @@ impl opcua::server::node_manager::memory::InMemoryNodeManagerImplBuilder for Bui
             items: Mutex::new(HashMap::new()),
             looks: Mutex::default(),
             rates: self.rates,
+            writes: self.writes,
             subs: Subscriptions::default(),
         }
     }
@@ -274,22 +279,23 @@ fn sampling_ms(context: &RequestContext, handle: MonitoredItemHandle, revised: f
 /// The builder for the server: `max_items` is the server-wide cap over every session; `path_index` answers
 /// TranslateBrowsePathsToNodeIds from an index of the children of a big folder instead of the stack's walk over all of
 /// them (D-600, [`crate::translate`]).
-pub fn tag_node_manager(
+pub(crate) fn tag_node_manager(
     namespace: NamespaceMetadata,
-    name: &str,
     status: OpcUaStatus,
     max_items: usize,
     path_index: bool,
     dynamic: Option<crate::dynamic::DynamicConfig>,
     rates: Option<Arc<ItemRates>>,
+    writes: Option<Arc<ClientWrites>>,
 ) -> impl NodeManagerBuilder {
     IndexedTagsBuilder {
         inner: Box::new(InMemoryNodeManagerBuilder::new(Builder {
             namespace,
-            name: name.to_string(),
+            name: "opentag".into(),
             status,
             max_items,
             rates,
+            writes,
         })),
         indexed: path_index,
         dynamic,
@@ -388,25 +394,42 @@ impl InMemoryNodeManagerImpl for TagNodes {
         self.forget(items.iter().map(|it| it.handle()));
     }
 
-    /// Nothing is written here: a variable is `CurrentRead` for every user, so the address space refuses the
-    /// write with `BadNotWritable` before any value is touched (ADR-0008, RFC 0002 phase 2 is the way a tag
-    /// becomes writable). A node that is not a variable, or does not exist, gets its own status.
+    /// The address space is written by nobody: a variable has the value of the tag store. The value of a variable goes to
+    /// [`ClientWrites`] where there is one, and is `BadNotWritable` where there is none (ADR-0008, RFC 0002 section 9). A node that is not
+    /// a variable, or does not exist, gets its own status.
     async fn write(
         &self,
         context: &RequestContext,
         address_space: &RwLock<AddressSpace>,
         nodes_to_write: &mut [&mut WriteNode],
     ) -> Result<(), StatusCode> {
-        let mut space = address_space.write();
-        let tree = context.type_tree.read();
-        for write in nodes_to_write {
-            // The stack checks the user's access level first and answers BadUserAccessDenied; here the node's own
-            // AccessLevel lacks CurrentWrite for everybody, which Part 4 5.10.4 answers with BadNotWritable.
-            let status = match space.validate_node_write(context, write.value(), &*tree) {
-                Err(StatusCode::BadUserAccessDenied) | Ok(_) => StatusCode::BadNotWritable,
-                Err(e) => e,
-            };
-            write.set_status(status);
+        let mut asked = Vec::new();
+        {
+            let mut space = address_space.write();
+            let tree = context.type_tree.read();
+            for (i, write) in nodes_to_write.iter_mut().enumerate() {
+                let sent = write.value();
+                let is_value = sent.attribute_id == AttributeId::Value
+                    && matches!(space.find(&sent.node_id), Some(NodeType::Variable(_)));
+                if is_value && self.writes.is_some() {
+                    let in_part = sent.index_range.has_range();
+                    asked.push((i, Asked { node: sent.node_id.clone(), value: sent.value.clone(), in_part }));
+                    continue;
+                }
+                // The stack checks the user's access level first and answers BadUserAccessDenied; here the node's own
+                // AccessLevel lacks CurrentWrite for everybody, which Part 4 5.10.4 answers with BadNotWritable.
+                let status = match space.validate_node_write(context, sent, &*tree) {
+                    Err(StatusCode::BadUserAccessDenied) | Ok(_) => StatusCode::BadNotWritable,
+                    Err(e) => e,
+                };
+                write.set_status(status);
+            }
+        }
+        // the locks are free again: a write waits for the PLC
+        let Some(writes) = self.writes.as_ref().filter(|_| !asked.is_empty()) else { return Ok(()) };
+        let (at, items): (Vec<usize>, Vec<Asked>) = asked.into_iter().unzip();
+        for (i, status) in at.into_iter().zip(writes.write(context, items).await) {
+            nodes_to_write[i].set_status(status);
         }
         Ok(())
     }
@@ -425,6 +448,7 @@ mod tests {
             items: Mutex::default(),
             looks: Mutex::default(),
             rates: None,
+            writes: None,
             subs: Subscriptions::default(),
         }
     }

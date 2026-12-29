@@ -18,8 +18,8 @@ use super::models::{Channel, DType, Device, ScaleType, Tag};
 /// Modbus RTU, MELSEC MC and S7 from phase 3 (D-590, D-591, D-592, D-758). A grant on any other driver is refused. Keep in step with the
 /// `Writer` implementations (`opentag-drivers/tests/writers.rs` fails when they disagree).
 pub const WRITE_DRIVERS: &[&str] = &["modbus_tcp", "modbus_rtu", "ab_logix", "melsec_mc", "s7", "simulator"];
-/// Interfaces a grant may name (RFC 0002 §9). Only `rest` takes writes: the other names are accepted and nothing serves
-/// them.
+/// Interfaces a grant may name (RFC 0002 §9). `rest` and `opcua_server` take writes: the other names are accepted and nothing
+/// serves them.
 pub const WRITE_INTERFACES: &[&str] = &["rest", "opcua_server", "modbus_server", "dnp3", "iec104", "sparkplug"];
 /// The interfaces that can hold a request for confirmation.
 const CONFIRMING_INTERFACES: &[&str] = &["rest"];

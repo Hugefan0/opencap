@@ -154,6 +154,7 @@
           { id: "dynamic-anonymous", label: tr("opcua.sec_dynamic_anonymous"), value: yn(sec.dynamic_tags_anonymous) },
           { id: "users", label: tr("opcua.sec_users"), value: String(sec.users === undefined ? "—" : sec.users) },
           { id: "x509", label: tr("opcua.sec_x509"), value: yn(sec.x509_users) },
+          { id: "writers", label: tr("opcua.sec_writers"), value: sec.writers ? String(sec.writers) : tr("opcua.sec_writers_none") },
           { id: "remote", label: tr("opcua.sec_remote"), value: yn(sec.allow_insecure_remote) },
           { id: "trust", label: tr("opcua.sec_trust"), value: yn(sec.trust_required) },
           { id: "pki", label: tr("opcua.sec_pki"), value: sec.pki_dir || sec.trusted_certs_dir || tr("opcua.sec_pki_default") },

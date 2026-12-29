@@ -10,7 +10,7 @@ const { stored } = require("./stored.js");
 const { shows, visible, hidden, node, visitor } = require("./accounts_world.js");
 
 const OTTO = person("otto"), VERA = person("vera"), ADMIN = w.ADMIN;
-const PLC = "Sim/S1", WRITES = "writes: {enabled: true, interfaces: [rest]}\n";
+const PLC = "Sim/S1", WRITES = "writes: {enabled: true, interfaces: [rest, opcua_server]}\n";
 const row = (tag) => `tr[data-tag="${PLC}#${tag}"]`;
 const project = (n) => stored(path.resolve(process.argv[2]), n.dir, "project.json").channels[0].devices[0];
 const tagOf = (n, name) => project(n).tags.find((t) => t.name === name);
@@ -81,12 +81,24 @@ async function makeWritable(browser, pseudo, n) {
   check(!tagOf(n, "SPEED").write, "a rule without its highest value is not saved");
   await page.fill("input[name=max]", "60");
   await page.uncheck("input[name=operator]");
+  // where it can be written from: not over OPC UA unless somebody says so, and at least from somewhere
+  const overUa = "#wr-grant-ways input[name=way-opcua_server]", here = "#wr-grant-ways input[name=way-rest]";
+  check(await page.isChecked(here) && !await page.isChecked(overUa), "OPC UA clients write nothing by themselves");
+  await page.uncheck(here);
+  await page.click("#wr-grant-save");
+  await shows(page, "#wr-grant-error", "writes.grant_no_way");
+  await page.check(here);
+  await page.check(overUa);
+  await shows(page, "#wr-grant-ways", "writes.grant_way_opcua_hint");
+  await page.translated("#wr-grant", "where the tag can be written from");
+  await shot(page, "rules-opcua");
   await saved(page, "SPEED");
   // changed, and only that is changed
   await page.locator(row("SPEED") + " button.link").click();
   await page.fill("input[name=step]", "20");
   await saved(page, "SPEED");
   await waitFor(async () => tagOf(n, "SPEED").write.max_step === 20, "the largest step is saved");
+  check(tagOf(n, "SPEED").write.interfaces.join() === "rest,opcua_server" && tagOf(n, "MODE").write.interfaces.join() === "rest", "the interfaces are the ones that were chosen");
   check(tagOf(n, "SPEED").write.max === 60 && tagOf(n, "SPEED").write.roles.join() === "admin", "the other rules are as they were");
   check(!await page.isVisible("#pending"), "it is all in force: nothing waits for a reload");
   await page.translated("#view-writes", "the page Writes");

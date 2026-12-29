@@ -7,6 +7,10 @@
 mod agent;
 mod alarms;
 mod channels;
+#[cfg(all(test, feature = "writes"))]
+mod client_write_tests;
+#[cfg(feature = "writes")]
+mod client_writes;
 mod derived;
 mod discovery;
 mod health;
@@ -113,6 +117,9 @@ pub struct Poller {
     /// The write pipeline (RFC 0002), set once by `main` after the audit log is open.
     #[cfg(feature = "writes")]
     write_service: OnceLock<Arc<opentag_core::writes::service::WriteService>>,
+    /// The roles of the node by name, set with it: what the users of the OPC UA server write with.
+    #[cfg(feature = "writes")]
+    write_roles: OnceLock<client_writes::RoleOf>,
 }
 
 impl Poller {
@@ -160,6 +167,8 @@ impl Poller {
             stopping: AtomicBool::new(false),
             #[cfg(feature = "writes")]
             write_service: OnceLock::new(),
+            #[cfg(feature = "writes")]
+            write_roles: OnceLock::new(),
         })
     }
 
@@ -213,6 +222,8 @@ impl Poller {
             agent.stop().await;
         }
         self.stop_workers().await;
+        #[cfg(feature = "writes")]
+        self.writes_settled(agent::STOP_GRACE).await;
         self.mqtt.disconnect().await;
         info!("poller_stopped");
     }

@@ -90,7 +90,12 @@ impl NorthAgent for OpcUaAgent {
     async fn start(&self, engine: &Poller) {
         let cfg = rlock(&engine.loaded).poller.opcua_server.clone();
         let devices = engine.publish_devices();
-        let from = Fingerprint { settings: json!(cfg), devices: devices.clone() };
+        // what can be written is in the address space, so the switch of the writes starts it again as well
+        #[cfg(feature = "writes")]
+        let writer = super::client_writes::Writer::of(engine, &cfg);
+        #[cfg(not(feature = "writes"))]
+        let writer: Option<Arc<dyn opentag_north_opcua::clientwrite::TagWriter>> = None;
+        let from = Fingerprint { settings: json!([cfg, writer.is_some()]), devices: devices.clone() };
         let Some(mut run) = self.slot.restart_from(from).await else { return };
         *lock(&self.status) = None;
         if !cfg.enabled {
@@ -116,6 +121,9 @@ impl NorthAgent for OpcUaAgent {
         // the alarms of the node are shown to OPC UA clients as Alarms and Conditions events (read-only, D-582)
         if let Ok(alarms) = engine.alarms.service() {
             server = server.with_alarms(alarms);
+        }
+        if let Some(writer) = writer {
+            server = server.with_writer(writer);
         }
         *lock(&self.status) = Some(server.status());
         run.spawn(Box::new(server), engine.north_context(KIND));

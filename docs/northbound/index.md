@@ -159,7 +159,7 @@ values an [output stream](../configuration/streams.md#a-copy-that-you-can-change
 
 ## Servers for SCADA and HMI
 
-Besides MQTT, OpenTag serves its tag store to clients that connect to it. All of them are read-only (ADR-0008), off by default,
+Besides MQTT, OpenTag serves its tag store to clients that connect to it. All of them are off by default and read-only (ADR-0008); only the OPC UA server can [let clients write](../configuration/writes.md#7-writing-over-opc-ua),
 and run on the active node of a redundant pair.
 
 | Server | For | Page |

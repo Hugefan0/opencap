@@ -1,5 +1,6 @@
 //! ADR-0008: what gives the values of a node to other systems cannot reach a PLC. A client that sends a write is refused by the
-//! code of its protocol, and the tests of each server show that. This shows that the code could do no more: no crate in `north/`,
+//! code of its protocol, and the tests of each server show that. The OPC UA server can hand one to the engine, which has the write
+//! pipeline (RFC 0002 phase 2, D-821). This shows that the code in `north/` could do no more: no crate there,
 //! and not `opentag-north` that they share, is built with a driver, the serial ports or libplctag, can switch the feature
 //! `writes` on, or names what writes to the tag store or to a device. A new crate in `north/` is held to it from its first day.
 

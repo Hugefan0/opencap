@@ -37,7 +37,7 @@
   }
   function blankGrant() {
     return { open: false, busy: false, error: "", loading: false, device: "", tag: "", devices: [], tags: [], find: "", conf: null, had: false, old: {}, revision: "",
-             roles: [], confirm: "single", only: false, rows: [], min: "", max: "", step: "", length: "", interlocks: "", perMinute: "6", maintenance: false, readBack: true,
+             roles: [], ways: [], confirm: "single", only: false, rows: [], min: "", max: "", step: "", length: "", interlocks: "", perMinute: "6", maintenance: false, readBack: true,
              on: false, wasOn: false, pin: [], pinned: "", reading: false, pinNote: "" };
   }
 
@@ -564,6 +564,9 @@
         g.roles = known.map(function (x) { return { name: x.name, hint: x.description, on: given ? w.roles.indexOf(x.name) !== -1 : x.built_in }; });
         // one that has been deleted, or that a copy of the project from another node brought
         (w.roles || []).forEach(function (r) { if (!g.roles.some(function (x) { return x.name === r; })) g.roles.push({ name: r, hint: tr("writes.grant_role_gone"), on: true }); });
+        // clients of the OPC UA server: when the node lets them write, or this tag already does
+        var from = given ? w.interfaces || [] : ["rest"], ua = ((Alpine.store("app").writes || {}).interfaces || []).concat(from).indexOf("opcua_server") !== -1;
+        g.ways = !ua ? [] : [["rest", tr("writes.grant_way_rest")], ["opcua_server", tr("writes.grant_way_opcua")]].map(function (x) { return { name: x[0], label: x[1], on: from.indexOf(x[0]) !== -1 }; });
         g.confirm = w.confirm || "single";
         g.only = !!(w.allowed && w.allowed.length);
         g.rows = t.dtype === "bool" ? [true, false].map(function (b) { return { value: String(b), label: label(b) }; })
@@ -583,6 +586,7 @@
       },
       grUnits: function () { var c = this.gr.conf; return c && c.scale && c.scale.units ? c.scale.units : ""; },
       grList: function () { return !!this.gr.conf && (this.grIs("bool") || this.gr.only); },
+      grOverUa: function () { return this.gr.ways.some(function (x) { return x.on && x.name === "opcua_server"; }); },
       grRange: function () { return this.grIs("number") && !this.gr.only; },
       grLength: function () { return this.grIs("string") && !this.gr.only; },
       grOnly: function () { if (this.gr.only && !this.gr.rows.length) { this.grAddRow(); this.grAddRow(); } },
@@ -620,6 +624,8 @@
         ["min", "max", "max_step", "max_length", "allowed", "labels"].forEach(function (k) { delete out[k]; });
         Object.keys(out).forEach(function (k) { if (out[k] === null) delete out[k]; });
         if (!g.had) out.interfaces = ["rest"];
+        if (g.ways.length) out.interfaces = g.ways.filter(function (x) { return x.on; }).map(function (x) { return x.name; });
+        if (!out.interfaces.length) throw new Error(tr("writes.grant_no_way"));
         out.roles = g.roles.filter(function (r) { return r.on; }).map(function (r) { return r.name; });
         if (!out.roles.length) throw new Error(tr("writes.grant_no_role"));
         out.max_per_minute = number(g.perMinute, tr("writes.grant_per_minute"));
