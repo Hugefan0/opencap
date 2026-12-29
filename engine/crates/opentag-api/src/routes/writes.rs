@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use opentag_core::config::settings_edit::Rights;
 use opentag_core::config::Permission;
-use opentag_core::writes::service::{BatchItem, BatchRefusal, NewBatch, NewRequest, Principal, WriteService};
+use opentag_core::writes::service::{BatchItem, BatchRefusal, NewBatch, NewRequest, Principal, Via, WriteService};
 use opentag_core::writes::{Code, Refusal};
 
 use crate::answer::{self, Answer, Problem};
@@ -65,7 +65,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Writer {
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Infallible> {
         let Ok(caller) = Caller::from_request_parts(parts, state).await;
-        Ok(Self(Principal { name: caller.name, person: caller.person, role: caller.role, client: caller.client }))
+        Ok(Self(Principal {
+            name: caller.name,
+            person: caller.person,
+            role: caller.role,
+            client: caller.client,
+            via: Via::Rest,
+        }))
     }
 }
 
@@ -245,7 +251,13 @@ async fn on(
     let rights = Rights { may: caller.role.may(), is_local: false };
     let changed = edit.run("the change", move |writer, audit, actor, _| writer.switch_writes_on(audit, actor, rights));
     let changed = changed.await?;
-    let who = Principal { name: caller.name, person: caller.person, role: caller.role, client: caller.client };
+    let who = Principal {
+        name: caller.name,
+        person: caller.person,
+        role: caller.role,
+        client: caller.client,
+        via: Via::Rest,
+    };
     let resumed = blocking("the end of the kill switch", move || service.resume(&who)).await??;
     answer::revised(
         json!({"ok": true, "revision": changed.revision, "changes": changed.changes, "kill_switch_removed": resumed,

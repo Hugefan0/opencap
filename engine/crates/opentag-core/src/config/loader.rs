@@ -488,6 +488,17 @@ pub fn finalize_project(
         super::grants::grant_warnings(&project.channels, &node.writes, cfg!(feature = "writes"))
             .map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
     );
+    if node.writes.enabled && node.writes.interfaces.iter().any(|i| i == "opcua_server") {
+        if !node.opcua_server.enabled {
+            warnings.push("writes.interfaces lists opcua_server, and the OPC UA server is off".into());
+        } else if node.opcua_server.write_roles().next().is_none() {
+            warnings.push(
+                "writes.interfaces lists opcua_server, and no user of the OPC UA server has a write role \
+                 (opcua_server.users[].write_role or x509_write_roles): nobody can write through it"
+                    .into(),
+            );
+        }
+    }
     // RFC 0006: streams are validated against the node's connections and limits
     warnings.extend(
         super::streams::check_streams(&project.streams, &node).map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,

@@ -14,6 +14,7 @@ use opentag_core::value::TagValue;
 use opentag_core::writes::service::WriteService;
 use opentag_core::writes::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 
+use super::client_writes::RoleOf;
 use super::Poller;
 
 impl Poller {
@@ -22,8 +23,10 @@ impl Poller {
         rlock(&self.loaded).poller.writes.clone()
     }
 
-    /// Give the engine its write pipeline, once: a reload hands it the new settings from then on.
-    pub fn set_write_service(&self, service: Arc<WriteService>) {
+    /// Give the engine its write pipeline, once: a reload hands it the new settings from then on. `roles` says what the write roles of the
+    /// OPC UA server allow; until both are there it refuses every write.
+    pub fn set_write_service(&self, service: Arc<WriteService>, roles: RoleOf) {
+        let _ = self.write_roles.set(roles);
         let _ = self.write_service.set(service);
     }
 }

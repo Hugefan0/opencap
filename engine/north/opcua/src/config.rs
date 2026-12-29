@@ -36,6 +36,12 @@ pub fn split_endpoint(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, path))
 }
 
+/// The write role of each of [`users_of`]. `username_env` of the server itself has none: it is one user for every client, who reads.
+pub fn write_roles_of(cfg: &OpcUaServerCfg) -> Vec<Option<String>> {
+    let single = cfg.username_env.is_some() && cfg.password_env.is_some();
+    single.then_some(None).into_iter().chain(cfg.users.iter().map(|user| user.write_role.clone())).collect()
+}
+
 /// The cfg's users as `(username, password)` read from the environment variable names. A missing
 /// variable is an error: a server that silently drops a user would lock operators out.
 pub fn users_of(cfg: &OpcUaServerCfg, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<(String, String)>, String> {

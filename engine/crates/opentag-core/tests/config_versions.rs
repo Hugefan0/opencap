@@ -145,6 +145,27 @@ fn what_only_the_command_line_changes_is_refused_and_does_not_get_in_as_text_eit
     assert_eq!(n.change(viewer, json!({"log_level": "DEBUG"})).unwrap_err().status, 403);
 }
 
+/// Who may write through the OPC UA server is said where its users are: on the computer.
+#[test]
+fn a_user_of_the_opc_ua_server_is_not_given_a_write_role_over_the_api() {
+    let server = "opcua_server: {security_policies: [Basic256Sha256_SignAndEncrypt], pki_dir: pki, x509_users: true, \
+                  users: [{username_env: UA_U, password_env: UA_P}]}\n";
+    let n = Node::new("write-role", &format!("{NODE}{server}"));
+    let with_role = json!([{"username_env": "UA_U", "password_env": "UA_P", "write_role": "operator"}]);
+    for (path, value) in
+        [("opcua_server.users", with_role), ("opcua_server.x509_write_roles", json!({"hmi": "operator"}))]
+    {
+        let refused = n.change(ADMIN, json!({path: value.clone()})).unwrap_err();
+        assert!(
+            refused.status == 403 && refused.message.contains("on the computer of the engine"),
+            "{path}: {refused:?}"
+        );
+        n.change(Rights::COMMAND_LINE, json!({path: value})).unwrap();
+        // nor taken away: a role is changed where it was given
+        assert_eq!(n.change(ADMIN, json!({path: null})).unwrap_err().status, 403, "{path}");
+    }
+}
+
 #[test]
 fn a_secret_that_is_set_goes_to_the_server_it_was_set_for() {
     // PATH is set wherever a test runs

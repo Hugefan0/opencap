@@ -77,7 +77,7 @@ impl Locked {
 
     fn text(self) -> &'static str {
         match self {
-            Self::Accounts => "it says who can sign in or where that is recorded",
+            Self::Accounts => "it says who can sign in, what they may write, or where that is recorded",
             Self::Connection => "a connection is changed with /api/v1/connections",
             Self::Destination => "it says where the data logger writes, and with which secrets",
             Self::Secret => "it names a secret of the computer",
@@ -114,6 +114,8 @@ fn locked(path: &str, now: &PollerConfig) -> Option<Locked> {
     let mqtt_has_a_secret = || now.mqtt.password_env.as_deref().is_some_and(|name| secrets::value(name).is_some());
     match (block, second) {
         ("api", second) if ACCOUNTS.contains(&second) => Some(Locked::Accounts),
+        ("opcua_server", "x509_write_roles") => Some(Locked::Accounts),
+        ("opcua_server", _) if last == "write_role" => Some(Locked::Accounts),
         ("connections", _) => Some(Locked::Connection),
         ("logger", "destinations") => Some(Locked::Destination),
         _ if last.ends_with("_env") => Some(Locked::Secret),

@@ -16,7 +16,8 @@ use opentag_core::config::{station_of, DType, Device, Permission, Permissions, R
 use opentag_core::time::{Span, Timestamp};
 use opentag_core::value::{Clock, Quality, TagValue, Value};
 use opentag_core::writes::service::{
-    BatchItem, NewBatch, NewRequest, People, Principal, WriteService, ACCOUNT_CHANGED, BATCH_STOPPED,
+    BatchItem, Caller, NewBatch, NewRequest, People, Principal, State, Via, WriteService, ACCOUNT_CHANGED,
+    BATCH_STOPPED,
 };
 use opentag_core::writes::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
 #[cfg(target_os = "linux")]
@@ -262,10 +263,10 @@ fn role(name: &str) -> Role {
     Role::built_in(name).unwrap()
 }
 fn operator(name: &str) -> Principal {
-    Principal { name: name.into(), person: 1, role: role("operator"), client: "192.0.2.50".into() }
+    Principal { name: name.into(), person: 1, role: role("operator"), client: "192.0.2.50".into(), via: Via::Rest }
 }
 fn admin(name: &str) -> Principal {
-    Principal { name: name.into(), person: 1, role: role("admin"), client: "192.0.2.51".into() }
+    Principal { name: name.into(), person: 1, role: role("admin"), client: "192.0.2.51".into(), via: Via::Rest }
 }
 
 fn dir(name: &str) -> PathBuf {
@@ -2241,4 +2242,180 @@ async fn a_write_to_a_tag_with_a_whole_number_scale_is_exact_or_refused() {
     let done = r.svc.request(&op, r.req("SETPOINT", json!(75))).await.unwrap();
     assert_eq!(done["state"], "written", "75 is raw 8 (7.5, rounded), which reads 80: {done}");
     assert_eq!(done["preview"]["effective"], json!(80.0), "{done}");
+}
+
+// ------------------------------------------------------------------------------------------------ the OPC UA server
+
+/// A client of the OPC UA server as the pipeline sees it.
+#[derive(Debug, Default)]
+struct Scada {
+    /// It stops waiting after it has been asked this many times whether it still does.
+    leaves_after: Mutex<Option<usize>>,
+}
+
+impl Caller for Scada {
+    fn stands(&self) -> Result<(), Refusal> {
+        let mut left = self.leaves_after.lock().unwrap();
+        match left.as_mut() {
+            Some(0) => Err(Refusal::new(Code::Cancelled, "the client does not wait any more")),
+            Some(n) => {
+                *n -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+    fn identity(&self) -> Map<String, Json> {
+        json!({"session": "s1", "certificate": "ab12"}).as_object().unwrap().clone()
+    }
+}
+
+fn scada(name: &str) -> (Principal, Arc<Scada>) {
+    let caller = Arc::new(Scada::default());
+    (Principal { person: 0, client: "SCADA".into(), via: Via::OpcUa(caller.clone()), ..operator(name) }, caller)
+}
+
+fn both() -> WritesCfg {
+    WritesCfg { interfaces: vec!["rest".into(), "opcua_server".into()], ..cfg() }
+}
+
+/// A node that takes writes from both, and a tag that lets both.
+fn scada_rig(name: &str, confirm: Confirm) -> Rig {
+    let r = rig_with(name, confirm, both(), true);
+    grant_of(&r, |g| g.interfaces = vec!["rest".into(), "opcua_server".into()]);
+    r
+}
+
+fn grant_of(r: &Rig, change: impl FnOnce(&mut TagWrite)) {
+    change(r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap());
+}
+
+fn lines(r: &Rig, action: &str) -> Vec<Json> {
+    r.audit.tail(1000, 0, &AuditFilter { action: Some(action.into()), ..Default::default() }).to_vec()
+}
+
+#[tokio::test]
+async fn a_write_of_scada_goes_out_at_once_and_its_lines_say_who_it_was() {
+    for confirm in [Confirm::None, Confirm::Single] {
+        let r = scada_rig("ua-written", confirm);
+        let (who, _) = scada("hmi");
+        let state = r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await.unwrap();
+        assert_eq!(state, State::Written);
+        assert_eq!(*r.host.frames.lock().unwrap(), [("SETPOINT".to_string(), Value::Int(70))]);
+        for action in ["write.sending", "write.done"] {
+            let found = lines(&r, action);
+            assert_eq!(found.len(), 1, "{action}");
+            let (line, detail) = (&found[0], &found[0]["detail"]);
+            assert_eq!((&line["who"], &line["via"]), (&json!("hmi"), &json!("opcua_server")), "{line}");
+            assert_eq!(detail["interface"], "opcua_server", "{line}");
+            assert_eq!(detail["caller"], json!({"session": "s1", "certificate": "ab12"}), "{line}");
+            assert_eq!((&detail["client"], &detail["confirm"]), (&json!("SCADA"), &json!("none")), "{line}");
+            assert!(detail.get("idempotency_key").is_none(), "{line}");
+        }
+        // the same value once more is another write: its secure channel is what stops a replay
+        r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await.unwrap();
+        assert_eq!(r.sends(), 2);
+        let listed = json!(r.svc.list(None));
+        assert_eq!(listed[0]["interface"], "opcua_server", "{listed}");
+    }
+}
+
+#[tokio::test]
+async fn every_layer_alone_stops_a_write_of_scada_with_zero_frames() {
+    type Off = fn(&Rig, &mut Principal, &Scada);
+    let layers: [(&str, Code, Off); 13] = [
+        ("master", Code::NodeDisabled, |r, _, _| r.svc.reconfigure(WritesCfg { enabled: false, ..both() })),
+        ("node-interface", Code::Interface, |r, _, _| r.svc.reconfigure(cfg())),
+        ("grant-interface", Code::Interface, |r, _, _| grant_of(r, |g| g.interfaces = vec!["rest".into()])),
+        ("two-people", Code::Interface, |r, _, _| grant_of(r, |g| g.confirm = Confirm::TwoPerson)),
+        ("device", Code::DeviceDisabled, |r, _, _| {
+            r.host.device.lock().unwrap().writes.as_mut().unwrap().enabled = false;
+        }),
+        ("grant", Code::NoGrant, |r, _, _| r.host.device.lock().unwrap().tags[0].write = None),
+        ("role", Code::Role, |_, who, _| who.role = role("viewer")),
+        ("standby", Code::Standby, |r, _, _| *r.host.active.lock().unwrap() = false),
+        ("kill-switch", Code::Killswitch, |r, _, _| std::fs::write(r.dir.join("writes.disabled"), "").unwrap()),
+        ("range", Code::Range, |r, _, _| grant_of(r, |g| g.max = Some(60.0))),
+        ("interlock", Code::Interlock, |r, _, _| r.host.set("REMOTE", Value::Bool(false))),
+        ("maintenance", Code::MaintenanceClosed, |r, _, _| grant_of(r, |g| g.maintenance_only = true)),
+        ("client", Code::Cancelled, |_, _, caller| *caller.leaves_after.lock().unwrap() = Some(0)),
+    ];
+    for (layer, reason, off) in layers {
+        let r = scada_rig(&format!("ua-{layer}"), Confirm::Single);
+        let (mut who, caller) = scada("hmi");
+        off(&r, &mut who, &caller);
+        let refusal = r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await.unwrap_err();
+        assert_eq!(refusal.code, reason, "{layer}: {refusal}");
+        assert_eq!(r.sends(), 0, "{layer}");
+        assert_eq!(lines(&r, "write.refused").len(), 1, "{layer}");
+        assert_eq!(lines(&r, "write.sending").len(), 0, "{layer}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_before_the_frame_goes_out_has_written_nothing() {
+    // asked before the line that says it is sent, and once more with the wire in hand
+    for (asked, lines_of_sending) in [(0, 0), (1, 1)] {
+        let r = scada_rig(&format!("ua-left-{asked}"), Confirm::None);
+        let (who, caller) = scada("hmi");
+        *caller.leaves_after.lock().unwrap() = Some(asked);
+        assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await), Code::Cancelled);
+        assert_eq!(r.sends(), 0);
+        assert_eq!(lines(&r, "write.sending").len(), lines_of_sending);
+    }
+}
+
+#[tokio::test]
+async fn a_grant_for_scada_alone_does_not_let_the_api_write() {
+    let r = scada_rig("ua-only", Confirm::None);
+    grant_of(&r, |g| g.interfaces = vec!["opcua_server".into()]);
+    assert_eq!(code(r.svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await), Code::Interface);
+    assert_eq!(r.sends(), 0);
+    // and the API cannot use the way of SCADA, which asks for no key
+    assert_eq!(code(r.svc.write_at_once(&operator("olga"), DEV, "SETPOINT", &json!(70)).await), Code::BadRequest);
+    r.svc.write_at_once(&scada("hmi").0, DEV, "SETPOINT", &json!(70)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_scada_client_that_is_refused_again_and_again_is_suspended_and_does_not_fill_the_log() {
+    let r = scada_rig("ua-suspended", Confirm::None);
+    r.svc.reconfigure(WritesCfg {
+        limits: WriteLimits { refusals_before_suspension: 3, ..WriteLimits::default() },
+        ..both()
+    });
+    let (who, _) = scada("olga");
+    for _ in 0..2 {
+        assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(500)).await), Code::Range);
+    }
+    // what its own server refuses counts as well
+    let no_value = r.svc.turn_away(&who, DEV, "SETPOINT", Refusal::new(Code::Type, "no value for the tag"));
+    assert_eq!(no_value.code, Code::Type);
+    for _ in 0..120 {
+        assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await), Code::Suspended);
+    }
+    let still = r.svc.turn_away(&who, DEV, "SETPOINT", Refusal::new(Code::Type, "no value for the tag"));
+    assert_eq!(still.code, Code::Suspended);
+    let of = |reason: &str| {
+        lines(&r, "write.refused")
+            .into_iter()
+            .filter(|l| l["detail"]["reason"] == json!(format!("write.{reason}")))
+            .count()
+    };
+    assert_eq!((of("range"), of("type"), of("suspended")), (2, 1, 3), "the 1st, the 10th and the 100th");
+    assert_eq!(r.sends(), 0);
+    // an account of the same name is somebody else
+    r.svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await.unwrap();
+    assert_eq!(r.sends(), 1);
+}
+
+#[tokio::test]
+async fn a_scada_client_can_do_no_more_than_the_limits_allow() {
+    let r = scada_rig("ua-rate", Confirm::None);
+    let (who, _) = scada("hmi");
+    grant_of(&r, |g| g.max_per_minute = 2);
+    for value in [60, 70] {
+        r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(value)).await.unwrap();
+    }
+    assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(80)).await), Code::RateTag);
+    assert_eq!(r.sends(), 2);
 }

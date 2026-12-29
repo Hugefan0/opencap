@@ -1428,6 +1428,14 @@
           "default": false,
           "title": "X509 Users",
           "type": "boolean"
+        },
+        "x509_write_roles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The role that a certificate user writes to PLCs with, by the name of the user's file in pki_dir/users without its ending. Who is not here reads only.",
+          "title": "X509 Write Roles",
+          "type": "object"
         }
       },
       "title": "OpcUaServerCfg",
@@ -1444,6 +1452,19 @@
         "username_env": {
           "title": "Username Env",
           "type": "string"
+        },
+        "write_role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The role that this user writes to PLCs with. Left out: the user reads only.",
+          "title": "Write Role"
         }
       },
       "required": [

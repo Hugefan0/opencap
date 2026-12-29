@@ -10,6 +10,7 @@
 //! - `Device.driver` is a string checked against the driver table (`config/drivers.rs`): an unknown name is a
 //!   config error. A known driver this build was compiled without loads fine and is reported as "not compiled in".
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -1421,6 +1422,9 @@ fn d_ua_session_timeout() -> i64 {
 pub struct OpcUaUserCfg {
     pub username_env: String,
     pub password_env: String,
+    /// The role that this user writes to PLCs with (RFC 0002 section 9): one that is built in or that the node made. `None`: they read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_role: Option<String>,
 }
 
 /// `opcua_server` of `node.yaml` (D-046, D-088), served by `opentag-north-opcua` (#50, D-123).
@@ -1465,6 +1469,10 @@ pub struct OpcUaServerCfg {
     pub users: Vec<OpcUaUserCfg>,
     #[serde(default)]
     pub x509_users: bool,
+    /// The role that a certificate user writes to PLCs with, by the name of their file in `<pki_dir>/users/` without its ending. Who is
+    /// not here reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub x509_write_roles: BTreeMap<String, String>,
     #[serde(default = "d_250")]
     pub update_ms: i64,
     #[serde(default)]
@@ -1552,6 +1560,18 @@ impl OpcUaServerCfg {
         if self.x509_users && !(non_empty(&self.pki_dir) && secure) {
             return Err("opcua_server: x509_users needs pki_dir (users/) and a Sign or SignAndEncrypt policy".into());
         }
+        for role in self.write_roles() {
+            super::roles::check_name(role).map_err(|e| format!("opcua_server: the write role {role:?}: {e}"))?;
+        }
+        if !self.x509_write_roles.is_empty() && !self.x509_users {
+            return Err("opcua_server: x509_write_roles needs x509_users: true".into());
+        }
+        if self.write_roles().next().is_some() && !self.security_policies.iter().any(|p| p.ends_with("_SignAndEncrypt"))
+        {
+            return Err("opcua_server: a write role needs a SignAndEncrypt policy in security_policies: nothing is \
+                        written over a connection that is not encrypted"
+                .into());
+        }
         if self.update_ms < 10 {
             return Err("opcua_server.update_ms must be >= 10".into());
         }
@@ -1605,6 +1625,14 @@ impl OpcUaServerCfg {
                 .into());
         }
         Ok(())
+    }
+
+    /// The roles that users of this server write with.
+    pub fn write_roles(&self) -> impl Iterator<Item = &str> {
+        self.users
+            .iter()
+            .filter_map(|user| user.write_role.as_deref())
+            .chain(self.x509_write_roles.values().map(String::as_str))
     }
 
     /// Host part of `endpoint` (`opc.tcp://host:port/path`), without the brackets of an IPv6 address.

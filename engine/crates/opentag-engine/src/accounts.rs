@@ -106,7 +106,7 @@ mod tests {
     use opentag_core::config::grants::WritesCfg;
     use opentag_core::config::{Device, ManageUsers, Role};
     use opentag_core::value::{now_utc, Quality, TagValue, Value};
-    use opentag_core::writes::service::{NewRequest, Principal, WriteService};
+    use opentag_core::writes::service::{NewRequest, Principal, Via, WriteService};
     use opentag_core::writes::{Code, Look, Refusal, WriteFrame, WriteHost, WriteOutcome};
     use serde_json::{json, Map, Value as Json};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -166,7 +166,7 @@ mod tests {
         fn who(&self, name: &str) -> Principal {
             let account = self.accounts.find(name);
             let (person, role) = account.map_or((0, Role::Operator), |account| (account.person, account.role));
-            Principal { name: name.into(), person, role, client: "192.0.2.7".into() }
+            Principal { name: name.into(), person, role, client: "192.0.2.7".into(), via: Via::Rest }
         }
     }
 
