@@ -724,7 +724,7 @@ fn a_peer_that_dies_before_ready_is_started_again() {
 }
 
 /// Read everything, take an event and read again; the peer saw no control.
-async fn reads_and_takes_events(peer: &mut Peer, mut d: DnpDriver) {
+async fn reads_and_takes_events(peer: &mut Peer, mut d: DnpDriver) -> DnpDriver {
     eventually_connected(&mut d).await;
     let block = plan(&d, &static_tags());
     let v = read(&mut d, &block).await;
@@ -732,7 +732,7 @@ async fn reads_and_takes_events(peer: &mut Peer, mut d: DnpDriver) {
     peer.apply(&format!("bi 0 0 1 {}", T0 + 60_000));
     let v = read(&mut d, &block).await;
     assert_eq!((v["BI:0"].value.clone(), v["BI:0"].source_ts), (Some(Value::Bool(false)), Some(t(T0 + 60_000))));
-    d.close().await;
+    d
 }
 
 /// The peer opens a serial port half a second after it says `ready`.
@@ -751,7 +751,20 @@ async fn opendnp3_acknowledges_confirmed_user_data() {
     let mut peer = Peer::start(50, 2048);
     load(&mut peer);
     let (port, wire) = relay(peer.port).await;
-    reads_and_takes_events(&mut peer, driver(port, json!({"link_confirm": true}))).await;
+    let mut d = reads_and_takes_events(&mut peer, driver(port, json!({"link_confirm": true}))).await;
+    // The driver hands over what it read as soon as its last fragment, the confirm of the events, is sent. The answer of the link to
+    // that one is still to come, and may not come any more when the connection is closed.
+    let answered = || {
+        let w = wire.lock().unwrap();
+        w.master.last() == Some(&0) && w.outstation_answers.len() > w.master.len()
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while !answered() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await; // the comparison says what is missing
+    d.close().await;
     {
         let w = wire.lock().unwrap();
         // RESET_LINK_STATES, then every fragment of the master; no NACK, so the frame count bit was right each time
@@ -769,7 +782,7 @@ async fn opendnp3_over_udp() {
         load(&mut peer);
         let params = json!({"transport": "udp", "local_port": local, "link_confirm": link_confirm});
         let d = driver(peer.port, params);
-        reads_and_takes_events(&mut peer, d).await;
+        reads_and_takes_events(&mut peer, d).await.close().await;
     }
 }
 
@@ -788,7 +801,7 @@ async fn opendnp3_over_a_serial_line() {
         let mut device = Device::new("SITE/RTU", "SITE", "RTU", "dnp3", ours.path().to_str().unwrap(), 0, vec![]);
         device.timeout_ms = 3000;
         device.params = json!({"transport": "serial", "link_confirm": link_confirm}).as_object().unwrap().clone();
-        reads_and_takes_events(&mut peer, DnpDriver::new(&device).unwrap()).await;
+        reads_and_takes_events(&mut peer, DnpDriver::new(&device).unwrap()).await.close().await;
         cable.abort();
     }
 }

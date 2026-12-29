@@ -23,7 +23,7 @@ members = [
 exclude = ["vendor/async-opcua-crypto"] # somebody else's source: not formatted and not checked by clippy
 
 [workspace.package]
-version = "3.1.0"          # FirmVersion in the payload is "opentag-<version>"
+version = "3.2.0"          # FirmVersion in the payload is "opentag-<version>"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"

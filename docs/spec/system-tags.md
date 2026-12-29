@@ -136,7 +136,7 @@ counters are `uint64` and never wrap. `float64` values are not rounded except wh
 | Tag | dtype | Unit | Update | Value | KEPServerEX |
 |---|---|---|---|---|---|
 | `_ProductName` | string | | config | `"opentag"` | same name |
-| `_ProductVersion` | string | | config | package version, e.g. `"3.1.0"` | same name |
+| `_ProductVersion` | string | | config | package version, e.g. `"3.2.0"` | same name |
 | `_Version` | string | | config | `"opentag-" + _ProductVersion`, the SubDevice JSON `FirmVersion` | — |
 | `_Engine` | string | | config | `"python"` or `"rust"` | — |
 | `_Instance` | string | | config | `node.yaml` `instance` | — |

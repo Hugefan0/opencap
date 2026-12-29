@@ -5,11 +5,11 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
-## Unreleased
+## 3.2.0
 
-New features since 3.1.0, for 3.2.0. The configuration files, the MQTT payload and the API stay compatible.
+3.1.0 was tagged but not published, so this release brings what is under [3.1.0](#310) as well. The configuration files, the MQTT payload and the API stay compatible.
 
-**Check this before you update**
+**Check this before you update** (and [the list of 3.1.0](#310), if you come from 3.0.0)
 
 - **OPC UA client:** `private_key_password_env` and `server_certificate` were ignored until now and take effect. A device that has a wrong value there no longer connects, and
   its error says why. A pinned certificate together with the security policy None is refused.
@@ -42,7 +42,7 @@ New features since 3.1.0, for 3.2.0. The configuration files, the MQTT payload a
 
 ## 3.1.0
 
-New features and fixes since 3.0.0. The configuration files, the MQTT payload and the API stay compatible.
+Tagged but not published; everything here is in 3.2.0. New features and fixes since 3.0.0. The configuration files, the MQTT payload and the API stay compatible.
 
 **Check this before you update**
 
