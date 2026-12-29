@@ -111,7 +111,7 @@ now, with its last error. An admin makes, changes, tries and deletes them there;
 
 - The form asks for the kind first and then only for what that kind needs. **More settings** has the rest, such as the file of your own
   certificate authority, the certificate this node shows to a web service or a NATS server that asks for one, and the time to wait for an
-  answer. Certificates, keys and credentials files are files on the computer of the node: the form takes their path, not the file.
+  answer. Certificates and keys are files on the computer of the node: the form takes their path, not the file.
 - **Test connection** tries what is in the form, saved or not, and says what happened and how long it took. No data is sent.
 - A password or token that is set is never shown. Leave the field empty to keep it. After a change of the address, or with less protection
   than before, it has to be typed again, so that it goes only where it was meant to.
@@ -134,7 +134,7 @@ connections:
   events:    {type: kafka, brokers: ["192.0.2.40:9093", "192.0.2.41:9093"], tls: true, ca_file: /etc/opentag/kafka-ca.pem, sasl: scram_sha_256, user_env: KAFKA_USER, password_env: KAFKA_PASSWORD}
   bus:       {type: nats, servers: ["tls://192.0.2.50:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
   mes:       {type: http, base_url: "https://mes.example/in", ca_file: /etc/opentag/plant-ca.pem, certificate: /etc/opentag/line.pem, private_key: /etc/opentag/line.key}
-  site-bus:  {type: nats, servers: ["tls://nats.example:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: creds_file, creds_file: /etc/opentag/line.creds}
+  site-bus:  {type: nats, servers: ["tls://nats.example:4222"], ca_file: /etc/opentag/nats-ca.pem, auth: token_env, token_env: NATS_TOKEN}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -159,7 +159,7 @@ The node writes them into the block `connections` of its own settings; every oth
 block are lost: the answer says so (`comments_lost`), and the version before, on the page **History**, still has them. Each node of a redundant pair has its own
 connections, so change them on both. A change counts from the next reload.
 
-- **Secrets go in and never come out.** A body has `user`, `password`, `token` or `nkey` as they are. The node keeps them in `opentag.ui.env`
+- **Secrets go in and never come out.** A body has `user`, `password` or `token` as they are. The node keeps them in `opentag.ui.env`
   (mode 0600) under `OPENTAG_CONN_<NAME>_<FIELD>`, for example `OPENTAG_CONN_ERP_TOKEN`, and `node.yaml` gets that name. A new secret gets a
   new name (`OPENTAG_CONN_ERP_TOKEN_2`), so that a reload at the wrong moment cannot send it to the old server. An answer says only
   whether a secret is set and who keeps it: `ui`, or `environment` when a variable of the engine's own environment has it. A field that is
@@ -174,9 +174,9 @@ connections, so change them on both. A change counts from the next reload.
 - **Files.** A file connection made here writes only to the folders of `streams.file_dirs` or below them (default `data/exports`, relative to the
   working directory). `..` and symbolic links are followed before that is decided, and a folder that does not answer within 2 seconds, such as
   a share whose server is away, is refused. A connection that came in on the command line may write anywhere, and stays as it is while its
-  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file`, `certificate`, `private_key` and `creds_file`
+  `directory` does not change. On Windows a path of another computer (`\\server\share`), for `ca_file`, `certificate` and `private_key`
   too, is taken only where `node.yaml` names that computer already.
-- **An admin of the API can use a key or a credentials file of the computer, and cannot read it.** They name it by its path, and the engine proves
+- **An admin of the API can use a key of the computer, and cannot read it.** They name it by its path, and the engine proves
   with it who it is to the server that they name. Keep files that the engine has no use for out of reach of the account it runs under.
 - **Delete** is refused while a stream, also a disabled one, uses the connection.
 - **Try it** (`POST /api/v1/connections/_test`): settings that need not be saved, with the secrets of the saved connection when the body names one and leaves
@@ -199,7 +199,7 @@ connections, so change them on both. A change counts from the next reload.
 | `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), with `https://` `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
 | `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file (a CSV of the `fields` shape writes its field names when `header` is not set; `"header": ""` writes none) |
 | `kafka` | `topic` (template), `key` (template, optional) | `brokers` (`host` or `host:port`), `tls`, `ca_file`, `sasl` `none`, `plain`, `scram_sha_256` or `scram_sha_512` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 10 000) | produces one record per message with `acks=all`, to the partition of the key's hash (see below) |
-| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `auth` `none`, `token_env` (`token_env`), `user_env` (`user_env`, `password_env`), `creds_file` (`creds_file`) or `nkey_env` (`nkey_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
+| `nats` | `subject` (template) | `servers` (`nats://host[:port]` or `tls://host[:port]`), `tls`, `ca_file`, `trust_server_certificate`, `certificate` and `private_key`, `auth` `none`, `token_env` (`token_env`) or `user_env` (`user_env`, `password_env`), `timeout_ms` (100-600 000, default 5000) | publishes one message to a JetStream stream and waits for the stream's acknowledgement (see below) |
 | `sql` | `table` and `key_column` (with a `fields` shape: OpenTag writes the INSERT), or `statement` (one SQL statement) and `params` (a field of the shaped message for each parameter) | type `postgres`, `mysql` (MariaDB too) or `sqlserver`: `host`, `port` (5432, 3306, 1433), `database`, `user_env`, `password_env`, `tls` (true), `ca_file`, `statement_timeout_ms` (30 000); `mysql` and `sqlserver` also `trust_server_certificate` | runs the statement once per message, in a transaction per batch (see below) |
 
 **HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
@@ -228,7 +228,7 @@ they mean for a database.
 - The files are read when a connection is made and again after a failure, so a renewed file needs no restart. A file that is missing or cannot be
   used, a key that belongs to another certificate, a certificate that has run out or that nobody vouches for: **no connection**, the messages wait, and
   the status of the connection and **Test connection** say why. An error names the file and never what is in it.
-- Let only the account of the engine read a key or a credentials file (`chmod 600`).
+- Let only the account of the engine read a key (`chmod 600`).
 
 **File.** `rotate` is `{"by": "none"}` (the default, one file), `{"by": "size", "max_bytes": 10485760}`, `{"by": "hourly"}`
 or `{"by": "daily"}`. A full file is renamed atomically to `<name>.<stamp>.<ext>` before the next line is written, and the
@@ -408,10 +408,8 @@ could not be told from one that was delivered.
     |---|---|
     | `token_env` | the variable with the token |
     | `user_env` | the variables with a user (`user_env`) and a password (`password_env`) |
-    | `creds_file` | the credentials file of a user (`.creds`, from `nsc generate creds` or the account server), read whenever a connection is made |
-    | `nkey_env` | the variable with the seed of the user's NKey (`SU...`); the server has the public key (`U...`) |
 
-    With `creds_file` and `nkey_env` the server never gets the seed: the engine signs a number that the server chose. A server that maps client certificates to users
+    Credentials files (`.creds`) and NKeys are not supported (D-801). A server that maps client certificates to users
     (`verify_and_map`) needs `certificate` and `private_key` and `auth: none`.
 - **TLS.** See [Certificates of a connection](#certificates-of-a-connection). They count for every server of a cluster, those too that the client only learns of
   from the first one.
@@ -419,8 +417,7 @@ could not be told from one that was delivered.
   minutes by default (`sync_interval`). Set `sync_interval: always` on the server, and replicate the stream, when a power cut must not lose
   acknowledged messages.
 - Tested against `nats-server` 2.15.4 with JetStream with the server killed and restarted, the engine killed, a subject without a stream, a message
-  the stream refuses, TLS with an authority of the test's own and a token (right and wrong), a server that wants a client certificate, a credentials file
-  (operator mode) and an NKey, each right and wrong. With a request and its acknowledgement per message it
+  the stream refuses, TLS with an authority of the test's own and a token (right and wrong), and a server that wants a client certificate (right and wrong). With a request and its acknowledgement per message it
   kept up with 500 messages a second and, offered 3000, stored about 900 a second while the outbox grew and then drained, with nothing lost, repeated
   or out of order (a development machine, a debug build, the server on the same four cores).
 

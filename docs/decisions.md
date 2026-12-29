@@ -8542,27 +8542,24 @@ A reload never took over `redundancy.*`, and the list of pending changes said it
   stops when one of them is damaged; a connection that has only a `ca_file`, as every one before this version, therefore gives it the path as before.
 - **nginx says 400** when the client certificate is missing or has run out, and 400 rejects a message for good. The two pages of nginx are recognised (looked up with nginx 1.24.0) and the message waits. Otherwise a
   certificate that runs out on a Sunday turns the data of the plant into dead letters. The same status from any other server still counts as the message's fault.
-- **What an admin of the API gains.** They can name a key or a credentials file by its path and so have the engine prove who it is, to a server of their choice. They cannot read it. D-746
-  refuses the names of variables because their value would be sent; of these files nothing secret is sent. What remains: a server of their own can pass the number that a NATS server
-  wants signed on to the real one and use the session (TLS client certificates do not allow that). To name a file only in `node.yaml` would close this and would take the setting
+- **What an admin of the API gains.** They can name a key by its path and so have the engine prove who it is, to a server of their choice. They cannot read it. D-746
+  refuses the names of variables because their value would be sent; of these files nothing secret is sent. To name a file only in `node.yaml` would close this and would take the setting
   out of the web UI; the devices of IEC 104 and OPC UA name their keys over the API too. On Windows a path of another computer is refused as for `ca_file` (D-746).
 - **A changed certificate of its own does not ask for the password again,** because it changes neither where the password goes nor who can read it; `ca_file` and
   `trust_server_certificate` do.
 - **Not done.** Revocation lists; a passphrase; client certificates for the databases, Kafka and MQTT.
 
-### D-801 NATS: credentials files and NKeys, always over TLS
+### D-801 NATS: no credentials files and no NKeys for now, owner decision
 
-**Decision.** `auth: creds_file` with the path of a `.creds` file, and `auth: nkey_env` with the variable of an NKey seed (in a body of the API `nkey`, kept like a password).
+Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both logins had been built and tested.
 
-- **The feature `nkeys` of `async-nats`** does the signing. It adds seven crates to the lock file (`nkeys`, `signatory`, `ed25519`, `ed25519-dalek`, `curve25519-dalek` and its macro, `fiat-crypto`), all
-  with licences that `deny.toml` allows. `ring`, which is there already, can sign as well, but the client refuses a signature without this feature.
-- **A `.creds` file is named and not typed in,** unlike the seed of an NKey: it is what `nsc` writes, has several lines, and is renewed by putting another one in its place. It is read whenever a
-  connection is made.
-- **TLS is needed for these two as well,** although the server gets no secret: without it somebody on the way can take over the session after the login, and the JWT names the
-  account and its rights.
+**Decision.** A `nats` connection logs in with a token or a user and password, over TLS, and can show a client certificate (D-800). `.creds` files and NKeys are left out.
+
+- **Finding:** both need the feature `nkeys` of `async-nats`, because the client refuses a signature without it. It brings in `ed25519-dalek` 2.2 with `curve25519-dalek` 4.1.4, for which
+  `cargo deny check advisories` reports RUSTSEC-2026-0620 (wrong results of the AVX-512 code). The fix is in 5.1.0, which that release cannot use.
+- **Alternative not taken:** to ignore the advisory. The code in question is compiled only with a nightly compiler, and the releases are built with a stable one.
+- **What would bring it back:** an `async-nats` whose `nkeys` uses `curve25519-dalek` >= 5.1.0. The code is in commit 9e689b40.
 - **One login for a connection.** A field that the chosen `auth` does not use is refused, so nobody believes that two are checked.
-- **Tested** against `nats-server` 2.15.4 in operator mode (operator, account and user JWTs made by the test), with a user of another account, a seed that does not belong to the JWT, an
-  NKey that the server does not know, and a text that is no seed. None of them, the JWT neither, is in the log or in an answer.
 
 ### D-802 OPC UA client: a private key with a password, decrypted in memory
 

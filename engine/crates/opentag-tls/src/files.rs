@@ -91,8 +91,3 @@ pub fn identity(certificate: &str, key: &str) -> Result<Identity, String> {
         .map_err(|e| format!("certificate {certificate} with private_key {key}: {e}"))?;
     Ok((chain, private_key))
 }
-
-/// A file that is a secret as a whole, as text. An error never says what is in it.
-pub fn secret_text(setting: &str, path: &str, what: &str) -> Result<String, String> {
-    String::from_utf8(read(setting, path, what)?).map_err(|_| format!("{setting} {path}: not a file of {what}"))
-}

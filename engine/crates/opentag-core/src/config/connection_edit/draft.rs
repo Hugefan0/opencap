@@ -16,10 +16,10 @@ use crate::config::streams::{validate_connections, ConnectionCfg};
 use crate::config::writes::WriteFailure;
 
 /// The secrets of all kinds, by their field in a body.
-pub(super) const SECRETS: [&str; 4] = ["user", "password", "token", "nkey"];
+pub(super) const SECRETS: [&str; 3] = ["user", "password", "token"];
 
 /// The settings that name a file of this computer.
-const FILES: [&str; 4] = ["ca_file", "certificate", "private_key", "creds_file"];
+const FILES: [&str; 3] = ["ca_file", "certificate", "private_key"];
 
 pub(super) struct Draft {
     /// What `node.yaml` gets.
@@ -53,7 +53,6 @@ fn logins(settings: &Map<String, Json>) -> &'static [(&'static str, bool)] {
         ("http", "bearer_env", _) | ("nats", "token_env", _) => &[("token", true)],
         ("http", "basic_env", _) => &[("password", true)],
         ("postgres" | "mysql" | "sqlserver", ..) => &[("user", true), ("password", false)],
-        ("nats", "nkey_env", _) => &[("nkey", true)],
         ("nats", "user_env", _) => &[("user", true), ("password", true)],
         ("kafka", _, sasl) if sasl != "none" => &[("user", true), ("password", true)],
         _ => &[],
@@ -190,11 +189,10 @@ fn stays(old: &ConnectionCfg, new: &ConnectionCfg, kept: &[(&'static str, &str)]
 /// The setting that sends a secret somewhere else or protects it less. Every setting counts but those that are known to do
 /// neither.
 fn moved(old: &ConnectionCfg, new: &ConnectionCfg) -> Option<String> {
-    const HARMLESS: [&str; 10] = [
+    const HARMLESS: [&str; 9] = [
         "auth",
         "certificate",
         "client_id",
-        "creds_file",
         "database",
         "private_key",
         "statement_timeout_ms",
@@ -275,11 +273,6 @@ mod tests {
             (json!({"type": "nats", "servers": ["tls://n.example"]}), vec![]),
             (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "token_env"}), vec!["token"]),
             (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "user_env"}), vec!["user", "password"]),
-            (json!({"type": "nats", "servers": ["tls://n.example"], "auth": "nkey_env"}), vec!["nkey"]),
-            (
-                json!({"type": "nats", "servers": ["tls://n.example"], "auth": "creds_file", "creds_file": "/n.creds"}),
-                vec![],
-            ),
             (json!({"type": "file", "directory": "data/exports/a"}), vec![]),
         ] {
             let typed: Map<String, Json> = secrets.iter().map(|s| (s.to_string(), json!(format!("the {s}")))).collect();
