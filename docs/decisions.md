@@ -8534,3 +8534,64 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **One login for a connection.** A field that the chosen `auth` does not use is refused, so nobody believes that two are checked.
 - **Tested** against `nats-server` 2.15.4 in operator mode (operator, account and user JWTs made by the test), with a user of another account, a seed that does not belong to the JWT, an
   NKey that the server does not know, and a text that is no seed. None of them, the JWT neither, is in the log or in an answer.
+
+### D-812 `copy_of`: the MQTT output as a stream that is off
+
+**Decision.** `POST /streams` with `copy_of: "_default"` makes an ordinary stream of the project, **disabled**, with the permission, `If-Match` and audit entry of every new stream. The original goes on untouched.
+
+- **Disabled, because the original still sends.** A copy that ran at once would give every subscriber each message twice, on the same topics, before anybody has looked at it. Other topics for the copy were the
+  alternative; then it would not be a copy, and consumers would have to be changed twice.
+- **Enabling it warns.** The load compares the topics of every enabled MQTT stream with those of the devices that the MQTT output sends to the same broker, and warns with the devices (`duplicate_topics`). So the answer to
+  the edit, `check` and the reload say it, for any stream and not only a copy. It is a warning, not an error: two outputs side by side for a while is how somebody compares them. Only a topic that is known before the
+  stream runs is judged: a text, one made of the names of channel and device, or a text in the script.
+- **Refused, with the reason:** `_sparkplug` (its session belongs to the whole node, RFC 0006 §8), any other id, a key next to `copy_of` that would do nothing (`trigger`), a negative `float_decimals`.
+- **`GET /streams/_copy`** answers the same plan without making anything. It is a read, so any account may see it; it has no secret.
+- **The differences are texts of the engine** with a stable `code`, as its warnings are, and the page shows them as they are: one list, which the golden test holds against the messages. A second list in `en.json` could say something else.
+
+**Check.** `opentag-streams` `copy_golden` (the message of the original and of the copy for every payload fixture in both formats: equal but for the announced codes), `opentag-api` `stream_copy`, `opentag-engine`
+`streams_e2e::a_copy_of_the_mqtt_output_sends_what_it_sends_and_takes_over` (a broker, both outputs, then the copy alone), `tests/ui/streams.js`.
+
+**Not done.** A copy of Sparkplug B; a copy that follows the original.
+
+### D-813 `publish.enabled`: the data messages of a device can be switched off
+
+**Decision.** A device's `publish` block has `enabled` (default `true`, and not written then). `false` stops its data messages; its retained status message and the online/offline message of the node go on.
+
+- **Until now nothing switched the original off.** The MQTT agent always runs and sends every enabled device; to disable the device stops the reading too.
+- **Per device, not one switch for the output,** because a copy covers the devices that send in one way: the others have to go on. The status messages stay, because no stream sends them and consumers use them to know that a device is dead.
+- **Changing over is one reload:** the switch and the enabled stream take effect together.
+
+**Check.** `publisher::a_device_that_does_not_publish_keeps_its_status_message`, the end-to-end test above.
+
+**Not done.** One button for all devices of a copy. The devices of derived tags have no `publish` block and cannot be switched off.
+
+### D-814 One stream for each way of sending
+
+**Decision.** Devices with the same format, mode, interval or heartbeat and deadband, and system tags are one stream; a request makes one, and `device` says which.
+
+- **Not one stream for each device:** a node with 300 devices would get 300 streams, over the limit of `max_streams`. **Not one for all:** a stream has one trigger, so some devices would silently send at another time.
+- **One request, one stream,** as everywhere in the API. With more than one way and no `device` the answer is a 422 that names a device of each.
+- **Own topics and names** of the devices are a table in the script. A stream has at most 500 devices and 48 KiB of table (a script has 64 KiB); more devices are another stream.
+- **A device that cannot be copied is left out by name with the reason:** a topic the streams refuse (a leading `/`), a `*` or `?` in its name, a period over 7 days, `publish.enabled: false`.
+
+### D-815 What the stream engine learned for it: a frame per device
+
+**Decision.** `per: device` for `on_change` and `interval`, `ctx.time.local(t, zone)` for scripts, and the filter `topic_level`.
+
+- **Without it a copy would be another output.** The MQTT output sends a whole device when one of its tags changes, and each device by itself. `per: stream` sends only what changed, `per: tag` one tag.
+- **Each device has a trigger of its own** (deadband, 50 ms floor, heartbeat) inside one stream, which keeps one set of counters, one script and one `ctx.state`. Refused inside `any_of`, whose parts share a frame.
+- **System tags do not start a frame per device:** the counters of a device change with every request, so `on_change` would send all the time.
+- **`topic_level` is `config::slug`,** the rule of the MQTT topics (`PLC 1` is `plc_1`); the `slug` of the templates writes `plc-1` and stays as it is, because streams use it.
+- **A script and not a template** is the shape: it is there to be changed, and the message has parts that depend on each other (`DataValid`, `BadTags`, `DateTime`).
+
+**Check.** `opentag-streams` `engine` (`on_change_per_device_sends_the_whole_device_that_changed`, `an_interval_per_device_makes_a_frame_of_each`), `script::a_script_writes_a_time_in_a_time_zone`.
+
+### D-816 The connection of a copy
+
+**Decision.** A copy sends over the node's `mqtt` connection with the host, port, TLS and user name of `mqtt:`; when there is none it is made in the same change as the stream, both or neither.
+
+- **It names the same `password_env`.** The value is never read for it, and the name is in no answer and no audit entry. Making it needs `node.settings` as every connection does; without that the request is a 403 that says so.
+- **A `ca_file` is never dropped.** An MQTT connection of the streams has no such setting, so with `mqtt.ca_file` nothing is made and the caller has to name a connection.
+- **Its own client id** (`<instance>-<connection>`): two sessions with the same one throw each other out. A name whose client id would be that of the original is not used.
+
+**Not done.** `ca_file` for MQTT connections of the streams; `keepalive_s` and `max_inflight` (the answer says when they differ).

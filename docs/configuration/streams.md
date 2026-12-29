@@ -7,14 +7,14 @@ are separate and unchanged.
 
 A stream shapes with a list of **fields**, a **template**, a **jq program** or **JavaScript** and sends to an **MQTT broker**, a
 **web service (HTTP)**, a **file**, a **PostgreSQL, MySQL/MariaDB or SQL Server database** (a row of a table, or one SQL
-statement of your own, per message), an **Apache Kafka** topic or a **NATS JetStream** subject. InfluxDB as a sink of its own and the built-in presets come
+statement of your own, per message), an **Apache Kafka** topic or a **NATS JetStream** subject. InfluxDB as a sink of its own comes
 later (InfluxDB can be fed through the HTTP sink with a template that writes line protocol); a stream
 that asks for what this build cannot do is listed with its reason and the others run.
 
 ## How a stream works
 
 1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for the [system tags](#system-tags) of the selected devices.
-2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms.
+2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms. `per` says how much a message holds: for `on_change` one changed tag (`tag`, the default), everything that changed (`stream`), or [a whole device](#a-message-per-device) (`device`); for `interval` the whole selection (`stream`, the default) or a device.
 3. **Shape**: a list of fields, a template, a jq program or a script writes the message (and the sink's target, a topic, path or file name, is a template of its own). A message the shape cannot render is dropped and counted as a shape error.
 4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client, the file writer, the database client, the Kafka producer or the NATS publisher. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP, file, Kafka and NATS always; NATS drops the repeats the server can see) or at most once (MQTT QoS 0). A message leaves the outbox only after the broker or the service has **acknowledged** it.
 
@@ -485,7 +485,7 @@ export default function (frame, ctx) {
   as well. A topic or file name the script sets passes the same checks as the sink's own; with none, the sink's template is used.
 - **`ctx`**: `now` (the frame's time), `stream`, `state`, `log` (to the node's log, at most 20 lines a call), `units.convert`, `text`
   (`utf8Encode`, `utf8Decode`, `hex`, `base64`, `fromBase64`), `tags.get` and `tags.find` (**the samples of this frame only**, not the whole tag
-  store, in this release), `emit`.
+  store, in this release), `time.local(t, "Asia/Kolkata")` (the time of a sample or a `Date` in a time zone, as text with its offset), `emit`.
 - **Sandbox.** It runs in QuickJS on its own thread. No `eval`, `Function`, `fetch`, `require`, `process`, timers or modules; `Date` is the
   frame's time and `Math.random` a seeded generator, so a call is repeatable. A script cannot write to a tag or a device. Limits (node `streams.script`):
   `wall_ms` per call, 16 MiB of heap, `output_max_bytes` and 1000 messages per call. A call over a limit is dropped and counted as a script error
@@ -550,6 +550,7 @@ leading `$` or `/`, or an empty level.
 | Pause and resume one stream | `POST /api/v1/streams/{id}/pause` and `/resume` (admin, audited): what the stream makes is dropped and counted (`paused_dropped`); a reload keeps the pause, a restart does not |
 | One test message | `POST /api/v1/streams/{id}/test-publish` (admin, audited): shapes one message of the saved definition from the live values and queues it through the stream's own connection, topic, QoS and retain flag, also while paused |
 | The dry run behind the editor | `POST /api/v1/streams/_preview` (admin): send a draft stream (and optionally a frame) and get the selected tags, the frame, the messages it would send (for a database the statement and the `row` of parameters of each message) and the errors by stage, with line and column. Nothing is stored or sent. |
+| Copy the built-in MQTT output | `GET /api/v1/streams/_copy` (any account) says what a copy would be, `POST /api/v1/streams` with `copy_of` makes it, see [below](#a-copy-that-you-can-change) |
 | Create, replace, change, delete | `POST /api/v1/streams`, `PUT`, `PATCH` (a JSON merge patch), `DELETE /api/v1/streams/{id}`: admin, `If-Match`, audited as `stream.create`, `stream.update`, `stream.delete`; each shows as a pending reload |
 
 The numbers are also **system tags** (`_System._Streams.<id>.*`, see [system tags](../system-tags.md); other streams can [select
@@ -573,8 +574,61 @@ chosen per device by `publish.format`, and the status topics) and, when `sparkpl
 settings and send exactly the bytes they always did; golden tests compare those bytes with the independent Python reference
 (`opentag-north` `payload_golden`, the `payload/iotgw` conformance area and the Sparkplug vectors). They are never run through
 templates. `GET /api/v1/streams/_status` lists them under `builtin` (`_default` and `_sparkplug`: preset, state, messages
-published, queued for the broker, and for `_default` how many devices use each format), and the Streams page shows them in a
-read-only **Built in** table.
+published, queued for the broker, and for `_default` how many devices use each format), and the Streams page shows them in the
+**Built in** table.
+
+### A copy that you can change
+
+**Customise…** in the **Built in** table makes an ordinary stream that does what the MQTT output does, to be changed like any other. The dialog
+first shows everything the copy does **not** do as the original does, the devices that cannot be copied with the reason, and the connection the
+copy sends over. It needs the right to change the project, and the right to change the node's settings when a connection has to be made.
+
+Over the API, `GET /api/v1/streams/_copy` answers what a copy would be, and this makes it:
+
+```json
+{"copy_of": "_default", "id": "my-output"}
+```
+
+| Key | Meaning |
+|---|---|
+| `copy_of` | `_default`. **Sparkplug B (`_sparkplug`) cannot be copied**: births, deaths, sequence numbers and aliases belong to one session of the whole node. |
+| `id`, `name` | of the new stream; without an `id` it is the first free `mqtt-copy` |
+| `device` | the id of a device. Mode, interval, heartbeat, deadband, format and system tags are settings of each device, and a stream has one trigger and one shape: devices that send in the same way are one stream (at most 500). When there is more than one way the answer is a 422 that names a device of each; make a copy for each. |
+| `connection` | an `mqtt` connection of the node. Without it the one with the address and login of the `mqtt:` settings is used, or made in `node.yaml` (it names the same `password_env`; no answer has it). With `mqtt.ca_file` nothing is made, because an MQTT connection of the streams cannot check against an authority of your own: name a connection. |
+
+The answer has `copy` with the `differences` (each a `code` and a text), `devices`, `left_out` and a `note`.
+
+**What differs.** A copy does not promise the same bytes. Which of these apply depends on the devices, and the dialog and the answer list only those:
+
+- **Numbers.** A float is written as `5`, not `5.0`, and large or small ones without an exponent where JavaScript does so; one exactly half way is rounded away from zero, not to the even digit; a
+  64-bit integer above 2^53 loses its last digits.
+- **Data.** Tags whose names are numbers come first; system tags are sorted by name; a bad tag whose last value was NaN or infinite counts as never read.
+- **Fixed at the time of the copy:** `SubDeviceId`, `Env`, `FirmVersion`, `isSecure`, decimals, time zone, topics of the devices' own, and the list of devices. A device that is added later is not in it. Devices of derived tags are not in it either.
+- **Status.** The status topics and the online/offline message stay with the original.
+- **When** (`on_change`). It also sends for a change that the rounding hides; changes within 50 ms are one message; after a start a device is sent with its first change or heartbeat.
+- **Delivery.** A login, a client id and an outbox of its own; the order between the two outputs is not kept.
+
+**Changing over.** The copy is created **disabled** and the original goes on, so nothing is sent twice. When it is as you want it:
+
+1. Untick **Publish data** in the publishing settings of the copied devices (`"publish": {"enabled": false}`). The original then sends no data message of them, and goes on with their status messages.
+2. Enable the stream.
+3. Reload once. Both changes take effect together.
+
+If the stream is enabled while the original still sends to the same topics on the same broker, the answer to the change, `opentag-engine check` and the
+load warn and name the devices: every subscriber gets both messages. To go back, tick **Publish data** again and disable or delete the stream.
+
+### A message per device
+
+`"per": "device"` makes a frame of each selected device by itself, with **all** its selected tags:
+
+```json
+"trigger": {"kind": "on_change", "per": "device", "deadband": {"absolute": 0.5}, "heartbeat_ms": 60000}
+```
+
+- `on_change`: when a tag of a device changes, the whole device is sent; `changed` in the frame lists what did. The heartbeat is counted for each device from its last message. The
+  system tags of the device are in the frame and do not start one (they change with every request).
+- `interval`: one frame for each device at every turn.
+- The stream has one set of numbers and one `ctx.state`. `per: device` cannot be used inside `any_of`.
 
 ## Limits of this release
 
@@ -584,7 +638,7 @@ read-only **Built in** table.
 - Sinks: MQTT (3.1.1), HTTP, file, SQL (PostgreSQL, MySQL/MariaDB and SQL Server natively; Oracle goes through the data logger's ODBC destination for now), Apache Kafka and NATS JetStream. InfluxDB as a sink of its own is planned. Kafka: a record per request (no batching), at least once, no compression, no Kerberos or OAuth login. NATS: JetStream only. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
 - HTTP: no `batch_max` (one request per message), `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
-- The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).
+- The built-in outputs are reported, not run by the stream engine (see above). Of them the MQTT output can be copied into a stream, Sparkplug B cannot.
 
 ### Templates (level 1 shaping)
 
@@ -597,6 +651,6 @@ A stream with `"shape": {"kind": "template", ...}` writes its message from text 
 
 - **Names:** `at`, `now`, `trigger`, `stream.id`, `resync`, `count`, `samples`, `changed`; outside a loop also the fields of the first sample (`channel`, `device`, `tag`, `path`, `dtype`, `value`, `quality`, `ts`, `unit`, `prev.value`). `device.name` and `tag.name` are the same text as `device` and `tag`. A name that does not exist is empty.
 - **Blocks:** `{{#each samples}}…{{/each}}` (also `changed`; `this`, `@index`, `@first`, `@last`), `{{#if cond}}…{{else}}…{{/if}}`, `{{#unless cond}}…{{/unless}}`; conditions use `== != < <= > >=`, `and`, `or`, `not`. `{{! note }}` is a comment, `\{{` a literal `{{`.
-- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
+- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `topic_level` (a name as the built-in MQTT output writes it in its topics), `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
 - **Escaping:** `json` content escapes string contents, `csv` quotes a field with a comma, quote or line break, `text` writes as is. 64-bit integers stay exact unless a numeric filter rounds them (then the message gets a `precision_loss` warning).
 - The sink's `topic` is a template of its own (text); a result with `+`, `#`, an empty level or a leading `$` drops the frame and counts it.

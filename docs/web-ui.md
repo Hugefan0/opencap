@@ -247,6 +247,9 @@ The **Running** column shows what each stream is doing (running, waiting for dat
 
 Admins also see, for a running stream, **Pause** (it becomes **Resume**) and **Send a test message**. A paused stream drops what it makes and counts it; a test message goes through the stream's own connection, topic, QoS and retain flag even while paused. Both are audited. The delivery section of the editor has the outbox size, what to drop when it is full, the retry times, the rate limit, **Keep messages across restarts** (MQTT sinks only; off keeps them in memory only) and **Dead letters kept**. More in [Output streams](configuration/streams.md).
 
+The **Built in** table lists the outputs a node has without a stream. **Customise…** (for who may change the project) makes a copy that is an ordinary stream: the dialog shows what the copy does not do as the original does and
+what cannot be copied before anything is made, then opens the new stream, disabled, for editing. [How to change over](configuration/streams.md#a-copy-that-you-can-change).
+
 ### Connections
 
 ![The Connections tab](assets/guide/36-connections.png)
