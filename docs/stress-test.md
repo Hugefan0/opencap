@@ -138,6 +138,23 @@ after a change still parses, about 0.9 s).
 The web UI at 2,000 devices (`#/tree/dev/Plant/D0005`, one browser): 37,658 → 11,257 DOM nodes, main thread busy 12 s → 1.6 s of
 every 10 s (D-660). A browser left on any page costs the engine no measurable CPU (0.55 to 0.59 cores with or without it).
 
+Since D-795 (2026-12-29) only the rows in view of a long list are in the page. The same project with one more device of 20,000 tags, one browser, `probe_ui.js`;
+a debug build on a machine that was busy with other work, so the times are only an indication:
+
+| Page | Elements in the page | Main thread busy, ms in 10 s |
+|---|---|---|
+| `#/tree` | 5,449 → 2,348 | 1,155 → 688 |
+| `#/tree/ch/Plant` (2,000 devices) | 27,431 → 2,926 | 3,061 → 538 |
+| `#/tree/dev/Main/Big` (20,000 tags) | 24,638 → 3,988 | 6,834 → 1,090 |
+| `#/tree/sys` (62,115 system tags) | the page did not answer for 90 s → 3,148 | 1,528 |
+| `#/dashboard` | 18,387 → 1,339 | 781 → 0 |
+| `#/quick/Main/Big` | 20,383 → 1,441 | 959 → 124 |
+| `#/device/Main/Big` | 180,424 → 948 | 5,558 → 400 |
+| `#/edit/Main/Big` | 620,513 → 1,476 | 111 → 0 |
+| `#/check` | 22,440 → 1,609 | 1,061 → 85 |
+
+The tree with that device open fetched 13.4 MB in 10 s and fetches 2.5 MB (D-797); the system tags are read 200 at a time instead of 8.6 MB at once (D-796).
+
 Memory at 200,000 tags with no client 461 MB; after one read of each configuration endpoint 707 MB (1,022 MB when the cache held
 JSON); 30 s after a 30 s burst of 16 REST clients 681 MB (1,146 MB).
 
@@ -146,8 +163,9 @@ JSON); 30 s after a 30 s burst of 16 REST clients 681 MB (1,146 MB).
   that run show the runtime threads doing data work only (WebSocket fan-out to 100 clients, MQTT, system tags, the OPC UA server); the
   clients, four Chromium browsers among them, run on the same 4 vCPU machine and the machine is saturated. A separate runtime or
   priority for acquisition would show whether the overruns remain on a real server.
-- Under heavy API load the engine grows to about 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB,
-  `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly.
+- Under heavy API load the engine grows to about 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB
+  for who asks for all of it, `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly.
+- The page of one device reads all its values every 2 s, because it counts them by quality: 2.2 MB each time at 20,000 tags.
 - A tag addition at 200,000 tags still reads and checks the whole project: 2.8 s with no load (D-659).
 
 ## What to do with this
