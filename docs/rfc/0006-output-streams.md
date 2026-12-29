@@ -1,6 +1,7 @@
 # RFC 0006: output streams
 
-- Status: **Draft for review** (2026-12-01); §15 answered by the owner's instruction (2026-12-01). Nothing is built. Owner decisions already taken (lead, 2026-12-01):
+- Status: **Draft for review** (2026-12-01); §15 answered by the owner's instruction (2026-12-01). What is built is in
+  [Output streams](../configuration/streams.md), the copy of a preset (§8) since D-812. Owner decisions already taken (lead, 2026-12-01):
   clients can create **many output streams**, each shaping data the way they need; the scripting language is
   **JavaScript**, with a rich embedded IDE (the UI worker builds the IDE); everything else is proposed here.
 - Date: 2026-12-01
@@ -109,7 +110,7 @@ When a frame is produced. A stream has one trigger; `any_of` combines several.
 
 | Kind | Settings | Frame holds |
 |---|---|---|
-| `on_change` | `deadband` (absolute, or `percent`), `per: tag \| stream`, `heartbeat_ms` | the samples that changed beyond the deadband (all selected samples on a heartbeat) |
+| `on_change` | `deadband` (absolute, or `percent`), `per: tag \| stream \| device`, `heartbeat_ms` | the samples that changed beyond the deadband (all selected samples on a heartbeat) |
 | `interval` | `every_ms`, `align: none \| wall_clock`, `offset_ms` | all selected samples at that time |
 | `quality_change` | `to: any \| bad \| good` | the samples whose quality changed |
 | `event` | `events: ["device_status_changed", ...]`, `include_values: false` | the event as one sample (and the selected samples when `include_values`) |
@@ -166,7 +167,7 @@ templates and `jq`, which may round above 2^53 and say so, §15 Q3).
   `{{env.NAME}}` is **not** available (secrets stay out of payloads, §13).
 - Loops and conditions: `{{#each samples}}…{{/each}}`, `{{#if quality == "good"}}`, `{{#unless}}`; `@index`, `@first`,
   `@last`.
-- Filters: `round N`, `json`, `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `slug`, `upper`, `lower`, `default x`,
+- Filters: `round N`, `json`, `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `slug`, `topic_level`, `upper`, `lower`, `default x`,
   `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (a fixed table: temperature, pressure, flow, volume, length,
   speed, energy; unknown pairs are a load error), `scale a b`.
 - Output escaping: the template knows the content type (`json`, `csv`, `text`) and escapes holes accordingly, so
@@ -280,6 +281,8 @@ Rules:
 - The presets appear in the UI as read-only streams ("built in"), with metrics, so one screen shows every output.
 - A preset can be **copied** into a normal stream (`POST /streams` with `copy_of: "default"`), which then loses the
   byte-identical promise and can be edited. The UI offers this as "customise".
+  **Built (D-812 to D-816)** for the MQTT preset: the id is `_default`, as `_status` lists it; devices that publish in different ways become one stream each; the copy is
+  created disabled and its answer lists every difference; a device's `publish.enabled: false` switches the original off. `_sparkplug` is refused.
 - Existing configuration files need **no change**. A node that never defines a stream behaves exactly as today. The
   status topics (`<prefix>/<channel>/<device>/status`, `<prefix>/poller/<instance>/status`) remain part of the MQTT
   preset, not of generic streams.

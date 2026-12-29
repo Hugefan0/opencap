@@ -154,12 +154,14 @@ pub fn estimate(cfg: &PollerConfig, channels: &[Channel]) -> Vec<Estimate> {
             let rate = match d.publish.mode {
                 PublishMode::Interval => 1000.0 / d.publish.interval_ms.max(1) as f64,
                 PublishMode::OnChange => {
-                    mqtt_upper = true;
+                    mqtt_upper |= d.publish.enabled;
                     1000.0 / scan
                 }
             };
-            mqtt_rate += rate;
-            mqtt_bytes += rate * (MQTT_BASE_BYTES + MQTT_TAG_BYTES * tags);
+            if d.publish.enabled {
+                mqtt_rate += rate;
+                mqtt_bytes += rate * (MQTT_BASE_BYTES + MQTT_TAG_BYTES * tags);
+            }
             // report by exception: every scan may change every tag (the upper bound)
             let srate = 1000.0 / scan;
             sp_rate += srate;

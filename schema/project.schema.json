@@ -1211,6 +1211,12 @@
           "title": "Deadband",
           "type": "number"
         },
+        "enabled": {
+          "default": true,
+          "description": "Off: the MQTT output sends no data message of this device; its status message goes on",
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "env": {
           "default": "prod",
           "title": "Env",
@@ -1229,6 +1235,11 @@
           "default": 300000,
           "title": "Heartbeat Ms",
           "type": "integer"
+        },
+        "include_system_tags": {
+          "default": false,
+          "title": "Include System Tags",
+          "type": "boolean"
         },
         "interval_ms": {
           "default": 10000,
@@ -2428,7 +2439,8 @@
               "default": "tag",
               "enum": [
                 "tag",
-                "stream"
+                "stream",
+                "device"
               ],
               "type": "string"
             }
@@ -2461,6 +2473,14 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            },
+            "per": {
+              "default": "stream",
+              "enum": [
+                "stream",
+                "device"
+              ],
+              "type": "string"
             }
           },
           "required": [

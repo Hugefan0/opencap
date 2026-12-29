@@ -246,6 +246,19 @@ mod tests {
     }
 
     #[test]
+    fn a_script_writes_a_time_in_a_time_zone() {
+        let s = shaper(
+            "export default (f, ctx) => ({t: ctx.time.local(f.samples[0].ts, 'Asia/Kolkata'), n: ctx.time.local(ctx.now, 'Europe/Paris')});",
+        );
+        let out = s.shape(&frame()).unwrap();
+        assert_eq!(payloads(&out), [r#"{"t":"2026-12-01T15:30:00.200+05:30","n":"2026-12-01T11:00:00.250+01:00"}"#]);
+        for (call, why) in [("'x', 'UTC'", "is not an ISO 8601 time"), ("f.at, 'Mars/Base'", "unknown time zone")] {
+            let e = shaper(&format!("export default (f, ctx) => ctx.time.local({call});")).shape(&frame());
+            assert!(e.unwrap_err().to_string().contains(why));
+        }
+    }
+
+    #[test]
     fn a_script_returns_a_payload_alone_a_message_several_or_nothing() {
         let f = frame();
         let s = shaper(

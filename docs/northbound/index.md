@@ -142,6 +142,9 @@ Per device, in the device's `publish` block: `mode: interval` publishes every `i
 `mode: on_change` publishes when a value changes by more than `deadband`, and at least every `heartbeat_ms`. A device that
 has never had a good read publishes only its status topic.
 
+`enabled: false` (**Publish data** in the device's publishing settings) stops the data messages of the device and leaves its status topic as it is, for a device whose
+values an [output stream](../configuration/streams.md#a-copy-that-you-can-change) sends in its place. The default is `true`.
+
 ## Other payload formats
 
 - **`subdevice_json`** (default): the message above.

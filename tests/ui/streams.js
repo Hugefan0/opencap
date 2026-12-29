@@ -68,12 +68,12 @@ async function main() {
       const text = await row.innerText();
       check(text.includes("Running"), "the stream is running");
       check(/\d+ queued for the broker/.test(text), "the page says how many messages are queued for the broker");
-      // ---- the built-in output is listed read-only, with its numbers and no controls
+      // ---- the built-in output is listed with its numbers; what it has is an offer to copy it
       const builtin = page.locator("#streams-builtin-table tr[data-id=_default]");
       await waitFor(async () => (await builtin.count()) === 1, "the built-in MQTT output", 15000);
       const bt = await builtin.innerText();
       check(bt.includes("SubDevice JSON") && /\d+ messages published, \d+ queued for the broker/.test(bt), "the built-in output shows its preset and counters: " + bt);
-      check((await builtin.locator("button, a").count()) === 0, "a built-in output has no controls");
+      check((await builtin.locator("button, a").count()) === 1 && (await builtin.locator("button.builtin-copy").isVisible()), "a built-in output can be copied and nothing else");
       check((await page.locator("#streams-builtin-table tr[data-id=_sparkplug]").count()) === 0, "Sparkplug is not listed while it is off");
       await translated("#view-streams", "the streams list");
       await shot(page, "streams-running");
@@ -399,6 +399,63 @@ async function main() {
         await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").length > 0, "an error at the subject", 15000);
         await shot(page, "streams-edit-nats");
       }
+      // ---- Customise: what a copy would not do as the original does is there before it is made, then the copy is open for editing
+      const copyId = pseudo ? "copy-two" : "copy-one";
+      await page.goto(base + "/ui/#/streams");
+      await builtin.locator("button.builtin-copy").click();
+      await page.waitForSelector("#sc-dlg #sc-differences li");
+      const plan = await api("GET", "/api/v1/streams/_copy");
+      const [part] = plan.parts;
+      const shownCodes = await page.locator("#sc-differences li").evaluateAll((all) => all.map((li) => li.dataset.code));
+      check(shownCodes.join() === part.differences.map((d) => d.code).join() && shownCodes.length > 5, "every difference is shown before the copy is made: " + shownCodes);
+      check((await page.innerText("#sc-devices")).includes("Plant A/PLC1"), "the devices of the copy are named");
+      check((await page.innerText("#sc-connection")).includes("hist"), "the connection to the same broker is used");
+      check(!(await page.locator("select[name=sc-part]").isVisible()), "there is nothing to choose with one way to send");
+      // the engine's own words, as its warnings are
+      for (const d of part.differences) data.add(d.text);
+      for (const s of ["copy-one", "copy-two", "_default", "Plant A/PLC1", part.stream.id, part.stream.name]) data.add(s);
+      await translated("#sc-dlg", "the dialog of a copy");
+      await shot(page, "streams-customise");
+      await page.fill("input[name=sc-id]", "to-hist");
+      await page.click("#sc-create");
+      await waitFor(async () => (await page.innerText("#sc-error")).length > 0, "the refusal of an id that is taken", 15000);
+      check(await page.isVisible("#sc-dlg"), "a refused copy leaves the dialog open");
+      await page.fill("input[name=sc-id]", copyId);
+      await page.click("#sc-create");
+      await waitFor(async () => page.url().endsWith("#/stream/" + copyId), "the editor of the copy", 15000);
+      await waitFor(async () => (await page.locator("#stream-form").isVisible()) && (await page.inputValue("#stream-form input[name=id]")) === copyId, "the copy in the editor", 15000);
+      check(!(await page.isChecked("input[name=enabled]")), "the copy is disabled");
+      check((await page.inputValue("select[name=tkind]")) === "interval" && (await page.inputValue("select[name=frame_per]")) === "device", "its trigger can be edited: an interval per device");
+      const made = await api("GET", "/api/v1/streams/" + copyId);
+      check(made.enabled === false && made.shape.source.includes("SIM_PLC1") && made.sink.connection === "hist", "the copy is a stream of the project");
+      if (!pseudo) {
+        // edited and enabled: it keeps what it is, and the page says that both send to the same topic
+        await page.fill("input[name=every]", "2000");
+        await page.check("input[name=enabled]");
+        await page.click("#stream-save");
+        await waitFor(async () => (await api("GET", "/api/v1/streams/" + copyId)).enabled === true, "the saved copy", 15000);
+        const saved = await api("GET", "/api/v1/streams/" + copyId);
+        check(saved.trigger.per === "device" && saved.trigger.every_ms === 2000 && saved.shape.source === made.shape.source, "the editor keeps the frame per device and the script");
+        await waitFor(async () => (await page.innerText(".flash")).includes("built-in MQTT output"), "the warning about the same topics", 15000);
+        check((await page.innerText(".flash")).includes("Plant A/PLC1"), "the warning names the device");
+        await shot(page, "streams-customise-twice");
+        // the original is switched off for the device: nothing is sent twice
+        const publishing = async (enabled) => {
+          const headers = { ...w.basic(ADMIN), "Content-Type": "application/json", "If-Match": `"${(await api("GET", "/api/v1/streams")).revision}"` };
+          const r = await fetch(base + "/api/v1/devices/Plant%20A%2FPLC1", { method: "PATCH", headers, body: JSON.stringify({ publish: { enabled } }) });
+          return { status: r.status, json: await r.json() };
+        };
+        const { json, status } = await publishing(false);
+        check(status === 200 && !(json.warnings || []).some((w) => w.startsWith("stream " + copyId)), "with the original off there is no warning");
+        await page.goto(base + "/ui/#/tree");
+        await page.goto(base + "/ui/#/streams");
+        await builtin.locator("button.builtin-copy").click();
+        await page.waitForSelector("#sc-left li");
+        check(await page.isDisabled("#sc-create"), "with no device left there is nothing to copy");
+        await page.keyboard.press("Escape");
+        await waitFor(async () => !(await page.locator("#sc-dlg").count()), "the dialog to close", 15000);
+        check((await publishing(null)).status === 200, "the device publishes again");
+      }
       await ctx.close();
 
       // ---- a viewer sees the state and is offered no controls
@@ -410,6 +467,8 @@ async function main() {
         await v.goto(base + "/ui/#/streams");
         await v.waitForSelector("#streams-table tr[data-id=to-hist]");
         check((await v.locator("#streams-table button:visible").count()) === 0, "a viewer has no pause, test, disable or delete button");
+        await v.waitForSelector("#streams-builtin-table tr[data-id=_default]");
+        check((await v.locator("#streams-builtin-table button:visible").count()) === 0, "a viewer cannot copy a built-in output");
         await vctx.close();
       }
     }

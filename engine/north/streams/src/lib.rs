@@ -7,7 +7,8 @@
 //! - [`frame`]: the frame a trigger hands to the shape step and its JSON form;
 //! - [`template`]: level 1 shaping, `{{ }}` templates (restricted in-house renderer, D-216); [`units`]: the unit table;
 //! - [`fields`]: named, typed fields instead of a program (D-683); [`table`]: the INSERT and the parameters of a SQL sink;
-//! - [`shape`]: what every level of shaping returns, and level 1 itself; [`preview`]: the dry run of a stream.
+//! - [`shape`]: what every level of shaping returns, and level 1 itself; [`preview`]: the dry run of a stream;
+//! - [`copy`]: the MQTT output of the node as streams (`copy_of`).
 //!
 //! The parts that run:
 //!
@@ -23,6 +24,7 @@
 //! a driver crate, `opentag-plctag-sys` or the `writes` feature (`no_write_path.rs` of `opentag-north`).
 
 pub mod catalog;
+pub mod copy;
 pub mod derived;
 pub mod engine;
 pub mod fields;

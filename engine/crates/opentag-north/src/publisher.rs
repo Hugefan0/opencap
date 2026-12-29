@@ -12,6 +12,7 @@
 //!   `heartbeat_ms`. Checked on every change batch for the device and every
 //!   `on_change_poll_s`.
 //! - A device that never had a good read since start publishes no data, only status.
+//! - A device with `publish.enabled: false` never publishes data, only status (D-812).
 //!
 //! Status messages (`status_topic(device, topic_prefix)`, retained): `{"state","last_good","errors"}`
 //! at start, on every state change (checked every `status_check_s`) and every
@@ -189,6 +190,9 @@ impl Publisher {
             self.devices.iter().enumerate().map(|(i, d)| (ctx.store.intern(&d.id), i)).collect();
         let mut set = JoinSet::new();
         for i in 0..self.devices.len() {
+            if !self.devices[i].publish.enabled {
+                continue;
+            }
             let me = self.clone();
             let store = ctx.store.clone();
             if self.devices[i].publish.mode == PublishMode::OnChange {
@@ -484,6 +488,21 @@ mod tests {
         assert_eq!(r.publisher.data_published("S/D"), 3);
         r.handle.stop(Duration::from_secs(1)).await;
         assert_eq!(r.store.version("S/D"), 2);
+    }
+
+    /// `publish.enabled: false`: the values go another way, and the broker still learns how the device is.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_does_not_publish_keeps_its_status_message() {
+        for mode in [PublishMode::Interval, PublishMode::OnChange] {
+            let mut d = dev(mode, 0.0);
+            d.publish.enabled = false;
+            let r = rig(d, 64, "mqtt", PublisherOptions::default());
+            write(&r.writer, &snap(Some(2.5), true));
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            assert_eq!(r.sink.data(), [""; 0]);
+            assert_eq!(r.sink.sent.lock().unwrap()[0].0, "opentag/s/d/status");
+            r.handle.stop(Duration::from_secs(1)).await;
+        }
     }
 
     /// `publish.format: iotgw_json` (#170): the standard template on the same topic, schedule and status message.

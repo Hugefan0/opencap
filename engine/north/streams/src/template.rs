@@ -86,6 +86,8 @@ enum Filter {
     Local(Zone),
     Date(String),
     Slug,
+    /// A name as the MQTT output writes it in its topics (`config::slug`), so that a stream can use the same ones.
+    TopicLevel,
     Upper,
     Lower,
     Default(Json),
@@ -375,6 +377,10 @@ fn parse_filters(lx: &Lexer, toks: &[(Tok, usize)], mut i: usize) -> Result<(Vec
             "slug" => {
                 want(0)?;
                 Filter::Slug
+            }
+            "topic_level" => {
+                want(0)?;
+                Filter::TopicLevel
             }
             "upper" => {
                 want(0)?;
@@ -814,11 +820,12 @@ impl Renderer {
                     _ => unreachable!(),
                 }
             }
-            Filter::Slug | Filter::Upper | Filter::Lower => {
+            Filter::Slug | Filter::TopicLevel | Filter::Upper | Filter::Lower => {
                 let s =
                     display(&v).ok_or_else(|| self.err(at, format!("a text filter needs text, got {}", kind(&v))))?;
                 val(json!(match f {
                     Filter::Slug => slug(&s),
+                    Filter::TopicLevel => opentag_core::config::slug(&s),
                     Filter::Upper => s.to_uppercase(),
                     _ => s.to_lowercase(),
                 }))
