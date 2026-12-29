@@ -8781,6 +8781,7 @@ Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both
 - **`confirm: single` is one step** here, as section 7 of the RFC says, and `two_person` is refused when the project loads.
 - **The security of the session** goes into its token when it is activated: the token of a user who may write is another one over `SignAndEncrypt`. The stack compares tokens, so a session cannot be taken to a connection with less and keep the right.
 - **Refusals** are recorded also when the server makes them before the pipeline. Of a suspended client only the 1st, 10th, 100th … refusal is, because a script goes on whatever the answer is.
+- **Known gap:** a client can renew its own secure channel with less security than it began with, and the stack neither refuses that nor says so. Only the client itself can do it, with the secrets of its session.
 - **The address of the client is not recorded:** async-opcua 0.19 does not give it to the node manager.
 
 ### D-822 A write that is late is not sent
@@ -8788,6 +8789,10 @@ Status: decided by the owner on 2026-12-29 ("leave the feature out"), after both
 **Decision.** Directly before the frame the server asks whether the client still waits, whether its session is open, whether its certificate is still trusted, and whether it asked less than 10 seconds ago. If not, nothing is sent.
 
 - **Why:** a write waits for its turn on the channel, which can take the timeout of a PLC that does not answer. A setpoint that arrives after the operator has given up, and perhaps done something else, is dangerous.
-- **`max_timeout_ms` of the stack is 0** now: with 5 minutes there, the default, it takes the longer one of the two and never the time of the client.
-- **10 seconds** for a client that says no time, or whose connection broke without a word.
+- **`max_timeout_ms` of the stack is 0** now: with 5 minutes there, the default, it takes the longer one of the two and never the time of the client. Only where clients may write; a server that is only read keeps its 5 minutes.
+- **10 seconds** for a client that says no time, or whose connection ends while its session stays: the stack tells nobody, and forgets the time that the client gave.
+- **Late is no offence:** it does not count for the suspension. A recipe of 30 values for a slow serial PLC would otherwise lock its user out.
+- **During a reload** nothing is sent as soon as the settings of the server are others than those it was started with. It is started again only after the channels, and a user who has lost their role would
+  still have it until then.
+- **The end of the node** waits up to 5 seconds for the outcome of what was sent, so that it is in the audit log.
 - **Once the frame is out** the work goes on without the client, and the audit log has the outcome.

@@ -203,6 +203,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `north/opcua/tests/milo_client.rs::milo_writes_a_granted_tag_and_is_refused_elsewhere`
 - `crates/opentag-core/tests/writes_pipeline.rs::every_layer_alone_stops_a_write_of_scada_with_zero_frames`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_client_that_leaves_before_the_frame_goes_out_has_written_nothing`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_client_whose_writes_are_late_is_not_suspended`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_grant_for_scada_alone_does_not_let_the_api_write`
 - `crates/opentag-core/tests/writes_pipeline.rs::a_scada_client_that_is_refused_again_and_again_is_suspended_and_does_not_fill_the_log`
 - `crates/opentag-core/tests/config_versions.rs::a_user_of_the_opc_ua_server_is_not_given_a_write_role_over_the_api`
@@ -212,6 +213,8 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 - `crates/opentag-engine/src/runtime/client_write_tests.rs::turning_the_writes_of_the_server_off_takes_a_reload_and_no_restart`
 - `crates/opentag-engine/src/runtime/client_write_tests.rs::a_write_whose_client_gave_up_before_it_was_sent_is_never_sent`
 - `crates/opentag-engine/src/runtime/client_write_tests.rs::a_write_of_a_client_that_is_gone_is_not_sent_later`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::a_user_who_has_lost_the_role_writes_nothing_while_a_reload_goes_on`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::a_node_that_stops_waits_for_the_outcome_of_a_write`
 - `crates/opentag-engine/src/runtime/client_write_tests.rs::the_outcome_of_a_write_is_recorded_when_its_client_gave_up_meanwhile`
 - `north/opcua/tests/server.rs::call_and_history_update_are_refused`
 - `north/opcua/tests/conditions.rs::the_methods_that_would_change_a_condition_are_refused_and_change_nothing`
@@ -480,6 +483,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 | G11 | **An admin decides what can be written.** With writes on, whoever has `writes.grant` can make any tag of a writable driver writable, also for their own role (D-757). | open | Every such change is in the audit log. An admin can turn the writes of the node on as well (D-761). Where the person who administers the node must not decide it, set `writes.manage_grants: file`, which is not taken back over the API. |
 | G10 | **Nothing is validated on a real PLC.** Frame bytes are checked against our own simulators and the protocol specs, not against a vendor's device. | **big** | The owner's on-site commissioning, with the interlocks, `max_step`, `min`/`max` and a maintenance-only grant first. |
 | G12 | **An OPC UA client writes without anybody confirming.** Whoever has the password of a SCADA user with a `write_role` and the key of a trusted certificate can write what is granted to that role, and a script in the SCADA system does it on its own. | by design | Off by default, and each tag is granted to OPC UA clients on its own. Range, step, interlocks and rate limits hold. The audit log names the user, the application and the certificate, but not the network address, which the stack does not tell. |
+| G13 | **The OPC UA stack hides two things.** When the connection of a client ends and its session does not, a value that waits can still be sent, up to 10 s after the client asked. And a client can renew its own secure channel with less security than it began with: its writes are then taken without encryption. | open | Both need a change of async-opcua. The second one takes the client itself, which has the secrets of the session; nobody on the network can do it to the client. |
 
 ## 4. Flakes (a record of the pass)
 

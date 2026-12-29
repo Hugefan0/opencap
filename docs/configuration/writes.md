@@ -446,22 +446,23 @@ read of the tag.
 
 | Answer | Why |
 |---|---|
-| `Good` | written, and read back when the grant says so |
+| `Good` | the PLC took it. With `read_back` it also had the value afterwards, or could not be read: the audit log says which |
 | `BadNotWritable` | nobody can write this tag over OPC UA: no grant for it, or the device or the node has writes off |
-| `BadUserAccessDenied` | this user cannot: anonymous, no `write_role`, a role that the grant does not have, a connection that is not signed **and** encrypted, a certificate that is not trusted any more |
+| `BadUserAccessDenied` | this user cannot: anonymous, no `write_role`, a role that the grant does not have, a session that is not signed **and** encrypted, a certificate that is not trusted any more, or the user is suspended after too many refusals |
 | `BadTypeMismatch` | not the data type of the variable, or NaN |
 | `BadOutOfRange` | outside `min` and `max`, not one of the `allowed` values, or too large a step |
 | `BadWriteNotSupported` | a part of an array, a timestamp or a status |
-| `BadInvalidState` | not now: the kill switch, an interlock, a current value that is bad or too old, no maintenance window, a standby node, or the client did not wait |
-| `BadTooManyOperations` | a rate limit, or the user is suspended after too many refusals |
+| `BadInvalidState` | not now: the kill switch, an interlock, a current value that is bad or too old, no maintenance window, a standby node, settings that are just being loaded, or it came too late |
+| `BadTooManyOperations` | a rate limit |
 | `BadResourceUnavailable` | the audit log cannot take the line, so nothing is written |
 | `BadNoCommunication` | the PLC cannot be reached; nothing was sent |
 | `BadDeviceFailure` | the PLC refused it |
 | `BadTimeout` | the PLC did not answer. **It may have been written.** Look at the value before you write again |
 | `Uncertain` | written, and the PLC had another value when it was read back |
 
-**What is late is not written.** A value is not sent when the client has given up (its request timeout is over), its session has ended, or more than 10 seconds have passed since it asked. Nothing is
-ever tried again. Once a value is on its way to the PLC its outcome is recorded, whether the client waits or not.
+**What is late is not written.** A value is not sent when the client has given up (its request timeout is over), its session has ended, or more than 10 seconds have passed since it asked. When the
+**connection** ends and the session does not, the server cannot tell that the client has gone, and the value can still be sent within those 10 seconds. Nothing is ever tried again. Once a value is on its way to the PLC its outcome is recorded, whether the client waits or not.
+A client that writes the same tag twice should wait for the first answer: requests that are sent without waiting are taken in the order in which the server gets to them.
 
 **The audit log** has the same lines as for the API with `via: opcua_server`, the name of the user, and what the client says it is: application, application URI, the thumbprint of its
 certificate, and the session. It does **not** have the network address of the client, which the OPC UA stack does not tell. A user that is suspended has the 1st, 10th, 100th … refused write

@@ -92,7 +92,7 @@ impl NorthAgent for OpcUaAgent {
         let devices = engine.publish_devices();
         // what can be written is in the address space, so the switch of the writes starts it again as well
         #[cfg(feature = "writes")]
-        let writer = super::client_writes::Writer::of(engine);
+        let writer = super::client_writes::Writer::of(engine, &cfg);
         #[cfg(not(feature = "writes"))]
         let writer: Option<Arc<dyn opentag_north_opcua::clientwrite::TagWriter>> = None;
         let from = Fingerprint { settings: json!([cfg, writer.is_some()]), devices: devices.clone() };

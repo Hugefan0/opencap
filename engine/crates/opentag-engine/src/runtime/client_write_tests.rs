@@ -422,6 +422,38 @@ async fn turning_the_writes_of_the_server_off_takes_a_reload_and_no_restart() {
     plant.finish().await;
 }
 
+/// A reload takes its time before it comes to this server, which goes on with the users that it was started with until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_user_who_has_lost_the_role_writes_nothing_while_a_reload_goes_on() {
+    let plant = Plant::start("ua-reloading", Settings::default()).await;
+    let hmi = plant.connect(SECURE, user("hmi")).await;
+    assert_eq!(write(&hmi, &[value("Loop.SP", 500u16)]).await, [StatusCode::Good]);
+    // the new project is loaded, and nothing of it is applied yet
+    plant.rig.poller.loaded.write().unwrap().poller.opcua_server.users[0].write_role = None;
+    assert_eq!(write(&hmi, &[value("Loop.SP", 600u16)]).await, [StatusCode::BadInvalidState]);
+    assert_eq!((plant.frames(), plant.plc.holding(0)), (1, 500));
+    plant.finish().await;
+}
+
+/// The node stops while the PLC takes its time over a write that nobody waits for any more: its end is on record when the node has stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_stops_waits_for_the_outcome_of_a_write() {
+    let plant = Plant::start("ua-stopping", Settings::default()).await;
+    let hmi = plant.connect(SECURE, user("hmi")).await;
+    plant.held_from_the_last_look.store(true, SeqCst);
+    let asked = tokio::spawn(async move { hmi.write(&[value("Loop.SP", 500u16)]).await });
+    eventually("the write is on the wire", 30, || plant.frames() == 1).await;
+    asked.abort();
+    let poller = plant.rig.poller.clone();
+    let stopping = tokio::spawn(async move { poller.stop().await });
+    eventually("the node stops", 30, || plant.rig.poller.stopping.load(SeqCst)).await;
+    plant.held_from_the_last_look.store(false, SeqCst);
+    plant.plc.release();
+    stopping.await.unwrap();
+    assert_eq!(plant.lines("write.done").len(), 1);
+    plant.finish().await;
+}
+
 /// The client gives up while its write waits for the wire: it is not sent later, when nobody expects it any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_whose_client_gave_up_before_it_was_sent_is_never_sent() {

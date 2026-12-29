@@ -2354,15 +2354,34 @@ async fn every_layer_alone_stops_a_write_of_scada_with_zero_frames() {
 
 #[tokio::test]
 async fn a_client_that_leaves_before_the_frame_goes_out_has_written_nothing() {
-    // asked before the line that says it is sent, and once more with the wire in hand
-    for (asked, lines_of_sending) in [(0, 0), (1, 1)] {
+    // asked first of all, before the line that says it is sent, and once more with the wire in hand
+    for (asked, lines_of_request, lines_of_sending) in [(0, 0, 0), (1, 1, 0), (2, 1, 1)] {
         let r = scada_rig(&format!("ua-left-{asked}"), Confirm::None);
         let (who, caller) = scada("hmi");
         *caller.leaves_after.lock().unwrap() = Some(asked);
         assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await), Code::Cancelled);
         assert_eq!(r.sends(), 0);
+        assert_eq!(lines(&r, "write.request").len(), lines_of_request);
         assert_eq!(lines(&r, "write.sending").len(), lines_of_sending);
     }
+}
+
+/// The values of a long request to a slow device are late one after the other, and the client has done nothing wrong.
+#[tokio::test]
+async fn a_client_whose_writes_are_late_is_not_suspended() {
+    let r = scada_rig("ua-late", Confirm::None);
+    r.svc.reconfigure(WritesCfg {
+        limits: WriteLimits { refusals_before_suspension: 3, ..WriteLimits::default() },
+        ..both()
+    });
+    let (who, caller) = scada("hmi");
+    for asked in [0, 1, 2, 0, 1, 2] {
+        *caller.leaves_after.lock().unwrap() = Some(asked);
+        assert_eq!(code(r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await), Code::Cancelled);
+    }
+    *caller.leaves_after.lock().unwrap() = None;
+    r.svc.write_at_once(&who, DEV, "SETPOINT", &json!(70)).await.unwrap();
+    assert_eq!(r.sends(), 1);
 }
 
 #[tokio::test]

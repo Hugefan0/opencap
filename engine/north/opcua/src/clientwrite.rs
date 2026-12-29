@@ -172,8 +172,8 @@ impl Client {
     }
 }
 
-/// Nothing is sent later than this after the client has asked for it. Somebody whose connection broke, or who does not say how long they
-/// wait, is not heard of again, and a PLC must not get a value that an operator has given up on.
+/// Nothing is sent later than this after the client has asked for it. The stack tells nobody when a connection ends, and then forgets the
+/// time that the client gave the request too: somebody whose connection broke, or who does not say how long they wait, is not heard of again, and a PLC must not get a value that an operator has given up on.
 const LATEST: Duration = Duration::from_secs(10);
 
 /// What a client says about itself, short enough for a line of the log.
@@ -218,6 +218,8 @@ pub(crate) struct ClientWrites {
     trusted: PathBuf,
     stop: CancellationToken,
     variables: OnceLock<Variables>,
+    /// One for each device: a client that sends two requests without waiting gets them written in the order that they came in.
+    turns: Vec<tokio::sync::Mutex<()>>,
 }
 
 /// Ends the token of a user whose session was activated over an encrypted connection. A token is given anew with every activation, so
@@ -237,7 +239,8 @@ impl ClientWrites {
         pki: &std::path::Path,
         stop: CancellationToken,
     ) -> Self {
-        Self { writer, users, devices, trusted: pki.join("trusted"), stop, variables: OnceLock::new() }
+        let turns = devices.iter().map(|_| tokio::sync::Mutex::default()).collect();
+        Self { writer, users, devices, trusted: pki.join("trusted"), stop, variables: OnceLock::new(), turns }
     }
 
     pub fn is_writable(&self, device: &Device, tag: &Tag) -> bool {
@@ -351,17 +354,16 @@ impl ClientWrites {
         Some((self.trusted.join(CertificateStore::cert_file_name(certificate)), certificate.to_der().ok()?))
     }
 
-    /// The device and the tag of a variable, by the names that are in the audit log, and its type when it can be written.
-    fn names(&self, node: &NodeId) -> Option<(String, String, Option<DataTypeId>)> {
+    /// The device and the name of the tag of a variable, and its type when it can be written.
+    fn names(&self, node: &NodeId) -> Option<(usize, String, Option<DataTypeId>)> {
         let variables = self.variables.get()?;
         if let Some(at) = variables.targets.get(node) {
-            let device = &self.devices[at.device];
-            return Some((device.id.clone(), device.tags[at.tag].name.clone(), Some(at.data_type)));
+            return Some((at.device, self.devices[at.device].tags[at.tag].name.clone(), Some(at.data_type)));
         }
         let path = node.identifier.to_string();
         let path = path.strip_prefix("s=").unwrap_or(&path);
         let (base, device) = variables.devices.iter().find(|(base, _)| path.starts_with(base.as_str()))?;
-        Some((self.devices[*device].id.clone(), path[base.len()..].to_string(), None))
+        Some((*device, path[base.len()..].to_string(), None))
     }
 
     /// Write these values, one after the other. What has begun ends whether the client waits for it or not: the server drops this
@@ -399,7 +401,12 @@ impl ClientWrites {
             (_, Err(why)) => Err(why.clone()),
             (Some(data_type), Ok(())) => value_of(data_type, &item),
         };
-        match self.writer.write(client.clone(), &device, &tag, value).await {
+        // refusals wait for nothing
+        let _turn = match &value {
+            Ok(_) => Some(self.turns[device].lock().await),
+            Err(_) => None,
+        };
+        match self.writer.write(client.clone(), &self.devices[device].id, &tag, value).await {
             Ok(()) => StatusCode::Good,
             Err(refused) => refused.why.status(),
         }

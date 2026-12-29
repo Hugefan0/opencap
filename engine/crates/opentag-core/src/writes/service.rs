@@ -298,7 +298,16 @@ struct Ahead {
 
 /// What everybody gets who is refused by a check that says nothing about the value.
 fn is_of_the_node(code: Code) -> bool {
-    matches!(code, Code::Suspended | Code::NodeDisabled | Code::Killswitch | Code::Account | Code::NoWriter)
+    matches!(
+        code,
+        Code::Suspended
+            | Code::NodeDisabled
+            | Code::Killswitch
+            | Code::Account
+            | Code::NoWriter
+            // a slow device, or a client that did not wait for one: nothing that somebody tries
+            | Code::Cancelled
+    )
 }
 
 /// What the checks found, for the preview, the audit line and the frame.
@@ -323,6 +332,8 @@ pub struct WriteService {
     clock: Clock,
     inner: Mutex<Inner>,
     device_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held for reading by each write from its last checks to the line with its outcome.
+    under_way: tokio::sync::RwLock<()>,
     /// An outcome line that could not be written, carried into the next line (`unlogged_outcome`).
     unlogged: Mutex<Vec<String>>,
     /// The kill switch was thrown and its file could not be created: writes stay off until this process restarts.
@@ -450,6 +461,7 @@ impl WriteService {
                 turned_away: HashMap::new(),
             }),
             device_locks: Mutex::new(HashMap::new()),
+            under_way: tokio::sync::RwLock::new(()),
             unlogged: Mutex::new(Vec::new()),
             killed: std::sync::atomic::AtomicBool::new(false),
         });
@@ -947,6 +959,8 @@ impl WriteService {
         if who.via == Via::Rest {
             return refuse(Code::BadRequest, "the API asks for a write with a key and a time");
         }
+        // it may have waited behind others: what is late already asks the device nothing and leaves one line
+        self.have_accounts([who])?;
         let stopped = lock(&self.inner).stopped;
         let now = self.now();
         let c = self.checks(&[who], device, tag, value, Ahead::default()).await?;
@@ -1458,6 +1472,12 @@ impl WriteService {
         Ok(())
     }
 
+    /// The writes that have begun have their outcome in the audit log. For the end of the node, when nothing is sent any more: a write whose
+    /// client has gone is waited for by nobody else.
+    pub async fn settled(&self) {
+        drop(self.under_way.write().await);
+    }
+
     fn device_lock(&self, device: &str) -> Arc<tokio::sync::Mutex<()>> {
         lock(&self.device_locks).entry(device.to_string()).or_default().clone()
     }
@@ -1472,6 +1492,7 @@ impl WriteService {
             let (value, revision, pin) = (r.value.clone(), r.revision.clone(), r.pin.clone());
             (r.device.clone(), r.tag.clone(), value, r.idem.clone(), r.confirm, revision, pin, r.batch.clone())
         };
+        let _under_way = self.under_way.read().await;
         let guard = self.device_lock(&device_id);
         let _held = guard.lock().await;
         let now = self.now();

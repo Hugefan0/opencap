@@ -1134,7 +1134,7 @@ Fields: `removed` (integer), `keep` (integer).
 
 ### `opcua_server.write_abandoned`
 
-`warning`, since 3.3.0. The client of `user` did not wait for the answer to a write: of `asked` values `begun` were begun, and the rest was not sent.
+`warning`, since 3.2.0. The client of `user` did not wait for the answer to a write: of `asked` values `begun` were begun, and the rest was not sent.
 
 **Why:** The time that the client gives a request was over, or its connection broke, while a PLC took its time.
 
@@ -1144,7 +1144,7 @@ Fields: `user` (string), `begun` (integer), `asked` (integer).
 
 ### `opcua_server.write_failed`
 
-`error`, since 3.3.0. A write of an OPC UA client ended with an error in opentag: `error`
+`error`, since 3.2.0. A write of an OPC UA client ended with an error in opentag: `error`
 
 **Why:** A defect of opentag.
 

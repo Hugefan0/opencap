@@ -188,26 +188,30 @@ impl OpcUaNorth {
 
     /// The first user token ids offered on an endpoint; the X.509 users only on an endpoint that signs (their proof is a
     /// signature made with the user's key under the endpoint's security policy).
-    fn token_ids(&self, secure: bool) -> Vec<String> {
+    fn token_ids(&self, secure: bool, x509: &[std::path::PathBuf]) -> Vec<String> {
         let mut ids = Vec::new();
         if self.cfg.anonymous {
             ids.push(USER_ANONYMOUS.to_string());
         }
         ids.extend((0..self.users.len()).map(|i| format!("user{i}")));
         if secure {
-            ids.extend((0..self.x509_files().len()).map(|i| format!("x509_{i}")));
+            ids.extend((0..x509.len()).map(|i| format!("x509_{i}")));
         }
         ids
     }
 
     /// What clients write, when they may.
-    fn client_writes(&self, stop: &CancellationToken) -> Option<std::sync::Arc<ClientWrites>> {
+    fn client_writes(
+        &self,
+        stop: &CancellationToken,
+        x509: &[std::path::PathBuf],
+    ) -> Option<std::sync::Arc<ClientWrites>> {
         let writer = self.writer.clone()?;
         let names = self.users.iter().map(|(name, _)| name.clone());
         let by_password = names.zip(write_roles_of(&self.cfg)).enumerate();
         let mut users: std::collections::BTreeMap<String, User> =
             by_password.map(|(i, (name, role))| (format!("user{i}"), User { name, role })).collect();
-        for (i, file) in self.x509_files().iter().enumerate() {
+        for (i, file) in x509.iter().enumerate() {
             let name = x509_name(file).to_string();
             let role = self.cfg.x509_write_roles.get(&name).cloned();
             users.insert(format!("x509_{i}"), User { name, role });
@@ -220,6 +224,7 @@ impl OpcUaNorth {
         &self,
         token: CancellationToken,
         writes: Option<&std::sync::Arc<ClientWrites>>,
+        x509: &[std::path::PathBuf],
     ) -> Result<(opcua::server::Server, opcua::server::ServerHandle), String> {
         let cfg = &self.cfg;
         let (host, port, path) = split_endpoint(&cfg.endpoint)?;
@@ -236,9 +241,6 @@ impl OpcUaNorth {
             .discovery_urls(vec![cfg.advertised_endpoint.clone().unwrap_or_else(|| cfg.endpoint.clone())])
             .port(port)
             .diagnostics_enabled(true) // the counters behind the status; the Server/ServerDiagnostics nodes stay for users who may read them (none is given that right)
-            // The stack takes the longer one of its own limit (5 minutes) and the time that the client gives a request. With none of its
-            // own it is the client's: a write that nobody waits for any more must not go to a PLC (RFC 0002 section 10).
-            .max_timeout_ms(0)
             .max_sessions(usize::try_from(cfg.max_sessions).unwrap_or(100))
             .max_session_timeout_ms(u64::try_from(cfg.max_session_timeout_s).unwrap_or(60).saturating_mul(1000))
             .with_node_manager(tag_node_manager(
@@ -259,6 +261,11 @@ impl OpcUaNorth {
                 writes.cloned(),
             ))
             .token(token);
+        if writes.is_some() {
+            // The stack takes the longer one of its own limit (5 minutes) and the time that the client gives a request. With none of its
+            // own it is the client's: a write that nobody waits for any more must not go to a PLC (RFC 0002 section 10).
+            b = b.max_timeout_ms(0);
+        }
         {
             // every limit is the configured one: the stack's own defaults (20 sessions, 10 subscriptions) are
             // not what a SCADA site configured (D-395)
@@ -303,7 +310,6 @@ impl OpcUaNorth {
             tokens.insert(format!("user{i}"), t.clone());
             b = b.add_user_token(format!("user{i}"), t);
         }
-        let x509 = self.x509_files();
         for (i, file) in x509.iter().enumerate() {
             let name = x509_name(file);
             let mut t = ServerUserToken::x509(name, file);
@@ -321,7 +327,7 @@ impl OpcUaNorth {
         b = b.with_authenticator(std::sync::Arc::new(Authenticator::new(tokens, self.status.clone(), writes.cloned())));
         for name in &cfg.security_policies {
             let (policy, mode) = policy_of(name).ok_or_else(|| format!("unknown security policy {name}"))?;
-            let ids = self.token_ids(mode != MessageSecurityMode::None);
+            let ids = self.token_ids(mode != MessageSecurityMode::None, x509);
             b = b.add_endpoint(name.clone(), ServerEndpoint::new(path.clone(), policy, mode, &ids));
         }
         b.build()
@@ -509,8 +515,10 @@ impl NorthPlugin for OpcUaNorth {
 impl OpcUaNorth {
     async fn serve(&self, ctx: &mut NorthContext, status: &OpcUaStatus) -> Result<(), NorthError> {
         let token = ctx.shutdown.child_token();
-        let writes = self.client_writes(&token);
-        let (server, handle) = self.build(token.clone(), writes.as_ref()).map_err(NorthError::Config)?;
+        // read once: the id of a user is their place in this list, and somebody can add a file at any moment
+        let x509 = self.x509_files();
+        let writes = self.client_writes(&token, &x509);
+        let (server, handle) = self.build(token.clone(), writes.as_ref(), &x509).map_err(NorthError::Config)?;
         let tags = handle
             .node_managers()
             .get_of_type::<IndexedTags>()

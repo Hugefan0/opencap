@@ -222,6 +222,8 @@ impl Poller {
             agent.stop().await;
         }
         self.stop_workers().await;
+        #[cfg(feature = "writes")]
+        self.writes_settled(agent::STOP_GRACE).await;
         self.mqtt.disconnect().await;
         info!("poller_stopped");
     }

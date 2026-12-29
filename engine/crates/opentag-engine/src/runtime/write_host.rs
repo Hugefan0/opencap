@@ -3,6 +3,7 @@
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value};
@@ -28,6 +29,13 @@ impl Poller {
     pub fn set_write_service(&self, service: Arc<WriteService>, roles: RoleOf) {
         let _ = self.write_roles.set(roles);
         let _ = self.write_service.set(service);
+    }
+
+    /// Wait until what became of the writes that were sent is on record, `at_most` this long.
+    pub(super) async fn writes_settled(&self, at_most: Duration) {
+        if let Some(service) = self.write_service.get() {
+            let _ = tokio::time::timeout(at_most, service.settled()).await;
+        }
     }
 }
 
