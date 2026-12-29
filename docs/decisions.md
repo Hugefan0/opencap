@@ -8596,6 +8596,7 @@ A reload never took over `redundancy.*`, and the list of pending changes said it
   like protection and is none.
 - **What changes for a project** that has the setting: with the right certificate nothing. With another one, or with policy None, the device does not connect until the setting is corrected or removed, and the last error
   says so. `check` does not connect and does not see it. The import from KEPServerEX sets neither of the two settings.
+
 ### D-812 `copy_of`: the MQTT output as a stream that is off
 
 **Decision.** `POST /streams` with `copy_of: "_default"` makes an ordinary stream of the project, **disabled**, with the permission, `If-Match` and audit entry of every new stream. The original goes on untouched.
