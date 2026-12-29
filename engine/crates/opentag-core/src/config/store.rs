@@ -16,7 +16,7 @@
 mod partial;
 mod typed;
 
-pub use partial::Partial;
+pub use partial::{loads, Partial};
 pub use typed::{in_force, InForce};
 
 use std::borrow::Cow;

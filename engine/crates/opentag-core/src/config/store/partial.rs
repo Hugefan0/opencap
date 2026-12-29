@@ -4,14 +4,19 @@
 //! names. So the tags of a device are left out unless
 //!
 //! - it is the device that is changed,
-//! - an alarm, a derived tag, a stream or a log group names one of its tags, or
-//! - one of its tags can be written, for the rules of the write grants.
+//! - an alarm, a derived tag, a stream or a log group names one of its tags,
+//! - one of its tags can be written, for the rules of the write grants, or
+//! - the engine warns of it, so that the change is answered with the same warnings.
+//!
+//! The tags that are left out are not checked with the change, so they have to be good already: this is done only on top of a
+//! version that is known to load as a whole ([`loads`]). Then what is saved loads too, and the next change can be made on top of
+//! it (D-792).
 //!
 //! What is left of the others stays as it is. If a change touches it after all, or is refused, it is made again with the whole
 //! project ([`change`](crate::config::change)): this is a faster way to the same answer and never another answer.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value as Json};
@@ -20,7 +25,7 @@ use super::{file, hashes, is_there, newest, open, Objects, Result, StoreError, V
 use crate::sync::lock;
 
 /// What is known of a device without looking at its tags.
-struct Known {
+pub(super) struct Known {
     id: String,
     /// The device without its tags. `None`: it has a tag that can be written, so it is never without them.
     outline: Option<Json>,
@@ -36,11 +41,34 @@ fn outlines() -> &'static Mutex<Outlines> {
 /// More than the devices of any project; then those of old versions go.
 const MANY: usize = 50_000;
 
+/// A version that loads, by its revision, with the warnings of its load.
+struct Loads {
+    revision: String,
+    warnings: Arc<Vec<String>>,
+}
+
+fn loading() -> &'static Mutex<HashMap<PathBuf, Loads>> {
+    static LOADING: OnceLock<Mutex<HashMap<PathBuf, Loads>>> = OnceLock::new();
+    LOADING.get_or_init(Mutex::default)
+}
+
+/// The documents of `dir` with this revision (of the database, without the scripts) were loaded as a whole, and with these warnings.
+/// It is kept in memory only: another process, which may be another version of the engine, finds out for itself.
+pub fn loads(dir: &Path, revision: &str, warnings: &[String]) {
+    let known = Loads { revision: revision.into(), warnings: Arc::new(warnings.to_vec()) };
+    lock(loading()).insert(dir.to_path_buf(), known);
+}
+
+/// More text of warnings than this is not looked through for devices with each change.
+const MUCH: usize = 64 * 1024;
+
 pub struct Partial {
     pub version: Version,
     pub doc: Json,
+    /// The warnings the whole project of this version loads with.
+    pub warnings: Arc<Vec<String>>,
     /// The devices without their tags, by their id: the name of the object, and what is in `doc` of it.
-    without_tags: HashMap<String, (String, Arc<Known>)>,
+    pub(super) without_tags: HashMap<String, (String, Arc<Known>)>,
 }
 
 impl Partial {
@@ -52,6 +80,11 @@ impl Partial {
         let mut db = open(&file(dir), false)?;
         let db = db.transaction()?;
         let version = newest(&db)?;
+        let good = lock(loading()).get(dir).filter(|l| l.revision == version.revision()).map(|l| l.warnings.clone());
+        let Some(warnings) = good.filter(|all| all.iter().map(String::len).sum::<usize>() <= MUCH) else {
+            return Ok(None);
+        };
+        let warned = |id: &str| warnings.iter().any(|text| text.contains(id));
         let objects = Objects(&db);
         let project = objects.root(&version.root)?.project.ok_or(StoreError::NotFound)?;
         let mut doc = objects.json(&project)?;
@@ -64,7 +97,8 @@ impl Partial {
             let mut list = Vec::new();
             for name in hashes(devices)? {
                 let known = known(&objects, name)?;
-                let outline = known.outline.clone().filter(|_| known.id != whole && !named.contains(&known.id));
+                let needed = known.id == whole || named.contains(&known.id) || warned(&known.id);
+                let outline = known.outline.clone().filter(|_| !needed);
                 list.push(match outline {
                     Some(outline) => {
                         if without_tags.insert(known.id.clone(), (name.to_string(), known)).is_some() {
@@ -78,7 +112,7 @@ impl Partial {
             *devices = Json::Array(list);
             *channel = body;
         }
-        Ok(Some(Self { version, doc, without_tags }))
+        Ok(Some(Self { version, doc, warnings, without_tags }))
     }
 
     /// `doc` as it is after the change, with the devices that have no tags here as the names of what they are. `None` when the

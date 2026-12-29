@@ -336,7 +336,9 @@ pub fn load_revision(config_dir: &Path) -> Result<(String, LoadedConfig), Config
     let revision = with_scripts(config_dir, &now.revision);
     let project = now.project.ok_or_else(|| nothing_here(config_dir))?;
     let node = node_from_text(now.node.as_deref().unwrap_or_default())?;
-    load_from(config_dir, node, || Ok(project)).map(|loaded| (revision, loaded))
+    let loaded = load_from(config_dir, node, || Ok(project))?;
+    store::loads(config_dir, &now.revision, &loaded.warnings);
+    Ok((revision, loaded))
 }
 
 /// [`load_revision`] of the files of a directory that has no database.
