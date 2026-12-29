@@ -40,6 +40,7 @@ mod config_cmd;
 mod discover;
 mod fieldcheck;
 mod healthcheck;
+mod lanes;
 mod logging;
 mod redundancy;
 mod run;
@@ -68,6 +69,7 @@ use opentag_core::registry::plan_device;
 use opentag_core::store::TagStore;
 use opentag_core::worker::{ChannelWorker, WorkerOptions};
 
+use crate::lanes::Runtimes;
 use crate::logging::To;
 
 #[derive(Parser)]
@@ -811,12 +813,12 @@ fn main() {
     if let Cmd::Run(run::Args { config, .. }) | Cmd::Check { config, .. } = &cli.cmd {
         opentag_core::config::ui_env::load_ui_env(config);
     }
-    let rt = match &cli.cmd {
-        Cmd::Run(args) => run::runtime(&args.config),
-        _ => tokio::runtime::Builder::new_multi_thread().enable_all().build(),
+    let runtimes = match &cli.cmd {
+        Cmd::Run(args) => Runtimes::of_the_engine(&args.config),
+        _ => Runtimes::one(),
     };
-    let rt = rt.expect("tokio runtime");
-    let code = rt.block_on(async {
+    let runtimes = runtimes.expect("tokio runtime");
+    let code = runtimes.block_on(async {
         match cli.cmd {
             Cmd::Check { config, site, verbose } => {
                 let factory = opentag_drivers::default_factory();
@@ -865,7 +867,7 @@ fn main() {
             Cmd::Witness { listen, pair, secret_env, state_dir } => {
                 redundancy::witness::serve(&listen, &pair, &secret_env, &state_dir).await.map(|()| 0).map_err(|e| anyhow::anyhow!(e))
             }
-            Cmd::Run(args) => run::command(args).await,
+            Cmd::Run(args) => run::command(args, &runtimes.lanes()).await,
             Cmd::Drivers => {
                 println!("{}", drivers_json());
                 Ok(0)
@@ -943,7 +945,7 @@ fn main() {
             1
         }
     };
-    rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    runtimes.shutdown(std::time::Duration::from_secs(2));
     std::process::exit(code);
 }
 

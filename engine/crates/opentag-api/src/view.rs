@@ -13,6 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use opentag_core::chunks::Chunks;
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::discover::{Found, Range};
 use opentag_core::driver::{BrowseRequest, BrowseResult};
@@ -526,8 +527,8 @@ pub trait EngineView: Send + Sync + 'static {
         Err("this engine has no configuration to load".into())
     }
     /// `GET /metrics`: the Prometheus text exposition.
-    fn metrics(&self) -> String {
-        String::new()
+    fn metrics(&self) -> Chunks {
+        Chunks::new()
     }
     /// `GET /health/ready` (D-075): `{"ready", "waiting": [device ids], "reason"?}`.
     fn readiness(&self) -> Value {

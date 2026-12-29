@@ -8497,6 +8497,55 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **Cost.** The entries (about 30 per device) are made only when an enabled stream or the group uses them.
 - **An upgrade changes what is sent** for a project that had the switch on; the release notes say so.
 
+### D-789 Polling, the engine and the API have a runtime each
+One tokio runtime did everything, so a request that kept a thread busy, or a hundred that kept all of them busy, made a poll wait for a thread.
+
+- **Three and not two.** `polls` has the channel workers with their drivers and nothing else. `api` has the listener, the connections, everything that is read and the live feeds. The
+  rest is `engine`: MQTT, Sparkplug, the OPC UA, Modbus, IEC 104 and DNP3 servers, streams, the logger, alarms, derived tags, system tags, the supervisor and the pair. That
+  work grows with the plant and with its SCADA clients: a large payload must not hold up a poll, and the web UI must not hold up MQTT or the lease of the pair.
+- **What changes something runs with the engine.** Such a request already had a task of its own (D-724); it is now started on `engine`. What a reload starts belongs to the runtime it was started on, so
+  nothing that outlives a request is made on `api`. PLC writes run there too.
+- **Drivers stay on `polls`** also when somebody else asks: a one-time read, a browse or a test of a saved device is a task on `polls`, because a socket belongs to the runtime it was
+  opened on. A PLC write is no task of its own and runs on `engine`; it uses the connection that is there and never opens one. A device that is not saved is tested on `engine`.
+- **Threads.** `runtime.worker_threads`, or what tokio finds (D-782), is the number for `polls` and for `engine`; `api` has half, at least one. More threads than CPUs is intended: the system divides
+  the CPUs, and an idle thread costs a stack. One CPU gives three threads.
+- **`engine_worker_threads` means what it meant,** the threads that poll. `engine_runtime_threads{runtime}` has all three.
+- **The end:** the API closes first, then the engine stops as before; what is left of the runtimes goes in the order `api`, `engine`, `polls` within the two seconds there were for one.
+- **The systemd watchdog** asks each runtime to run a task, so one that hangs still restarts the engine.
+- **Without enough CPU something still waits,** and it is no longer the polls. Before, scans were skipped and nobody could have the values later. Now they are read and the MQTT backlog grows in the outbox
+  (`north_backlog_messages`) until there is CPU again; an outbox at its size limit drops the oldest.
+- **Not solved by it:** the locks they share. The tag store holds one per device for microseconds.
+
+### D-790 On Linux the threads of the API give way
+Threads of their own do not help when there are more of them than CPUs. The threads of `api`, its blocking ones too, raise their "nice" by 5 when they start, which an ordinary user may do
+and which a container without rights may do. The rest of the process stays where the service manager put it (D-782), so polling is never above another program because of us.
+
+- **5 and not 19:** at 19 the UI would stand still next to another busy program, and a thread of `api` that holds a lock of the tag store would keep a poll waiting for as long as it gets no CPU.
+- **Through `rustix`,** which was in the tree already; no unsafe code of our own.
+- **Windows and macOS have none.** `SetThreadPriority` needs unsafe code or another crate, and could not be tried here.
+
+### D-791 The text of a project is written, not put together
+`project.json` as text (the export, the project of an import) was made with placeholders that were replaced by the lines of the tags, from a copy of the whole document. It is written straight out now, in the same format; with the
+database, each device is read when its turn comes.
+
+### D-792 A quick change needs a version that is known to load
+A change of one device is made with a part of the project (D-760): the tags of the devices it does not touch are left out and so are not checked. That is right only if they were good before. They need not be: another version of the
+engine may have saved them, or the settings may have come from outside.
+
+- **So a version has to have been loaded as a whole,** by this process, before a quick change is made on it: at the start, by a reload, or by a change that took the whole project. What the quick change saves
+  loads too, so the next one can build on it. Otherwise the change is made with the whole project, which refuses what it always refused.
+- **Of a device that something names, only the named tags are there.** It had all of them, so in a plant with an alarm on many devices a change of one tag still read tens of thousands.
+- **The warnings are the same as well.** A device that the engine warns of keeps its tags, and if the part does not give exactly the warnings of the whole, the whole is used. Before, a change was answered without the
+  warnings of other devices' tags.
+- **What stays with the whole project:** a refusal, which it words; channels, and anything that is about more than one device; a project with more than 64 KB of warnings; the first change after an import.
+- **What is not touched stays as it is written.** A change with the whole project writes all devices anew, with the same meaning; a quick one does not.
+- **Tested** by making thousands of generated changes both ways, good and bad, over tags, groups, devices and write grants, and comparing answers, refusals, warnings, revisions and the projects.
+
+### D-793 Large answers are written in pieces
+- **A text that grows in one buffer** is copied each time the buffer doubles. Answers are written into pieces of 64 KB, sent with their `Content-Length` as before, and each piece is freed when it is sent.
+- **`/metrics`** gathers and writes one metric at a time. `prometheus::Registry` collects the samples of all of them first, so the engine keeps its own list of them; a test compares the text with that of the registry.
+- **`/api/v1/project`** is written a device at a time.
+- **Not changed:** answers that are made as a document in memory first are still made that way, only their text is in pieces.
 ### D-807 Redundancy: mutual TLS for the copy, and the certificate has to be the peer's
 The standby copied the project over TCP signed and readable. `redundancy.tls` has the names and the rules of `iec104_server.tls` (D-772) and one more setting.
 

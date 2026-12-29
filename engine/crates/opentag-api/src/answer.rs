@@ -1,10 +1,18 @@
 //! What a handler answers with: a document, or a [`Problem`].
 
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use hyper::body::{Frame, SizeHint};
+use serde::Serialize;
 use serde_json::{json, Value};
 
+use opentag_core::chunks::Chunks;
 use opentag_core::config::reader::{apply_query, CollectionQuery, ReadError};
 use opentag_core::config::writes::WriteFailure;
 
@@ -86,11 +94,44 @@ impl From<WriteFailure> for Problem {
 }
 
 /// The document as it is.
-pub(crate) fn json<T>(body: T) -> Answer
-where
-    Json<T>: IntoResponse,
-{
-    Ok(Json(body).into_response())
+pub(crate) fn json<T: Serialize>(body: T) -> Answer {
+    let mut text = Chunks::new();
+    serde_json::to_writer(&mut text, &body)
+        .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    drop(body); // it is larger than its text
+    Ok(written("application/json", text))
+}
+
+/// A text that is there already, piece by piece.
+pub(crate) fn written(content_type: &'static str, text: Chunks) -> Response {
+    let left = text.len() as u64;
+    let body = Body::new(Pieces { left, pieces: Box::new(text.into_pieces()) });
+    ([(header::CONTENT_TYPE, HeaderValue::from_static(content_type))], body).into_response()
+}
+
+/// A body of known length, each piece of which goes when it is sent.
+struct Pieces {
+    left: u64,
+    pieces: Box<dyn Iterator<Item = Vec<u8>> + Send>,
+}
+
+impl hyper::body::Body for Pieces {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let piece = self.pieces.next();
+        self.left -= piece.as_ref().map_or(0, |piece| piece.len() as u64);
+        Poll::Ready(piece.map(|piece| Ok(Frame::data(piece.into()))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left)
+    }
 }
 
 /// The document with its `revision` also as the `ETag`: what a client sends back as `If-Match`.
@@ -100,15 +141,15 @@ pub(crate) fn revised(body: Value) -> Answer {
 }
 
 /// The document, read at `revision`, which is only in the `ETag`.
-pub(crate) fn at_revision<T>(revision: &str, body: T) -> Answer
-where
-    Json<T>: IntoResponse,
-{
-    let mut answer = Json(body).into_response();
+pub(crate) fn at_revision<T: Serialize>(revision: &str, body: T) -> Answer {
+    json(body).map(|answer| with_revision(answer, revision))
+}
+
+pub(crate) fn with_revision(mut answer: Response, revision: &str) -> Response {
     if !revision.is_empty() {
         put_header(&mut answer, header::ETAG, &format!("\"{revision}\""));
     }
-    Ok(answer)
+    answer
 }
 
 /// What `query` asks for of a list of the configuration: `{<key>, total, limit, offset, revision}`. `items` is the whole
@@ -133,5 +174,31 @@ pub(crate) fn quoted(text: &str) -> String {
         format!("\"{text}\"")
     } else {
         format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same answer as axum's own, in pieces: the text, its type and its length.
+    #[tokio::test]
+    async fn a_document_is_sent_in_pieces_and_is_what_it_was() {
+        for body in [json!({}), json!({"n": 1.5, "s": "é\n"}), json!((0..50_000).collect::<Vec<u32>>())] {
+            let (ours, theirs) = (json(&body).unwrap(), Json(&body).into_response());
+            assert_eq!(ours.headers()[header::CONTENT_TYPE], theirs.headers()[header::CONTENT_TYPE]);
+            let length = |answer: &Response| hyper::body::Body::size_hint(answer.body()).exact();
+            assert_eq!(length(&ours), length(&theirs), "so it goes with its Content-Length");
+            let whole = |answer: Response| axum::body::to_bytes(answer.into_body(), usize::MAX);
+            assert_eq!(whole(ours).await.unwrap(), whole(theirs).await.unwrap());
+        }
+        let mut large = Box::pin(json(vec!["text"; 50_000]).unwrap().into_body());
+        let mut pieces = 0;
+        while let Some(frame) = std::future::poll_fn(|cx| hyper::body::Body::poll_frame(large.as_mut(), cx)).await {
+            assert!(frame.unwrap().into_data().unwrap().len() <= 64 * 1024);
+            pieces += 1;
+        }
+        assert!(pieces > 1);
+        assert!(hyper::body::Body::is_end_stream(&*large));
     }
 }

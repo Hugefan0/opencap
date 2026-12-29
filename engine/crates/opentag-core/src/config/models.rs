@@ -1334,7 +1334,8 @@ fn d_outage_hours() -> f64 {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeCfg {
-    /// Threads that poll and serve. Without it, as many as the CPUs the process may use. Read at the start.
+    /// Threads that poll; the rest of the engine has as many and the API half (D-789). Without it, as many as the CPUs the process may use.
+    /// Read at the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_threads: Option<usize>,
 }

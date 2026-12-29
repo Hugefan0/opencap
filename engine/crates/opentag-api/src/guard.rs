@@ -66,7 +66,7 @@ pub(crate) async fn guard(State(app): State<App>, req: Request, next: Next) -> R
     let via = if is_the_ui(&parts.headers) { "ui" } else { "api" };
     let client = Client { address: Address::of(&parts.extensions), via };
     let stopped = match admit(&app, &mut parts, body, client).await {
-        Ok(body) => return answered(next, Request::from_parts(parts, body)).await,
+        Ok(body) => return answered(&app, next, Request::from_parts(parts, body)).await,
         Err(stopped) => stopped,
     };
     let (status, who) = (stopped.problem.status(), stopped.who.as_deref());
@@ -84,12 +84,18 @@ pub(crate) async fn guard(State(app): State<App>, req: Request, next: Next) -> R
 /// The answer of the handler. When a client closes its connection the server drops what it was waiting for, at whatever
 /// `await` that has come to. For a read that is right: nobody wants the answer any more. A request that does something
 /// runs to its end in a task of its own: half a reload leaves agents stopped, and the outcome of a write to a PLC has to
-/// be recorded (D-724).
-async fn answered(next: Next, req: Request) -> Response {
+/// be recorded (D-724). That task runs with the engine and not with the API (D-789): what a reload or a write to a PLC starts
+/// outlives the request, and it does not stand behind everything the API is asked to read.
+async fn answered(app: &App, next: Next, req: Request) -> Response {
     if paths::is_read(req.method()) {
         return next.run(req).await;
     }
-    tokio::spawn(next.run(req)).await.unwrap_or_else(|_| {
+    let task = next.run(req);
+    let task = match &app.engine {
+        Some(engine) => engine.spawn(task),
+        None => tokio::spawn(task),
+    };
+    task.await.unwrap_or_else(|_| {
         let text = "the request failed, a fault of the engine: its output says where";
         Problem::new(StatusCode::INTERNAL_SERVER_ERROR, text).into_response()
     })

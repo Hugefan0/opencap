@@ -41,6 +41,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
+use crate::lanes::Runtimes;
 use crate::run;
 use crate::svcplan::{self, Account};
 
@@ -374,11 +375,11 @@ fn run_service() -> Result<i32> {
         set(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0, Duration::ZERO);
         eventlog::report(eventlog::Level::Info, &format!("{SERVICE_NAME} started (config {})", config_label()));
     };
-    let rt = run::runtime(&config)?;
+    let runtimes = Runtimes::of_the_engine(&config)?;
     let log_file = Some(base.join("logs").join("opentag-engine.log"));
     let args = run::Args { config, log_file, ..run::Args::default() };
-    let result = rt.block_on(run::run(&args, stop, ready));
-    rt.shutdown_timeout(Duration::from_secs(2));
+    let result = runtimes.block_on(run::run(&args, &runtimes.lanes(), stop, ready));
+    runtimes.shutdown(Duration::from_secs(2));
     let code = match result {
         Ok(()) => {
             eventlog::report(eventlog::Level::Info, &format!("{SERVICE_NAME} stopped"));

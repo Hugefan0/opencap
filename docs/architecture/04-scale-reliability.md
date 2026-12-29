@@ -168,7 +168,7 @@ Media-level redundancy (alternate hosts or routes for one device) is not built.
       `push_subscribed_tags`
     - MQTT: `mqtt_published_total`, `mqtt_inflight`, `mqtt_ack_seconds`, `mqtt_resent_total`, `saf_queue_messages`,
       `saf_dropped_total`
-    - the program: `engine_worker_threads`
+    - the program: `engine_worker_threads`, `engine_runtime_threads`
     - per north agent: `north_backlog_messages`, `north_backlog_bytes`, `north_backlog_age_seconds`, `north_dropped_total`,
       `north_lagged_total`; per stream: `stream_state`, `stream_count`, `stream_lag_seconds`, `stream_outbox_messages`
     - OPC UA server: `opcua_sessions`, `opcua_monitored_items`, `opcua_refused_total`, `opcua_auth_failures_total`

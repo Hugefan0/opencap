@@ -181,7 +181,7 @@ impl ConfigWriter {
             revision: current,
             files: Vec::new(),
             changes: Vec::new(),
-            warnings: warnings.into_iter().chain(notes).collect(),
+            warnings: warnings.iter().cloned().chain(notes).collect(),
             data,
             comments_lost: if comments_lost { vec![NODE_FILE.into()] } else { Vec::new() },
             references_updated,
@@ -208,6 +208,7 @@ impl ConfigWriter {
         let mut documents = vec![Document::Project(doc)];
         documents.extend(node.as_deref().map(Document::Node));
         let saved = store::save(&self.dir, documents, on.as_ref(), &note)?;
+        store::loads(&self.dir, &saved.revision, &warnings);
         if !saved.is_new() {
             return Ok(done);
         }
@@ -233,6 +234,10 @@ impl ConfigWriter {
         load: &impl Fn(&Json) -> Result<LoadedConfig, WriteFailure>,
     ) -> Option<Made> {
         let part = Partial::of(&self.dir, id).ok()??;
+        // the devices without tags change nothing of what the engine says of the project; if one does, all of it is needed
+        if *loader::load_with(&self.dir, &part.doc).ok()?.warnings != **part.warnings {
+            return None;
+        }
         let mut doc = part.doc.clone();
         let applied = edit(&mut doc).ok()?;
         let warnings = load(&doc).ok()?.warnings;

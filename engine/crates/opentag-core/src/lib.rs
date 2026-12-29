@@ -5,6 +5,7 @@
 //! on the wire and into the payloads is pinned by the vectors in `tests/conformance/`.
 
 pub mod accounts;
+pub mod chunks;
 pub mod client_rates;
 pub mod config;
 pub mod decode;

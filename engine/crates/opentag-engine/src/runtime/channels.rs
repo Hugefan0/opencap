@@ -184,6 +184,7 @@ impl Poller {
             dynamic: Some(self.dynamic.clone()),
             turns: self.turns.clone(),
             client_rates: Some(self.client_rates.clone()),
+            runtime: self.polls.get().cloned(),
             ..Default::default()
         };
         let worker = ChannelWorker::new(channel, &plans, self.store.clone(), self.factory.clone(), options);

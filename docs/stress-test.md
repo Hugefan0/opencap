@@ -143,12 +143,16 @@ JSON); 30 s after a 30 s burst of 16 REST clients 681 MB (1,146 MB).
 
 **Not solved yet:**
 - Under everything at once the engine still overruns (about 5% of cycles late, none lost, MQTT not behind). Thread dumps taken during
-  that run show the runtime threads doing data work only (WebSocket fan-out to 100 clients, MQTT, system tags, the OPC UA server); the
+  that run showed the runtime threads doing data work only (WebSocket fan-out to 100 clients, MQTT, system tags, the OPC UA server); the
   clients, four Chromium browsers among them, run on the same 4 vCPU machine and the machine is saturated. A separate runtime or
-  priority for acquisition would show whether the overruns remain on a real server.
+  priority for acquisition would show whether the overruns remain on a real server. **Since then:** polling, the rest of the engine and
+  the API have threads of their own, and on Linux those of the API give way (D-789, D-790). The numbers above are from before that.
 - Under heavy API load the engine grows to about 4 GB at 200,000 tags (multi-megabyte answers: `/api/v1/system/tags` is 8.5 MB,
-  `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly.
-- A tag addition at 200,000 tags still reads and checks the whole project: 2.8 s with no load (D-659).
+  `/metrics` 2.4 MB, `/api/v1/project` 16 MB) and gives part of it back slowly. **Since then:** `/metrics` and `/api/v1/project` are
+  written a metric and a device at a time, and every answer goes out in pieces that are freed as they are sent (D-793). The numbers above are from before that.
+
+**Solved since:** a tag addition at 200,000 tags read and checked the whole project (2.8 s with no load, D-659). It now reads and checks one
+device, the settings of the others and the tags that alarms and the like name (D-760, D-792); the first change after an import still takes the whole project.
 
 ## What to do with this
 

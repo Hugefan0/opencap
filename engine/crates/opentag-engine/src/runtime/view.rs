@@ -12,6 +12,7 @@ use opentag_api::{
     DiscoveryRun, EngineView, FieldCheckFailure, FieldCheckRequest, HistoryFailure, HistoryRequest, OutboxFailure,
     OutboxOp, ReadOnceError, StreamFailure, StreamOp, TraceFailure, TraceRequest,
 };
+use opentag_core::chunks::Chunks;
 use opentag_core::config::connection_edit::Trial;
 use opentag_core::config::loader::from_json;
 use opentag_core::config::timing::connect_limit;
@@ -52,10 +53,12 @@ impl EngineView for Poller {
         self.readiness_json()
     }
 
-    fn metrics(&self) -> String {
+    fn metrics(&self) -> Chunks {
         self.refresh_outbox_metrics();
         self.streams.refresh_metrics();
-        opentag_core::metrics::render()
+        let mut text = Chunks::new();
+        opentag_core::metrics::write(&mut text).expect("the text has room for everything");
+        text
     }
 
     fn events(&self, query: &EventQuery) -> Value {

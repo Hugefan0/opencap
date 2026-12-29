@@ -73,6 +73,7 @@ use futures_util::FutureExt;
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
@@ -168,6 +169,8 @@ pub struct WorkerOptions {
     /// The rates the OPC UA clients ask for (#111, D-769), for the devices with the scan mode `client`. `None`: such a device is
     /// polled like a periodic one.
     pub client_rates: Option<Arc<ClientRates>>,
+    /// Where the worker and its drivers run, whoever starts it or asks it for something (D-789). `None`: where the caller does.
+    pub runtime: Option<Handle>,
 }
 
 impl Default for WorkerOptions {
@@ -185,6 +188,7 @@ impl Default for WorkerOptions {
             dynamic: None,
             turns: Arc::default(),
             client_rates: None,
+            runtime: None,
         }
     }
 }
@@ -314,6 +318,18 @@ impl Shared {
             }
             on_wire.unused();
             tokio::time::sleep(FENCED_PAUSE).await;
+        }
+    }
+
+    /// Start a task where this worker runs. A driver makes its connection in one of these, and a socket stays with the runtime it
+    /// was made on.
+    fn spawn<F>(&self, task: F) -> JoinHandle<F::Output>
+    where
+        F: Future<Output: Send> + Send + 'static,
+    {
+        match &self.opts.runtime {
+            Some(runtime) => runtime.spawn(task),
+            None => tokio::spawn(task),
         }
     }
 
@@ -2111,9 +2127,9 @@ impl ChannelWorker {
         for r in &polled {
             METRICS.device_state.with_label_values(&[&r.id]).set(State::Offline.code());
             r.polled.store(true, Ordering::SeqCst);
-            tasks.push(tokio::spawn(r.clone().poll_loop(w.clone())));
+            tasks.push(w.spawn(r.clone().poll_loop(w.clone())));
             if r.push.is_some() {
-                tasks.push(tokio::spawn(r.clone().pump(w.clone())));
+                tasks.push(w.spawn(r.clone().pump(w.clone())));
             }
         }
         for r in &on_demand {
@@ -2122,7 +2138,7 @@ impl ChannelWorker {
         let (devices, demand) = (polled.len(), on_demand.len());
         polled.extend(on_demand);
         if !polled.is_empty() {
-            tasks.push(tokio::spawn(housekeeping(w.clone(), polled)));
+            tasks.push(w.spawn(housekeeping(w.clone(), polled)));
         }
         info!(channel = %w.channel, devices, on_demand = demand, "channel.started");
     }
@@ -2164,7 +2180,7 @@ impl ChannelWorker {
             if self.stopped.load(Ordering::SeqCst) {
                 return Err(STOPPED.into());
             }
-            let task = tokio::spawn(request);
+            let task = self.shared.spawn(request);
             oneshots.retain(|h| !h.is_finished());
             oneshots.push(task.abort_handle());
             task
