@@ -344,7 +344,7 @@ Fields: `error` (string).
 
 ### `channel.bind_failed`
 
-`error`, since 3.0.0. `device` is not polled: it cannot use the local address `address`: `error`
+`error`, since 3.1.0. `device` is not polled: it cannot use the local address `address`: `error`
 
 **Why:** `params.bind_address` of the device is not an address of this computer (the network adapter is away, or the address changed), or it is not of the family of the device's address. Nothing is sent over another address. It is tried again with the usual backoff, and this line is written once for each time the address goes away.
 

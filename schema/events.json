@@ -434,7 +434,7 @@
       "name": "channel.bind_failed",
       "levels": ["error"],
       "source": "channel",
-      "since": "3.0.0",
+      "since": "3.1.0",
       "required": {"channel": "string", "device": "string", "address": "string", "error": "string"},
       "optional": {},
       "message": "{device} is not polled: it cannot use the local address {address}: {error}",

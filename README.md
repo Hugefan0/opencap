@@ -11,7 +11,7 @@ designed as an open alternative to KEPServerEX.
 
 **Documentation: <https://openscada-projects.github.io/OpenTag/>** · [Features](https://openscada-projects.github.io/OpenTag/features/) · [Build from source](https://openscada-projects.github.io/OpenTag/build/)
 
-> **Status: early release (3.0.0).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
+> **Status: early release (3.1.0).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
 > table below.
 
 ## Features

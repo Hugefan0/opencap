@@ -617,11 +617,11 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opentag-bacnet"
-version = "3.0.0"
+version = "3.1.0"
 
 [[package]]
 name = "opentag-core"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "opentag-driver-bacnet-ip"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "async-trait",
  "opentag-bacnet",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "opentag-shared"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "fs4",
  "getrandom 0.3.4",

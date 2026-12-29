@@ -45,7 +45,7 @@ few hundred cycles at the scan rate the site will use.
 The command prints each step as it finishes:
 
 ```text
-opentag field check: Plant A/PLC1 (modbus_tcp); opentag 3.0.0 on Linux x86_64
+opentag field check: Plant A/PLC1 (modbus_tcp); opentag 3.1.0 on Linux x86_64
 redaction: on: host names, addresses, serial numbers and credentials are replaced; channel, device and tag names are kept (--redact-names replaces them)
 
 pass     config     5 tags in 3 blocks, 3 wire requests per pass; check estimates 180 ms per pass at 60 ms per request (load 18%)

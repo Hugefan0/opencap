@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(with[0].0, "P/D/LEVEL");
         assert!(with.contains(&error) && with.iter().any(|i| i.0 == "P/D/_Statistics._RequestsOk"), "{with:?}");
         assert_eq!(slots(&of(json!({"include": ["P/D/LEVEL"]}))).len(), 1);
-        assert_eq!(slots(&of(json!({"include": ["P/*/_System._Error"]}))), [error.clone()]);
+        assert_eq!(slots(&of(json!({"include": ["P/*/_System._Error"]}))), std::slice::from_ref(&error));
         let less = of(json!({"include": ["P/D/LEVEL"], "exclude": ["**/_Statistics.*"], "system": true}));
         assert!(less.items().iter().all(|i| !i.path.contains("_Statistics")));
 

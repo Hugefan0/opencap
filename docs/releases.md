@@ -5,7 +5,15 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
-## Unreleased
+## 3.1.0
+
+New features and fixes since 3.0.0. The configuration files, the MQTT payload and the API stay compatible.
+
+**Check this before you update**
+
+- **System tags in streams and log groups** are really sent now. If the switch *Include system tags* is on, expect some thirty more tags per device.
+- **Local times** in parts of Canada, in Morocco and in Cuba follow the new time zone rules.
+- **A log filter** on `instance` in `bacnet_ip.identity` has to use `device_instance`.
 
 **What is new**
 

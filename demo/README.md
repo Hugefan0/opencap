@@ -12,7 +12,7 @@ The script starts a throwaway broker on `127.0.0.1:1883` if none is running, the
 Each device publishes one SubDevice JSON every 2 s to `opentag/water_plant/<device>/data`:
 
 ```json
-{"SubDeviceId": "DEMO_TANK_1", "FirmVersion": "opentag-3.0.0", "Env": "demo", "isSecure": false,
+{"SubDeviceId": "DEMO_TANK_1", "FirmVersion": "opentag-3.1.0", "Env": "demo", "isSecure": false,
  "DataValid": true, "Data": {"Level_pct": 56.0474, "Temp_C": 25.9989, "Inflow_lps": 2,
  "HighLevel": false, "Setpoint_pct": 70.0, "Heartbeat": 10, "SampleTime": "2026-11-26T19:27:59.630Z"},
  "DateTime": "2026-11-27 00:57:59"}
