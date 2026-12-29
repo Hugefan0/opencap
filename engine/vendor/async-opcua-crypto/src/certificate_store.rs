@@ -8,6 +8,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use opcua_types::Error;
 use tracing::{debug, error, info, trace, warn};
@@ -50,6 +51,10 @@ pub struct CertificateStore {
     /// into the trusted folder if this flag is set. Certs in the trusted folder must still pass
     /// validity checks.
     trust_unknown_certs: bool,
+    /// OpenTag: the key of the application's own certificate, instead of the file.
+    own_private_key: OnceLock<PrivateKey>,
+    /// OpenTag: the only certificate the other end may have, instead of the trusted folder.
+    pinned_cert: OnceLock<X509>,
 }
 
 impl CertificateStore {
@@ -64,7 +69,20 @@ impl CertificateStore {
             check_time: true,
             skip_verify_certs: false,
             trust_unknown_certs: false,
+            own_private_key: OnceLock::new(),
+            pinned_cert: OnceLock::new(),
         }
+    }
+
+    /// OpenTag: use this private key and do not read a file for it. The first one stays.
+    pub fn set_own_private_key(&self, key: PrivateKey) {
+        let _ = self.own_private_key.set(key);
+    }
+
+    /// OpenTag: trust this certificate and no other, whatever the trusted and the rejected folder have. Its key length,
+    /// time, host name and application URI are checked like those of a trusted one. The first one stays.
+    pub fn set_pinned_cert(&self, cert: X509) {
+        let _ = self.pinned_cert.set(cert);
     }
 
     /// Create a new certificate store with application certificate from the given
@@ -155,6 +173,9 @@ impl CertificateStore {
 
     /// Read own private key from file.
     pub fn read_own_pkey(&self) -> Result<PrivateKey, String> {
+        if let Some(key) = self.own_private_key.get() {
+            return Ok(key.clone());
+        }
         CertificateStore::read_pkey(&self.own_private_key_path()).map_err(|e| {
             format!(
                 "Cannot read pkey from path {:?}: {e}",
@@ -282,6 +303,19 @@ impl CertificateStore {
         let cert_file_name = CertificateStore::cert_file_name(cert);
         debug!("Validating cert with name on disk {}", cert_file_name);
 
+        // OpenTag: with a pinned certificate the folders say nothing
+        if let Some(pinned) = self.pinned_cert.get() {
+            return match (pinned.to_der(), cert.to_der()) {
+                (Ok(pinned), Ok(given)) if pinned == given => {
+                    self.validate_contents(cert, security_policy, hostname, application_uri)
+                }
+                _ => Err(Error::new(
+                    StatusCode::BadCertificateUntrusted,
+                    format!("Certificate {cert_file_name} is not the pinned one"),
+                )),
+            };
+        }
+
         // Look for the cert in the rejected folder. If it's rejected there is no purpose going
         // any further
         {
@@ -358,63 +392,74 @@ impl CertificateStore {
                 error!("Certificate in memory does not match the one on disk {} so cert will automatically be treated as untrusted", cert_path.display());
                 return Err(Error::new(StatusCode::BadUnexpectedError, format!("Certificate in memory does not match the one on disk {} so cert will automatically be treated as untrusted", cert_path.display())));
             }
+        }
+        self.validate_contents(cert, security_policy, hostname, application_uri)
+    }
 
-            // Check that the certificate is the right length for the security policy
-            match cert.key_length() {
-                Err(_) => {
-                    error!("Cannot read key length from certificate {}", cert_file_name);
+    /// OpenTag: what upstream checks of a certificate that it found in the trusted folder, on its own.
+    fn validate_contents(
+        &self,
+        cert: &X509,
+        security_policy: SecurityPolicy,
+        hostname: Option<&str>,
+        application_uri: Option<&str>,
+    ) -> Result<(), Error> {
+        let cert_file_name = CertificateStore::cert_file_name(cert);
+        // Check that the certificate is the right length for the security policy
+        match cert.key_length() {
+            Err(_) => {
+                error!("Cannot read key length from certificate {}", cert_file_name);
+                return Err(Error::new(
+                    StatusCode::BadSecurityChecksFailed,
+                    format!("Cannot read key length from certificate {}", cert_file_name),
+                ));
+            }
+            Ok(key_length) => {
+                if !security_policy.is_valid_keylength(key_length) {
+                    warn!(
+                        "Certificate {} has an invalid key length {} for the policy {}",
+                        cert_file_name, key_length, security_policy
+                    );
                     return Err(Error::new(
                         StatusCode::BadSecurityChecksFailed,
-                        format!("Cannot read key length from certificate {}", cert_file_name),
-                    ));
-                }
-                Ok(key_length) => {
-                    if !security_policy.is_valid_keylength(key_length) {
-                        warn!(
+                        format!(
                             "Certificate {} has an invalid key length {} for the policy {}",
                             cert_file_name, key_length, security_policy
-                        );
-                        return Err(Error::new(
-                            StatusCode::BadSecurityChecksFailed,
-                            format!(
-                                "Certificate {} has an invalid key length {} for the policy {}",
-                                cert_file_name, key_length, security_policy
-                            ),
-                        ));
-                    }
+                        ),
+                    ));
                 }
             }
-
-            if self.skip_verify_certs {
-                debug!(
-                    "Skipping additional verifications for certificate {}",
-                    cert_file_name
-                );
-                return Ok(());
-            }
-
-            // Now inspect the cert not before / after values to ensure its validity
-            if self.check_time {
-                use chrono::Utc;
-                let now = Utc::now();
-                cert.is_time_valid(&now)?;
-            }
-
-            // Compare the hostname of the cert against the cert supplied
-            if let Some(hostname) = hostname {
-                cert.is_hostname_valid(hostname)?;
-            }
-
-            // Compare the application / product uri to the supplied application description
-            if let Some(application_uri) = application_uri {
-                cert.is_application_uri_valid(application_uri)?;
-            }
-
-            // Other tests that we might do with trust lists
-            // ... issuer
-            // ... trust (self-signed, ca etc.)
-            // ... revocation
         }
+
+        if self.skip_verify_certs {
+            debug!(
+                "Skipping additional verifications for certificate {}",
+                cert_file_name
+            );
+            return Ok(());
+        }
+
+        // Now inspect the cert not before / after values to ensure its validity
+        if self.check_time {
+            use chrono::Utc;
+            let now = Utc::now();
+            cert.is_time_valid(&now)?;
+        }
+
+        // Compare the hostname of the cert against the cert supplied
+        if let Some(hostname) = hostname {
+            cert.is_hostname_valid(hostname)?;
+        }
+
+        // Compare the application / product uri to the supplied application description
+        if let Some(application_uri) = application_uri {
+            cert.is_application_uri_valid(application_uri)?;
+        }
+
+        // Other tests that we might do with trust lists
+        // ... issuer
+        // ... trust (self-signed, ca etc.)
+        // ... revocation
         Ok(())
     }
 

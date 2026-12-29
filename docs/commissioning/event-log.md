@@ -2836,6 +2836,16 @@ Fields: `device` (string), `reason` (string).
 
 ## Driver OPC UA client
 
+### `opcua_client.private_key_not_encrypted`
+
+`warning`, since 3.2.0. The private key of `device` has no password, although a variable for one is named.
+
+**Why:** `private_key_password_env` is set and the file in `private_key` has the key as it is: whoever can read the file has the key.
+
+**What to do:** Encrypt the key (`openssl pkcs8 -topk8 -v2 aes-256-cbc -in OLD.pem -out NEW.pem`), or remove `private_key_password_env`.
+
+Fields: `device` (string).
+
 ### `opcua_client subscribed`
 
 `info`, since 1.0.1. `device` reports `items` values in `subscriptions` subscriptions; `refused_tags` tags are polled.

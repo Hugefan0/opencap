@@ -491,7 +491,7 @@ async fn an_unchanged_value_stays_good_across_keep_alives_and_the_session_is_not
 /// The same certificates for both ends, made once.
 fn pair(dir: &std::path::Path, name: &str, uri: &str) -> (PathBuf, PathBuf) {
     let (c, k) = (dir.join(format!("{name}.der")), dir.join(format!("{name}.pem")));
-    keys::ensure_keypair(&c.to_string_lossy(), &k.to_string_lossy(), uri).unwrap();
+    keys::ensure_keypair(&c.to_string_lossy(), &k.to_string_lossy(), uri, None).unwrap();
     (c, k)
 }
 
@@ -509,6 +509,14 @@ fn wrapped(pem: &std::path::Path) -> PathBuf {
     std::fs::write(&out, format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n")))
         .unwrap();
     out
+}
+
+/// The key in `open` encrypted with `password`, as `openssl pkcs8 -topk8` does it.
+fn lock(open: &std::path::Path, password: &str, to: &std::path::Path) {
+    let der = opcua::crypto::CertificateStore::read_pkey(open).unwrap().to_der().unwrap();
+    let how = pkcs8::pkcs5::pbes2::Parameters::pbkdf2_sha256_aes256cbc(2048, &[5; 16], &[6; 16]).unwrap();
+    let locked = pkcs8::PrivateKeyInfo::try_from(der.as_bytes()).unwrap().encrypt_with_params(how, password).unwrap();
+    std::fs::write(to, locked.to_pem("ENCRYPTED PRIVATE KEY", pkcs8::LineEnding::LF).unwrap()).unwrap();
 }
 
 fn trust_file(cert: &std::path::Path, trusted: &std::path::Path) {
@@ -573,6 +581,32 @@ async fn a_secured_session_with_a_user_works_against_open62541_and_a_wrong_passw
     eventually("the initial value", 30.0, || c.int("Int32") == Some(-123_456)).await;
     peer.cmd("set Int32 11");
     eventually("a change over the secured session", 30.0, || c.int("Int32") == Some(11)).await;
+    c.worker.stop().await;
+
+    // the same with the key of the client encrypted (D-802) and the server pinned instead of trusted (D-803)
+    let locked = dir.join("locked.pem");
+    lock(&client_key, "key-Pa55-Test", &locked);
+    let (mut dev, env) = secured(PASSWORD);
+    let empty = dir.join("client-pki-pinned");
+    for (key, value) in [
+        ("pki_dir", empty.to_string_lossy()),
+        ("private_key", locked.to_string_lossy()),
+        ("private_key_password_env", "PEER_KEY".into()),
+        ("server_certificate", server_cert.to_string_lossy()),
+    ] {
+        dev.params.insert(key.into(), json!(value));
+    }
+    let env: EnvFn = Arc::new(move |n| if n == "PEER_KEY" { Some("key-Pa55-Test".into()) } else { env(n) });
+    let c = Client::start_with_env(dev.clone(), env.clone());
+    c.subscribed().await;
+    eventually("the value with an encrypted key and a pinned server", 30.0, || c.int("Int32") == Some(11)).await;
+    c.worker.stop().await;
+    dev.params.insert("server_certificate".into(), json!(client_cert.to_string_lossy()));
+    let c = Client::start_with_env(dev, env);
+    eventually("the refusal of a server that is not the pinned one", 30.0, || {
+        c.last_error().is_some_and(|e| e.contains("another certificate than server_certificate pins"))
+    })
+    .await;
     c.worker.stop().await;
 
     let (dev, env) = secured("wrong-password");
