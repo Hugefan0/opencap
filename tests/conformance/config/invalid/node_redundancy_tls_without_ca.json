@@ -1,0 +1,18 @@
+{
+  "document": "node",
+  "semantic": true,
+  "expected_error": "tls needs ca_file",
+  "data": {
+    "redundancy": {
+      "enabled": true,
+      "pair": "plant-a",
+      "peer": "192.0.2.12:4850",
+      "secret_env": "OPENTAG_PAIR_SECRET",
+      "tls": {
+        "enabled": true,
+        "certificate": "node-a.pem",
+        "private_key": "node-a.key"
+      }
+    }
+  }
+}
