@@ -358,7 +358,10 @@ fn a_server_that_wants_a_certificate_and_every_way_in_which_the_two_do_not_know_
         ("old-server", "certificate expired"),
     ] {
         let (works, why) = node.try_connection(name);
-        assert!(!works && why.contains(says), "{name}: {why}");
+        // the reason of a server that closes at once can be lost on the way
+        let lost = ["no-certificate", "stranger", "expired"].contains(&name)
+            && why.contains("the server ended the connection: it may want a certificate");
+        assert!(!works && (why.contains(says) || lost), "{name}: {why}");
     }
 }
 

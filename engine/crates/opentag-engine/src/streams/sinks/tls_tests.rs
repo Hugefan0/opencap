@@ -3,7 +3,7 @@
 //! `tests/streams_nats_e2e.rs`.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use opentag_testkit::pki::{Authority, Signed};
 use rustls::{version, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
+use super::tls::explained;
 use super::{sender_for, Secrets};
 use crate::streams::out::{Item, SendError, Sender};
 
@@ -40,7 +41,12 @@ impl Web {
                 while !request.windows(4).any(|w| w == b"\r\n\r\n") {
                     match client.read(&mut chunk) {
                         Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
-                        _ => break,
+                        _ => {
+                            // the alert arrives when the client can still send: a connection that is closed under it loses the reason
+                            let _ = client.sock.shutdown(Shutdown::Write);
+                            while client.sock.read(&mut chunk).is_ok_and(|n| n > 0) {}
+                            break;
+                        }
                     }
                 }
                 let text = String::from_utf8_lossy(&request).into_owned();
@@ -254,4 +260,14 @@ fn a_renewed_file_is_used_without_a_restart() {
     // the request that failed made the sender forget what it had read
     send(&*sender).unwrap();
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_connection_that_the_server_ended_before_its_reason_arrived_names_the_certificate_too() {
+    use std::io::ErrorKind;
+    for kind in [ErrorKind::BrokenPipe, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+        assert!(explained("io: gone".into(), Some(kind)).contains("may want a certificate of the client"), "{kind}");
+    }
+    assert_eq!(explained("io: refused".into(), Some(ErrorKind::ConnectionRefused)), "io: refused");
+    assert_eq!(explained("io: gone".into(), None), "io: gone");
 }

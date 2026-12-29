@@ -4,6 +4,7 @@
 //! The files are read when a connection is made, so a renewed certificate needs no restart, and an error names the file and
 //! never what is in it. Whatever is wrong with one of them, there is no connection: none is ever tried without it.
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use opentag_datalogger::sink::ca_file;
@@ -67,8 +68,10 @@ pub fn key_as_pem(key: &PrivateKeyDer<'_>) -> Result<String, String> {
     Ok(format!("-----BEGIN {kind}-----\n{body}\n-----END {kind}-----\n"))
 }
 
-/// An error of a client with what a person can do about it, where the words of the TLS library do not say that.
-pub fn explained(error: String) -> String {
+/// An error of an encrypted connection with what a person can do about it, where the words of the TLS library do not say that.
+/// `ended`: how the connection ended, when the operating system reported it.
+pub fn explained(error: String, ended: Option<ErrorKind>) -> String {
+    use ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
     let hint = if error.contains("UnknownIssuer") {
         "no authority that this connection trusts has signed the certificate of the server: name the file of the right one in ca_file"
     } else if error.contains("CertificateRequired") {
@@ -78,6 +81,9 @@ pub fn explained(error: String) -> String {
         .any(|alert| error.contains(&format!("fatal alert: {alert}")))
     {
         "the server does not accept the certificate that this connection shows, or wants one"
+    } else if matches!(ended, Some(BrokenPipe | ConnectionAborted | ConnectionReset)) {
+        // the server says why, but what it said is lost when we were still sending
+        "the server ended the connection: it may want a certificate of the client, or not accept the one that this connection shows"
     } else {
         return error;
     };

@@ -150,10 +150,21 @@ impl NatsSender {
                 (ConnectErrorKind::Authentication, Some(name)) => {
                     format!("nats: the value of {name} is not the seed of an NKey (SU...)")
                 }
-                _ => format!("nats: cannot connect to {}: {}", self.servers(), explained(with_causes(&e))),
+                _ => format!(
+                    "nats: cannot connect to {}: {}",
+                    self.servers(),
+                    explained(with_causes(&e), self.ended(&e))
+                ),
             })?;
         let js = jetstream::ContextBuilder::new().timeout(self.timeout).build(client.clone());
         Ok(Session { client, js })
+    }
+
+    /// How the operating system says that an encrypted connection ended.
+    fn ended(&self, e: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
+        let causes = std::iter::successors(Some(e), |e| e.source());
+        let io = causes.filter_map(|e| e.downcast_ref::<std::io::Error>()).last();
+        io.filter(|_| self.cfg.encrypted()).map(std::io::Error::kind)
     }
 
     fn servers(&self) -> String {

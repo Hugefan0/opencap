@@ -47,6 +47,14 @@ impl HttpSender {
         }
     }
 
+    fn explained(&self, e: &ureq::Error) -> String {
+        let ended = match e {
+            ureq::Error::Io(e) if self.cfg.encrypted() => Some(e.kind()),
+            _ => None,
+        };
+        explained(e.to_string(), ended)
+    }
+
     fn authorization(&self) -> Result<Option<String>, String> {
         Ok(match self.cfg.auth {
             HttpAuth::None => None,
@@ -146,7 +154,7 @@ impl Sender for HttpSender {
             }
             Err(e) => {
                 self.read_files_again();
-                Err(SendError::Retry(explained(e.to_string())))
+                Err(SendError::Retry(self.explained(&e)))
             }
         }
     }
@@ -164,7 +172,7 @@ impl Sender for HttpSender {
         let status = match agent.run(request) {
             Ok(answer) => answer.status().as_u16(),
             Err(ureq::Error::Timeout(_)) => return Err(no_answer(limit)),
-            Err(e) => return Err(explained(e.to_string())),
+            Err(e) => return Err(self.explained(&e)),
         };
         // an answer to HEAD has no text, and that is what tells this 400 from another
         if status == 400 && self.cfg.encrypted() {
