@@ -2062,6 +2062,46 @@ Fields: `why` (string).
 
 Fields: `error` (string).
 
+### `pair.tls_files_unusable`
+
+`warning`, since 3.2.0. The certificate files of the pair cannot be used, so nothing is copied: `error`
+
+**Why:** A file of `redundancy.tls` is missing, cannot be read, is not what the setting says, or its key is open to every user of the computer. The heartbeats and a takeover go on.
+
+**What to do:** Correct the file that `error` names. The files are read again for each connection, so no restart is needed.
+
+Fields: `error` (string).
+
+### `pair.tls_mismatch`
+
+`warning`, since 3.2.0. Only one node of the pair copies over TLS, so nothing is copied. The other node is `peer`.
+
+**Why:** `redundancy.tls.enabled` is on at one node and off at the other. `here` says whether it is on at this one. The heartbeats and a takeover go on, with the last project that was copied.
+
+**What to do:** Turn `redundancy.tls` on at both nodes, or off at both, and restart the engine whose settings were changed.
+
+Fields: `peer` (string), `here` (boolean).
+
+### `pair.tls_refused`
+
+`warning`, since 3.2.0. A connection from `from` was refused, because its TLS handshake failed: `error`
+
+**Why:** The other node showed no certificate, one of another authority, for another name or that ran out, or it does not speak TLS. Or something else connected to this port.
+
+**What to do:** If `from` is the other node, correct its certificate, `redundancy.tls.ca_file` or `redundancy.tls.peer_name`. If not, let the firewall allow only the pair.
+
+Fields: `from` (string), `error` (string).
+
+### `pair.link_failed`
+
+`warning`, since 3.2.0. This node could not connect to the active one to copy from it: `error`
+
+**Why:** One of the two nodes does not accept the certificate of the other, or the port is closed for TCP. The standby tries it at its start, every hour and, after a failure, every 30 seconds.
+
+**What to do:** Correct what `error` names: the files of `redundancy.tls`, or `redundancy.tls.peer_name`. The log of the active node has the reason as `pair.tls_refused` when it was that one that refused.
+
+Fields: `error` (string).
+
 ### `pair.project_request_refused`
 
 `warning`, since 2.0.1. A request for the project from `from` was not answered: `error`

@@ -56,6 +56,7 @@ opentag-shared = { workspace = true, features = ["https"] }
 opentag-drivers.workspace = true
 opentag-north.workspace = true
 opentag-streams.workspace = true
+opentag-tls.workspace = true
 tokio-util.workspace = true
 rusqlite.workspace = true
 ureq.workspace = true
