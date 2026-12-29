@@ -20,8 +20,8 @@
 | `channel_lifetime_ms` | int \| null | null | — (requested lifetime of the secure channel's security token, at least 1000; the stack renews the token after three quarters of it; null = 60000. Only a secure policy renews anything worth testing; a short value is for tests and slow links.) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
-| `private_key_password_env` | str \| null | null | — (**not implemented yet**: the driver ignores it, so an encrypted private key is not read) |
-| `server_certificate` | str \| null | null | — (**not implemented yet**: the driver ignores it and takes the server's certificate from GetEndpoints; trust it with `pki_dir/trusted`) |
+| `private_key_password_env` | str \| null | null | — (name of the env var with the password of the encrypted key, see **A private key with a password**) |
+| `server_certificate` | str \| null | null | — (path of the one certificate the server must have, DER or PEM, instead of `pki_dir/trusted`; needs a security policy, see **A pinned server**) |
 | `pki_dir` | str \| null | null | — (the client's certificate store: `trusted/`, `rejected/`; null = `opentag/opcua-client-pki` in the user's state directory: `$XDG_STATE_HOME` or `~/.local/state` on Linux, `%LOCALAPPDATA%` on Windows, kept across restarts; it must belong to the user running the engine and not be writable by others, or the connection is refused (D-658). Give a folder of your own in production) |
 | `trust_server_certs` | bool | false | — (accept a server certificate that is not in `trusted/`; off = fail closed, see **Secure sessions**) |
 | `allow_insecure_password` | bool | false | — (send the user name and password over security policy None, where everybody on the network can read them; off = the device does not connect and its last error says why, D-737) |
@@ -129,6 +129,21 @@ refused as `BadUserAccessDenied` or `BadIdentityTokenRejected` (the password is 
 tries again at the scan rate until it is corrected. `channel_lifetime_ms` sets the requested lifetime of the secure
 channel's token; the channel renews it in place after three quarters of it, with the subscription kept.
 
+**A private key with a password.** `private_key_password_env` names the environment variable with the password of `private_key`. The file is an encrypted PKCS #8 key in PEM form
+(`-----BEGIN ENCRYPTED PRIVATE KEY-----`, AES with PBKDF2-SHA256 or scrypt, as OpenSSL 1.1 and later write it). The key is decrypted in memory only. If both files are missing, the pair is made
+and its key is encrypted with the password. Without the variable, or with a wrong password, the device does not connect and its last error says why. A key in the old form of OpenSSL
+(`Proc-Type: 4,ENCRYPTED`) or with 3DES is refused; convert it with `openssl pkcs8 -topk8 -v2 aes-256-cbc -in OLD.pem -out NEW.pem`. A key that has no password is read all the same, and the log warns
+that the password protects nothing (`opcua_client.private_key_not_encrypted`): encrypt it with the same command (D-802).
+
+**A pinned server.** `server_certificate` names a file with the certificate of the server. The device then talks to a server with exactly this certificate and to no other, whatever is in `trusted/` and
+`rejected/` and whatever `trust_server_certs` says, and it does not add the certificate to `trusted/`. The certificate must still be in its time and have the server's host name and application URI. When the server gets a new
+certificate, put that into the file; the next attempt uses it. The error for another certificate has the thumbprints of both. With `security_policy` `None` the device does not connect: a server proves nothing there,
+so a pin would only look like protection (D-803).
+
+!!! warning "Before version 3.2 both settings were ignored"
+    If a device has `private_key_password_env` or `server_certificate` from before, it takes effect with the update. Check that the variable is set and that the file is the certificate the server has now, or
+    remove the setting. A device that no longer connects says in its last error which of the two it is.
+
 Limits: one or more subscriptions on one session per device; no deadband or other filter (a change of value or status is
 reported); `update_mode` is not set by the KEPServerEX import, so an imported device is polled until it is set. A change
 that comes inside a monitored item's sampling interval is reported at the next sample, and the tag's source time is
@@ -146,6 +161,8 @@ All of it is simulation, none of it a real PLC or a commercial server (nothing h
   user name and password (`tests/subscriptions_secure.rs`, D-503): values in order with their source times, the trust flow
   of both ends, a wrong password, the renewal of the secure channel's token with a 2 s lifetime while the subscription
   lives, a cut link, a silent link whose session the server drops, and a restarted server.
+- The same server with a private key that has a password, and as a pinned server: right, wrong, missing and unreadable, and a second server that takes the session behind the pinned one's endpoints (D-802,
+  D-803).
 - **open62541 v1.4.22** (C, an independent stack that shares no code with this driver; MPL-2.0, a separate test process
   built by `tests/scada/open62541-server/build.sh`, `.github/workflows/opcua-peer.yml`, `tests/open62541_peer.rs`, D-504):
   every scalar type, strings, arrays, a timer-driven counter, changes with the server's own source times, the intervals the

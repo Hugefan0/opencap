@@ -8511,7 +8511,7 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **Two libraries, one reader.** `opentag-tls` reads and checks the files for both. `ureq` takes the key only as PEM, so it gets it written as PEM in memory. `async-nats`
   says in its errors what it could not parse, so it never sees a file that was not read before. With a finished TLS configuration it reads the system's authorities as well and
   stops when one of them is damaged; a connection that has only a `ca_file`, as every one before this version, therefore gives it the path as before.
-- **nginx says 400** when the client certificate is missing or has run out, and 400 rejects a message for good. The two pages of nginx are recognised and the message waits. Otherwise a
+- **nginx says 400** when the client certificate is missing or has run out, and 400 rejects a message for good. The two pages of nginx are recognised (looked up with nginx 1.24.0) and the message waits. Otherwise a
   certificate that runs out on a Sunday turns the data of the plant into dead letters. The same status from any other server still counts as the message's fault.
 - **What an admin of the API gains.** They can name a key or a credentials file by its path and so have the engine prove who it is, to a server of their choice. They cannot read it. D-746
   refuses the names of variables because their value would be sent; of these files nothing secret is sent. What remains: a server of their own can pass the number that a NATS server
@@ -8534,3 +8534,36 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **One login for a connection.** A field that the chosen `auth` does not use is refused, so nobody believes that two are checked.
 - **Tested** against `nats-server` 2.15.4 in operator mode (operator, account and user JWTs made by the test), with a user of another account, a seed that does not belong to the JWT, an
   NKey that the server does not know, and a text that is no seed. None of them, the JWT neither, is in the log or in an answer.
+
+### D-802 OPC UA client: a private key with a password, decrypted in memory
+
+**Finding.** `private_key_password_env` was in the driver's list of settings, and the driver ignored it: a key with a password could not be read, and the last error was a refused session.
+
+**Decision.** The driver reads an encrypted PKCS #8 key (AES with PBKDF2 or scrypt) with the password of the variable, at every connect.
+
+- **No connection** without the variable, with a wrong password or with a damaged file. The error names the file and the variable, never the password. A library error is not passed on.
+- **The old form of OpenSSL** (`Proc-Type: 4,ENCRYPTED`) is refused with the command that converts it: its key comes from one round of MD5, so the password protects little. The same for
+  3DES and PBKDF2 with SHA-1.
+- **A key that has no password** is read as before, with the warning `opcua_client.private_key_not_encrypted`. To refuse it would stop devices that run today with a setting nobody read.
+- **Both files missing:** the pair is made as before, and the key is encrypted (PBKDF2-SHA256 with 100,000 rounds, AES-256).
+- **With security policy None** the key is not used, so the password is not asked for.
+- **The key is never written without its password.** `async-opcua` 0.19 reads the key from a file at every connect and has no other way in. A temporary file would undo what the password is for. So
+  `async-opcua-crypto` 0.19 is copied to `engine/vendor/async-opcua-crypto` with two functions more (`VENDORED.md` there lists the change) and selected by `[patch.crates-io]`. The next version, 0.20, has
+  both; the copy goes with the update to it. That update changes the OPC UA server and the client at once and is a piece of work of its own.
+- **`pkcs8` with `encryption`** adds `pkcs5`, `scrypt` and `salsa20` to the lock file (MIT or Apache-2.0).
+
+### D-803 OPC UA client: `server_certificate` pins the server, and not under policy None
+
+**Finding.** `server_certificate` was ignored as well: a project that named the server's certificate trusted whatever was in `trusted/`.
+
+**Decision.** The server must have the certificate in that file (PEM or DER, one).
+
+- **The pin takes the place of `pki_dir/trusted`,** for this device alone. The certificate need not be in there and is not put there, a copy in `rejected/` does not count, and a server that is in `trusted/` and is
+  not the pinned one is refused. `trust_server_certs: true` does not weaken it.
+- **Checked twice.** What GetEndpoints answers is compared before a secure channel is opened, and the error has both thumbprints. That answer is not protected, so the stack compares again when the session is made; the
+  server signs there with its key. The channel itself is opened with the pinned key, so a server without it cannot read the first message.
+- **The other checks stay:** the time, the host name, the application URI and the length of the key, as for a certificate in `trusted/`.
+- **Policy None is refused** before a connection is opened, as a password is (D-737). The server proves nothing there and a certificate is public, so anybody could show the right one. A warning would leave a setting that looks
+  like protection and is none.
+- **What changes for a project** that has the setting: with the right certificate nothing. With another one, or with policy None, the device does not connect until the setting is corrected or removed, and the last error
+  says so. `check` does not connect and does not see it. The import from KEPServerEX sets neither of the two settings.
