@@ -9,9 +9,9 @@ recorded in [docs/drivers/field-validation.md](docs/drivers/field-validation.md)
 
 Status: ✅ done · 🚧 in progress (open pull request) · 📋 next · 💡 later
 
-**Read from `main` on 2026-12-17** (after PR #436). Released: `v1.0.1` (2026-12-11). Every CI job on `main` is green,
-including the peer jobs that had never run on GitHub before #436 (Eclipse Milo and open62541 OPC UA clients, Kafka and
-NATS brokers, SQL Server and MariaDB, PostgreSQL ODBC). What is left is summarised in [What is left](#what-is-left) at
+**Read from `main` on 2026-12-28** (after PR #467), with the items of the branch after it. Released: `v3.0.0` (2026-12-28). The peer
+jobs in CI run against Eclipse Milo and open62541 OPC UA clients, Kafka and NATS brokers, SQL Server and MariaDB, and
+PostgreSQL ODBC. What is left is summarised in [What is left](#what-is-left) at
 the end of this page.
 
 The engineering plan behind this page (milestones M1–M5, the Python → Rust migration, the
@@ -52,9 +52,32 @@ client library talks to unmodified; deviations are recorded in
 | OPC UA client driver (`opcua_client`) | ✅ (field check still to do) | Reads (and subscriptions where configured: `update_mode: subscribe`, D-461, tested against our own OPC UA server) from an asyncua test server with security policies None and Basic256Sha256; credentials from environment variables only. |
 | OPC UA server (north side) | ✅ (off by default; hardening in the next row) | SCADA/HMI clients browse `channel/device/tag` and read live values with quality and source timestamps (array tags as arrays, D-471); read-only address space; authenticated, encrypted endpoints. |
 | Web UI and config API | ✅ | Browse channels, devices and live values; edit channels, devices, tags and their publish settings through a validated API that writes `project.json` atomically; changes go live through reload; the first login makes the first account and sets the MQTT broker. |
-| User accounts | ✅ (#21, [RFC 0005](docs/rfc/0005-user-accounts.md)) | People and scripts sign in with a name and a password in place of API tokens; three roles; accounts are managed in the web UI or with `opentag-engine user`; sign-ins and changes are audited; a node with tokens goes on working after the update ([User accounts](docs/configuration/users.md)). No HTTPS, by decision (D-744). Users from Active Directory or OAuth and rights per device are open. |
+| User accounts | ✅ (#21, [RFC 0005](docs/rfc/0005-user-accounts.md)) | People and scripts sign in with a name and a password in place of API tokens; roles made of twelve permissions (D-761) or access by station (D-764); accounts are managed in the web UI or with `opentag-engine user`; sign-ins and changes are audited; a node with tokens goes on working after the update ([User accounts](docs/configuration/users.md)). No HTTPS, by decision (D-744). Users from Active Directory or OAuth are open, and rights per device: a station is a channel. |
 | Field check from the web UI | ✅ | `POST /api/v1/devices/{id}/field-check` and a Field check dialog (Tools menu, tag pane, device menu): read cycles, expected values typed or loaded from a CSV, one row per step, the report as Markdown or JSON. Same code as `opentag-engine field-check`, reads only, redacted. Browser test `tests/ui/field_check.js`. The real-device runs themselves are still the owner's ([docs](docs/commissioning/field-check.md#from-the-web-ui)). |
 | Publishing settings in the web UI | ✅ | The Edit device dialog has a Publishing section (SubDeviceId, topic, env, mode, interval, heartbeat, deadband, format, system tags): the project v2 home of what `devices_map.yaml` and `overrides.yaml` held. Browser test `tests/ui/publish_settings.js`. |
+
+## Built in 2.0 and 3.0, and after
+
+| Item | Status | Acceptance criterion |
+|---|---|---|
+| Configuration in a database, with history | ✅ | Every change is one version in `opentag.db`; who changed what is listed, and any of the last 500 can be brought back; PLC writes are never brought back unnoticed (D-763, [how](docs/configuration/index.md#where-it-is-kept)). |
+| Node settings over the API and in the web UI | ✅ (#132) | `GET`, `PATCH`, `PUT /node/settings` with the locked settings of D-762. |
+| Reading the log back, and trends | ✅ (#443) | `GET /history` gives rows, or min, max and average per interval; the page Trends draws them. |
+| Dynamic tags | ✅ (#118) | An OPC UA client can read an address the project does not list: per device, off by default, capped, read-only. |
+| Another name for a channel or a device; a device to another channel | ✅ (D-765) | What names a tag literally, server maps and access by station follow in one version, or it is refused with the list; `dry_run` and the dialog show it first; a write grant never follows. |
+| Slow and shared links | ✅ (#105, #113, #104; D-766 to D-768) | Delays between requests and devices and a connect timeout; other addresses for one device; channels that share a line take turns. Checked against simulators on the wire. |
+| Scan modes | ✅ (#111, D-769) | A tag is polled at its rate, only when asked for, or as fast as the clients ask. |
+| Event catalogue | ✅ (#134, D-770) | Every event the engine can log is listed with its severity and what to do; CI fails when code and list differ. |
+| Descriptions and counts | ✅ (#103, D-778) | A channel and a device have a description; a channel tells its drivers and its number of tags. |
+| Tag picker, browsing, checking a draft tag | ✅ (#139, D-775) | One picker on every page that needs tags; `GET /browse` gives a level of 250,000 tags in under 100 ms; an address is checked while it is typed. |
+| Windows of derived tags over a restart and on the clock | ✅ (#439, D-774) | `persist` keeps the samples of a window; `window_align: clock` begins it at a round local time of a zone. |
+| Advice in `check` | ✅ (#121, D-776) | Names the devices to move to a channel of their own, the endpoints that several channels poll and a shared line that is overloaded; also in the web UI. |
+| IEC 60870-5-104 redundancy groups and TLS; DNP3 over serial and UDP | ✅ (#214, #183; D-772, D-773) | Driver and server switch between the connections of a group and use mutual TLS; the DNP3 driver reads over serial, TCP and UDP. Checked against lib60870-C and opendnp3, not against a real station. |
+| Import of the serial medium, the scaled data type and IEC 104 clients | ✅ (#108, #115, #215; D-777, D-779, D-780) | What the import cannot carry over is in its report. The IEC 104 client was not tried on a real export. |
+| Protocol trace of the OPC UA server | ✅ (#137, D-783) | The Trace tab shows what clients ask and get. |
+| CPUs, priority and worker threads; long actions as jobs | ✅ (#144, #132; D-782, D-784) | Settings of the node; a long action answers at once with a job to ask for. |
+| A local source address per device | ✅ (#106, D-781) | `bind_address` per device, never another route when it is missing; a host name is looked up again at every connect. |
+| Dates and time zones on a maintained library | ✅ (#80, D-785) | `jiff` in place of `chrono`; what is written and accepted is pinned by tests; time zone data 2026f, compiled in. |
 
 ## Rust engine, desktop apps and SCADA connectivity
 
@@ -103,13 +126,13 @@ harness. Both engines read the same config and serve the same API.
 
 | Item | Status | Acceptance criterion |
 |---|---|---|
-| Releases and a container registry | ✅ (`v1.0.0`, `v1.0.1`; signing open) | Tagged releases publish from CI: Linux and Windows engine archives, the engine MSI, the desktop installers (MSI, deb, AppImage), a multi-arch image (amd64, arm64) on GHCR with SBOMs, and `SHA256SUMS`; release notes in [docs/releases.md](docs/releases.md). The PyPI wheel was dropped with the Python engine ([ADR-0018](docs/adr/0018-rust-only-engine.md)). Open: code signing (owner decision). |
+| Releases and a container registry | ✅ (`v1.0.0` to `v3.0.0`; signing open) | Tagged releases publish from CI: Linux and Windows engine archives, the engine MSI, the desktop installers (MSI, deb, AppImage), a multi-arch image (amd64, arm64) on GHCR with SBOMs, and `SHA256SUMS`; release notes in [docs/releases.md](docs/releases.md). The PyPI wheel was dropped with the Python engine ([ADR-0018](docs/adr/0018-rust-only-engine.md)). Open: code signing (owner decision). |
 | Config UI import wizard | ✅ (D-412) | Upload a KEPServerEX export in the web UI, review the import report, and confirm devices without editing YAML. Done as the staged import page with a three-way merge for re-imports (see the KEPServerEX project import row). |
 | More KEPServerEX import coverage | 🚧 | Advanced Tags, alarms and IoT Gateway agent settings are imported into their OpenTag equivalents once those exist. Done: Data Logger log groups, imported disabled with no credentials copied (D-572, D-573); the log-group shape is checked against one sanitised real group only, the unit and trigger codes are inferred. Still open: Advanced Tags, alarms, IoT Gateway agents. |
 
 ## What is left
 
-Read from `main` on 2026-12-17. Nothing below is started unless it says so.
+Read from `main` on 2026-12-28. Nothing below is started unless it says so.
 
 **Waiting on the owner** (these cannot be done in CI):
 
@@ -134,17 +157,14 @@ Read from `main` on 2026-12-17. Nothing below is started unless it says so.
 | Item | Where it comes from |
 |---|---|
 | Large projects under UI load (D-655 to D-661 fixed the config re-parse, the starved pollers, the UI's request pile-up and the heavy pages): a separate runtime or priority for acquisition, virtualised lists, the memory taken under API load, `/api/v1/system/tags` and `/metrics` size, a tag write that does not read the whole project | [stress test](docs/stress-test.md#api-and-ui-under-load-does-data-collection-hold-2026-12-19) |
-| OPC UA `TranslateBrowsePaths` into a 100,000-tag folder (13 s for 200 paths) | OPC UA server hardening row, D-580; #438 |
-| Browser test of the derived-tag fields; history that survives a restart; wall-clock-aligned windows | Derived tags row; #439 |
 | Output streams: copy a built-in preset into a stream; inbound sources; JS shapes `persist` and script files | Output streams row, [known gaps](docs/known-gaps.md) |
 | OPC DA client driver (Windows) | its row above; builds on the bridge's COM layer |
 | arm64 deb/rpm packages | Linux installers row |
 | Mutual TLS on the redundancy peer link; OPC UA `ServerUriArray` | Redundancy row, [known gaps](docs/known-gaps.md) |
-| MySQL/MariaDB sink TLS; an Oracle sink; data-logger time-of-day triggers and nested conditions | [known gaps](docs/known-gaps.md) |
+| An Oracle sink; data-logger time-of-day triggers and nested conditions | [known gaps](docs/known-gaps.md) |
 | DNP3 outstation: unsolicited responses are built (`dnp3_server.unsolicited`, off by default) and still to check against opendnp3 and a commercial master; time sync stays refused on purpose (the status APIs and the North servers page of the three socket servers are built: D-610 to D-613) | its row above |
 | Writes for other drivers, one per change (D-590); the fence between two redundant nodes | PLC writes row |
 
-**Housekeeping:** the open issues were triaged on 2026-12-17 (37 closed, 32 kept with a decision comment, follow-ups
-#438 to #443 filed; see [docs/BOARD.md](docs/BOARD.md)).
+**Housekeeping:** two issues are open on 2026-12-29: the board (#1) and #169, which waits for material from a KEPServerEX (see [docs/BOARD.md](docs/BOARD.md)).
 [plan/checklist.md](plan/checklist.md) (the KEPServerEX manual checklist) has not been brought up to date with the work
 since November.
