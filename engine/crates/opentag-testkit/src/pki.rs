@@ -57,12 +57,25 @@ impl Authority {
 
     /// A certificate for the `hosts`.
     pub fn sign_for(&self, name: &str, hosts: &[&str]) -> Signed {
+        self.signed(name, hosts, |_| ())
+    }
+
+    /// As [`sign`](Self::sign), but it ran out at the end of 2020.
+    pub fn sign_expired(&self, name: &str) -> Signed {
+        self.signed(name, &["127.0.0.1", "localhost"], |params| {
+            params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2020, 12, 31);
+        })
+    }
+
+    fn signed(&self, name: &str, hosts: &[&str], other: impl FnOnce(&mut CertificateParams)) -> Signed {
         let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
         let mut params = CertificateParams::new(hosts).expect("names of hosts");
         params.distinguished_name.push(DnType::CommonName, name);
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth];
         params.use_authority_key_identifier_extension = true;
+        other(&mut params);
         let key = KeyPair::generate().expect("a key");
         let cert = params.signed_by(&key, &self.issuer).expect("a certificate");
         let write = |ending: &str, text: String| {
@@ -90,6 +103,19 @@ impl Authority {
             )
             .expect("a certificate with its key");
         Arc::new(config)
+    }
+
+    /// The settings of a server that shows `own` and asks nobody for a certificate, with every version of TLS there is.
+    pub fn open_server(own: &Signed) -> Arc<ServerConfig> {
+        let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("the versions of TLS")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(&own.certificate).expect("a certificate")],
+                PrivateKeyDer::from_pem_file(&own.private_key).expect("a key"),
+            );
+        Arc::new(config.expect("a certificate with its key"))
     }
 
     /// The settings of a client of the same kind; without `own` it shows no certificate.

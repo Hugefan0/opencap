@@ -6,8 +6,13 @@
 use std::fs::File;
 use std::io::Read;
 
+use rustls::crypto::ring::default_provider;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
+
+/// A certificate with the ones between it and its authority, and its key.
+pub type Identity = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
 
 /// Larger than the authorities of the whole world, and small enough to read.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -58,4 +63,17 @@ pub fn private_key(setting: &str, path: &str) -> Result<PrivateKeyDer<'static>, 
     } else {
         PrivateKeyDer::try_from(bytes).map_err(|_| bad("not a private key"))
     }
+}
+
+/// The certificate that this side shows when it is asked for one, and its key. They have to belong together.
+pub fn identity(certificate: &str, key: &str) -> Result<Identity, String> {
+    let (chain, private_key) = (certificates("certificate", certificate)?, private_key("private_key", key)?);
+    CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &default_provider())
+        .map_err(|e| format!("certificate {certificate} with private_key {key}: {e}"))?;
+    Ok((chain, private_key))
+}
+
+/// A file that is a secret as a whole, as text. An error never says what is in it.
+pub fn secret_text(setting: &str, path: &str, what: &str) -> Result<String, String> {
+    String::from_utf8(read(setting, path, what)?).map_err(|_| format!("{setting} {path}: not a file of {what}"))
 }
