@@ -2241,6 +2241,14 @@
             "title": "Push",
             "type": "object"
           },
+          "qualities": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many of its tags have each quality now (`good`, `bad_comm`, `bad_config`, `bad_decode`, `stale`); one that no tag has is left out",
+            "title": "Qualities",
+            "type": "object"
+          },
           "scan_mode": {
             "description": "Only for a device that is not periodic (D-769). One that is read on demand and was not asked yet is `offline` without a `last_error`.",
             "enum": [

@@ -165,6 +165,7 @@ impl EngineView for Poller {
                 "enabled": true, "tags": device.tags.len(), "blocks": 0, "bad_config": [], "plan_error": null,
                 "topic": device.publish.topic, "sub_device_id": device.publish.sub_device_id,
                 "state": "ok", "last_good": null, "errors": 0, "connected": true,
+                "qualities": self.store.qualities(device_id),
             }));
         }
         let worker = self.worker_for(device_id)?;
@@ -177,6 +178,7 @@ impl EngineView for Poller {
             "bad_config": plan.invalid().keys().cloned().collect::<Vec<_>>(), "plan_error": plan.error,
             "topic": device.publish.topic, "sub_device_id": device.publish.sub_device_id,
             "connect_timeout": {"effective_ms": connect.as_millis() as u64, "source": from.as_str()},
+            "qualities": self.store.qualities(device_id),
         });
         if let (Value::Object(out), Value::Object(status)) = (&mut out, device_status_json(&worker, device_id)) {
             out.extend(status);

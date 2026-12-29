@@ -5,6 +5,13 @@ archives and packages, the desktop installers, the container image and `SHA256SU
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
+## Unreleased
+
+- **Less memory on large projects:** in our load test with 200,000 tags the engine takes 1.5 GB at most, where 3.2.0 took 4.6 to 5.0 GB, and it gives memory back after the load
+  ([numbers](stress-test.md)). A small project takes about as much as before. The engine now has its own memory allocator, so `MALLOC_ARENA_MAX` and the other settings of glibc's no longer change anything.
+- **The page of a device with many tags** reads only the values in view, no longer all of them every 2 seconds. The status of a device (`GET /api/v1/devices/{id}/status`) has the
+  number of its tags by quality (`qualities`).
+
 ## 3.2.0
 
 3.1.0 was tagged but not published, so this release brings what is under [3.1.0](#310) as well. The configuration files, the MQTT payload and the API stay compatible.

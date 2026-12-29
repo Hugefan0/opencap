@@ -51,6 +51,8 @@ opentag-dnp3.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [dependencies]
+# the memory allocator (D-818)
+mimalloc = { version = "0.1.52", default-features = false }
 opentag-core.workspace = true
 opentag-shared = { workspace = true, features = ["https"] }
 opentag-drivers.workspace = true

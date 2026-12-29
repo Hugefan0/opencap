@@ -1103,21 +1103,34 @@
       });
     });
 
+    var VALUES_WHOLE = 500;            // a device with more tags is asked for the values of the rows in view only (D-797)
+    // the values of these tags of a device, in as many requests as their names need
+    function valuesOfTags(id, names) {
+      var asks = [];
+      names.forEach(function (n) {
+        var last = asks.length - 1, one = "tag=" + enc(n);
+        if (last < 0 || asks[last].length + one.length > 4000) asks.push(one); else asks[last] += "&" + one;
+      });
+      return Promise.all(asks.map(function (q) { return call("GET", "/api/v1/devices/" + encId(id) + "/values?" + q); })).then(function (r) { return Object.assign.apply(null, [{}].concat(r)); });
+    }
+
     // ------------------------------------------------------------ device page
     Alpine.data("deviceView", function () {
+      var shown = [], asked = {}, soon = null;      // the tags that the list draws; the ones whose values were asked for last
+      var tags = 0, since = 0;                      // how many tags there were, and how often only some values were read, since all were
       return Object.assign({}, helpers, {
-        id: "", detail: null, values: [], plan: null, ident: null, readNote: "", missing: false, error: "", busy: false,
+        id: "", detail: null, names: [], values: {}, plan: null, ident: null, readNote: "", missing: false, error: "", busy: false,
         init: function () {
           var self = this;
           routed(this, this.load);
           this.load();
-          this._stop = poll(function () { self.refresh(); }, 2000);
+          this._stop = poll(function () { return self.refresh(); }, 2000);
         },
-        destroy: function () { unrouted(this); },
+        destroy: function () { clearTimeout(soon); unrouted(this); },
         load: function () {
           var r = Alpine.store("app").route;
           if (r.name !== "device") return;
-          this.id = r.arg; this.detail = null; this.values = []; this.plan = null; this.ident = null;
+          this.id = r.arg; this.detail = null; this.names = []; this.values = {}; shown = []; this.plan = null; this.ident = null;
           this.readNote = ""; this.missing = false; this.error = "";
           var self = this;
           this.refresh();
@@ -1125,17 +1138,47 @@
           this.loadIdentity();
         },
         refresh: function () {
-          var self = this, base = "/api/v1/devices/" + encId(this.id);
-          if (!this.id || this.missing) return;
-          call("GET", base + "/status").then(function (d) {
+          var self = this, id = this.id, base = "/api/v1/devices/" + encId(id);
+          if (!id || this.missing) return;
+          return call("GET", base + "/status").then(function (d) {
+            if (self.id !== id) return;
             self.detail = d;
-            return call("GET", base + "/values");
-          }).then(function (v) {
-            self.values = Object.keys(v).sort().map(function (k) { return { name: k, value: v[k].value, quality: v[k].quality, ts: v[k].source_ts }; });
+            // all values also tell which tags there are, so they are read now and then, and when the number of tags is another
+            if (d.tags > VALUES_WHOLE && self.names.length && d.tags === tags && since < 15) { since += 1; return self.readShown(); }
+            return call("GET", base + "/values").then(function (v) {
+              if (self.id !== id) return;
+              tags = d.tags; since = 0; asked = v;
+              self.names = Object.keys(v).sort(); self.values = v;
+            });
           }).catch(function (e) {
+            if (self.id !== id) return;
             if (e.status === 404) self.missing = true; else self.error = e.message;
           });
         },
+        // the values of the tags in view (D-817)
+        readShown: function () {
+          var self = this, id = this.id, names = shown;
+          asked = {};
+          names.forEach(function (n) { asked[n] = true; });
+          return valuesOfTags(id, names).then(function (v) {
+            if (self.id !== id) return;
+            if (names.some(function (n) { return !v[n]; })) tags = 0;      // one is gone: which are there is read again
+            var all = {};
+            shown.forEach(function (n) { var one = v[n] || self.values[n]; if (one) all[n] = one; });
+            self.values = all;
+          });
+        },
+        // what the list is about to draw; a value that nobody asked for yet is, when the list has stood still for a moment
+        drawn: function (part) {
+          var self = this;
+          shown = part.slice();
+          if (shown.some(function (n) { return !asked[n]; })) {
+            clearTimeout(soon);
+            soon = setTimeout(function () { if (self.names.length) self.readShown().catch(function (e) { self.error = e.message; }); }, 100);
+          }
+          return part;
+        },
+        liveOf: function (name) { return this.values[name] || {}; },
         loadIdentity: function (refresh) {
           var self = this;
           this.ident = null;
@@ -1151,7 +1194,7 @@
             self.refresh();
           }).catch(function (e) { shellFlash(tr("device.read_once_failed", { error: e.message }), "error"); }).then(function () { self.busy = false; });
         },
-        qualityCount: function (q) { return this.values.filter(function (v) { return v.quality === q; }).length; },
+        qualityCount: function (q) { return (this.detail && this.detail.qualities && this.detail.qualities[q]) || 0; },
         countsText: function () {
           var self = this, parts = [tr("common.n_quality", { n: this.qualityCount("good"), quality: "good" })];
           ["bad_comm", "bad_config", "bad_decode", "stale"].forEach(function (q) { var n = self.qualityCount(q); if (n) parts.push(tr("common.n_quality", { n: n, quality: q })); });
@@ -1415,7 +1458,6 @@
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     // a device that is read on demand and was not asked yet, or answered: that is no fault, so not "offline"
     function devState(d) { return d.scan_mode === "demand" && d.state === "offline" && !d.errors && !d.last_error ? "demand" : d.state; }
-    var VALUES_WHOLE = 500;            // a device with more tags is asked for the values of the rows in view only (D-797)
     var SYS_PAGE = 200;                // system tags asked for at once (D-796)
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
@@ -1653,15 +1695,10 @@
         },
         // the values of a device: all of them, or of a large one those in view
         valuesOf: function (id, tags) {
-          var url = "/api/v1/devices/" + encId(id) + "/values", names, asks = [];
           delete asked[id];
-          if (tags <= VALUES_WHOLE || this.cfg[id] === false) return call("GET", url);
-          names = asked[id] = this.tagsInView(id);
-          Object.keys(names).forEach(function (n) {
-            var last = asks.length - 1, one = "tag=" + enc(n);
-            if (last < 0 || asks[last].length + one.length > 4000) asks.push(one); else asks[last] += "&" + one;
-          });
-          return Promise.all(asks.map(function (q) { return call("GET", url + "?" + q); })).then(function (r) { return Object.assign.apply(null, [{}].concat(r)); });
+          if (tags <= VALUES_WHOLE || this.cfg[id] === false) return call("GET", "/api/v1/devices/" + encId(id) + "/values");
+          asked[id] = this.tagsInView(id);
+          return valuesOfTags(id, Object.keys(asked[id]));
         },
         // the value of a tag that a list is about to draw
         valueInView: function (which, id, name) {
