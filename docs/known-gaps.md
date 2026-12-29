@@ -48,7 +48,13 @@ Recorded when PR #431 (redundancy, SQL stream sinks, JS shapes, crash harness) w
 - Streams to a database table: no table is created and the preview does not check that it exists or fits.
 - Data logger: no trigger at a time of day; conditions are one comparison or two joined by `and`/`or` (no nesting, no tag against a
   tag). No Oracle sink.
-- Redundancy: no mutual TLS (HMAC pre-shared secret only), no OPC UA `ServerUriArray`.
+- Redundancy: no OPC UA `ServerUriArray`. TLS covers the copy of the project and of the alarm state; the heartbeats and the calls to a witness host are signed but readable, and a heartbeat
+  recorded before the last start of the peer is not recognised as a replay. The permissions of a TLS key file are checked for the pair on Unix only, and not for IEC 104.
+- Certificates: no revocation lists, no passphrase for the keys of stream connections, no client certificates for databases, Kafka and MQTT, no `ca_file` for the MQTT connections of streams.
+  NATS has no credentials files and no NKeys (D-801). `check` does not report an OPC UA `server_certificate` with the security policy None; the connect does.
+- Copy of the built-in MQTT output (`copy_of`): it does not follow later changes of the original, and Sparkplug B cannot be copied. Integers above 2^53 lose digits in stream scripts.
+- Large projects: without enough CPU MQTT falls behind the polling; the lower priority of the API's threads is Linux only; the first change after an import and a change of a channel check the whole project;
+  the page of one device reads all its values every 2 s (2.2 MB at 20,000 tags).
 - [User accounts](configuration/users.md): no HTTPS (the owner's decision, D-744), no users from Active Directory or OAuth, rights for
   a station (a channel) and not for one device. Signed-in people have to sign in again after a restart of the engine, and behind a reverse proxy all share the limits on
   wrong passwords.

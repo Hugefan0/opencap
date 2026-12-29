@@ -8546,6 +8546,7 @@ engine may have saved them, or the settings may have come from outside.
 - **`/metrics`** gathers and writes one metric at a time. `prometheus::Registry` collects the samples of all of them first, so the engine keeps its own list of them; a test compares the text with that of the registry.
 - **`/api/v1/project`** is written a device at a time.
 - **Not changed:** answers that are made as a document in memory first are still made that way, only their text is in pieces.
+
 ### D-795 Long lists in the web UI: only the rows in view are in the page
 D-660 stopped the tree at 300 devices of a channel, a table at 500 tags and the Quick Client at 1,000 values, and said "use the filter". Other pages had no limit: the editor of a device with 20,000 tags
 held 620,000 elements, and `_System` of 2,000 devices stopped the browser. Every one of these lists now goes to its end.
@@ -8578,6 +8579,7 @@ held 620,000 elements, and `_System` of 2,000 devices stopped the browser. Every
 `GET /api/v1/devices/{id}/values?tag=A&tag=B` answers for these tags only. The project tree asks every two seconds for the values of the devices that are open; of a device with 20,000 tags that was
 2.2 MB each time, for the rows in view. The name of a tag can hold a comma, so the parameter is repeated and not a list in one. A name the device does not have is left out and is no error: a tag may go
 between two requests.
+
 ### D-807 Redundancy: mutual TLS for the copy, and the certificate has to be the peer's
 The standby copied the project over TCP signed and readable. `redundancy.tls` has the names and the rules of `iec104_server.tls` (D-772) and one more setting.
 
