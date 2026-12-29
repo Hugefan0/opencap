@@ -58,10 +58,6 @@ impl ConnectionCfg {
     /// The secrets that a connection of this kind can have, each with the variable that holds it. The field of a secret in the
     /// file is its name here with `_env` behind it.
     pub fn secrets(&self) -> Vec<(&'static str, Option<&str>)> {
-        let nkey = match self {
-            ConnectionCfg::Nats(c) => Some(c.nkey_env.as_ref()),
-            _ => None,
-        };
         let (user, password, token) = match self {
             ConnectionCfg::Mqtt(c) => (None, Some(&c.password_env), None),
             ConnectionCfg::Http(c) => (None, Some(&c.password_env), Some(&c.token_env)),
@@ -72,12 +68,8 @@ impl ConnectionCfg {
             ConnectionCfg::Nats(c) => (Some(c.user_env.as_ref()), Some(&c.password_env), Some(&c.token_env)),
             ConnectionCfg::File(_) => (None, None, None),
         };
-        let secrets = [
-            ("user", user),
-            ("password", password.map(Option::as_ref)),
-            ("token", token.map(Option::as_ref)),
-            ("nkey", nkey),
-        ];
+        let secrets =
+            [("user", user), ("password", password.map(Option::as_ref)), ("token", token.map(Option::as_ref))];
         secrets.into_iter().filter_map(|(field, name)| Some((field, name?.map(String::as_str)))).collect()
     }
 
@@ -611,12 +603,6 @@ pub struct NatsConnection {
     pub user_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_env: Option<String>,
-    /// `auth: creds_file`: the credentials file of a NATS user (`.creds`: a JWT and the seed that signs for it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creds_file: Option<String>,
-    /// `auth: nkey_env`: the environment variable that holds the seed of a user's NKey (`SU...`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nkey_env: Option<String>,
     /// Connecting and one publish with its acknowledgement each wait at most this long, then are tried again.
     #[serde(default = "d_nats_timeout")]
     pub timeout_ms: i64,
@@ -630,8 +616,6 @@ pub enum NatsAuth {
     None,
     TokenEnv,
     UserEnv,
-    CredsFile,
-    NkeyEnv,
 }
 
 fn d_nats_timeout() -> i64 {
@@ -650,8 +634,6 @@ impl NatsAuth {
             NatsAuth::None => ("none", &[]),
             NatsAuth::TokenEnv => ("token_env", &["token_env"]),
             NatsAuth::UserEnv => ("user_env", &["user_env", "password_env"]),
-            NatsAuth::CredsFile => ("creds_file", &["creds_file"]),
-            NatsAuth::NkeyEnv => ("nkey_env", &["nkey_env"]),
         }
     }
 }
@@ -665,13 +647,9 @@ impl NatsConnection {
     /// The fields of the login that `auth` says, all of them and no other.
     fn check_login(&self, at: &str) -> Result<(), String> {
         let (auth, needs) = self.auth.needs();
-        for (field, value) in [
-            ("token_env", &self.token_env),
-            ("user_env", &self.user_env),
-            ("password_env", &self.password_env),
-            ("creds_file", &self.creds_file),
-            ("nkey_env", &self.nkey_env),
-        ] {
+        for (field, value) in
+            [("token_env", &self.token_env), ("user_env", &self.user_env), ("password_env", &self.password_env)]
+        {
             if value.is_none() && needs.contains(&field) {
                 return Err(format!("{at}: auth {auth} needs {}", needs.join(" and ")));
             }
@@ -705,8 +683,6 @@ impl NatsConnection {
         check_env(at, "token_env", &self.token_env)?;
         check_env(at, "user_env", &self.user_env)?;
         check_env(at, "password_env", &self.password_env)?;
-        check_env(at, "nkey_env", &self.nkey_env)?;
-        check_path(at, "creds_file", &self.creds_file)?;
         self.check_login(at)?;
         check_timeout(at, self.timeout_ms)
     }
@@ -973,27 +949,20 @@ mod tests {
     }
 
     #[test]
-    fn a_nats_user_logs_in_with_a_credentials_file_or_an_nkey_and_only_with_one_of_them() {
+    fn a_nats_connection_has_one_login_and_only_over_tls() {
         let with = |settings: serde_json::Value| {
             let mut c = json!({"type": "nats", "servers": ["tls://nats.example"]});
             c.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
             connection(c)
         };
-        with(json!({"auth": "creds_file", "creds_file": "/etc/opentag/line.creds"})).unwrap();
-        with(json!({"auth": "nkey_env", "nkey_env": "NATS_NKEY"})).unwrap();
+        with(json!({"auth": "token_env", "token_env": "T"})).unwrap();
+        with(json!({"auth": "user_env", "user_env": "U", "password_env": "P"})).unwrap();
         for (settings, want) in [
-            (json!({"auth": "creds_file"}), "auth creds_file needs creds_file"),
-            (json!({"auth": "nkey_env"}), "auth nkey_env needs nkey_env"),
-            (json!({"creds_file": "/a.creds"}), "creds_file: auth none does not use it"),
-            (json!({"auth": "nkey_env", "nkey_env": "N", "creds_file": "/a.creds"}), "creds_file: auth nkey_env does"),
-            (
-                json!({"auth": "creds_file", "nkey_env": "N", "creds_file": "/a.creds"}),
-                "nkey_env: auth creds_file does",
-            ),
-            (json!({"auth": "creds_file", "creds_file": ""}), "creds_file: must be a file path"),
-            (json!({"auth": "nkey_env", "nkey_env": "SU not a name"}), "NAME of an environment variable"),
-            (json!({"auth": "nkey_env", "nkey_env": "N", "servers": ["nats://a"]}), "set tls: true"),
-            (json!({"auth": "creds_file", "creds_file": "/a", "servers": ["nats://a"]}), "set tls: true"),
+            (json!({"auth": "token_env"}), "auth token_env needs token_env"),
+            (json!({"token_env": "T"}), "token_env: auth none does not use it"),
+            (json!({"auth": "user_env", "user_env": "U"}), "auth user_env needs user_env and password_env"),
+            (json!({"auth": "token_env", "token_env": "T", "user_env": "U"}), "user_env: auth token_env does"),
+            (json!({"auth": "token_env", "token_env": "T", "servers": ["nats://a"]}), "set tls: true"),
         ] {
             let e = with(settings.clone()).unwrap_err();
             assert!(e.contains(want), "{settings}: {e}");

@@ -236,14 +236,6 @@ fn a_file_that_cannot_be_used_is_named_and_nothing_is_sent() {
         assert!(why.starts_with(&format!("nats: {says}")) && !why.contains("s3cret"), "{why}");
     }
     assert_eq!(web.requests(), 0);
-    let login = |settings: Value, secrets: Secrets| {
-        let bus = serde_json::from_value(with(&nats, &settings)).unwrap();
-        sender_for(&bus, &secrets).unwrap().probe(LIMIT).unwrap_err()
-    };
-    for (file, says) in [(&missing, ""), (&secret, "not a credentials file")] {
-        let why = login(json!({"auth": "creds_file", "creds_file": file}), Secrets::default());
-        assert!(why.starts_with(&format!("nats: creds_file {file}: {says}")) && !why.contains("s3cret"), "{why}");
-    }
     std::fs::remove_dir_all(folder).unwrap();
 }
 

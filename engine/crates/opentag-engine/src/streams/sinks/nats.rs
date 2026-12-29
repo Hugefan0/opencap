@@ -14,8 +14,8 @@
 //! - What waits: a server that is away, a timeout, a refused login, a subject no stream stores, a full or failing stream.
 //!   What is rejected for good (a dead letter): a message the server's `max_payload` or the stream's `max_msg_size` cannot take.
 //! - TLS (rustls with ring, certificates verified against `ca_file` or the system's authorities, a certificate of the engine's
-//!   own for a server that asks for one). The login is a token, a user and password or the seed of an NKey from environment
-//!   variables, or a credentials file, which is read when the connection is opened (D-801). None of it is stored or logged.
+//!   own for a server that asks for one). The login is a token or a user and password from environment
+//!   variables, which are read when the connection is opened and neither stored nor logged.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use async_nats::connection::State;
 use async_nats::jetstream::{self, context::PublishErrorKind, ErrorCode};
-use async_nats::{ConnectErrorKind, ConnectOptions, Event, HeaderMap};
+use async_nats::{ConnectOptions, Event, HeaderMap};
 use opentag_core::config::streams::{nats_subject_ok, NatsAuth, NatsConnection, SinkSpec};
 use opentag_core::sync::lock;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -130,31 +130,13 @@ impl NatsSender {
                     (self.secrets.required(&cfg.user_env)?, self.secrets.required(&cfg.password_env)?);
                 options.user_and_password(user, password)
             }
-            NatsAuth::NkeyEnv => options.nkey(self.secrets.required(&cfg.nkey_env)?.trim().to_string()),
-            NatsAuth::CredsFile => {
-                let path = cfg.creds_file.as_deref().unwrap_or_default();
-                let creds = opentag_tls::secret_text("creds_file", path, "NATS credentials")
-                    .map_err(|why| format!("nats: {why}"))?;
-                // the error of the library may repeat what it could not read
-                options.credentials(&creds).map_err(|_| {
-                    format!("nats: creds_file {path}: not a credentials file (a user's JWT and the seed that belongs to it)")
-                })?
-            }
         };
         let connecting = options.connect(cfg.servers.clone());
         let client = tokio::time::timeout(self.timeout + Duration::from_secs(1), connecting)
             .await
             .map_err(|_| format!("nats: no connection to {} in time", self.servers()))?
-            .map_err(|e| match (e.kind(), &cfg.nkey_env) {
-                // the client could not sign: a server that refuses the login is an authorization violation
-                (ConnectErrorKind::Authentication, Some(name)) => {
-                    format!("nats: the value of {name} is not the seed of an NKey (SU...)")
-                }
-                _ => format!(
-                    "nats: cannot connect to {}: {}",
-                    self.servers(),
-                    explained(with_causes(&e), self.ended(&e))
-                ),
+            .map_err(|e| {
+                format!("nats: cannot connect to {}: {}", self.servers(), explained(with_causes(&e), self.ended(&e)))
             })?;
         let js = jetstream::ContextBuilder::new().timeout(self.timeout).build(client.clone());
         Ok(Session { client, js })

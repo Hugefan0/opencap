@@ -587,24 +587,18 @@ async function main() {
     check((await d.field("private_key").inputValue()) === secure.file("line.key"), "a form that is opened again shows them");
     await page.keyboard.press("Escape");
 
-    // ---- NATS: a credentials file by its path, the seed of an NKey like a password
-    const SEED = "SUANOTAREALSEEDOFANYBODY";
+    // ---- NATS: the same files, and the token of the login is shown nowhere
+    const TOKEN = "s3cret-token-of-the-bus";
     await page.click("#connections-new");
     await d.pick("nats");
-    await d.set({ name: "site-bus", servers: `tls://127.0.0.1:${nobody}`, auth: "creds_file" });
-    await fields("a credentials file is all that this login asks for", ["creds_file"], ["nkey", "token", "user", "password"]);
-    await page.click("#cn-save");
-    await waitFor(async () => (await d.error("creds_file").innerText()).includes("needed"), "the missing credentials file", 10000);
-    await d.set({ creds_file: secure.file("line.pem") });
-    check((await d.test("the answer about a file of another kind")).includes("not a credentials file"), "a file that is no credentials file is named");
-    await shot(page, "connections-nats-creds");
-    await d.set({ auth: "nkey_env", nkey: SEED });
-    await fields("the login with an NKey asks for its seed", ["nkey"], ["creds_file"]);
-    check((await d.field("nkey").getAttribute("type")) === "password", "which is typed in unseen");
+    await d.set({ name: "site-bus", servers: `tls://127.0.0.1:${nobody}`, auth: "token_env", token: TOKEN });
+    await d.more();
+    await d.set({ ca_file: secure.file("ca.pem"), certificate: secure.file("line.pem"), private_key: secure.file("line.key") });
+    await shot(page, "connections-nats-certificates");
     await d.save();
     await row("site-bus").waitFor();
     const bus = await saved("site-bus");
-    check(bus.settings.auth === "nkey_env" && bus.secrets.nkey.set && !JSON.stringify(bus).includes(SEED) && !node().includes(SEED), "it is kept and shown nowhere: " + JSON.stringify(bus.secrets));
+    check(bus.settings.private_key === secure.file("line.key") && bus.secrets.token.set && !JSON.stringify(bus).includes(TOKEN) && !node().includes(TOKEN), "NATS keeps the paths, and its token is shown nowhere: " + JSON.stringify(bus.secrets));
     for (const name of ["mes-web", "site-bus"]) await somebodyElse("DELETE", name);
     await page.context().close();
   }
@@ -636,10 +630,6 @@ async function main() {
       await page.click("#cn-save");
       await d.error("name").waitFor();
       await translated("#cn-dlg", "the form of " + kind);
-      for (const other of kind === "nats" ? ["creds_file", "nkey_env"] : []) {
-        await d.set({ auth: other });
-        await translated("#cn-dlg", `the form of ${kind} with the login ${other}`);
-      }
       await page.click("#cn-pick-again");
       await page.waitForSelector("#cn-kinds:visible");
     }

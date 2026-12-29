@@ -697,9 +697,7 @@
               "enum": [
                 "none",
                 "token_env",
-                "user_env",
-                "creds_file",
-                "nkey_env"
+                "user_env"
               ],
               "type": "string"
             },
@@ -719,31 +717,6 @@
               "anyOf": [
                 {
                   "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "creds_file": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "nkey_env": {
-              "anyOf": [
-                {
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
                   "type": "string"
                 },
                 {

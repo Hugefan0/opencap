@@ -20,8 +20,6 @@
   var CA_FILE = { key: "ca_file", control: "text", more: true };
   var TRUST = { key: "trust_server_certificate", control: "check", value: false, more: true };
   // the files are on the node; what is in them never comes here
-  var CREDS_FILE = { key: "creds_file", control: "text", need: true };
-  var NKEY = { key: "nkey", control: "password", secret: true, need: true };
   var CERTIFICATES = [CA_FILE, TRUST, { key: "certificate", control: "text", more: true }, { key: "private_key", control: "text", more: true }];
   function text(key) { return { key: key, control: "text", need: true }; }
   function lines(key) { return { key: key, control: "lines", need: true }; }
@@ -39,12 +37,12 @@
     mysql: database(3306, [TRUST]),
     sqlserver: database(1433, [TRUST]),
     kafka: [lines("brokers"), tls(false), choice("sasl", ["none", "plain", "scram_sha_256", "scram_sha_512"]), USER, PASSWORD, CA_FILE, wait("timeout_ms", 10000)],
-    nats: [lines("servers"), tls(false), choice("auth", ["none", "token_env", "user_env", "creds_file", "nkey_env"]), TOKEN, USER, PASSWORD, CREDS_FILE, NKEY].concat(CERTIFICATES, wait("timeout_ms", 5000)),
+    nats: [lines("servers"), tls(false), choice("auth", ["none", "token_env", "user_env"]), TOKEN, USER, PASSWORD].concat(CERTIFICATES, wait("timeout_ms", 5000)),
     file: [text("directory")],
   };
   // the login a choice of `auth` or `sasl` asks for; a kind without such a choice shows all it has
-  var LOGIN = { none: [], bearer_env: ["token"], token_env: ["token"], basic_env: ["username", "password"], user_env: ["user", "password"], creds_file: ["creds_file"], nkey_env: ["nkey"] };
-  var LOGINS = ["token", "user", "username", "password", "creds_file", "nkey"];
+  var LOGIN = { none: [], bearer_env: ["token"], token_env: ["token"], basic_env: ["username", "password"], user_env: ["user", "password"] };
+  var LOGINS = ["token", "user", "username", "password"];
   var PORTS = { plain: "1883", tls: "8883" };
   var DATABASES = ["postgres", "mysql", "sqlserver"];         // they have the same hints
 

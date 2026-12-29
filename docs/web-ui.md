@@ -265,7 +265,7 @@ now, with its last error. A connection that no enabled stream uses is not opened
 - **Test connection** tries what is in the form without saving it and says beside the button what happened and how long it took.
 - **Passwords and tokens** are never shown. A field says *is set*, and is kept when you leave it empty. When the address changes or the
   protection gets weaker, the engine asks for the password again, and the message is at that field.
-- **Certificates and credentials files** are files on the computer this node runs on, and the form takes their paths. A web service with `https://` and NATS with TLS
+- **Certificates and keys** are files on the computer this node runs on, and the form takes their paths. A web service with `https://` and NATS with TLS
   can have an authority of your own and a certificate for this node; **Test connection** says when one of the files does not fit.
 - **Delete** asks first. While a stream uses the connection the page names the stream and does not delete.
 - In the form of a stream, **New connection…** beside the choice (or **Set up a connection**, when there is none of the kind) opens the same
