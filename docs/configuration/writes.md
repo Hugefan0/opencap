@@ -2,7 +2,7 @@
 
 **Everything is off by default.** OpenTag reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
-A write is a request over the REST API or in the web UI, with a confirmation step and a two-person rule. The drivers that can
+A write is a request over the REST API or in the web UI, with a confirmation step and a two-person rule, or the value that a SCADA system writes over [OPC UA](#7-writing-over-opc-ua). The drivers that can
 write are **Modbus TCP** and **Logix**, both native (no libplctag), **Modbus RTU** (D-591), **MELSEC MC** (D-592) and **Siemens S7** (D-758); more are
 added one at a time, each with its own simulator and its own tests and no shortcut past any layer (D-590). Every
 other driver is read-only: a grant on it is refused when the project loads. The **simulator** driver is the test double.
@@ -40,11 +40,12 @@ A write goes through only when **all** of these are on, and the first one that i
 | Layer | Where | Default |
 |---|---|---|
 | the build | the `writes` feature, compiled into every build ([§1](#1-a-build-that-can-write)) | on |
-| the node | the setting `writes.enabled: true` (and `writes.interfaces: [rest]`) | off |
+| the node | the setting `writes.enabled: true` | off |
+| the interface | `writes.interfaces` of the node, and `interfaces` of the tag: `rest` (the API and the web UI), `opcua_server` | none |
 | the kill switch | no file `writes.disabled` in the configuration folder | (file absent) |
 | the device | `writes: {enabled: true, identity: ...}` in `project.json` | off |
 | the tag | its own `write` block ([grants](index.md#write-grants)): roles, `min`/`max`, `max_step`, interlocks, `confirm` | none |
-| the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles`. **Write** for the station of the device ([access by station](users.md#access-by-station)) counts as `operator` | viewers never write |
+| the person | an [account](users.md) whose role may ask for writes (`plc.write`) **and** is in the tag's `write.roles`. **Write** for the station of the device ([access by station](users.md#access-by-station)) counts as `operator` | viewers never write. Over OPC UA: a user of that server with a `write_role` |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
 **The node switch.** An admin opens the page **Writes**, types their password once more and clicks *Switch writes on*. The audit log has it
@@ -74,7 +75,8 @@ On the page **Writes** of the web UI, an admin clicks *Make a tag writable…*, 
 
 - **Values.** For a number the lowest and the highest value, or *Only certain values*: a list, each with a name if you like. The names are
   yours: `0` *Off*, `1` *Hand*, `2` *Auto*, or `true` *Open*, `false` *Closed*. People then see and pick the name; the PLC gets the value. For a text the most characters.
-- **Who may write**, by their roles, and whether one person confirms, a second one approves, or nobody.
+- **Who may write**, by their roles, and whether one person confirms, a second one approves, or nobody. Where the node lets OPC UA clients write, also where the tag can be written
+  from: this web UI and the API, OPC UA clients, or both.
 - **The device.** *Allow writes to …* is the switch of the device. When it is switched on, the PLC is asked who it is. What stays ticked is compared before every write, so that
   a value does not go to another PLC at the same address. A PLC that does not say who it is, or is not connected, is written without that check, and the dialog says so. To pin it later, switch
   the device off, save, and switch it on again.
@@ -401,3 +403,66 @@ The ways a write could arrive unintentionally, and the test that closes each, ar
 `{"built": true, "enabled": true, "kill_switch": false, "interfaces": ["rest"], "can_write": true, "can_maintain": false}`.
 `can_write` is true for an operator or an admin when writes are built, enabled and not killed; `can_maintain` for an
 admin. A tag still needs its own grant: ask the pipeline (a request answers with the reason).
+
+## 7. Writing over OPC UA
+
+A SCADA system can write setpoints through the [OPC UA server](../northbound/opcua-server/index.md). It is off by default like everything here, and needs all of the layers of
+[section 2](#2-the-layers-all-off-by-default).
+
+!!! warning "Nobody is asked again"
+    An OPC UA client writes in one step. There is no preview and no confirmation: `confirm: single` means nothing here, and the value goes to the PLC at once. A tag with
+    `confirm: two_person` cannot be written over OPC UA; the project is refused if its grant names `opcua_server`. Whoever has the password of the SCADA user and a trusted certificate can write
+    every tag that is granted to the role of that user.
+
+    It has been tested with three client stacks (open62541, Eclipse Milo and async-opcua) against simulated PLCs, never with a SCADA product and never on a real PLC.
+
+**1. In `node.yaml`:** a policy that signs and encrypts, and a user with a role. The names in `*_env` are those of environment variables.
+
+```yaml
+writes:
+  enabled: true
+  interfaces: [rest, opcua_server]
+opcua_server:
+  enabled: true
+  endpoint: "opc.tcp://0.0.0.0:4840/opentag"
+  pki_dir: /var/lib/opentag/pki
+  security_policies: [Basic256Sha256_SignAndEncrypt]
+  users:
+    - {username_env: SCADA_USER, password_env: SCADA_PASSWORD, write_role: operator}   # writes as an operator
+    - {username_env: HISTORIAN_USER, password_env: HISTORIAN_PASSWORD}                 # reads
+```
+
+`write_role` is a role of the node: `operator`, `admin`, or [one of your own](users.md#roles) that has `plc.write`. A user without one reads. The user of `username_env` at the top level of
+`opcua_server` always only reads. For a user with a certificate (`x509_users: true`) it is `x509_write_roles: {<name of the certificate file>: operator}`. Who may write is set in this file only,
+not over the API.
+
+**2. On the tag:** `opcua_server` in the `interfaces` of its grant, or *OPC UA clients* in the [dialog](#making-a-tag-writable).
+
+**3. Trust the certificate** of the client ([how](../northbound/opcua-server/index.md)).
+
+A writable tag has the `AccessLevel` `CurrentRead | CurrentWrite`, and its `UserAccessLevel` says whether this user can write it. A client writes the **value** only, in exactly the data type of the
+variable: no part of an array, no timestamp, no other status than Good. The values of one request are written in their order, each with an answer of its own. The new value comes with the next
+read of the tag.
+
+| Answer | Why |
+|---|---|
+| `Good` | written, and read back when the grant says so |
+| `BadNotWritable` | nobody can write this tag over OPC UA: no grant for it, or the device or the node has writes off |
+| `BadUserAccessDenied` | this user cannot: anonymous, no `write_role`, a role that the grant does not have, a connection that is not signed **and** encrypted, a certificate that is not trusted any more |
+| `BadTypeMismatch` | not the data type of the variable, or NaN |
+| `BadOutOfRange` | outside `min` and `max`, not one of the `allowed` values, or too large a step |
+| `BadWriteNotSupported` | a part of an array, a timestamp or a status |
+| `BadInvalidState` | not now: the kill switch, an interlock, a current value that is bad or too old, no maintenance window, a standby node, or the client did not wait |
+| `BadTooManyOperations` | a rate limit, or the user is suspended after too many refusals |
+| `BadResourceUnavailable` | the audit log cannot take the line, so nothing is written |
+| `BadNoCommunication` | the PLC cannot be reached; nothing was sent |
+| `BadDeviceFailure` | the PLC refused it |
+| `BadTimeout` | the PLC did not answer. **It may have been written.** Look at the value before you write again |
+| `Uncertain` | written, and the PLC had another value when it was read back |
+
+**What is late is not written.** A value is not sent when the client has given up (its request timeout is over), its session has ended, or more than 10 seconds have passed since it asked. Nothing is
+ever tried again. Once a value is on its way to the PLC its outcome is recorded, whether the client waits or not.
+
+**The audit log** has the same lines as for the API with `via: opcua_server`, the name of the user, and what the client says it is: application, application URI, the thumbprint of its
+certificate, and the session. It does **not** have the network address of the client, which the OPC UA stack does not tell. A user that is suspended has the 1st, 10th, 100th … refused write
+recorded, with the count, so that a script cannot fill the disk.

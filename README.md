@@ -21,7 +21,7 @@ designed as an open alternative to KEPServerEX.
 - **MQTT with store-and-forward:** QoS 1 through a local SQLite outbox; messages are deleted only after the broker acknowledges
   them. Retained status topics and a last-will message. Sparkplug B and an IoT Gateway JSON format as options. Each
   outbox has a disk reserve, degraded mode, a size estimate in `opentag-engine check`, and pause, resume and purge for an admin.
-- **OPC UA server** for SCADA and HMI clients, with KEPServerEX-style NodeIds (off by default, read-only), session, subscription and item limits, a trusted-clients list and an OPC UA Server settings page.
+- **OPC UA server** for SCADA and HMI clients, with KEPServerEX-style NodeIds (off by default, read-only unless you let clients write single tags), session, subscription and item limits, a trusted-clients list and an OPC UA Server settings page.
 - **Modbus TCP server, IEC 60870-5-104 server and DNP3 outstation** for SCADA masters (off by default, read-only: every command or control is refused), with [connection recipes per SCADA product](docs/scada/index.md) (written from vendor documentation, not yet run against the products).
 - **Checked before it runs:** `opentag-engine check` validates the configuration and prints each device's read plan and
   estimated cycle time before anything goes on the wire.

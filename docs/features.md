@@ -38,7 +38,7 @@ What is planned is on the [roadmap](roadmap.md).
 | **Store and forward** | A local outbox keeps messages while the broker is away and deletes them only after the broker acknowledges. Each outbox has a disk reserve, a degraded mode, and pause, resume and purge for an admin | [MQTT and payload](northbound/index.md) |
 | **Sparkplug B and IoT Gateway JSON** | Alternative payload formats | [IoT Gateway JSON](northbound/payload-iotgw-json.md) |
 | **Output streams** | Several streams to MQTT brokers, HTTP services, databases, Kafka, NATS and rotating files. Each selects tags, picks its trigger, shapes the message with a table of fields, a template, a jq program or JavaScript and delivers through its own outbox, with dead letters, pause and a test message | [Output streams](configuration/streams.md) |
-| **OPC UA server** | Serves the same values to SCADA and HMI clients with KEPServerEX-style NodeIds. Off by default, read-only, with limits and a trusted-clients list | [OPC UA server](northbound/opcua-server/index.md) |
+| **OPC UA server** | Serves the same values to SCADA and HMI clients with KEPServerEX-style NodeIds. Off by default, read-only unless you [let clients write](configuration/writes.md#7-writing-over-opc-ua) single tags, with limits and a trusted-clients list | [OPC UA server](northbound/opcua-server/index.md) |
 
 ## Alarms and logging
 

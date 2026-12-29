@@ -8,7 +8,8 @@
   phase 3 is approved on the owner's chat request (not a board record): further drivers get the same write path one at a time, each with its
   simulator and its own tests (Modbus RTU, D-591; MELSEC MC, D-592); every other driver stays read-only; every §14 prohibition stays.
   **Amended again 2026-12-26** (D-757): on the owner's request an admin makes a tag writable in the web UI; the switch of the node stays in its file.
-  Siemens S7 followed on the owner's request (D-758), as phase 3 says.
+  Siemens S7 followed on the owner's request (D-758), as phase 3 says. **Amended again 2026-12-29** (D-820): RFC 0002 phase 2 is approved by the owner: a client of the
+  OPC UA server writes a tag that is granted to it, off by default; every other north server stays read-only, and every §14 prohibition stays.
 - Date: 2026-11-17
 - Deciders: owner (hard rule), technical lead
 

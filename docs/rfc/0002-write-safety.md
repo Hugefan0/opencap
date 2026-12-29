@@ -6,6 +6,7 @@
   DNP3 / IEC 104. Nothing is built before the config write routes (G7) and the audit log exist. [ADR-0008](../adr/0008-read-only-by-default.md)
   is amended accordingly; everything in §14 stays forbidden. **Phase 3** (§15) was approved on 2026-12-16 by the owner's chat
   request to the lead, recorded in D-590 (not a board record; the lead confirms it there); drivers are added one per change.
+  **Phase 2** (§15), writes of OPC UA clients, was approved on 2026-12-29 by the owner in the chat, in answer to the request for this approval (D-820), and is built (D-821, D-822).
 - Date: 2026-11-26
 - Author: `conformance` session (#19)
 - Builds on: [ADR-0006](../adr/0006-quality-and-timestamps.md) (qualities),
@@ -360,7 +361,7 @@ evidence.
 |---|---|---|
 | 0 (today) | nothing; ADR-0008 | — |
 | 1 | pipeline, audit, kill switch, REST + UI writes (`single`, `two_person`); Modbus TCP and Logix drivers; Python reference first, then Rust | §12 tests for both drivers, write vectors in both engines, kill-switch acceptance test |
-| 2 | OPC UA server writes (SignAndEncrypt, user tokens) | SCADA L1 matrix (#29) clients write to granted tags and are refused elsewhere |
+| 2 (built, D-820) | OPC UA server writes (SignAndEncrypt, user tokens) | SCADA L1 matrix (#29) clients write to granted tags and are refused elsewhere: open62541 and Eclipse Milo, in CI |
 | 3 | other drivers (PCCC, S7, MC, OPC UA client, ...), one per PR, each with its simulator's write support | per-driver §12 tests |
 | 4 | DNP3 / IEC 104 select-before-operate; Sparkplug DCMD; Modbus server (allow-list) | per-interface refusal tests, replay tests |
 

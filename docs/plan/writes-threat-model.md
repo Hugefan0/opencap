@@ -31,7 +31,7 @@ pipeline.
 | 9 | **UI.** A button, a script in the browser. | The UI is only a client of the same routes; it cannot confirm for someone else, skip the token, or the second person. A browser sends the request time in `X-Request-Date` (D-192), nothing else is relaxed. Every server-side row of this table holds for the UI. |
 | 10 | **MQTT north (SubDevice JSON, IoT Gateway, streams).** A message that writes. | The publishers only publish. Two source files may subscribe: the Sparkplug node (row 11) and the witness of a redundant pair, which reads lease messages only. |
 | 11 | **Sparkplug B.** An NCMD/DCMD that writes a metric. | The only subscribed commands are NCMD/DCMD/STATE; the only command executed is `Node Control/Rebirth`, every other metric is refused and counted. |
-| 12 | **OPC UA server.** A client writes a variable, calls a method. | Every variable is `CurrentRead`; every write service, `Call` and history update is refused, and so are the methods that would change a condition. |
+| 12 | **OPC UA server.** A client writes a variable, calls a method. | Every variable is `CurrentRead` and every write is refused, unless the node lists `opcua_server` in `writes.interfaces` and the grant of the tag has it too (D-820). Then a write passes the same pipeline, checks and last look as one over the API. The user needs a `write_role`, which only the file of the node gives; the session must have been activated over `SignAndEncrypt`, which its token says, and the client certificate must be in the trust list. The server looks at the session, the certificate and the role again directly before the frame. Anonymous users, the single `username_env` user, tags with `two_person`, dynamic tags and system tags are always refused. A client that gave up, or that asked more than 10 s ago, has nothing sent for it. A resent message is refused by the secure channel, which numbers them. The server knows the pipeline only as a trait that the engine implements: its crate can still not name a driver or the pipeline (row 26). `Call`, history update and the methods that would change a condition are refused. |
 | 13 | **KEP import, CSV import, merge of an import into a project.** An importer creates tags with grants. | An importer produces no `write` and no `writes` block (`Read/Write` in a KEPServerEX tag CSV is imported as read-only, with a warning), and a merge into an existing project neither creates, changes nor drops a grant. A new importer needs its own test of the same kind. |
 | 14 | **Another driver.** PCCC and DF1, FINS, OPC UA client, DNP3, BACnet, SNMP, ADS, IEC 104, EtherNet/IP (`enip`): read-only. Modbus TCP, Logix, Modbus RTU, MELSEC MC (D-590 to D-592) and S7 (D-758) have a writer, and a read path next to it. | A driver can write only when its crate has a `Writer` **and** its name is in `WRITE_DRIVERS` (a grant on any other driver is refused at load). The others have no `Writer`, and each keeps its read-only guard: no source names a write service, and the send function refuses every request that is not a read. The read path of a driver with a writer has the same guard. The libplctag binding declares no write function. |
 | 15 | **A frame nobody approved.** A driver (or a test helper in production code) builds a write. | `WriteFrame::new` is `pub(crate)`; the only other constructor is named `unchecked_for_tests` and the build fails if a `src/` file outside the pipeline names it. The Modbus TCP and Modbus RTU writers build FC05/06/15/16/22 only, the Logix writer 0x4D only, the MELSEC writer 1401 only (one or two words, or one bit), the S7 writer 0x05 only (one item: one bit, or one to four bytes in `DB` or `M`), from the address of the approved frame; the RTU writer also refuses the broadcast unit id 0. |
@@ -195,6 +195,24 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 **Row 12**
 
 - `north/opcua/tests/server.rs::variables_are_current_read_only_and_every_write_service_is_refused`
+- `north/opcua/tests/writes.rs::a_server_without_a_writer_has_nothing_that_can_be_written`
+- `north/opcua/tests/writes.rs::the_levels_say_what_can_be_written_and_who_can`
+- `north/opcua/tests/writes.rs::values_are_written_in_order_and_each_has_the_answer_of_the_pipeline`
+- `north/opcua/tests/writes.rs::a_client_stands_behind_its_write_until_it_is_sent`
+- `north/opcua/tests/open62541_client.rs::open62541_writes_a_granted_tag_and_is_refused_elsewhere`
+- `north/opcua/tests/milo_client.rs::milo_writes_a_granted_tag_and_is_refused_elsewhere`
+- `crates/opentag-core/tests/writes_pipeline.rs::every_layer_alone_stops_a_write_of_scada_with_zero_frames`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_client_that_leaves_before_the_frame_goes_out_has_written_nothing`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_grant_for_scada_alone_does_not_let_the_api_write`
+- `crates/opentag-core/tests/writes_pipeline.rs::a_scada_client_that_is_refused_again_and_again_is_suspended_and_does_not_fill_the_log`
+- `crates/opentag-core/tests/config_versions.rs::a_user_of_the_opc_ua_server_is_not_given_a_write_role_over_the_api`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::a_client_writes_a_granted_tag_and_is_refused_everywhere_else`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::only_a_user_with_a_role_over_an_encrypted_connection_writes`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::each_switch_alone_keeps_every_write_from_the_wire`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::turning_the_writes_of_the_server_off_takes_a_reload_and_no_restart`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::a_write_whose_client_gave_up_before_it_was_sent_is_never_sent`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::a_write_of_a_client_that_is_gone_is_not_sent_later`
+- `crates/opentag-engine/src/runtime/client_write_tests.rs::the_outcome_of_a_write_is_recorded_when_its_client_gave_up_meanwhile`
 - `north/opcua/tests/server.rs::call_and_history_update_are_refused`
 - `north/opcua/tests/conditions.rs::the_methods_that_would_change_a_condition_are_refused_and_change_nothing`
 
@@ -461,6 +479,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 | G9 | **The UI is not a security boundary.** | by design | Every control is enforced by the server. |
 | G11 | **An admin decides what can be written.** With writes on, whoever has `writes.grant` can make any tag of a writable driver writable, also for their own role (D-757). | open | Every such change is in the audit log. An admin can turn the writes of the node on as well (D-761). Where the person who administers the node must not decide it, set `writes.manage_grants: file`, which is not taken back over the API. |
 | G10 | **Nothing is validated on a real PLC.** Frame bytes are checked against our own simulators and the protocol specs, not against a vendor's device. | **big** | The owner's on-site commissioning, with the interlocks, `max_step`, `min`/`max` and a maintenance-only grant first. |
+| G12 | **An OPC UA client writes without anybody confirming.** Whoever has the password of a SCADA user with a `write_role` and the key of a trusted certificate can write what is granted to that role, and a script in the SCADA system does it on its own. | by design | Off by default, and each tag is granted to OPC UA clients on its own. Range, step, interlocks and rate limits hold. The audit log names the user, the application and the certificate, but not the network address, which the stack does not tell. |
 
 ## 4. Flakes (a record of the pass)
 

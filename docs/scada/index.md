@@ -14,7 +14,7 @@ matrix: [ADR-0009](https://github.com/openscada-projects/OpenTag/blob/main/docs/
 
 | Your SCADA speaks | Use | Page |
 |---|---|---|
-| OPC UA client | OpenTag [OPC UA server](../northbound/opcua-server/index.md) (read-only) | [Ignition](ignition.md), [WinCC](wincc.md), [AVEVA](aveva.md), [iFIX and CIMPLICITY](ge.md), [FactoryTalk](factorytalk.md), [PI](pi.md), [VTScada and zenon](vtscada-zenon.md) |
+| OPC UA client | OpenTag [OPC UA server](../northbound/opcua-server/index.md) (read-only unless you let it write) | [Ignition](ignition.md), [WinCC](wincc.md), [AVEVA](aveva.md), [iFIX and CIMPLICITY](ge.md), [FactoryTalk](factorytalk.md), [PI](pi.md), [VTScada and zenon](vtscada-zenon.md) |
 | DNP3 master | OpenTag [DNP3 outstation](../northbound/dnp3-outstation.md) | [Geo SCADA and other DNP3 masters](dnp3-iec104.md) |
 | IEC 60870-5-104 master | OpenTag [IEC 104 server](../northbound/iec104-server.md) | [Geo SCADA and other DNP3 masters](dnp3-iec104.md) |
 | Modbus TCP master | OpenTag [Modbus TCP server](../northbound/modbus-server.md) | any |
@@ -33,8 +33,9 @@ matrix: [ADR-0009](https://github.com/openscada-projects/OpenTag/blob/main/docs/
 
 ## What changes
 
-- OpenTag serves values **read-only** (ADR-0008). A SCADA that writes setpoints through KEPServerEX keeps its write path
-  to the PLC, or uses the [PLC writes](../configuration/writes.md) feature, which is a separate, audited, off-by-default path.
+- OpenTag serves values **read-only** until you say otherwise (ADR-0008). A SCADA that writes setpoints through KEPServerEX can
+  [write them over OPC UA](../configuration/writes.md#7-writing-over-opc-ua) once each of those tags is made writable. Tags that were Read/Write in KEPServerEX do not become writable
+  by the import. This has not been tried with any of the SCADA products yet.
 - The `_System` diagnostic nodes per device are not served over OPC UA yet; the same values are
   [system tags](../system-tags.md) and `/metrics`.
 - Security is **on by default**: a remote client needs a secure policy and a trusted certificate; see below.

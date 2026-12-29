@@ -7,6 +7,11 @@ Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
 ## Unreleased
 
+- **SCADA can write setpoints over OPC UA**, off by default. A tag is writable for OPC UA clients when the node (`writes.interfaces`), the device and the rules of the tag say so, and only for a user
+  with a `write_role`, over a signed and encrypted connection, with a trusted certificate. Range, largest step, interlocks, rate limits, the kill switch and the audit log hold as they do for the
+  API, but **nobody confirms**: the value goes to the PLC at once ([how, and what each answer means](configuration/writes.md#7-writing-over-opc-ua)). Tested with three client stacks against simulated PLCs, not yet
+  with a SCADA product or a real PLC. Nothing changes for a node that does not switch it on.
+- **OPC UA server:** a request with a timeout under 5 minutes now ends after the time that the client gave it. Before, it went on for 5 minutes.
 - **Less memory on large projects:** in our load test with 200,000 tags the engine takes 1.5 GB at most, where 3.2.0 took 4.6 to 5.0 GB, and it gives memory back after the load
   ([numbers](stress-test.md)). A small project takes about as much as before. The engine now has its own memory allocator, so `MALLOC_ARENA_MAX` and the other settings of glibc's allocator hardly change anything any more.
 - **The page of a device with many tags** reads only the values in view, no longer all of them every 2 seconds. The status of a device (`GET /api/v1/devices/{id}/status`) has the
