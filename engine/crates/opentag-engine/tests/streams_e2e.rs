@@ -725,3 +725,103 @@ fn a_missing_script_file_is_a_check_error_and_a_stream_in_error() {
     let s = stream(&status(&n, "vera"), "lost");
     assert!(s["reason"].as_str().unwrap().contains("does not exist"), "{s}");
 }
+
+/// The keys of an object in their order, all the way down, and what is behind those that are the same in every message. The
+/// system tags are sorted: their order is a difference that the copy announces (`system_order`).
+fn outline(message: &Value) -> Value {
+    match message {
+        Value::Object(fields) => {
+            let same =
+                |key: &str| ["Fixed", "SubDeviceId", "FirmVersion", "Env", "isSecure", "DataValid"].contains(&key);
+            let inner = |(key, v): (&String, &Value)| json!([key, if same(key) { v.clone() } else { outline(v) }]);
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(key, _)| if key.starts_with('_') { key.as_str() } else { "" });
+            fields.into_iter().map(inner).collect()
+        }
+        // an entry of the IoT Gateway message
+        Value::Array(items) => items.iter().map(|i| json!([i["id"], i["q"], outline(i)])).collect(),
+        Value::Number(_) => json!("number"),
+        Value::String(_) => json!("text"),
+        other => other.clone(),
+    }
+}
+
+/// `copy_of` (D-812 to D-816): the copy of the MQTT output is off and warns when it is switched on, sends the messages of the
+/// original to its topics over a login of its own, and goes on alone when the devices stop publishing.
+#[test]
+fn a_copy_of_the_mqtt_output_sends_what_it_sends_and_takes_over() {
+    let broker = MiniBroker::start(0);
+    let mut p = project();
+    p["streams"] = json!([]);
+    p["channels"][0]["devices"][0]["publish"] =
+        json!({"sub_device_id": "PUMP_1", "env": "test", "interval_ms": 200, "include_system_tags": true});
+    let fixed = json!({"name": "Fixed", "address": "CONST(12.5)", "dtype": "float32"});
+    p["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap().push(fixed);
+    let mut second = p["channels"][0]["devices"][0].clone();
+    (second["id"], second["name"]) = (json!("Plant/Pump2"), json!("Pump2"));
+    second["publish"] =
+        json!({"format": "iotgw_json", "mode": "on_change", "heartbeat_ms": 500, "topic": "gateway/pump2"});
+    p["channels"][0]["devices"].as_array_mut().unwrap().push(second);
+    let mut n = Node::prepare("streams-copy", p, false);
+    n.change_yaml("port: 1,", &format!("port: {}, username: edge, password_env: E2E_COPY_PASSWORD,", broker.port));
+    n.set_env("E2E_COPY_PASSWORD", "not-in-any-answer");
+    n.start();
+    const TOPICS: [&str; 2] = ["opentag/plant/pump1/data", "gateway/pump2"];
+    let sent = |by_copy: bool, topic: &str| {
+        let mut got = broker.published();
+        got.retain(|m| m.topic == topic && m.client_id.ends_with("-mqtt") == by_copy);
+        got
+    };
+    for topic in TOPICS {
+        until("the original", 30, || sent(false, topic).len() >= 2);
+    }
+
+    // one copy for each way the devices send; both are off
+    let copy = |id: &str, device: &str| json!({"copy_of": "_default", "id": id, "device": device});
+    for (id, device, files) in [("first", "Plant/Pump1", 2), ("second", "Plant/Pump2", 1)] {
+        let (code, made) = n.change("POST", "/api/v1/streams", Some(&copy(id, device)));
+        assert_eq!((code, made["files"].as_array().map(Vec::len)), (201, Some(files)), "{made}");
+        assert_eq!(made["copy"]["differences"].to_string().contains("system_order"), id == "first", "{made}");
+        assert!(!made.to_string().contains("E2E_COPY_PASSWORD") && !made.to_string().contains("not-in-any"), "{made}");
+    }
+    let reload = || assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    reload();
+    until("the copies to be known", 30, || stream_of(&n, "second")["state"] == json!("disabled"));
+    assert!(broker.published().iter().all(|m| !m.client_id.ends_with("-mqtt")), "a copy that is off sends nothing");
+
+    // on: a warning, and both send to the same topics
+    for id in ["first", "second"] {
+        let (code, on) = n.change("PATCH", &format!("/api/v1/streams/{id}"), Some(&json!({"enabled": true})));
+        let warned = on["warnings"].to_string().contains(&format!("stream {id}: sends to topics the built-in"));
+        assert!(code == 200 && warned, "{on}");
+    }
+    reload();
+    for topic in TOPICS {
+        until("the copy", 30, || sent(true, topic).len() >= 3);
+        // the last: the first ones of a start may be of tags that are not read yet
+        let (theirs, ours) = (sent(false, topic).pop().unwrap(), sent(true, topic).pop().unwrap());
+        assert_eq!((theirs.qos, theirs.retain), (ours.qos, ours.retain));
+        let parse = |m: &[u8]| serde_json::from_slice::<Value>(m).unwrap();
+        let (theirs, ours) = (parse(&theirs.payload), parse(&ours.payload));
+        assert_eq!(outline(&theirs), outline(&ours), "\n{theirs}\n{ours}");
+    }
+    let last = sent(true, TOPICS[0]).pop().unwrap();
+    assert!(String::from_utf8(last.payload).unwrap().contains("\"_System._Connected\":true"));
+
+    // the devices stop publishing: the copies go on, and the original keeps to its status messages
+    for device in ["Pump1", "Pump2"] {
+        let off = json!({"publish": {"enabled": false}});
+        let (code, done) = n.change("PATCH", &format!("/api/v1/devices/Plant%2F{device}"), Some(&off));
+        assert_eq!(code, 200, "{done}");
+        assert!(device == "Pump1" || !done["warnings"].to_string().contains("built-in MQTT output sends"), "{done}");
+    }
+    let statuses = || broker.published().iter().filter(|m| m.topic == "opentag/plant/pump1/status").count();
+    let before = statuses();
+    reload();
+    let count = |by_copy| TOPICS.map(|topic| sent(by_copy, topic).len());
+    // what the original still had on its way is there once its new session has sent a status
+    until("the status messages of the new run", 30, || statuses() > before);
+    let (original, copies) = (count(false), count(true));
+    until("the copies to go on", 30, || count(true).iter().zip(copies).all(|(now, then)| *now >= then + 4));
+    assert_eq!(count(false), original, "the original sends no data");
+}
