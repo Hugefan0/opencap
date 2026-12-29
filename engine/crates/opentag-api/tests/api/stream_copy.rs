@@ -52,6 +52,7 @@ async fn a_copy_is_an_ordinary_stream_that_is_off_with_a_connection_and_says_wha
     let rev = a.revision().await;
     let plan = a.get(COPY).by(VIEWER).await.expect(200);
     assert_eq!(a.revision().await, rev, "a look changes nothing");
+    assert_eq!(plan["revision"], json!(rev));
     assert_eq!(plan["connection"], json!({"name": "mqtt", "new": true, "address": "broker.example:8883"}));
     assert_eq!((plan["parts"].as_array().unwrap().len(), &plan["left_out"]), (1, &json!([])));
 

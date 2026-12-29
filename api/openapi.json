@@ -5322,6 +5322,10 @@
             "items": {
               "$ref": "#/components/schemas/StreamCopyPart"
             }
+          },
+          "revision": {
+            "description": "the config revision the plan was made of",
+            "type": "string"
           }
         },
         "required": [
@@ -5329,7 +5333,8 @@
           "connection",
           "parts",
           "left_out",
-          "note"
+          "note",
+          "revision"
         ],
         "title": "StreamCopyPlan",
         "type": "object"
@@ -28300,6 +28305,14 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StreamCopyPlan"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
                 }
               }
             }

@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::{header, StatusCode};
 use serde_json::{json, Value};
 
-use opentag_core::config::loader::load_config;
+use opentag_core::config::loader::load_revision;
 use opentag_core::config::streams::StreamSpec;
 use opentag_core::config::Permission;
 use opentag_streams::copy::{self, Over, Part, Plan, Refused};
@@ -59,12 +59,12 @@ fn refused(at: &str) -> impl Fn(Refused) -> Problem + '_ {
     move |no: Refused| Problem::invalid(&[at, no.field], no.why)
 }
 
-fn planned(app: &App, at: &str, copy_of: &str, connection: Option<&str>) -> Result<Plan, Problem> {
+fn planned(app: &App, at: &str, copy_of: &str, connection: Option<&str>) -> Result<(String, Plan), Problem> {
     copy::check_source(copy_of).map_err(refused(at))?;
-    let loaded = load_config(app.reader()?.dir()).map_err(|why| {
+    let (revision, loaded) = load_revision(app.reader()?.dir()).map_err(|why| {
         Problem::new(StatusCode::CONFLICT, format!("the configuration on disk cannot be loaded: {why}"))
     })?;
-    copy::plan(&loaded, connection).map_err(refused(at))
+    Ok((revision, copy::plan(&loaded, connection).map_err(refused(at))?))
 }
 
 /// `?copy_of=_default&connection=`: the streams a copy would be, one for each way the devices send, with their differences.
@@ -73,15 +73,16 @@ pub(super) async fn plan(State(app): State<App>, params: Params) -> Answer {
         let of = params.get("copy_of").unwrap_or(copy::DEFAULT);
         planned(&app, "query", of, params.get("connection").filter(|name| !name.is_empty()))
     });
-    let mut plan = copy::to_json(&made.await??);
-    plan["note"] = json!(SWITCH);
-    answer::json(plan)
+    let (revision, plan) = made.await??;
+    let mut plan = copy::to_json(&plan);
+    (plan["note"], plan["revision"]) = (json!(SWITCH), json!(revision));
+    answer::revised(plan)
 }
 
 pub(super) async fn create(caller: Caller, app: App, edit: Edit, body: Value) -> Answer {
     let asked = Asked::of(&body)?;
     let made = blocking("the plan of the copy", move || {
-        let plan = planned(&app, "body", &asked.copy_of, asked.connection.as_deref())?;
+        let (_, plan) = planned(&app, "body", &asked.copy_of, asked.connection.as_deref())?;
         let part = plan.part(asked.device.as_deref()).map_err(refused("body"))?;
         let mut stream = part.stream.clone();
         stream.id = asked.id.unwrap_or(stream.id);

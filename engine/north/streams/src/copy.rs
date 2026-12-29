@@ -559,6 +559,9 @@ fn differences(loaded: &LoadedConfig, over: &Over, way: &Way, devices: &[&Device
             ),
         );
     }
+    if way.system {
+        say("system_order", "The _System and _Statistics tags in Data are sorted by name.".into());
+    }
     say(
         "fixed_settings",
         if way.iotgw() {
