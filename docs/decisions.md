@@ -8549,7 +8549,7 @@ store keeps system tags in virtual devices with other names (`Plant A.PLC1._Syst
 - **With security policy None** the key is not used, so the password is not asked for.
 - **The key is never written without its password.** `async-opcua` 0.19 reads the key from a file at every connect and has no other way in. A temporary file would undo what the password is for. So
   `async-opcua-crypto` 0.19 is copied to `engine/vendor/async-opcua-crypto` with two functions more (`VENDORED.md` there lists the change) and selected by `[patch.crates-io]`. The next version, 0.20, has
-  both; the copy goes with the update to it. That update changes the OPC UA server and the client at once and is a piece of work of its own.
+  both; the copy goes with the update to it. The changed file stays under MPL-2.0 and its source is published here, as ADR-0007 asks of a changed file; `NOTICE` names it. That update changes the OPC UA server and the client at once and is a piece of work of its own.
 - **`pkcs8` with `encryption`** adds `pkcs5`, `scrypt` and `salsa20` to the lock file (MIT or Apache-2.0).
 
 ### D-803 OPC UA client: `server_certificate` pins the server, and not under policy None
